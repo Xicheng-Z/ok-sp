@@ -1,7 +1,7 @@
 """只保存自己走过的采集路线。面向巡逻点，以传送落点为原点，单位米。"""
 from datetime import datetime
 import json
-from math import dist, isfinite
+from math import dist, floor, isfinite
 import re
 
 from src.atomic_io import atomic_write_bytes
@@ -20,14 +20,50 @@ def now():
 
 def clean(points):
     """走回一米内就剪掉中间那一圈。拾取和空格前后的路分开剪，保留两端。"""
+    # 按 1 米网格建索引：保留下来的点两两相距超过 1 米，同一格及周围 3×3 格里
+    # 至多十几个候选。仍取满足距离<=1 的最小下标，与逐点回扫的剪法完全一致。
     kept, start = [], 0
+    cells = None
+
+    def key_of(pos):
+        return floor(pos[0]), floor(pos[1])
+
     for point in points:
-        for i in range(start, len(kept)-1):
-            if dist(kept[i]['位置'], point['位置']) <= 1:
-                del kept[i+1:]
-                break
+        pos = point['位置']
+        best = None
+        last = len(kept) - 1  # 只查 [start, len(kept)-2]，末点不参与剪枝
+        if last - start <= 64:  # 短段直接回扫，比查网格常数更小；网格到长段才建
+            for i in range(start, last):
+                if dist(kept[i]['位置'], pos) <= 1:
+                    best = i
+                    break
+        else:
+            if cells is None:
+                cells = {}
+                for i in range(start, len(kept)):  # 含末点，截断时要能从索引里删掉它
+                    cells.setdefault(key_of(kept[i]['位置']), []).append(i)
+            x, y = key_of(pos)
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for i in cells.get((x + dx, y + dy), ()):
+                        if start <= i < last and (best is None or i < best) and dist(kept[i]['位置'], pos) <= 1:
+                            best = i
+        if best is not None:
+            if cells is not None:
+                for i in range(best + 1, len(kept)):
+                    cell = key_of(kept[i]['位置'])
+                    bucket = cells[cell]
+                    if bucket[-1] == i:
+                        bucket.pop()
+                    else:
+                        bucket.remove(i)
+                    if not bucket:
+                        del cells[cell]
+            del kept[best + 1:]
         if point.get('拾取') or '空格' in point:
             start = len(kept)
+        if cells is not None:
+            cells.setdefault(key_of(pos), []).append(len(kept))
         kept.append(point)
     return kept
 
