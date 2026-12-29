@@ -747,9 +747,10 @@ class Run:
         if plan.cluster_id.startswith(harvest_lines.PREFIX):
             # 用户明确选线时，不换成运行时自动规划；失配或失败结束本轮。
             from src.daily_flow.modules import harvest_v5
-            path = None if retry else harvest_v5.path_from(leg, here, radius, planner=None)
+            # 与 checked_path 的终点浮点容差一致。落点最多偏移两米，首个路点还可偏离入口 0.1 米。
+            path = None if retry else harvest_v5.path_from(leg, here, radius + 1e-6, planner=None)
             valid, reason = harvest_tour.checked_path({'path':path}, here, leg.target,
-                                                       self.unit, radius, bound)
+                                                       self.unit, radius, bound + .1 + 1e-6)
             return valid, reason, leg.target['z']
         if not retry and plan.cluster_id.startswith('V5 '):
             from src.daily_flow.modules import harvest_v5

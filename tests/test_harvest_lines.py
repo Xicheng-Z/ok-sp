@@ -181,6 +181,23 @@ class LocalMapLines(TestCase):
         query=self.enterContext(patch.object(hr.harvest_nav,'plan_auto',side_effect=AssertionError('不能替换选定路线')))
         return r, data, query
 
+    def test_preset_preflight_and_landing_allow_the_same_offsets(self):
+        run, _, query = self.runner()
+        for end_gap, landing in ((1.5000005, 0.), (0., 1.95)):
+            with self.subTest(end_gap=end_gap, landing=landing):
+                # 入口前 0.1 米容差和实际落点漂移是两段不同的距离。
+                path = [[(.1 + i)/self.unit, 0.] for i in range(111)]
+                self.raw['lines']['甲']['stops'][0][1] = path
+                self.materials['合成材料甲'][0]['u'] = path[-1][0] + end_gap/self.unit
+                plan, = lines.plans(self.load(), ['甲'], self.ports, self.materials, self.unit)
+                leg, = plan.candidate.legs
+                here = (-landing/self.unit, 0.)
+                checked, why, _ = run._plan_leg(plan, leg, here, 0., lines.RADIUS, 100.)
+                self.assertIsNotNone(checked, why)
+                self.assertEqual(checked[0], here)
+                self.assertEqual(checked[-1], tuple(path[-1]))
+        query.assert_not_called()
+
     def test_full_runner_visits_mixed_combination_in_order_and_never_plans(self):
         r,data,query=self.runner()
         selected=r.line_plans(data,['组合','甲'])
