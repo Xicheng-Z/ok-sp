@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 import unittest
 
+import cv2
 import numpy as np
 
 from src.daily_flow.modules.exploration import chest_read as cr
@@ -26,6 +27,20 @@ FRAME = np.random.default_rng(1).integers(60, 200, (1080, 1920, 3), dtype=np.uin
 def word(text, left, y, right=None, sure=1., high=20):
     """画面上的一段文字：左、行中心、右。"""
     return text, sure, left, left + 21 * len(text) if right is None else right, y, high
+
+
+def picture(*marks, colour=235):
+    """按键和文字之间画着图标的画面，marks 是再画上去的 (左, 上, 右, 下)，colour 是它们的 BGR。"""
+    frame = np.full((1080, 1920, 3), 60, np.uint8)
+    frame[:300] = FRAME[:300]
+    y, x = np.abs(np.mgrid[-17.5:18, -18:19])
+    frame[546:582, 1009:1046][x + y < 13] = 35
+    frame[546:582, 1009:1046][(x + y > 10) & (x + y < 13) | (y < 1) & (x < 6) | (x == 0) & (y < 5)] = 215
+    frame[550:578, 931:958] = 20
+    frame[555:573, 940:950] = 230
+    for left, top, right, bottom in marks:
+        frame[top:bottom, left:right] = colour
+    return frame
 
 
 KEY, CHEST = word('F', 937, 564, 953), word('开启宝箱', 1058, 563, 1145)
@@ -98,6 +113,67 @@ class PromptTests(unittest.TestCase):
                 '街上的招牌': [word('咖啡馆', 1200, 500)], '有一点像字': [word('K', 1010, 556, 1040, .4)]}.items():
             with self.subTest(name):
                 self.assertEqual(prompt(*words), Prompt())
+
+    def test_the_icon_read_as_a_character_is_ignored(self):
+        for text, left, right in (('X', 1025, 1045), ('冈', 1008, 1045), ('—', 1025, 1044), ('V', 1026, 1045)):
+            for size in ((1920, 1080), (2560, 1440), (3840, 2160)):
+                with self.subTest(text, size=size):
+                    frame = normalize_frame(cv2.resize(picture(), size, interpolation=cv2.INTER_CUBIC))
+                    icon = word(text, left, 555, right, .6)
+                    self.assertEqual(prompt(KEY, icon, CHEST, frame=frame), Prompt(OPEN, 'F', '开启宝箱'))
+                    self.assertEqual(prompt(KEY, icon, word('交谈', 1058, 563), frame=frame), Prompt(OTHER, 'F', '交谈'))
+                    # 按键仍须自己读到，图标上的字不能顶替。
+                    self.assertEqual(prompt(icon, CHEST, frame=frame), Prompt())
+                    self.assertEqual(prompt(icon, frame=frame), Prompt())
+        faded = cv2.convertScaleAbs(picture(), alpha=.5, beta=60)
+        self.assertEqual(prompt(KEY, word('X', 1025, 555, 1045), CHEST, frame=np.roll(faded, -3, 1)).kind, OPEN)
+
+    def test_a_real_character_where_the_icon_is_stays_refused(self):
+        def refused(middle, *more, frame=None):
+            self.assertEqual(prompt(KEY, middle, CHEST, *more, frame=picture() if frame is None else frame), Prompt())
+        icon = word('X', 1025, 555, 1045)
+        for text in ('5', '一', '¥', '￥', '$', '€', '×', '锁', '券', '币', 'E', 'i', '20', 'XV', '免费', '锁定'):
+            with self.subTest(text):
+                refused(word(text, 1015, 564, 1040))
+        for name, left, right in (('偏左', 985, 1003), ('只有一半在里面', 1000, 1030), ('偏右', 1040, 1054)):
+            with self.subTest(name):
+                refused(word('X', left, 564, right))
+        # 图标是真的，字却在它上面或下面：不能当成图标读错。
+        for text in ('锁', '券', '币', 'X', '冈', '—'):
+            for away in (-46, -34, -28, -14, 14, 28, 34, 46):
+                with self.subTest(text, away=away):
+                    refused(word(text, 1015, 564 + away, 1040))
+        for name, more in {'价格': word('20', 1220, 563), '又一个字': word('里', 1160, 563), '图标上读出两个字': word('V', 1026, 570, 1040),
+                           '第二行': word('拾取', 1058, 606), '第二个按键': word('E', 937, 606, 953)}.items():
+            with self.subTest(name):
+                refused(icon, more)
+        blank = picture()
+        blank[540:590, 1000:1052] = 60
+        lock, key, shifted = blank.copy(), blank.copy(), np.roll(picture(), 8, 1)
+        cv2.rectangle(lock, (1018, 562), (1037, 576), (220, 220, 220), -1)
+        cv2.ellipse(lock, (1027, 562), (6, 9), 0, 180, 360, (220, 220, 220), 3)
+        cv2.rectangle(key, (1014, 550), (1041, 578), (200, 200, 200), 1)
+        cv2.putText(key, 'X', (1019, 572), cv2.FONT_HERSHEY_SIMPLEX, .8, (230, 230, 230), 2)
+        for name, frame in {'没有图标': blank, '锁': lock, '另一个按键': key, '图标偏了': shifted, '街景': FRAME,
+                            '右上角标': picture((1037, 549, 1041, 556)), '右边小字': picture((1043, 560, 1045, 568)),
+                            '左下角标': picture((1012, 573, 1017, 580)), '框里是别的': picture((1021, 558, 1034, 570))}.items():
+            with self.subTest(name):
+                refused(icon, frame=frame)
+
+    def test_something_small_beside_the_icon_stays_refused(self):
+        icon = word('X', 1025, 555, 1045)
+        spots = (1037, 549, 1041, 556), (1037, 571, 1041, 578), (1012, 549, 1017, 556), (1012, 571, 1017, 578), (1020, 537, 1035, 543), (1020, 584, 1035, 592)
+        for name, colour in {'白': (235,) * 3, '红': (30, 30, 200), '蓝': (235, 0, 0), '深灰': (110,) * 3}.items():
+            for spot in spots:
+                with self.subTest(name, spot=spot):
+                    self.assertEqual(prompt(KEY, icon, CHEST, frame=picture(spot, colour=colour)), Prompt())
+        for colour in ((60, 60, 220), (50, 180, 220), (220, 120, 60)):  # 整个图标变了颜色，可能表示不能开
+            with self.subTest('图标变色', colour=colour):
+                tinted = (picture() * (np.array(colour) / 220)).astype(np.uint8)
+                tinted[540:590, 1000:1052][picture()[540:590, 1000:1052, 0] < 100] = 60
+                self.assertEqual(prompt(KEY, icon, CHEST, frame=tinted), Prompt())
+        for spot in spots:  # 对照：底色本身的起伏不算角标
+            self.assertEqual(prompt(KEY, icon, CHEST, frame=picture(spot, colour=(85,) * 3)).kind, OPEN)
 
     def test_scenery_read_as_one_huge_letter_is_ignored(self):
         huge = word('W', 900, 564, 1300, .6, high=140)
