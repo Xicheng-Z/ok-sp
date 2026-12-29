@@ -602,9 +602,9 @@ class DailyUnifiedTask(BaseSPTask):
             if report.reconcile_completion():
                 recorder.on_progress(report)
             if through and report.overall_status == 'completed' and not report.round_stopped and not report.pending:
-                battle_mode.put_back(self, journal=journal)
+                taken_over = battle_mode.put_back(self, journal=journal)
             else:
-                battle_mode.put_back(self)
+                taken_over = battle_mode.put_back(self)
             self.show_results(report)
         except BaseException as exc:
             if last_report is not None:
@@ -641,7 +641,7 @@ class DailyUnifiedTask(BaseSPTask):
                 og.my_app.ready.emit(None, report.to_observation())
         if bound and through:
             self.check_runtime()
-            finish_daily(og, bound, report)
+            finish_daily(og, bound, report, taken_over=taken_over)
 
     def topup_training(self, settings, report):
         if 'training' in report.unconfirmed_modules:

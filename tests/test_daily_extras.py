@@ -564,6 +564,58 @@ class ClaimAgainTests(unittest.TestCase):
             task.run()
         return rounds, first, dict(task.info)
 
+    def test_classic_restore_guards_auto_exit(self):
+        from src import daily_shutdown
+        from src.daily_flow import battle_mode as mode
+        from src.daily_flow.window_retry import blocked, hard_stop
+        from src.tasks.DailyUnifiedTask import og
+
+        bound = dict(hwnd=42, pid=123, create_time=1, session_id=2, game_path='game')
+        done = ModuleStatus.COMPLETED
+        for event in ('正常', '此前遮挡已恢复', '键鼠', '失焦', '接管', 'F10'):
+            def setup(task, rounds):
+                if event == '此前遮挡已恢复':
+                    blocked('此前遮挡')
+                og.executor.current_task = task
+                task._enabled = True
+                task._restore_mode = 7
+                task.start_time = object()
+                task.executor.paused = False
+                task.executor.exit_event.is_set.return_value = False
+                task.executor.exit_after_task = False
+                task.executor.interaction.foreground_input.return_value = NS(
+                    identity=7, hwnd_window=NS(visible_monitors=[]))
+
+            def restore(task, *args, check, **kwargs):
+                if event == '键鼠':
+                    player.any_input = True
+                elif event == '失焦':
+                    raise blocked('失焦')
+                elif event == 'F10':
+                    task._f10_run = task.start_time
+                    mode.check_key_runtime(task)
+                elif event == '接管':
+                    raise hard_stop(event)
+                check()
+
+            with self.subTest(event=event), patch('src.windows._capture_bound_game_info', return_value=bound), \
+                 patch.object(og, 'global_config', NS(get_config=lambda _: {daily_shutdown.SWITCH: True}), create=True), \
+                 patch.object(og, 'executor', NS(exit_event=NS(is_set=lambda: False)), create=True), \
+                 patch('src.daily_flow.player_input.PlayerInput') as listen, \
+                 patch.object(mode, 'ensure_simple', side_effect=restore) as change, \
+                 patch('psutil.Process') as process, patch('ok.core.events.communicate.quit.emit') as quit:
+                player = listen.return_value.__enter__.return_value
+                player.any_input = False
+                game = process.return_value
+                game.create_time.return_value = bound['create_time']
+                _, report, _ = self.play(self.later(done, done), setup=setup, **{mode.RESTORE: True})
+                change.assert_called_once()
+                self.assertEqual(report.overall_status, 'completed')
+                expected = (1, 1) if event in ('正常', '此前遮挡已恢复') else (0, 0)
+                self.assertEqual((game.kill.call_count, quit.call_count), expected)
+                if event == '此前遮挡已恢复':
+                    self.assertEqual(INTERRUPTIONS.blocked, '此前遮挡')
+
     def test_interrupted_put_back_after_last_claim_keeps_completion(self):
         from src.daily_flow import battle_mode as mode
         from src.daily_flow.window_retry import hard_stop

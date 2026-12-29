@@ -364,22 +364,25 @@ def begin(task):
 
 
 def put_back(task, native=None, lease=None, journal=None):
-    """消费本轮记录一次。没有 journal 表示异常收尾，只提醒。"""
+    """消费本轮记录一次，返回收尾是否被接管。没有 journal 时只提醒。"""
     window, task._restore_mode = getattr(task, '_restore_mode', None), None
     if window is None or window is False:
-        return
+        return False
     from src.daily_flow.player_input import PlayerInput
     from src.daily_flow.window_retry import INTERRUPTIONS
 
+    player = None
     saved = vars(INTERRUPTIONS).copy()
     if run := getattr(task, '_stop_run', None):
         task._stop_run = run.settled()
     task._classic_confirmed = False
     message = REMINDER
     try:
+        # 上一步恢复后仍可能留有遮挡记录，只判断改回期间的新遮挡。
+        INTERRUPTIONS.blocked = None
         task.executor._simple_window = None
         if journal is None or INTERRUPTIONS.hard_stop:
-            return
+            raise _RestoreSkipped('本轮已停止或异常结束')
         with ExitStack() as stack:
             player = stack.enter_context(PlayerInput())
 
@@ -398,7 +401,7 @@ def put_back(task, native=None, lease=None, journal=None):
                 monitors = native.hwnd_window.visible_monitors
                 stack.callback(lambda: monitors.remove(native) if native in monitors else None)
             if native.identity != window or getattr(native, 'is_child_session', False):
-                return
+                raise _RestoreSkipped('游戏窗口已切换')
             ensure_simple(task, native, lease, journal, check=check, restore=True)
             message = '已确认经典模式'
     except Exception:
@@ -406,7 +409,12 @@ def put_back(task, native=None, lease=None, journal=None):
             message = CLOSE_REMINDER
     finally:
         # 改回途中的失焦、遮挡不留给后面。途中按了 F10 或玩家接管要一直算数，之后不能再有输入。
+        taken_over = bool(INTERRUPTIONS.hard_stop or INTERRUPTIONS.blocked
+                          or (player is not None and player.any_input))
         if INTERRUPTIONS.hard_stop is None:
             vars(INTERRUPTIONS).update(saved)
+        elif INTERRUPTIONS.blocked is None:
+            INTERRUPTIONS.blocked = saved['blocked']
         with suppress(Exception):
             task.info_set('操作模式', message)
+    return taken_over
