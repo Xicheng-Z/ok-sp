@@ -173,7 +173,7 @@ def choose(run, wanted, skipped):
 
 # 一个认识的地名都看不到，或在找还没录过路的，就绕着起点看一圈再回来。每次拖一屏，前后两眼总有一半是重的
 AROUND = ((-1, 0), (0, -1), (1, 0), (1, 0), (0, 1), (0, 1), (-1, 0), (-1, 0), (1, -1))
-MIDDLE = 60     # 要去的那处离地图正中不到这么多像素，还看不到标记，就是这会儿没有怪
+MIDDLE = 60     # 判空时离边缘和其他标记留出的距离，也用于判断是否已拖到正中
 DRAGS = 8       # 从城的一头到另一头拖五次就够
 
 
@@ -202,6 +202,7 @@ def pick(run, kind):
 
     # 眼前没有，或者被人挡住点不到，就把有路的那处拖到正中来看。一拖说明栏就可能收起。
     moves, here, sought = iter(AROUND), None, []
+    pending = set()
     while True:
         panel, shown = run.wait(scan, 12, MAP_ERROR)
         if sum(a.selected for a in shown) > 1:
@@ -212,27 +213,30 @@ def pick(run, kind):
                  and (road := run.wanted(kind, herd_routes.landmarks(words, area.point)))]
         if found:
             break
-        here = herd_routes.where(herd_routes.landmarks(words, street_ui.CENTRE)) or here
+        located = herd_routes.where(herd_routes.landmarks(words, street_ui.CENTRE))
+        here = located or here
         # 箭头跟着人一起留在地图上，拖到正中也看不清。这一眼先跳过，不能记成没怪。
         hidden = set()
 
         def visible(x, y):
             u, v = x-here[0]+street_ui.CENTRE[0], y-here[1]+street_ui.CENTRE[1]
-            if not street_ui.clear(u, v, panel, MIDDLE):
+            if not street_ui.clear(u, v, True, MIDDLE):
                 return False
-            if herd_vision.covered(image, round(u), round(v)):
+            if (herd_vision.covered(image, round(u), round(v))
+                    or any(dist(area.point, (u, v)) <= MIDDLE for area in shown)):
                 hidden.add((x, y))
                 return False
             return True
 
-        if here:
+        # 拖动距离只能估算下一步往哪走，判空要有当前画面的地名。
+        if located:
             run.nobody_near(kind, visible)
-        road = here and run.next_road(kind, here, hidden)
+        road = here and run.next_road(kind, here, hidden | pending)
         if road:
             ways = [a-b for a, b in zip(herd_routes.where(road['地名']), here)]
             sought.append(road)
             if max(map(abs, ways)) <= MIDDLE or sought.count(road) > DRAGS:
-                run.nobody(road)
+                pending.add(herd_routes.where(road['地名']))
                 continue
         elif here and not run.recording or not (move := next(moves, None)):
             return False

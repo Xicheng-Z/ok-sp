@@ -304,7 +304,8 @@ class Vision(unittest.TestCase):
         seen = []
         drops = loot.Drops(None)
         with (patch.object(loot, 'read', lambda *_a, **_k: seen.append(1) or [('盎司x210', (78, 32))]),
-              patch.object(loot.fight_icon, 'progress', return_value=('0', '2')), patch.object(loot.fight_icon, 'full', return_value=None)):
+              patch.object(loot.fight_icon, 'progress', new=lambda *_: ('0', '2')),
+              patch.object(loot.fight_icon, 'full', new=lambda *_: None)):
             for i, frame in enumerate([plain, listed, bright, plain]+[listed]*30+[plain]*5):
                 drops.watch(dict(page='combat', frame=frame), i*.05)     # 一秒最多存十张
             self.assertEqual((seen, [len(s) for s in drops.shots]), ([], [14, 0]))
@@ -324,7 +325,7 @@ class Vision(unittest.TestCase):
     def test_herd_beaten_with_one_blow_is_counted_by_its_total_and_the_drops(self):
         """12-28 实机：两只一招全倒，计数停在 0/2 就消失，右边滚出掉落。"""
         reads = [('0', '2'), None, ('0', '2'), ('0', '9')]
-        with patch.object(loot.fight_icon, 'progress', side_effect=lambda *_: reads.pop(0)):
+        with patch.object(loot.fight_icon, 'progress', new=lambda *_: reads.pop(0)):
             drops = loot.Drops(None)
             for i in range(20):
                 drops.watch(dict(page='combat', frame=np.zeros((1080, 1920, 3), np.uint8)), i*.1)
@@ -476,6 +477,44 @@ class Round(unittest.TestCase):
         self.assertEqual(self.info[herd.COUNT], result)
         self.assertEqual(known_cause(result).kind, Kind.FINISHED)
 
+    def test_ambush_recovery_continues_to_next_area(self):
+        self.task.config[herd.LIMIT] = 1
+        choose, fight = goal.choose, self.run.fight_area
+
+        def surprised(*args):
+            goal.choose = choose
+            raise street.Ambushed()
+
+        def interrupted(drops):
+            self.run.fight_area = fight
+            raise RuntimeError(herd.MOVED)
+
+        self.run.fight_area = interrupted
+        with patch.object(goal, 'choose', surprised):
+            result = self.run.run()
+        self.assertIn('打了 1 处 3 只', result)
+        self.assertIn('有 1 处没打成', result)
+
+    def test_ambush_fatal_error_stops(self):
+        with (patch.object(goal, 'choose', side_effect=street.Ambushed),
+              patch.object(self.run, 'fight_area', side_effect=RuntimeError('停止')),
+              self.assertRaisesRegex(RuntimeError, '停止')):
+            self.run.run()
+
+    def test_ambush_before_first_road_keeps_drops(self):
+        self.step = 'goal'
+        self.run.fight_area = lambda drops: (3, {'盎司': 180})
+        with patch.object(goal, 'choose', side_effect=[street.Ambushed(), None]):
+            self.assertEqual(self.run.run(), '打了 1 处 3 只，掉落 盎司 180')
+
+    def test_failed_ambush_before_first_road_is_reported(self):
+        self.step = 'goal'
+        with (patch.object(goal, 'choose', side_effect=[street.Ambushed(), None]),
+              patch.object(self.run, 'fight_area', side_effect=RuntimeError(herd.MOVED))):
+            result = self.run.run()
+        self.assertNotEqual(result, herd.NOTHING)
+        self.assertIn('有 1 处没打成', result)
+
     def test_attack_during_walk_does_not_declare(self):
         def ambush(road):
             self.step = 'fight'
@@ -561,6 +600,33 @@ class Round(unittest.TestCase):
             x, y = 960+right-self.dragged[0], 537+down-self.dragged[1]
             return (vision.Area((x, y), 3, self.selection == 1),) if 0 < x < 1920 and 0 < y < 1080 else ()
         return icons
+
+    def test_unnamed_icon_after_drag_keeps_road_available(self):
+        icons = self.far(-1100, 0)
+        self.step, self.run.recording = 'panel', False
+        words = herd.herd_routes.words
+        with (patch.object(vision, 'areas', icons),
+              patch.object(herd.herd_routes, 'words', new=lambda *a: [] if self.moves else words(*a))):
+            self.assertFalse(goal.pick(self.run, '狼人'))
+        self.assertTrue(icons(self.step))
+        self.assertTrue(0 < len(self.moves) <= goal.DRAGS)
+        self.assertEqual((self.run.over, self.run.gone), ([], 0))
+        with patch.object(vision, 'areas', icons):
+            self.assertTrue(goal.pick(self.run, '狼人'))
+
+    def test_right_icon_after_panel_closes_is_dragged_in(self):
+        icons = self.far(1500, 0)
+        self.step, self.run.recording, self.selection = 'panel', False, 1
+
+        def drag(*ways):
+            self.drag(*ways)
+            self.step = 'map' if len(self.moves) == 1 else 'panel'
+
+        self.run.drag = drag
+        with patch.object(vision, 'areas', icons):
+            self.assertTrue(goal.pick(self.run, '狼人'))
+        self.assertEqual(self.moves, [(1100, -3), (400, 0)])
+        self.assertEqual((self.run.over, self.run.gone), ([], 0))
 
     def test_drag_from_covered_herd_rechecks_the_new_panel(self):
         icons, click = self.far(-1500, 200), self.click_client

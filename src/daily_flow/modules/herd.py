@@ -419,10 +419,13 @@ class HerdRun(GatherRun):
                 return ''
             return self.record_road() if self.recording else self.visit_area()
         except RuntimeError as error:
-            if self.recording or str(error) not in RECOVER:
-                raise
-            self.leave_map(kind)
-            return str(error).removesuffix('，已停下')
+            return self.recover_visit(error, kind)
+
+    def recover_visit(self, error, kind):
+        if self.recording or str(error) not in RECOVER:
+            raise
+        self.leave_map(kind)
+        return str(error).removesuffix('，已停下')
 
     def run(self):
         task = self.task
@@ -441,11 +444,14 @@ class HerdRun(GatherRun):
             try:
                 result = self.visit(wanted, skipped)
             except street.Ambushed:
-                result = self.fought()
+                try:
+                    result = self.fought()
+                except RuntimeError as error:
+                    result = self.recover_visit(error, self.road and self.road['怪物'])
             if result is None:
                 if self.recording and self.routes.reset_skips(skipped):
                     return '能录的聚集区都已录过或跳过，已清空跳过名单，再运行可重录跳过的地方'
-                if not skipped and not self.over and not self.unknown:
+                if not (self.areas or failures or skipped or self.over or self.unknown):
                     self.say('没有要打的怪物')
                     return NOTHING
                 self.say('没有还要去的聚集区')
