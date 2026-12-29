@@ -118,7 +118,7 @@ def _post_button(post, button=None, *, release=False, hovered=False, align_butto
         if align_button and message in (win32con.WM_LBUTTONDOWN, win32con.WM_LBUTTONUP):
             align_button(message)
         if strict_click and message in (win32con.WM_LBUTTONDOWN, win32con.WM_LBUTTONUP):
-            # ok-script 3.0.26 的 post 会吞掉投递异常，前台实验点击必须向调用方报告。
+            # ok-script 3.0.26 的 post 会吞掉投递异常，界面点击必须向调用方报告。
             win32gui.PostMessage(hwnd, message, wParam, lParam)
             down = message == win32con.WM_LBUTTONDOWN
             return
@@ -1175,7 +1175,7 @@ class LiveInput(PynputInteraction):
                                 if sync_cursor and (win32gui.GetCursorPos() != placement
                                                     or win32gui.ClientToScreen(self.target, client) != placement):
                                     raise hard_stop('后台光标偏离目标，停止点击。')
-                            with _post_button(self._post, hovered=background, strict_click=not background,
+                            with _post_button(self._post, hovered=background, strict_click=True,
                                               align_button=placement if window_pos else None):
                                 self._post.click(*client, name=action, down_time=timing.hold, move=False)
                     break

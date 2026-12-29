@@ -360,6 +360,42 @@ class DesktopInputTests(unittest.TestCase):
         self.assertEqual([(c[0], c[1]) for c in clicks], [(101, wm.WM_LBUTTONDOWN), (101, wm.WM_LBUTTONUP)])
         self.assertEqual(clicks[0][3], clicks[1][3])
 
+    def test_background_click_failure_reports_and_releases_only_original_down(self):
+        send = self.background_messages()
+        driver = self.driver
+        wm = live.win32con
+        self.foreground.return_value = 999
+        point = (600, 230)
+        driver.hwnd_window.hwnds = []
+        self.enterContext(patch.object(live.win32process, 'GetWindowThreadProcessId', return_value=(77, 42)))
+        self.enterContext(patch.object(live.win32gui, 'GetCursorPos', return_value=point))
+        self.enterContext(patch.object(live.time, 'sleep'))
+        self.enterContext(patch.object(post_message.logger, 'error'))
+        driver._sync_cursor = Mock(return_value=nullcontext(point))
+        driver._sync_window = Mock(return_value=nullcontext(Mock()))
+        driver._post.try_activate = Mock()
+        for window_pos, failed in product((False, True), (wm.WM_LBUTTONDOWN, wm.WM_LBUTTONUP)):
+            with self.subTest(window_pos=window_pos, failed=failed):
+                driver.window_pos, driver.sync_cursor = window_pos, not window_pos
+                clicks = []
+
+                def dispatch(hwnd, message, flags, position):
+                    if message in (wm.WM_LBUTTONDOWN, wm.WM_LBUTTONUP):
+                        clicks.append((hwnd, message, position))
+                        if message == failed and len(clicks) <= 2:
+                            driver._post._dynamic_target_hwnd = 202
+                            raise OSError('模拟投递失败')
+
+                send.side_effect = dispatch
+                with self.assertRaisesRegex(OSError, '模拟投递失败'):
+                    driver.click_client('training_tab', point, Mock())
+                pos = live.win32api.MAKELONG(*point)
+                expected = [(101, wm.WM_LBUTTONDOWN, pos)]
+                if failed == wm.WM_LBUTTONUP:
+                    expected += [(101, wm.WM_LBUTTONUP, pos)] * 2
+                self.assertEqual(clicks, expected)
+                self.assertFalse(driver.acting)
+
     def test_background_scroll_checks_held_input_each_tick(self):
         driver = self.driver
         driver.is_background = driver.sync_cursor = True

@@ -706,6 +706,29 @@ class BackgroundLiveInputTests(unittest.TestCase):
             person.feed(event, 4)
             self.assertTrue(person.any_input)
 
+    def test_background_release_clears_only_registered_keys_without_takeover(self):
+        from src.daily_flow.player_input import PlayerInput
+        person = PlayerInput(foreground_target=100)
+        key = SimpleNamespace(key=65, flags=0)
+        mouse = SimpleNamespace(buttons=1, x=0, y=0)
+        event = SimpleNamespace(header=SimpleNamespace(type=1, device=1),
+                                data=SimpleNamespace(keyboard=key, mouse=mouse))
+        with patch.object(estate_live.win32gui, 'GetForegroundWindow', return_value=100) as fg:
+            person.feed(event, 0.)
+            event.header.type = 0
+            person.feed(event, .01)
+            self.assertEqual(set(person.held), {('key', 65), ('mouse', 1)})
+            fg.return_value = 999
+            mouse.buttons = 2 | 4  # 松开左键的同时在别的窗口按下右键。
+            person.feed(event, .8)
+            self.assertEqual(set(person.held), {('key', 65)})
+            event.header.type, key.flags = 1, 1
+            person.feed(event, .9)
+            fg.return_value = 100
+            self.assertFalse(person.held)
+            self.assertFalse(person.take_click())
+            self.assertFalse(person.acting(1.))
+
     def check_residual_drift(self, phase, expected):
         native = self.window_fixture()
         def move():

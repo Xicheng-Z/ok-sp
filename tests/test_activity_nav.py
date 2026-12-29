@@ -91,6 +91,38 @@ class NavigationTests(unittest.TestCase):
             self.assertIn('未确认下一步', status)
             native.click_client.assert_called_once()
 
+    def test_free_entry_retry_cancelled_when_final_hover_frame_crosses_recovery(self):
+        city = ('city', (450, 600))
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        for window_pos in (False, True):
+            native = Mock(is_background=True, sync_cursor=not window_pos, window_pos=window_pos)
+            task, sent, generation = Mock(), [], 0
+
+            def read():
+                nonlocal generation
+                if sent and native.point is not None:
+                    generation += 1
+                return frame
+
+            def click(action, point, verify):
+                native.point = None
+                verify()
+                native.point = point
+                try:
+                    verify()
+                    sent.append(action)
+                finally:
+                    native.point = None
+
+            native.click_client.side_effect = click
+            with (self.subTest(window_pos=window_pos), patch.object(nav, 'observe', return_value=city),
+                  patch.object(nav, 'monotonic', side_effect=lambda: task.sleep.call_count),
+                  patch.object(nav, 'recoveries', side_effect=lambda: generation)):
+                with self.assertRaisesRegex(RuntimeError, '取消补点'):
+                    nav.navigate('coffee', city, task, native, Mock(assert_clear=Mock()), Mock(), read, lambda _: None)
+                self.assertEqual(generation, 1)
+                self.assertEqual(sent, ['activity_city'])
+
     def test_background_timeout_reports_unchanged_menu_without_retry(self):
         native, task = Mock(is_background=True), Mock()
         city = ('city', (450, 600))

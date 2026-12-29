@@ -167,7 +167,8 @@ def navigate(mode, first, task, native, journal, guard, read_frame, matcher):
                     journal.assert_clear()
                     if native.point is not None:
                         fresh = read_frame()
-                        if not _same_entry(observe(mode, fresh, task, matcher(fresh)), original):
+                        if before != recoveries() or not _same_entry(
+                                observe(mode, fresh, task, matcher(fresh)), original):
                             raise RuntimeError(f'{LABELS[key]}入口已变化，取消补点')
                         guard()
 

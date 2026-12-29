@@ -115,6 +115,13 @@ class PlayerInput:
         if self.foreground_target is not None and not (item.header.type == 1 and item.data.keyboard.key == 0x79):
             import win32gui
             if win32gui.GetForegroundWindow() != self.foreground_target:
+                # 在游戏里按下、切出后松开：只消除按住记录，不把后台操作记为接管或点击。
+                if item.header.type == 1 and item.data.keyboard.flags & 1:
+                    self.held.pop(('key', item.data.keyboard.key), None)
+                elif item.header.type == 0:
+                    for button in self.BUTTONS:
+                        if item.data.mouse.buttons & (button * 2):
+                            self.held.pop(('mouse', button), None)
                 return
         if item.header.type == 1:
             self.any_input = True
