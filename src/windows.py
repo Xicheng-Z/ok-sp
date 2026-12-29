@@ -7,7 +7,7 @@ import psutil
 import win32process
 import win32gui
 import pywintypes
-from src.wgc_compat import install as install_wgc_compat
+from src.wgc_compat import install as install_wgc_compat, too_old_reason
 
 install_wgc_compat()
 
@@ -188,6 +188,8 @@ def _find_game():
 
 def ensure_capture(timeout=6.0):
     """新任务开始前同步确认 WGC 已连上当前游戏窗口。"""
+    if reason := too_old_reason():
+        raise RuntimeError(reason)
     from ok import og
     dm = getattr(og, 'device_manager', None)
     if dm is None:
@@ -264,7 +266,7 @@ def _maybe_auto_connect():
     if exit_event is not None and exit_event.is_set():
         return
     dm = getattr(og, 'device_manager', None)
-    if dm is None or _use_child_backend(dm):
+    if dm is None or _use_child_backend(dm) or too_old_reason():
         return
     hwnd_window = getattr(dm, 'hwnd_window', None)
     hwnd = getattr(hwnd_window, 'hwnd', 0)
@@ -756,6 +758,8 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False):
     try:
         if cancelled():
             return False
+        if old_system := too_old_reason():
+            raise RuntimeError(old_system)
         listener = keyboard.Listener(win32_event_filter=watch_f10)
         listener.start()
         listener.wait()

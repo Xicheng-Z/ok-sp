@@ -26,7 +26,7 @@ _FREE_TEXT = (HIDDEN, HIDDEN_WORDS, HIDDEN_LONG)
 _RECORD_FILE = (r'(?<![A-Za-z0-9_.\-\\/])(?:daily-pending[A-Za-z0-9_.-]{0,60}\.json|estate-pending\.txt)'
                 r'(?![A-Za-z0-9_.\-\\/])')
 _STAMP = (r'(?<!\d)20\d\d-[01]\d-[0-3]\d(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:[+-]\d{2}:\d{2}|Z)?)?(?![\d-])')
-_KEEP = re.compile(f'{_RECORD_FILE}|{_STAMP}')
+_KEEP = re.compile(f'{_RECORD_FILE}|{_STAMP}|Windows 10 2004')
 _CLAUSE = r'[^；;，。\n"\'<>|]{0,400}'  # 路径可能带空格和括号，删到分句为止
 _ID_VALUE = r'(?:\d(?:[ ,._·•-]{0,3}\d){0,40}|[A-Za-z0-9_-]{4,60})'
 # 没有冒号时，后面是状态说明的不当作名字。
@@ -303,6 +303,7 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     (r'游戏尚未绑定，未发送输入。.*', _N, '游戏窗口尚未绑定', '打开游戏窗口，等助手连接后再启动'),
     (r'游戏自己退出了。先不开助手单独进一次游戏，进去后把分辨率改成 16:9，再开助手', _S, None, ''),
     (r'游戏还在加载，未改分辨率。等加载完再点开始', _O, '游戏还在加载，未改分辨率', '等加载完再点开始'),
+    (r'需要 Windows 10 2004（\d+）或更新的版本，现在是 \d+', _N, None, '更新 Windows 系统后重启电脑再启动'),
     (r'实机任务要求 WGC 截图，.*', _N, '游戏窗口尚未连接成功', RECONNECT),
     (r'(?P<why>Windows 未接受启动器请求|TapTap 未接受启动请求)，请从官方入口打开游戏后重试', _N, '{why}', '从官方入口打开游戏后重试'),
     # 总超时与动作超时

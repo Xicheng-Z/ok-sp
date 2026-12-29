@@ -31,6 +31,18 @@ class LogOverlayTests(unittest.TestCase):
         self.assertEqual(lo.translate('DeviceManager', 'cant find a usable windows capture ', logging.ERROR),
                          (lo.INFO, '还没截到游戏画面。没开游戏时都会这样，开好后自动连上'))
         self.assertEqual(lo.translate('DeviceManager', 'adb connection lost', logging.ERROR), (lo.BAD, '出错：adb connection lost'))
+        for build, expected in (
+                (18363, (lo.BAD, '系统太旧，请更新：需要 Windows 10 2004（19041）或更新的版本，现在是 18363')),
+                (19041, (lo.INFO, '还没截到游戏画面。没开游戏时都会这样，开好后自动连上')),
+                (22631, (lo.INFO, '还没截到游戏画面。没开游戏时都会这样，开好后自动连上')),
+        ):
+            stub = SimpleNamespace(WINDOWS_BUILD_NUMBER=build)
+            with self.subTest(build=build), patch.dict(
+                    sys.modules, {'ok': SimpleNamespace(util=SimpleNamespace(win32_window=stub)),
+                                  'ok.util': SimpleNamespace(win32_window=stub),
+                                  'ok.util.win32_window': stub}):
+                self.assertEqual(lo.translate('DeviceManager', 'cant find a usable windows capture ', logging.ERROR),
+                                 expected)
 
     def test_hotel_progress_keeps_the_search_but_hides_the_readings(self):
         for status in ('等待房间进度', '等待页面稳定，第 9/12 间', '等待页面稳定，第 9/12 间，难度 II'):
