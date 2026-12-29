@@ -92,7 +92,7 @@ MORE = {
                       lambda t, k: f'最多打 {t.config[k[0]]} 场' if t.config[k[0]] > 1 else '只打 1 场')],
     registry.manual('HotelTask'): [('领奖', 'gift', ('刷取次数', '领取旅馆免费奖励', '自动领取宝箱奖励', '领奖倍率', '四层速刷'),
                    lambda t, k: f'刷 {t.config[k[0]]} 次 · {"领宝箱" if t.config[k[2]] else "不领宝箱"}'),
-                  ('选人和选卡', 'cards', ('旅馆目标阵容', '选人后自动登记', '旅馆智能选卡',
+                  ('选人和选卡', 'cards', ('旅馆目标阵容', '配队推荐', '选人后自动登记', '旅馆智能选卡',
                                     '自动刷新三选一', '伤害类型偏向', '优先牌名'), None)],
     registry.manual('VineTask'): [('出牌', 'cards', ('红藤出牌策略', '使用秘密线索升级牌型', '自动更换商品', 'E_s 自动出售知情者换卡'),
                   lambda t, k: str(t.config[k[0]])),
