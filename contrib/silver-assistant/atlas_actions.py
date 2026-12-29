@@ -139,8 +139,8 @@ def hold_once(c,m,loc):
         check_view(preview,a)
     c.guard_pointer()
     mark(m.id,'操作待定')
-    c.button('L',True)
     try:
+        c.button('L',True)
         for i in range(11):
             c.hold(.12)
             if not exploring(c.grab()):break

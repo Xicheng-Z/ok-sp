@@ -1,5 +1,6 @@
 """Separate entry point for the background-only daily experiment."""
 import ctypes as ct
+from ctypes import wintypes
 import sys, time, queue, threading, traceback
 from background import Background,run_daily,Stop,ROOT,permission_issue
 from client import open_game_window
@@ -11,12 +12,89 @@ PROBE='--probe' in sys.argv
 from bg_pointer import Aligned
 from compat_tabs import CompatCheck,run_compat as mouse_probe
 from client import down,con,gui,api
-from session_start import Startup,Link,game,request_admin,relay_start,Instance
+from session_start import Startup,Link,game,request_admin,relay_start,Instance,new_ticket,valid_ticket
 from daily_survey import Survey,SurveyCancel,run as inspect_daily
 APPROVED=next((mode for mode in ('test','run','survey') if '--approved-'+mode in sys.argv),None)
+TICKET=next((arg[9:] for arg in sys.argv if arg.startswith('--ticket=')),None)
 SURVEY=APPROVED=='survey' or (APPROVED is None and '--survey' in sys.argv)
 PROBE=(PROBE or APPROVED=='test') and not SURVEY
 ADMIN=bool(ct.windll.shell32.IsUserAnAdmin())
+
+class Handoff:
+    """A new window may only act after the requesting window grants this round."""
+    def __init__(self,mode,target,ticket=None):
+        self.child=ticket is not None
+        self.ticket=ticket if self.child else new_ticket()
+        if not valid_ticket(self.ticket):raise Stop('本次授权已失效')
+        self.mode,self.target=mode,target
+        tag=f'handoff.{self.ticket}.{mode}.{target.pid}.{target.hwnd}'
+        self.ready=Instance(tag+'.ready')
+        self.grant=Instance(tag+'.grant')
+        self.registered=False
+        self.clean=False
+        self.finish=threading.Event()
+        self.watching=threading.Event()
+        self.thread=None
+
+    def _watch_f9(self):
+        # Queue even a short tap while ShellExecute or Tk blocks the UI thread.
+        user=ct.windll.user32
+        try:
+            self.registered=user.RegisterHotKey(None,1,0,con.VK_F9)
+            if not self.registered:return
+            self.watching.set()
+            msg=wintypes.MSG()
+            while True:
+                done=self.finish.wait(.01)
+                if user.PeekMessageW(ct.byref(msg),None,con.WM_HOTKEY,con.WM_HOTKEY,con.PM_REMOVE):
+                    return
+                if done:break
+        finally:
+            if self.registered:user.UnregisterHotKey(None,1)
+            self.watching.set()
+        self.clean=True  # Registered, no queued F9, and shut down on request.
+
+    def begin(self):
+        if self.child:
+            self.grant.attach()
+            self.ready.notify()
+            return
+        if not self.ready.claim(False) or not self.grant.claim(False):
+            raise Stop('授权轮次冲突')
+        self.thread=threading.Thread(target=self._watch_f9,daemon=True)
+        self.thread.start()
+        if not self.watching.wait(1) or not self.registered or not self.thread.is_alive() or down(con.VK_F9):
+            raise Stop('无法确保 F9 停止，已取消本次授权')
+        request_admin(self.mode,self.ticket)
+
+    def step(self,cancelled):
+        if not valid_ticket(self.ticket) or down(con.VK_F9):
+            raise Stop('已停止或授权超时')
+        if self.child:
+            # The parent closes ready after setting grant, or without it on cancel.
+            waiting=self.ready.exists()
+            if not self.grant.take():
+                if not waiting:raise Stop('发起端已关闭或取消')
+                return False
+        else:
+            if not self.thread.is_alive():raise Stop('F9 停止或监听中断')
+            if not self.ready.take():return False
+        fg=gui.GetForegroundWindow()
+        if game()!=self.target or not fg or fg==self.target.hwnd:
+            raise Stop('游戏或焦点变化，已取消授权')
+        if not self.child:
+            self.finish.set()
+            self.thread.join(.3)
+            if not self.clean:raise Stop('F9 停止或监听中断')
+        if cancelled() or not valid_ticket(self.ticket) or down(con.VK_F9):raise Stop('已停止或授权超时')
+        if not self.child:self.grant.notify()
+        return True
+
+    def close(self):
+        self.finish.set()
+        self.ready.close()
+        self.grant.close()
+        if self.thread and self.thread.is_alive():self.thread.join(.3)
 
 def write_log(s):
     if CHECK: return
@@ -31,7 +109,7 @@ class Panel:
     def __init__(self,root,session):
         self.session=session
         self.link=Link(self.line)
-        self.authorizing=0
+        self.authorizing=None
         self.next_scan=time.monotonic()+2
         self.last_probe=-100
         self.root=root
@@ -81,8 +159,15 @@ class Panel:
         self.line('当前权限  '+('管理员' if ADMIN else '普通用户'))
         if not CHECK:
             if APPROVED:
-                self.session.ready.notify()
-            self.timer=root.after(300,lambda:self.request(APPROVED or ('survey' if SURVEY else 'test' if PROBE else 'read')))
+                self.state.set('等待原窗口确认')
+                self.stop.configure(state='normal')
+                self.authorizing=Handoff(APPROVED,game(),TICKET)
+                try:self.authorizing.begin()
+                except Exception:
+                    self.end_handoff()
+                    raise
+            else:
+                self.timer=root.after(300,lambda:self.request('survey' if SURVEY else 'test' if PROBE else 'read'))
         root.protocol('WM_DELETE_WINDOW',self.close)
         root.after(80,self.poll)
     def line(self,s):
@@ -114,6 +199,13 @@ class Panel:
         self.link.cancel(manual=True)
         self.cancel.reason=reason
         self.cancel.set()
+        if self.authorizing:
+            child=self.authorizing.child
+            self.end_handoff()
+            self.line(reason)
+            if child:
+                self.close()
+                return
         if not self.busy:
             self.state.set('已停止')
             self.stop.configure(state='disabled')
@@ -128,10 +220,12 @@ class Panel:
                 self.line('游戏需要管理员权限。由 Windows 请求确认本次会话。')
                 self.state.set('等待 Windows 确认')
                 try:
-                    request_admin(mode)
-                    self.authorizing=time.monotonic()+20
-                except (OSError,api.error) as e:
-                    self.line('没有获得管理员权限，保留只读助手，本轮未发送输入。')
+                    self.cancel.clear()
+                    self.authorizing=Handoff(mode,g)
+                    self.authorizing.begin()
+                except (OSError,api.error,Stop,ValueError) as e:
+                    self.end_handoff()
+                    self.line(str(e) if isinstance(e,Stop) else '没有获得管理员权限，保留只读助手，本轮未发送输入。')
                     self.state.set('只读就绪')
                     self.stop.configure(state='disabled')
                 return
@@ -143,15 +237,27 @@ class Panel:
         else:
             self.start(mode=='read',surveying=(mode=='survey'),target=g)
 
-    def check_session(self):
+    def end_handoff(self):
         if self.authorizing:
-            if self.session.ready.take():
+            self.authorizing.close()
+            self.authorizing=None
+
+    def check_session(self):
+        auth=self.authorizing
+        if auth:
+            try:
+                if self.closing or self.cancel.is_set():raise Stop('已取消本轮授权')
+                if not auth.step(self.cancel.is_set):return
+            except Exception as e:
+                self.stop_now('授权已取消  '+str(e))
+                return
+            self.end_handoff()
+            if auth.child:
+                self.link.seen=auth.target.pid
+                self.ready(auth.mode,auth.target)
+            else:
                 self.line('已交给获准的助手，本次会话可重复使用')
                 self.close()
-            elif time.monotonic()>self.authorizing:
-                self.authorizing=0
-                self.state.set('只读就绪')
-                self.line('未收到启动回执，取消本轮，未自动重试')
             return
         show=self.session.show.take()
         test=self.session.test.take()
@@ -219,9 +325,10 @@ class Panel:
             self.q.put(None)
     def poll(self):
         if not CHECK and not self.closing:
-            if (self.timer or self.busy or self.link.pending) and down(con.VK_F9):
+            if (self.timer or self.busy or self.link.pending or self.authorizing) and down(con.VK_F9):
                 if not self.cancel.is_set() or not self.busy: self.stop_now('按下 F9，后台已停止')
-            try: self.check_session()
+            try:
+                if not self.closing:self.check_session()
             except Exception as e:
                 self.link.cancel(True)
                 self.next_scan=time.monotonic()+15
@@ -240,6 +347,7 @@ class Panel:
         if self.closing and not self.busy: self.root.destroy()
         else: self.root.after(80,self.poll)
     def close(self):
+        self.end_handoff()
         self.no_timer()
         self.cancel.set()
         self.closing=True
@@ -250,7 +358,7 @@ def main():
     try:
         if not CHECK:
             if APPROVED:
-                if not ADMIN or not session.handoff():return
+                if not ADMIN or not valid_ticket(TICKET) or not session.handoff():return
             elif not session.begin(PROBE,SURVEY):
                 relay_start(write_log)
                 write_log('已向现有会话发送'+('巡检' if SURVEY else '鼠标测试' if PROBE else '打开')+'请求')

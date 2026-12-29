@@ -4,7 +4,7 @@ import json
 if __name__=='__main__':
     a=Asst()
     plan=a.append_task('Team',{'mode':'日常清怪'})
-    point=a.append_task('Map',{'query':'FC0409','limit':1})
+    point=a.append_task('Map',{'query':'地标','limit':1})
     preview=a.append_task('ChestRun',{'count':3})
     a.start()
     a.wait()

@@ -1,7 +1,7 @@
 """CPU-only minimap registration, no neural nets, OCR or external services."""
 import cv2,numpy as np, math
 from dataclasses import dataclass
-from atlas_store import BASE,DATA,REV
+from atlas_store import BASE,WORLD as DATA,REV
 from client import Stop
 from vision import exploring
 @dataclass(frozen=True)
@@ -22,7 +22,7 @@ class Locator:
         self.det=cv2.SIFT_create(contrastThreshold=.022)
         cache=DATA/('定位_'+REV[:10]+'.npz')
         if not cache.exists():
-            a=cv2.imdecode(np.fromfile(BASE/'assets/map.webp',dtype=np.uint8),0)
+            a=cv2.imdecode(np.fromfile(BASE/'assets/map.png',dtype=np.uint8),0)
             if a is None or a.shape!=(4096,6144):raise ValueError('底图不匹配')
             kp,desc=self.det.detectAndCompute(cv2.resize(a,None,fx=.54,fy=.54),None)
             xy=np.float32([k.pt for k in kp])/.54

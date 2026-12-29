@@ -1,7 +1,7 @@
 """A worker can run bounded game tasks. The main GUI stays unelevated."""
 import sys,json,time,threading,subprocess,re,uuid
 from pathlib import Path
-from atlas_store import DATA,ROOT,Atlas,write_json
+from atlas_store import WORLD,DATA,ROOT,Atlas,write_json
 from session_start import game,Instance
 from client import ct,api,con,gui,Stop,down
 
@@ -23,6 +23,26 @@ def launch(op,ident,points):
     proc=shell.ShellExecuteEx(fMask=shellcon.SEE_MASK_NOCLOSEPROCESS,lpVerb='runas' if elevated and g.admin else 'open',
         lpFile=exe,lpParameters=subprocess.list2cmdline(args),lpDirectory=str(ROOT),nShow=con.SW_SHOWNORMAL)
     return ticket,proc['hProcess']
+
+def outcome(op,ident,ticket,exc=None):
+    # Check durable state even on exceptions between input and receipt.
+    if op=='train':
+        from growth import TrainingPending,GoalUnmet,training_pending
+        if isinstance(exc,TrainingPending) or training_pending(ident):return '待核验'
+        if isinstance(exc,GoalUnmet):return '目标未达'
+    if op in ('chest','liquid','chests'):
+        from atlas_store import progress
+        states=progress()
+        if op=='chests':
+            path=WORLD/'宝箱巡查.json'
+            d=json.loads(path.read_text('utf8')) if path.is_file() else {}
+            if d.get('pending') or any(states.get(k) in ('待核验','操作待定') for k in d.get('uncertain',[])):
+                return '待核验'
+            if exc is None and (d.get('ticket')!=ticket or d.get('phase')!='达到目标'):
+                return '目标未达'
+        elif states.get(ident) in ('待核验','操作待定') or (exc is None and states.get(ident)!='已确认'):
+            return '待核验'
+    return '停止' if exc is not None else '结束'
 
 def worker(op,ident,encoded,ticket,pid):
     if op not in OPS or not re.fullmatch('[a-f0-9]{32}',ticket):return
@@ -64,12 +84,14 @@ def worker(op,ident,encoded,ticket,pid):
             from chest_run import validate,collect
             if ident!='-' or type(points)!=list or len(points)!=2:raise Stop('无效的巡查参数')
             validate(at,*points)
+            if not any(m.kind=='宝箱' for m in at.db.values()):raise Stop('当前地图未载入宝箱点位，未操作')
         elif op=='train':
             from party_plan import roster
             if ident not in roster() or not isinstance(points,list) or (len(points)!=1 and not (ident=='厄什栗' and len(points)==2 and points[0]==41 and points[1] is True)) or type(points[0])!=int or not 1<=points[0]<=99:
                 raise Stop('必须提供合法角色和目标等级')
         elif op in ('book','locate','inspect','wolves','requirements','daily','claim','fight'):
             if ident!='-' or points!=[]:raise Stop('参数不正确')
+        elif op=='walk':at.resolve_walk(ident)
         elif ident not in at.db:raise Stop('未找到地图编号')
         def action(c):
             if c.pid!=g.pid or c.hwnd!=g.hwnd: raise Stop('窗口已变化')
@@ -87,10 +109,11 @@ def worker(op,ident,encoded,ticket,pid):
                     from growth import requirements
                     return requirements(c)
                 if op=='train':
+                    from growth import check_training,train
+                    check_training(ident,points[0])
                     if ident=='厄什栗' and points[0]==41:
                         from ash_flow import run
                         return run(c,ident,points[0],allow_blue=len(points)==2)
-                    from growth import train
                     return train(c,ident,points[0])
                 from game_tasks import fight,daily
                 return fight(c) if op=='fight' else daily(c,op=='claim')
@@ -104,9 +127,11 @@ def worker(op,ident,encoded,ticket,pid):
             if stop.observe(down(con.VK_F9),gui.GetForegroundWindow(),g.hwnd):raise Stop(stop.reason)
             threading.Thread(target=watch,daemon=True).start()
             with DailyRun(stop,report,timeout=150) as c:result=action(c)
-        report(result,'结束')
+        report(result,outcome(op,ident,ticket))
     except Exception as exc:
-        report(str(exc) or type(exc).__name__,'停止')
+        try:stage=outcome(op,ident,ticket,exc)
+        except Exception:stage='停止'
+        report(str(exc) or type(exc).__name__,stage)
     finally:
         done.set()
         lock.close()

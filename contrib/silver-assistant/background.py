@@ -1,4 +1,5 @@
 """One experimental, game-only daily reward pass. No foreground fallback."""
+from contextlib import contextmanager
 from bg_capture import Reader
 from client import Stop,gui,con,api,permission_issue,win32process,threading,ROOT
 from vision import Page,words,exploring,same_spot,lit_gift,TIERS
@@ -8,6 +9,34 @@ def packed(x,y):
     if not (-32768<=x<=32767 and -32768<=y<=32767):
         raise Stop('窗口坐标超出支持范围')
     return (x&65535)|((y&65535)<<16)
+
+@contextmanager
+def held_keys(c,keys,*,interval=0,deadline=None):
+    """A synchronous key-down timeout does not prove the game missed it."""
+    previous=getattr(c,'key_deadline',None)
+    held=[]
+    c.key_deadline=deadline if deadline is not None else previous
+    try:
+        for key in keys:
+            c.guard_pointer()
+            vk=ord(key)
+            bits=1|(api.MapVirtualKey(vk,0)<<16)
+            held.append((vk,bits))
+            c.post(con.WM_KEYDOWN,vk,bits)
+            if interval:c.hold(interval)
+        yield
+    finally:
+        failures=[]
+        try:
+            for vk,bits in reversed(held):
+                try:c.post(con.WM_KEYUP,vk,bits|(3<<30),True)
+                except Exception as exc:failures.append((vk,exc))
+        finally:
+            c.key_deadline=previous
+        if failures:
+            details='，'.join(f'VK {vk} {exc}' for vk,exc in failures)
+            # A failed release must not trigger a resumable restart.
+            raise Stop('按键复位失败，停止任务。'+details) from failures[0][1]
 
 class Background(Reader):
     def post(self,msg,wp,lp,release=False):

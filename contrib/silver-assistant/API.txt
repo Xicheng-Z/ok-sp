@@ -72,7 +72,7 @@ python -X utf8 api_cli.py status
 六  宝箱巡查 ChestRun
 下面两条命令只预演。只有 count、ids 和 commit 三种可选参数。
 python -X utf8 api_cli.py run ChestRun
-python -X utf8 api_cli.py run ChestRun --params '{"count":1,"ids":["BC0410","BC0412"]}'
+python -X utf8 api_cli.py run ChestRun --params '{"count":1,"ids":["SP1695","SP1701"]}'
 
 下面这条命令会实际操作后台游戏。先停在地面探索页，保持游戏窗口展开并用其他窗口遮住。
 python -X utf8 api_cli.py run ChestRun --control --params '{"count":3,"commit":true}'
@@ -82,21 +82,29 @@ count 默认为 3，范围 1 至 293。ids 默认空数组，会优先检查附�
 执行结束请检查 result.goal_met。即使本段已正常结束，也可能没有达到开箱上限。result.chests 和 status 的 chests 字段包含本轮进度。opened 列出本轮核实的编号，skipped 记录跳过原因，pending 是正在核验的编号，uncertain 是续跑时仍缺少证据的编号，receipts 记录已读到的部分奖励数量，reroutes 为重新规划次数。
 遇阻先短跳和侧移，最多改道两次，仍不通就换目标。附近无候选点时结束本段。无法稳定定位、交互有风险或未能核对奖励时会停止。可用 status 查询现场记录。
 F9 或停止请求保留断点。单次时限 30 分钟，续跑需使用同目录、相同 count 和相同顺序的 ids。待核验也占一次上限，不会重复发送 F。已结束的任务再次提交会新开一轮，全局已确认和待核验的点仍然跳过。
-「探索存档」下的「宝箱巡查.json」记录最近一轮，「进度.json」保存全局进度，「开箱记录.json」保存确认依据，「开箱凭据」存放奖励和交互区域的图像片段，「受阻路段.json」内的障碍 30 分钟后失效。不要混用不同账号的存档。
+「探索存档/地图/<底图版本>」下的「宝箱巡查.json」记录最近一轮，「进度.json」保存全局进度，「开箱记录.json」保存确认依据，「开箱凭据」存放奖励和交互区域的图像片段，「受阻路段.json」内的障碍 30 分钟后失效。不要混用不同账号的存档。
 
 七  机关指引与寻路 Puzzle
 
 以下预演只读本机，不取帧或发送按键。需要用 PowerShell 7 或按第一节通过 --params - 输入 JSON。
-python -X utf8 api_cli.py run Puzzle --params '{"id":"SF0607"}'
-python -X utf8 api_cli.py run Puzzle --params '{"id":"EG1203"}'
-python -X utf8 api_cli.py run Puzzle --params '{"id":"CL0401"}'
+python -X utf8 api_cli.py run Puzzle --params '{"id":"SP3555"}'
+python -X utf8 api_cli.py run Puzzle --params '{"id":"SP3011"}'
 
 result.puzzle 中 code 是地图明确给出的四位游戏答案，缺少时是 null。references 只列出原备注提到的编号，nearby_chests 表示空间邻近，不保证存在关联。method 和 guide 说明处理能力及线索。can_walk 表示点位类型和本地进度允许尝试，can_try_liquid 代表可以单独调用 Liquid，auto_solve 为 false。
 有本机上次定位且点位支持寻路时，result.route 返回该位置到目标的距离、范围判断和候选途经点。预演没有读取当前位置，执行时会重新定位。Map 任务也会返回宝箱和解谜点的 terrain，包含地图高度 z、邻近电门电网 adjacent_gates、高差样本 other_heights 和相近高度样本 similar_heights。
 下方命令会移动角色，只能在后台地面探索页执行。在 Python 或 HTTP 接口提交时，同样须有控制权限和 commit=true。
-python -X utf8 api_cli.py run Puzzle --control --params '{"id":"CL0401","commit":true}'
-范围 720 地图像素，单次 8 分钟。程序不会执行攻击、F、试抓、搬运或输入数字。成功到达只标记「到附近」。执行结果在 result.navigation，status 的 puzzle 字段和「探索存档/机关寻路.json」显示最近的机关寻路记录。F9 停止后在同目录提交相同编号可重新定位续跑。遇敌请先回到地面探索页。
+python -X utf8 api_cli.py run Puzzle --control --params '{"id":"SP3555","commit":true}'
+范围 720 地图像素，单次 8 分钟。程序不会执行攻击、F、试抓、搬运或输入数字。成功到达只标记「到附近」。执行结果在 result.navigation，status 的 puzzle 字段和「探索存档/地图/<底图版本>/机关寻路.json」显示最近的机关寻路记录。F9 停止后在同目录提交相同编号可重新定位续跑。遇敌请先回到地面探索页。
 
 宝箱默认排序会降低附近有待核实电门、电网或有高差提示的点的优先级。临近目标但未出现开箱提示时，在其他交互提示为空且改道次数尚有余量时，可换侧尝试一次。alternates 记录各点换侧参考，reroutes 包含换侧在内。未核实的邻近电门或电网会在缺提示时触发跳过。高度样本仅用于判断有无高差风险或选择接近方向。
 
 上述功能不依赖远程 AI API。SilverAPI 是本机任务接口，不使用在线模型密钥。OCR 使用本地 RapidOCR。
+
+八  本机地图与任务结果
+
+先在地图页导入本机 ZIP，重启后可选择导入已核对的地面坐标表。地图不随程序分发。
+Map 的 available 表示已配置底图，revision 是当前版本标识。未配置点位时只有资料包里的地标和兴趣点，仅供查图。
+Walk 的 id 可用 PIN_横坐标_纵坐标 指定地面目标，例如 PIN_3100_2100。只接受底图内的非负十进制整数。途经点仍用 via。未指定 commit=true 只预演。
+地图页点击空白处可选择同样的目标。点击走到附近才开始后台移动。图块不能证明街道可通行。此坐标表未提供楼层高度和锁箱答案，实景图只从当前版本的本地目录读取。
+任务结果 state 为 done 时本次目标已完成。pending_review 表示待核验，incomplete 表示目标未达。这两种状态都会撤销本轮排在后面的任务，保留回执和断点，人工确认后重新排队。
+通用养成一次最多升一级，必须匹配完整等级预览、消耗和余额，单次升级的保护上限是 12000 盎司。切换目标不会清除未核验记录。

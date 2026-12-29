@@ -2,13 +2,13 @@
 import json,math,time,uuid
 from functools import lru_cache
 from client import Stop,cv2,np
-from atlas_store import DATA,write_json,Point
+from atlas_store import WORLD,DATA,write_json,Point
 from atlas_cv import Locator
 from atlas_walk import remember
 from vision import exploring,words,Page,score,same_spot
 from growth import (CLAW,FLUID,ensure,observe,decide,counts,cost_screen,reselect,
     material,entry,trial_map,check_prompt,travel_btn,fight_count,entrance,
-    classify,find_recipe,craft_one,promote)
+    classify,find_recipe,craft_one,promote,level_preview,ounce_bill,check_training)
 FILE=DATA/'厄什栗断点.json'
 WOLF=(3495,641)
 FIRE=(3081,931)
@@ -139,24 +139,13 @@ def read_world(c):
         c.hold(.55)
     raise Stop('等待进入地面场景超时')
 def step_over(c,keys):
-    from client import con,api
+    from background import held_keys
     c.world()
     ensure(keys in ('W','A','S','D','WA','WD','SA','SD'),'方向不可用')
-    held=[]
-    try:
-        for k in [*keys,' ']:
-            code=ord(k)
-            bits=1|(api.MapVirtualKey(code,0)<<16)
-            c.guard_pointer()
-            c.post(con.WM_KEYDOWN,code,bits)
-            held.append((code,bits))
-            if k!=' ':c.hold(.075)
-        c.hold(.18)
-        code,bits=held.pop()
-        c.post(con.WM_KEYUP,code,bits|(3<<30),True)
+    with held_keys(c,keys,interval=.075):
+        with held_keys(c,' '):
+            c.hold(.18)
         c.hold(.78)
-    finally:
-        for code,bits in reversed(held):c.post(con.WM_KEYUP,code,bits|(3<<30),True)
     c.hold(.68)
 def walk(c,j,kind):
     read_world(c)
@@ -239,6 +228,7 @@ def advance(c,j):
     raise Stop('本轮已达阶段上限，保留断点')
 def run(c,who,goal,allow_blue=False):
     ensure(who=='厄什栗' and goal==41,'仅校准厄什栗 41 级目标')
+    check_training(who,goal)
     j=Journal(goal)
     j.allow_blue=allow_blue
     if j.data['phase']=='done':
@@ -421,7 +411,7 @@ def near_map(x,y):
     l=object.__new__(Locator)
     l.det=cv2.SIFT_create(contrastThreshold=.017)
     l.mask=locator().mask
-    a=cv2.imdecode(np.fromfile(BASE/'assets/map.webp',np.uint8),0)
+    a=cv2.imdecode(np.fromfile(BASE/'assets/map.png',np.uint8),0)
     x0=max(0,x-300)
     y0=max(0,y-300)
     patch=a[y0:y+300,x0:x+300]
@@ -437,7 +427,7 @@ def reliable(c,prior=None):
         if str(e)!='没有获得连续稳定的地面定位，未继续':raise
         if prior is None:
             from atlas_cv import Fix
-            d=json.loads((DATA/'上次定位.json').read_text('utf8'))
+            d=json.loads((WORLD/'上次定位.json').read_text('utf8'))
             prior=Fix(**{k:d[k] for k in Fix.__annotations__})
         local=near_map(round(prior.x/120)*120,round(prior.y/120)*120)
         f=local.stable(c)
@@ -762,14 +752,13 @@ def xp_bill(p,books,allow):
     ensure(xp_page(p),'离开角色升级页')
     info=book_counts(p)
     ensure(info and tuple(books)==info[0]==xp_plan(info[1],allow),'经验书和计划不一致')
-    ensure(p.find('40>41','40＞41','40→41',region=(1360,105,1555,177),minimum=.7) and
+    levels=level_preview(p,40,50,41)
+    ensure(1360<=levels.x<=1555 and 105<=levels.y<=177 and
            p.find('+50000',region=(1770,110,1897,165),minimum=.70) and
            p.find('0/50000',region=(1733,139,1896,189),minimum=.67),'预览目标不是 40 升 41')
     ensure(all(p.find(s,region=(1627,y-16,1732,y+16),minimum=.52) for s,y in [('2729',215),('304',251),('414',289)]),
            '角色基础属性与厄什栗不符')
-    ensure(p.find('12,000','12000',region=(1590,900,1765,947),minimum=.72) and
-           any(1580<w.x<1747 and 20<w.y<96 and w.s.replace(',','').isdigit() and int(w.s.replace(',',''))>=12000 and w.score>.66 for w in p.items),
-           '升级费用或余额不符')
+    ounce_bill(p,exact=12000)
     return p.find('提升阅历',region=(1378,945,1883,1037),minimum=.71)
 def xp_confirm(c,j):
     d=j.data

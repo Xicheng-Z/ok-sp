@@ -1,7 +1,7 @@
 """User initiated, single-session startup for the local TapTap companion."""
 from dataclasses import dataclass
 from pathlib import Path
-import os,sys,time,subprocess
+import os,sys,time,subprocess,re,secrets
 import win32event as evt, win32security as sec
 import psutil
 from client import (api,ct,gui,con,START,ROOT,GAME_EXE,open_game_window,elevated,win32process)
@@ -223,11 +223,21 @@ def wait_for_survey(log,cancelled,background,*,read_game=game,sleep=time.sleep,l
         sleep(.35)
         g=read_game()
 
-def request_admin(action):
+def new_ticket():
+    return f'{time.monotonic_ns()+20_000_000_000}.{secrets.token_hex(16)}'
+
+def valid_ticket(ticket):
+    if not isinstance(ticket,str) or not re.fullmatch(r'[0-9]{1,20}\.[0-9a-f]{32}',ticket):
+        return False
+    return 0 < int(ticket.split('.')[0])-time.monotonic_ns() <= 20_000_000_000
+
+def request_admin(action,ticket=None):
     """Start only this app through the normal Windows consent UI."""
     if action not in ('test','run','survey'):raise ValueError('unsupported')
+    if ticket is None:ticket=new_ticket()
+    if not valid_ticket(ticket):raise ValueError('invalid or expired handoff')
     exe=Path(sys.executable).with_name('pythonw.exe')
     script=ROOT/'bg_app.pyw'
     if not exe.is_file() or not script.is_file(): raise FileNotFoundError('助手文件不完整')
-    args=subprocess.list2cmdline(['-E','-s',str(script),'--approved-'+action])
+    args=subprocess.list2cmdline(['-E','-s',str(script),'--ticket='+ticket,'--approved-'+action])
     return api.ShellExecute(0,'runas',str(exe),args,str(ROOT),con.SW_SHOWNORMAL)

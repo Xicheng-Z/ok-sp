@@ -1,7 +1,7 @@
 """Offline background chest route. Progress is committed only after a receipt."""
 import json,time,math,re,os,zipfile,tempfile
 from client import Stop,cv2,np
-from atlas_store import DATA,SIMPLE,mark,progress,write_json
+from atlas_store import WORLD as DATA,SIMPLE,mark,progress,write_json
 from atlas_walk import remember
 from atlas_cv import Fix
 from ash_flow import reliable,step_over,return_to_field,attack
@@ -67,11 +67,6 @@ def combat(c):
 
 def point(x,y):return Fix(x,y,0,1,0,0)
 STAIRS=[(3328,741),(3304,739),(3309,722),(3306,703),(3290,683),(3279,665),(3283,633),(3285,610)]
-ALLEY=[(3548,622),(3522,636),(3504,647),(3512,680),(3516,703),(3554,715),(3594,723),(3635,748),(3648,798),(3640,848),(3630,888),(3615,912),(3595,911)]
-def nearest(f,line):
-    dist,i=min((math.hypot(f.x-x,f.y-y),i) for i,(x,y) in enumerate(line))
-    if dist>72:return []
-    return [point(*p) for p in line[i:-1]]
 def route(f,m):
     if f.distance(m)<20:return [m]
     custom=paths.saved(f,m)
@@ -82,20 +77,6 @@ def route(f,m):
         dist,i=min((math.hypot(f.x-x,f.y-y),i) for i,(x,y) in enumerate(stair))
         if dist<=19 and i<len(stair)-1:
             return [point(*p) for p in stair[i:]]+[m]
-    if m.id in ('FC0302','BC0307'):
-        line=[(3443,855),(3478,832),(3515,813),(3509,785),(3501,753),(3443,745),(3392,737),(3355,733)]+STAIRS[:-2]
-        line+=(STAIRS[-2:] if m.id=='FC0302' else [(3240,672),(3210,661)])
-        if 3313<f.x<3350 and 641<f.y<722:
-            return [point(3327,721)]+[point(*xy) for xy in line[8:-1]]+[m]
-        return nearest(f,line)+[m]
-    if m.id=='BC0414':return nearest(f,ALLEY)+[m]
-    if m.id=='BC0412':
-        north=[(3636,846),(3641,789),(3627,747),(3584,737),(3544,748),(3505,758),(3509,787),(3515,813),(3480,829),(3445,842),(3436,865)]
-        if f.x>=3600 and f.y>=775:line=north[:]
-        elif f.x<3585 and f.y>805:line=north[7:]
-        else:line=ALLEY[:5]+north[4:]
-        return nearest(f,line)+[m]
-    if m.id=='BC0410' and 3450<f.x<3515 and 590<f.y<676:return [point(3518,639),m]
     return [m]
 
 class Collision(Exception):
@@ -221,6 +202,11 @@ def candidates(at,ids,done,f):
     return result
 def resume_report(at,count,ids,ticket):
     d=json.loads(STATE.read_text('utf8')) if STATE.exists() else {}
+    # A new count/selection must not silently bypass an unresolved prior press.
+    states=progress()
+    unresolved=[k for k in d.get('uncertain',[]) if states.get(k) in ('操作待定','待核验')]
+    if unresolved:
+        raise Stop('请先核验上次开箱 '+unresolved[0])
     resolving=bool(d.get('pending'))
     if resolving:
         key=d['pending']
@@ -236,6 +222,9 @@ def resume_report(at,count,ids,ticket):
                 d['skipped'][key]='缺少稳定回执，不重试'
                 d.setdefault('uncertain',[]).append(key)
                 d['pending']=None
+                d['phase']='待核验'
+                write_json(STATE,d)
+                return d
         else:
             d['pending']=None
         write_json(STATE,d)
@@ -273,6 +262,7 @@ def collect(c,at,count,ids,ticket):
     validate(at,count,ids)
     c.begin()
     d=resume_report(at,count,ids,ticket)
+    if d.get('phase')=='待核验':raise Stop('上次开箱回执不明确，未继续巡查')
     if budget(d)>0:
         if not exploring(c.grab()):
             if hud(c.grab()):combat(c)
@@ -431,16 +421,23 @@ def toast(a):
         result['图标组合']=1
     return result
 def proof(frames):
+    # A matching layout identifies the page, never a second quantity.
+    # Examine the entire burst, even if the first two frames look conclusive.
     seen={}
+    observations=[]
+    best=None
     for a in frames:
         data=toast(a)
-        if len(data)<2 or not ('晶体' in data or '图标组合' in data):continue
-        shared=dict(seen.items()&data.items())
-        if len(shared)>=2 and ('晶体' in shared or '图标组合' in shared):
-            shared.pop('图标组合',None)
-            return shared
-        seen=data
-    return None
+        quantities={k:data[k] for k in ('晶体','盎司','声望') if k in data}
+        if any(type(v)!=int or v<=0 or seen.get(k,v)!=v for k,v in quantities.items()):
+            return None
+        seen.update(quantities)
+        if len(quantities)<2 or not ('晶体' in quantities or data.get('图标组合')):continue
+        for prev in observations:
+            shared={k:v for k,v in quantities.items() if k in prev}
+            if len(shared)>=2 and (not best or len(shared)>len(best)):best=shared
+        observations.append(quantities)
+    return best
 def record(m,d,frames):
     ensure(d.get('pending')==m.id and progress().get(m.id) in ('操作待定','待核验'),'未匹配待核验操作')
     evidence=proof(frames)

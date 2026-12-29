@@ -2,7 +2,7 @@
 import heapq,math,time,json
 from functools import lru_cache
 from client import Stop,cv2,np
-from atlas_store import BASE,DATA,write_json
+from atlas_store import BASE,WORLD as DATA,write_json
 from atlas_cv import Fix
 
 STEP=8
@@ -43,7 +43,7 @@ def obstructed(f,route,blocks):
 
 @lru_cache(maxsize=1)
 def cost_grid():
-    a=cv2.imdecode(np.fromfile(BASE/'assets/map.webp',np.uint8),1)
+    a=cv2.imdecode(np.fromfile(BASE/'assets/map.png',np.uint8),1)
     if a is None or a.shape[:2]!=(4096,6144):raise Stop('地面底图异常')
     # Cobblestone tends to be smooth and grey. Roof edges, water and planting
     # have a higher travel cost. A lone colour never proves a tile is impassable.

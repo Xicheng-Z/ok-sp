@@ -1,5 +1,6 @@
 """Bounded Silver Palace menu steps; execute only on recognized game frames."""
 from compat_tabs import CompatCheck
+from background import held_keys
 from client import Stop,con,api,gui,ROOT,cv2,np
 from vision import Page,Word,words,same_spot,exploring,TIERS,lit_gift
 from bg_probe import identify,menu,stable,POPUPS,guarded
@@ -134,27 +135,28 @@ class DailyRun(CompatCheck):
         self.guard_pointer()
         if k not in ['M','W','A','S','D','F','Q','E','1','2','3','4','R','T','H','J','V','G'] or not .035<=duration<=4:
             raise Stop('探索按键超出本轮范围')
-        v=ord(k);bits=1|(api.MapVirtualKey(v,0)<<16)
-        self.post(con.WM_KEYDOWN,v,bits)
-        try:self.hold(duration)
-        finally:self.post(con.WM_KEYUP,v,bits|(3<<30),True)
+        with held_keys(self,k):
+            self.hold(duration)
+    def _move(self,keys,seconds,visible,period):
+        deadline=monotonic()+seconds
+        with held_keys(self,keys,deadline=deadline):
+            while True:
+                remaining=deadline-monotonic()
+                if remaining<=0:break
+                frame=self.grab(timeout=min(.25,remaining))
+                if monotonic()>=deadline or not visible(frame):break
+                remaining=deadline-monotonic()
+                if remaining<=0:break
+                # Avoid requesting a final frame with only a few ms to spare.
+                if remaining<=period+.035:
+                    self.hold(remaining)
+                    break
+                self.hold(period)
     def walk(self,keys,seconds):
         self.world()
         require(keys in ('W','A','S','D','WA','WD','SA','SD') and .04<=seconds<=3.9,'不支持的步长')
-        down=[]
         start=monotonic()
-        try:
-            for k in keys:
-                v=ord(k)
-                bits=1|(api.MapVirtualKey(v,0)<<16)
-                self.post(con.WM_KEYDOWN,v,bits)
-                down.append((v,bits))
-            while monotonic()-start<seconds:
-                self.hold(.07)
-                if not exploring(self.grab()):break
-        finally:
-            for v,bits in reversed(down):
-                self.post(con.WM_KEYUP,v,bits|(3<<30),True)
+        self._move(keys,seconds,exploring,.07)
         self.hold(.35)
         self.log(f'探索 {keys} {monotonic()-start-.35:.2f} 秒')
 
@@ -423,18 +425,7 @@ class DailyRun(CompatCheck):
     def hmove(self,keys,amt):
         require(keys in ['W','A','S','D','WA','WD','SA','SD'] and .04<=amt<=3.7,'无效移动')
         require(self.in_room(self.grab()),'未见旅馆标识')
-        down=[]
-        try:
-            for k in keys:
-                v=ord(k); bits=1|(api.MapVirtualKey(v,0)<<16)
-                self.post(con.WM_KEYDOWN,v,bits)
-                down.append((v,bits))
-            end=monotonic()+amt
-            while monotonic()<end:
-                self.hold(.053)
-                if not self.in_room(self.grab()):break
-        finally:
-            for v,bits in reversed(down):self.post(con.WM_KEYUP,v,bits|(3<<30),True)
+        self._move(keys,amt,self.in_room,.053)
         self.hold(.33)
     def door(self):
         self.hold(1.85)

@@ -47,13 +47,15 @@ class WindowFrames:
         while True:
             check()
             if self.problem: raise Stop(self.problem)
-            if time.monotonic()>=deadline: raise Stop('后台没有新画面，已停止。保持游戏窗口展开，可被遮挡')
-            if self.ready.wait(.05):
+            remaining=deadline-time.monotonic()
+            if remaining<=0: raise Stop('后台没有新画面，已停止。保持游戏窗口展开，可被遮挡')
+            if self.ready.wait(min(.05,remaining)):
                 with self.lock:
                     if self.problem: raise Stop(self.problem)
                     image=self.image
                 if image is not None: break
         check()
+        if time.monotonic()>=deadline:raise Stop('后台没有新画面，已停止。保持游戏窗口展开，可被遮挡')
         if image[::12,::12,:3].std()<3: raise Stop('后台画面全黑或不可读，已停止')
         return cv2.resize(cv2.cvtColor(image,cv2.COLOR_BGRA2BGR),(1920,1080))
 
@@ -94,7 +96,7 @@ class Reader:
             left=end-time.monotonic()
             if left<=0: return
             self.cancel.wait(min(left,.055))
-    def grab(self): return self.frames.next(self.check)
+    def grab(self,timeout=3.5): return self.frames.next(self.check,timeout)
 
 def diagnose(log=print):
     from tasks import daily_preview

@@ -96,7 +96,7 @@ class TabCheck(Survey):
         until=time.monotonic()+seconds
         while time.monotonic()<until:
             self.guard_pointer()
-            time.sleep(.018)
+            time.sleep(max(0,min(.018,until-time.monotonic())))
     def click_tab(self,a,source,dest):
         if (source,dest) not in ((DAILY,TRAIN),(TRAIN,DAILY)):
             raise Stop('只允许在两个已核实的页签之间切换')

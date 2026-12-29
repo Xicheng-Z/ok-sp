@@ -279,7 +279,153 @@ def promote(c,a,p,stock):
     _,q,state=observe(c)
     ensure((q.any('突破成功','已突破','40/50') or (q.any('自动置入') and q.any('提升阅历'))) and state!='promotion','突破未见回执，停止复核')
 
-def experience(c,who,a,p,lvl,cap,goal):
+
+# The generic route can consume one normal book per run. This is a ceiling,
+# not an inferred price. The calibrated 40 -> 41 route requires the exact bill.
+XP_LIMIT=12000
+
+class GoalUnmet(Stop):
+    """A verified step ended below the requested level."""
+
+class TrainingPending(Stop):
+    """There may be an outstanding payment or item operation."""
+
+def _checkpoint(path):
+    import json
+    try:
+        record=json.loads(path.read_text('utf8'))
+    except FileNotFoundError:
+        return {}
+    except (ValueError,OSError) as exc:
+        raise TrainingPending(path.name+' 无法读取，请核验原记录') from exc
+    if not isinstance(record,dict) or not isinstance(record.get('character'),str):
+        raise TrainingPending(path.name+' 记录不完整，请先核验')
+    return record
+
+def _training_records(who):
+    # Read only. Creating Journal() here would initialize or reset the file.
+    general=_checkpoint(DATA/'养成记录.json')
+    special=_checkpoint(DATA/'厄什栗断点.json') if who=='厄什栗' else {}
+    if special and (special.get('format')!=1 or special['character']!=who or
+                    special.get('goal')!=41 or 'pending' not in special or not isinstance(special.get('phase'),str)):
+        raise TrainingPending('厄什栗断点不完整，请先核验')
+    if special:
+        phase=special['phase']
+        pending=special['pending']
+        expected={'verify_craft':'craft','verify_promote':'promote','verify_xp':'xp',
+                  'verify_trial':'trial','claim_trial':'trial','trial_reward':'trial',
+                  'receipt':'trial','verify_stock':'trial'}.get(phase)
+        if expected or pending is not None:
+            if not expected or not isinstance(pending,dict) or pending.get('kind')!=expected:
+                raise TrainingPending('厄什栗断点的待核验操作与任务步骤不符')
+    return general,special
+
+def _trial_pending(record):
+    return bool(record.get('submitted') and record.get('settled') is not True)
+
+def training_pending(who):
+    try:
+        general,special=_training_records(who)
+    except TrainingPending:
+        return True
+    return (general.get('pending') is not None or _trial_pending(general) or
+            special.get('pending') is not None)
+
+def check_training(who,goal):
+    """Only the original route can reconcile its own unsettled operations."""
+    general,special=_training_records(who)
+    dedicated=who=='厄什栗' and goal==41
+    if special.get('pending') is not None:
+        if not dedicated:
+            raise TrainingPending('厄什栗 41 级断点有操作待核验，请先核对原任务')
+    if general.get('pending') is not None or _trial_pending(general):
+        # The generic route has one shared journal. Other characters must not overwrite it.
+        if dedicated or general['character']!=who or general.get('target')!=goal:
+            raise TrainingPending('养成记录有操作待核验，请先核对原角色和目标')
+    return general
+
+def _submit(c,run,kind,action,**details):
+    def record():
+        if run.get('pending') is not None:
+            raise TrainingPending('上一次消耗尚未核验')
+        run['pending']=dict(kind=kind,**details)
+        write_json(DATA/'养成记录.json',run)
+    return c.tracked(record,action)
+
+def _verified(run):
+    run['pending']=None
+    write_json(DATA/'养成记录.json',run)
+
+def _level_result(who,after,goal):
+    if after<goal:
+        raise GoalUnmet(f'{who} 已升至 {after} 级，目标 {goal} 级未达，本轮不追加消耗')
+    return f'{who} 已升至 {after} 级'
+
+def _verify_pending(c,run):
+    """Re-read a same-target receipt without retrying the pending action."""
+    who=run['character']
+    pending=run['pending']
+    a,p,lvl,cap=reselect(c,who)
+    kind=pending['kind']
+    if kind=='xp':
+        ensure((lvl,cap)==(pending['level'],pending['cap']),'未核实上次升级结果，不重试')
+        _verified(run)
+        return _level_result(who,lvl,run['target'])
+    if kind=='promote':
+        ensure((lvl,cap)==(40,50),'未核实上次突破结果，不重试')
+    elif kind=='craft':
+        ensure((lvl,cap)==(40,40),'上次合成结果不明')
+        _,_,stock=cost_screen(c,a,p)
+        ensure(stock[2]==pending['before']+1,'上次合成后数量不符，不重试')
+    else:
+        raise TrainingPending('未知养成记录，请核验')
+    _verified(run)
+    raise GoalUnmet(f'{who} 上次操作已核实，尚未达到 {run["target"]} 级，本轮不追加消耗')
+
+def level_preview(p,lvl,cap,target):
+    arrows=[w for w in p.items if re.search('[→＞>]',w.s)]
+    ensure(len(arrows)==1 and arrows[0].score>=.70,'升级预览缺失或不唯一')
+    m=re.fullmatch(r'([1-9][0-9]?)(?:[/／]([1-9][0-9]?))?[→＞>]([1-9][0-9]?)(?:[/／]([1-9][0-9]?))?',arrows[0].s)
+    ensure(m and int(m[1])==lvl and int(m[3])==target==lvl+1<=cap and
+           (m[2],m[4]) in ((None,None),(str(cap),str(cap))),'升级预览的起始、目标等级或上限不符')
+    return arrows[0]
+
+def ounce_bill(p,*,exact=None):
+    # Price and balance occupy separate rows. Never assemble a number from OCR fragments.
+    def amount(row,pattern,minimum):
+        ensure(len(row)==1 and row[0].score>=minimum,'盎司费用或余额缺失、不清晰或不唯一')
+        m=re.fullmatch(pattern,row[0].s)
+        ensure(m,'盎司金额格式不明确')
+        return int(m[1].replace(',',''))
+    number=r'([1-9][0-9]{0,8}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,2})'
+    balance=[w for w in p.items if 1580<=w.x<=1747 and 20<=w.y<=96]
+    fees=[w for w in p.items if 1500<=w.x<=1800 and 900<=w.y<=950 and w.s!='消耗']
+    total=amount(balance,r'(?:盎司[:：]?)?'+number,.66)
+    if exact is None:
+        ensure(all(w in balance or w in fees for w in p.items if '盎司' in w.s),'存在其他盎司读数')
+        # In the generic layout the currency must be explicit in the cost field.
+        pattern=r'(?:消耗盎司|盎司消耗|盎司)[:：]?'+number
+        if len(fees)==1 and fees[0].s.endswith('盎司'):
+            pattern=r'(?:消耗[:：]?)?'+number+'盎司'
+    else:
+        # Calibrated Ash panel uses an icon and a bare number in this row.
+        pattern=number
+    fee=amount(fees,pattern,.72)
+    ensure(fee<=total and (fee<=XP_LIMIT if exact is None else fee==exact),'盎司不足或升级费用超限')
+    return fee,total
+
+def experience_preview(q,who,lvl,cap,target):
+    ensure(classify(q)=='level' and q.any(who) and not q.any('溢出','突破','材料不足','购买','消耗道具','高级经验','特级经验'),'材料选择未核实，未升级')
+    ensure(q.any('普通经验','普通角色经验'),'未核实普通经验材料标签')
+    selected=[v for v in q.items if re.fullmatch(r'[×xX]\d+',v.s)]
+    ensure(len(selected)==1 and selected[0].s[1:]=='1' and selected[0].score>=.70,'材料份数不明确')
+    ensure(not q.any('银币','付费','兑换','晶体','消耗精力'),'升级费用未核实')
+    level=level_preview(q,lvl,cap,target)
+    fee,total=ounce_bill(q)
+    action=single_label(q,['升级','确认升级'],(130,730,1870,1045))
+    return action,level,selected[0],fee,total
+
+def experience(c,who,a,p,lvl,cap,goal,run):
     ensure(BOOK.is_file(),'未标定普通经验材料，不使用一键添加')
     w=single_label(p,['角色升级','升级','提升等级'],(212,925,641,1035))
     c.press_ui(a,w.point,'查看升级材料')
@@ -289,59 +435,75 @@ def experience(c,who,a,p,lvl,cap,goal):
     ensure(k=='level' and p.any(who) and not p.any('已选材料','一键升级','立即升级'),'无法确认升级角色或存在已选材料')
     ensure(not any(re.fullmatch(r'[×xX][1-9]\d*',w.s) for w in p.items),'存在已选物品')
     preselect(c)
-    b,q,state=observe(c)
-    ensure(state=='level' and q.any(who) and not q.any('溢出','突破','材料不足','购买','消耗道具','高级经验','特级经验'),'材料选择未核实，未升级')
-    ensure(q.any('普通经验','普通角色经验'),'未核实普通经验材料标签')
-    ensure(len([v for v in q.items if re.fullmatch(r'[×xX]1',v.s)])==1,'材料份数不明确')
-    ensure(not any(re.fullmatch(r'[×xX]\d+',v.s) and v.s[1:]!='1' for v in q.items),'不止一份材料')
     target=min(goal,cap,lvl+1)
-    ensure(q.any(f'{lvl}→{target}',f'{lvl}/{cap}→{target}/{cap}'),'未确认本次能升至目标等级')
-    action=single_label(q,['升级','确认升级'],(130,730,1870,1045))
-    ensure(q.any('盎司') and not q.any('银币','付费','兑换','晶体','消耗精力'),'升级费用未核实')
-    c.press_ui(b,action.point,'普通经验材料升级')
+    _,q,_=observe(c)
+    first=experience_preview(q,who,lvl,cap,target)
+    b,q,_=observe(c)
+    action,level,book,fee,total=experience_preview(q,who,lvl,cap,target)
+    ensure((fee,total)==first[3:] and all(u.s==v.s and abs(u.y-v.y)<4 and abs(u.x-v.x)<4
+        for u,v in zip(first,(action,level,book))),'升级预览发生变化，未提交')
+    def valid(img):
+        ensure(all(same_spot(b,img,pt,w,14) for pt,w in
+                   ((level.point,76),(book.point,26),((1650,925),142),((1663,62),78))),
+               '等级、材料、费用或余额发生变化')
+    _submit(c,run,'xp',lambda:c.press_ui(b,action.point,'普通经验材料升级',valid),
+            cost=fee,level=target,cap=cap)
     c.hold(1.5)
-    _,_,after,_=reselect(c,who)
-    ensure(after==target,'未确认新等级，不重试')
-    return f'{who} 已升至 {after} 级'
+    _,_,after,new_cap=reselect(c,who)
+    ensure((after,new_cap)==(target,cap),'未确认新等级，不重试')
+    _verified(run)
+    return _level_result(who,after,goal)
 
 def train(c,who,goal):
+    last=check_training(who,goal)
+    ensure((who,goal)!=('厄什栗',41),'厄什栗 41 级需要专用断点流程')
+    if last.get('pending') is not None:
+        return _verify_pending(c,last)
     run={'character':who,'target':goal,'events':[]}
     def emit(text):
         run['events'].append(text)
         write_json(DATA/'养成记录.json',run)
         c.log(text)
     snapshot=DATA/'养成记录.json'
-    if snapshot.is_file() and 0<=time.time()-snapshot.stat().st_mtime<=1200:
-        import json
-        last=json.loads(snapshot.read_text('utf8'))
-        if last.get('character')==who and last.get('target')==goal and last.get('events') and '燃烧实验' in last['events'][-1]:
-            a,p=c.read()
-            if last.get('submitted') and not last.get('settled'):
-                run=last
-                if exploring(a) or p.any('角色身份','消耗材料') or (p.any('地图') and p.any('角色') and p.any('背包')):
-                    return reconcile(c,emit,who,goal,run)
-                ensure(time.time()-last.get('entered_at',0)<330,'之前的历练已超出有效时间，未重新进入')
-                return encounter(c,emit,who,goal,run)
-            if not last.get('settled') and ((p.any('燃烧实验') and not p.any('道具详情')) or travel_prompt(p) or (p.any('思维图钉') and check_prompt(a)) or (exploring(a) and 'destination' in last)):
-                run=last
-                return trial(c,emit,who,goal,run)
+    if _trial_pending(last):
+        # Pending payments do not expire with the travel cache.
+        run=last
+        a,p=c.read()
+        if exploring(a) or p.any('角色身份','消耗材料') or (p.any('地图') and p.any('角色') and p.any('背包')):
+            return reconcile(c,emit,who,goal,run)
+        ensure(0<=time.time()-last.get('entered_at',0)<330,'之前的历练已超出有效时间，未重新进入')
+        return encounter(c,emit,who,goal,run)
+    if (last.get('character')==who and last.get('target')==goal and not last.get('settled') and
+            last.get('events') and '燃烧实验' in last['events'][-1] and 0<=time.time()-snapshot.stat().st_mtime<=1200):
+        a,p=c.read()
+        if ((p.any('燃烧实验') and not p.any('道具详情')) or travel_prompt(p) or
+                (p.any('思维图钉') and check_prompt(a)) or (exploring(a) and 'destination' in last)):
+            run=last
+            return trial(c,emit,who,goal,run)
     prior=None
     missing_claw=False
     for step in range(7):
         a,p,lvl,cap=reselect(c,who)
+        if (run.get('pending') or {}).get('kind')=='promote':
+            ensure((lvl,cap)==(40,50),'突破后未核实新上限')
+            _verified(run)
+        if prior is not None:
+            ensure((lvl,cap)==(40,40),'角色等级变化，无法核对已提交合成')
         phase=decide(who,lvl,cap,goal)
         emit(f'{who} {lvl}/{cap}，目标 {goal}')
         if phase=='done':return '已达到目标等级，未继续消耗'
-        if phase=='experience':return experience(c,who,a,p,lvl,cap,goal)
+        if phase=='experience':return experience(c,who,a,p,lvl,cap,goal,run)
         ensure(phase=='read_cost','尚未校准此角色的突破配方')
         a,p,stock=cost_screen(c,a,p)
         emit('库存 '+', '.join(f'{n}/{d}' for n,d in zip(stock,BILL)))
-        if prior is not None:ensure(stock[2]==prior+1,'爪牙数量未按预期增加，停止')
+        if prior is not None:
+            ensure(stock[2]==prior+1,'爪牙数量未按预期增加，停止')
+            _verified(run)
         phase=decide(who,lvl,cap,goal,stock)
         if phase=='claw' and not missing_claw:
             icon=material(c,a,CLAW)
             b,q=find_recipe(c,icon)
-            if b is not None and craft_one(c,b,q):
+            if b is not None and _submit(c,run,'craft',lambda:craft_one(c,b,q),before=stock[2]):
                 prior=stock[2]
                 emit('合成回执已核实，返回角色页复查数量')
                 continue
@@ -350,13 +512,14 @@ def train(c,who,goal):
             prior=None
             continue
         if stock[0]<4:
+            run['fluid_before']=stock[0]
             emit('缺少精馏高温原液，查找燃烧实验')
             material(c,a,FLUID)
             return trial(c,emit,who,goal,run)
         if phase=='claw':raise Stop('爪牙不足，暂未核实狼人位置，不盲走')
         if phase=='plant':raise Stop('缺少金枝槲寄生')
         if phase=='promote':
-            promote(c,a,p,stock)
+            _submit(c,run,'promote',lambda:promote(c,a,p,stock),cost=COST)
             emit('已收到突破回执')
             prior=None
             continue
@@ -533,17 +696,20 @@ def reconcile(c,emit,who,goal,run):
     if lvl<cap:
         run['settled']=True
         emit(f'{who} 核实为 {lvl}/{cap}')
-        return experience(c,who,a,p,lvl,cap,goal)
+        return experience(c,who,a,p,lvl,cap,goal,run)
     ensure(who=='厄什栗' and lvl==cap==40,'无法确认本轮配方')
     a,p,stock=cost_screen(c,a,p)
+    # Legacy entries do not store the initial count, but only entered when below four.
+    ensure(stock[0]>run.get('fluid_before',3),'未核实原液增加，保留历练记录，不重复进场')
     run['stock_after']=list(stock)
     run['settled']=True
     emit('本轮结束后复查库存 '+', '.join(f'{n}/{d}' for n,d in zip(stock,BILL)))
     if decide(who,lvl,cap,goal,stock)=='promote':
-        promote(c,a,p,stock)
+        _submit(c,run,'promote',lambda:promote(c,a,p,stock),cost=COST)
         a,p,lvl,cap=reselect(c,who)
-        ensure(lvl<cap,'突破后未确认新上限')
-        return experience(c,who,a,p,lvl,cap,goal)
+        ensure((lvl,cap)==(40,50),'突破后未确认新上限')
+        _verified(run)
+        return experience(c,who,a,p,lvl,cap,goal,run)
     missing='，'.join(f'{k}缺 {d-n}' for k,d,n in zip((FLUID,'金枝槲寄生',CLAW),BILL,stock) if d>n)
     raise Stop('本轮已核对库存。'+missing+'。未重复扣精力')
 

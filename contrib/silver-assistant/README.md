@@ -1,4 +1,4 @@
-# 白银之城助手 2.3.0 独立源码
+# 白银之城助手 2.3.1 独立源码
 
 Windows x64，TapTap PC 客户端。此目录是独立实现，入口、依赖和数据均与仓库主程序隔离。请在单独的 Python 环境中试验，避免同时运行两套控制任务。只在符合游戏规则和授权的情况下使用。
 
@@ -19,7 +19,7 @@ Windows x64，TapTap PC 客户端。此目录是独立实现，入口、依赖�
 
 ## 离线检查
 
-在此目录用 Windows PowerShell 和带 Tk 的 Python 3.12 或 3.13 运行。下列测试不需要打开游戏。缺少地图或实机样本的测试会跳过。
+在此目录用 Windows PowerShell 和带 Tk 的 Python 3.12 或 3.13 运行。下列测试不需要打开游戏。路线用合成地图测试，缺少实机样本的回放会跳过。
 
 ```powershell
 python -m venv .venv
@@ -27,13 +27,24 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -X utf8 -B -m unittest discover -v
 ```
 
-地图浏览和任务队列需要另行准备 [Gucia Library](https://github.com/Mercynuonuo/gucia-library-map) 资料。请核对该项目及素材的许可。以下首条命令会联网取得指定版本的文件，保存在本地，后两条命令只做预演。
+## 本机底图与点位
+
+助手不下载地图、社区坐标或参考图。未导入地图时可以离线运行测试、浏览其他页签。可从地图页导入本人有权使用的「地图与探索」ZIP，关闭并重新启动。也可在启动前运行以下命令。
 
 ```powershell
-.\.venv\Scripts\python.exe -X utf8 map_fetch.py
+.\.venv\Scripts\python.exe -X utf8 map_fetch.py "D:\本机资料\10_地图与探索.zip"
+.\.venv\Scripts\python.exe -X utf8 point_import.py "D:\本机资料\markers_merged.csv"
+.\.venv\Scripts\python.exe -X utf8 api_cli.py run Map
 .\.venv\Scripts\python.exe -X utf8 api_cli.py run ChestRun
-.\.venv\Scripts\python.exe -X utf8 api_example.py
 ```
+
+- 第一步只读取指定的地面图块和四张配置表，校验编号、几何和尺寸后生成本地底图。绝不运行包内程序。随表的地标与兴趣点仅供查图。单击地图空白处可选择临时地面目标，点击「走到附近」才会开始后台走位。
+- 第二步可选。导入器支持与当前底图完成地标核对的 [SvinoPonos 坐标表](https://github.com/gtkdmg/svinoponos/blob/69f7adeeec031563acea58c27881b1b8eaa49161/rust/data/bundled/markers_merged.csv)，需有同版本 [LICENSE](https://github.com/gtkdmg/svinoponos/blob/69f7adeeec031563acea58c27881b1b8eaa49161/LICENSE)。本地保留来源及许可，不分发坐标表或原文。核对底图版本、文件摘要与地标对应关系后才接入。地面以外、来源不明及已下架标记不参与自动寻路。未经核实的点只供查看。坐标不表示楼层、可达性或到账。
+- 旧图缓存、点位照片、断点和路线不自动迁移。地图进度按底图版本分开，养成账本继续放在原处。最后两条命令只做预演。
+
+## 回执与停止
+
+通用升级只接受明确的单级预览、一个普通材料、费用与余额，保护上限 12,000 盎司。换目标不会绕过未核验的角色断点。后台面板提权后等待原进程确认本轮未取消。短步限制取帧时间并独立松开每个键。宝箱奖励要求两项数量一致，全组画面中有冲突就暂停。队列在 pending_review 或 incomplete 时取消排在后面的动作。
 
 使用 `python explorer_app.pyw` 打开任务中心，`python bg_app.pyw` 打开后台面板。将环境变量 `SILVER_PALACE_HOME` 设为包含 `SilverPalace/Binaries/Win64` 的游戏安装目录。后台对齐在 1920 × 1080 单屏无边框环境标定过。账号切换时请隔离本地存档。
 

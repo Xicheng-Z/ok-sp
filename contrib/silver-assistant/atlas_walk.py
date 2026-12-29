@@ -1,7 +1,7 @@
 """A bounded ground approach. No blind interaction, progress is evidence-based."""
 import time
 from dataclasses import asdict
-from atlas_store import DATA,write_json,progress,mark
+from atlas_store import WORLD as DATA,write_json,progress,mark
 from client import Stop
 def remember(fix):
     write_json(DATA/'上次定位.json',dict(**asdict(fix),at=time.time()))

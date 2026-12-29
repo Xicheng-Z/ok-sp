@@ -1,4 +1,5 @@
 """Foreground-free input compatibility test for one Silver Palace daily page."""
+from time import monotonic
 from background import (Background, Stop, packed, identify, reward_key,
                         gui, api, con, win32process, permission_issue, same_spot,
                         exploring, lit_gift, TIERS, run_daily)
@@ -14,8 +15,16 @@ class Direct(Background):
         if msg not in (con.WM_KEYDOWN,con.WM_KEYUP,con.WM_MOUSEMOVE,
                        con.WM_MOUSEWHEEL,con.WM_LBUTTONDOWN,con.WM_LBUTTONUP):
             raise Stop('不支持的窗口消息')
+        timeout=700
+        deadline=getattr(self,'key_deadline',None)
+        if msg==con.WM_KEYDOWN and deadline is not None:
+            timeout=min(timeout,int((deadline-monotonic())*1000))
+            if timeout<1:raise Stop('移步时间已用完，停止按键')
+        elif msg==con.WM_KEYUP and release:
+            # A stalled release must not monopolise the next key's cleanup.
+            timeout=100
         try:
-            ok,_=gui.SendMessageTimeout(self.hwnd,msg,wp,lp,con.SMTO_BLOCK|con.SMTO_ABORTIFHUNG|0x20,700)
+            ok,_=gui.SendMessageTimeout(self.hwnd,msg,wp,lp,con.SMTO_BLOCK|con.SMTO_ABORTIFHUNG|0x20,timeout)
         except gui.error as e:
             raise Stop(f'窗口未能处理消息，Windows 错误 {e.winerror}。停止测试') from e
         if not ok: raise Stop('游戏窗口响应超时，已停止')

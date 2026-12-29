@@ -2,7 +2,7 @@
 import os,sys,json,time,threading,queue,traceback
 from pathlib import Path
 from atlas_job import launch,STATE,CANCEL,Instance
-from atlas_store import ROOT,DATA,Atlas,progress,mark,import_done,export_done,write_json,SIMPLE,PUZZLES,CHESTS
+from atlas_store import ROOT,WORLD,DATA,Atlas,progress,mark,import_done,export_done,write_json,SIMPLE,PUZZLES,CHESTS
 from party_plan import MODES,BOOK,roster,explain,validate,manual
 import tkinter as tk
 from tkinter import ttk,messagebox,filedialog
@@ -16,7 +16,7 @@ GOLD='#FFC456'
 SKY='#6EE1FF'
 BG='#F2F5F6'
 def readfix():
-    try:return json.loads((DATA/'上次定位.json').read_text('utf8'))
+    try:return json.loads((WORLD/'上次定位.json').read_text('utf8'))
     except (OSError,ValueError):return {}
 def label(parent,text='',**kw):
     w=ttk.Label(parent,text=text,**kw)
@@ -77,7 +77,7 @@ class App:
         s.configure('Treeview.Heading',background='#E0E8EC',font=('Microsoft YaHei UI',9))
         self.at=Atlas()
         self.fix=readfix()
-        self.cx,self.cy=self.fix.get('x',4170),self.fix.get('y',814)
+        self.cx,self.cy=self.fix.get('x',3072),self.fix.get('y',2048)
         self.z=1.0
         self.art=None
         self.selected=None
@@ -118,7 +118,7 @@ class App:
         self.layer=choice(line,[v[0] for v in self.at.layers.values()],20,self.new_layer)
         self.zone=choice(line,['全部']+sorted({m.zone for m in self.at.db.values()}),9,self.reload)
         self.kind=choice(line,['全部','宝箱','普通箱','解谜','密码','图钉','其他']+sorted({self.at.types[k] for k in PUZZLES|CHESTS}),15,self.reload)
-        self.kind.current(1)
+        self.kind.current(0)
         self.query=ttk.Entry(line,width=11)
         self.query.pack(side='left',padx=3)
         self.query.bind('<Return>',lambda e:self.reload())
@@ -128,6 +128,7 @@ class App:
         for text,var in [('隐藏已完成',self.hide),('按路线',self.order)]:
             ttk.Checkbutton(line,text=text,variable=var,command=self.reload).pack(side='left',padx=5)
         button(line,'重置',self.reset)
+        button(line,'导入底图',self.import_map)
         button(line,'存路线',lambda:self.path_file(False))
         button(line,'读路线',lambda:self.path_file(True))
         bottom=row(page,side='bottom')
@@ -165,8 +166,9 @@ class App:
         button(meta,'点位指引',self.guide,side='right')
         button(meta,'机关寻路',lambda:self.run('puzzle'),side='right')
         button(meta,'全图',self.fit,side='right')
+        button(meta,'导入点位',self.import_points,side='right')
         button(meta,'回到上次位置',self.home,side='right')
-        ttk.Label(page,text='黄色为宝箱，蓝色为解谜。滚轮缩放，拖动平移，右键添加途经点。',foreground=MUTED).pack(side='bottom',pady=3)
+        ttk.Label(page,text='单击空白处选目标，右键加途经点。黄色为宝箱，蓝色为解谜。滚轮缩放，拖动平移。',foreground=MUTED).pack(side='bottom',pady=3)
         self.cv=tk.Canvas(page,bg='#243444',highlightthickness=0,width=440,height=250,cursor='crosshair')
         self.cv.pack(fill='both',expand=True)
         for event,fn in [('<Configure>',lambda e:self.redraw()),('<ButtonPress-1>',self.start_drag),('<B1-Motion>',self.move),
@@ -191,7 +193,7 @@ class App:
         self.redraw()
     def home(self):
         self.layer.current(0)
-        self.cx,self.cy=self.fix.get('x',4170),self.fix.get('y',814)
+        self.cx,self.cy=self.fix.get('x',3072),self.fix.get('y',2048)
         self.z=1.1
         self.reload()
     def reload(self):
@@ -277,6 +279,10 @@ class App:
         w,h,x,y=self.geometry()
         if w<10 or h<10:return
         layer=self.layer_id()
+        if not self.at.available:
+            self.cv.delete('all')
+            self.cv.create_text(w//2,h//2,text='点击「导入底图」选择本机地图与探索 ZIP',fill='white')
+            return
         if not self.art or self.art[0]!=layer:
             with Image.open(self.at.layers[layer][3]) as im:self.art=layer,im.convert('RGB')
         z=self.z
@@ -314,7 +320,7 @@ class App:
             u,v=xy(self.fix['x'],self.fix['y'])
             cv.create_polygon(u,v-10,u+9,v,u,v+10,u-9,v,fill='#00A88F',outline='white',width=2)
         cv.create_rectangle(0,h-25,236,h,fill=INK,outline='')
-        cv.create_text(10,h-13,anchor='w',text='Gucia Library   /   Hyperlayer     '+str(round(self.z*100))+'%',fill='white',font=('Arial',9))
+        cv.create_text(10,h-13,anchor='w',text='本机底图  ·  单击空白处选点     '+str(round(self.z*100))+'%',fill='white',font=('Arial',9))
     def zoom(self,e):
         x,y=self.world(e)
         self.z=max(.055,min(8,self.z*(1.28 if e.delta>0 else 1/1.28)))
@@ -339,6 +345,33 @@ class App:
         if d<144 and self.tree.exists(i):
             self.tree.selection_set(i)
             self.tree.see(i)
+        elif self.at.available and not self.busy:
+            x,y=map(round,self.world(e))
+            if 0<=x<6144 and 0<=y<4096:
+                self.selected=self.at.pin(x,y)
+                self.path=[]
+                self.hide.set(False)
+                self.reset()
+                self.status.set(f'已选地面 {x}, {y}。点击「走到附近」才会开始移动')
+    def import_points(self):
+        if self.busy or Instance('survey').exists():raise Stop('请等待后台任务停止后再导入')
+        if not self.at.available:raise Stop('请先导入底图')
+        path=filedialog.askopenfilename(title='选择已核对的 markers_merged.csv',filetypes=[('点位表','*.csv')])
+        if not path:return
+        from point_import import import_points
+        rows=import_points(path)
+        messagebox.showinfo('导入成功',f'已导入 {len(rows)} 个地面点。请重新打开助手加载点位。')
+        self.close()
+    def import_map(self):
+        if self.busy or Instance('survey').exists():raise Stop('请等待后台任务停止后再导入')
+        path=filedialog.askopenfilename(title='导入本机底图',filetypes=[('地图与探索','*.zip')])
+        if not path:return
+        from map_fetch import import_map
+        self.status.set('正在校验并导入本机底图…')
+        self.r.update_idletasks()
+        meta=import_map(path)
+        messagebox.showinfo('导入成功',f"已导入 {len(meta['tiles'])} 张图块和 {len(meta['points'])} 个只读点。请重新打开助手加载底图。")
+        self.close()
     def waypoint(self,e):
         if self.busy or not self.selected or not self.selected.walkable:return
         a,b=map(round,self.world(e))
@@ -355,7 +388,7 @@ class App:
         from atlas_actions import path_for
         m=self.selected
         if not m or not m.walkable:raise Stop('请选择可走位的地面目标')
-        f=DATA/'途经点'/(m.id+'.json')
+        f=WORLD/'途经点'/(m.id+'.json')
         if load:
             if not f.exists():raise Stop('此目标还没有保存途经点')
             pts=json.loads(f.read_text('utf8'))
@@ -376,15 +409,15 @@ class App:
     def transfer(self,load):
         if self.busy:return
         if load:
-            path=filedialog.askopenfilename(title='导入 Gucia 进度',filetypes=[('JSON','*.json')])
+            path=filedialog.askopenfilename(title='导入同版本地图进度',filetypes=[('JSON','*.json')])
             if path:self.status.set('合并了 %d 个完成记录'%import_done(path,self.at.db))
             self.reload()
         else:
-            path=filedialog.asksaveasfilename(title='导出已完成点位',defaultextension='.json',initialfile='Gucia-已完成.json')
+            path=filedialog.asksaveasfilename(title='导出已完成点位',defaultextension='.json',initialfile='本机地图-已完成.json')
             if path:
                 if Path(path).resolve().parent==DATA.resolve():raise Stop('请选择探索存档文件夹以外的导出位置')
                 export_done(path,self.at.db)
-                self.status.set('已导出新版 Gucia 进度')
+                self.status.set('已导出本机地图进度')
     def party_tab(self,page):
         line=row(page)
         label(line,'用途')
@@ -525,14 +558,14 @@ class App:
         dialog.img=ImageTk.PhotoImage(pic)
         ttk.Label(dialog,image=dialog.img).pack(padx=10,pady=10)
         line=row(dialog)
-        label(line,'参考图来自 Gucia Library · Hyperlayer。画面可能随进度变化。')
+        label(line,'本机参考图。画面可能随进度变化。')
         button(line,'关闭',dialog.destroy,side='right')
         dialog.grab_set()
     def photo(self):
         if self.busy or not self.selected:return
         from atlas_media import reference
         m=self.selected
-        self.status.set('加载社区实景，首次联网后缓存在本机…')
+        self.status.set('读取本机实景图…')
         def show(pic):
             self.status.set('已读取 '+m.id+' 的实景参考')
             self.image_dialog(m.id+'   '+m.name,pic)
@@ -556,6 +589,7 @@ class App:
         self.status.set('准备后台任务…  请保持鼠标不动')
         self.r.update_idletasks()
         if op=='chests':
+            if not any(p.item in SIMPLE and p.walkable for p in self.at.db.values()):raise Stop('当前地图没有可巡查的宝箱点位，未发送输入')
             n=self.chestcount.get()
             if not n.isdigit() or not 1<=int(n)<=293:raise Stop('开箱数量上限为 1 到 293')
             self.job=launch(op,'',[int(n),[]])

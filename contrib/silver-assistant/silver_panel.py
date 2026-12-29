@@ -53,7 +53,7 @@ def panel(ui,page):
     ui.blue=tk.BooleanVar(value=False)
     ttk.Checkbutton(b,text='允许蓝色书',variable=ui.blue).pack(side='left',padx=4)
     button(b,'养成 / 继续',lambda:ui.run('train'),'Go.TButton')
-    c=card('探索和配队','按附近地面宝箱巡查，遇阻改道。只在看清开箱提示时交互，待核验和已确认点会跳过。地图页可查机关指引与锁箱答案。')
+    c=card('探索和配队','按附近地面宝箱巡查，遇阻改道。只在看清开箱提示时交互，待核验和已确认点会跳过。按导入的点位显示可查的机关线索。')
     for i,name in enumerate(('查地图','配阵容','标定普通经验材料'),1):
         button(c,name,lambda i=i:ui.tabs.select(i))
     button(c,'查狼人来源',lambda:ui.run('wolves'))
