@@ -67,10 +67,17 @@ class CleanTests(unittest.TestCase):
         self.assertLess(calls[0], 20000)  # 旧实现 1200 点约 718,000 次
 
     def test_float_grid_boundary_still_counts_as_within_one_meter(self):
-        """相距正好 1 米但跨在 floor 网格两侧的点（-1e-17 与 1.0）也要能剪。"""
+        """相距正好 1 米但跨在 floor 网格两侧的点（-1e-17 与 1.0 差 2 格，以及维护者给的
+        -1.0000000000000003e-9 与 0.999999999）也要能剪。"""
         points = [{'位置': [-1e-17, 0.0]}]
         points += [{'位置': [i * 10.0, 0.0]} for i in range(1, 70)]
         points.append({'位置': [1.0, 0.0]})
+        kept = clean([dict(p) for p in points])
+        self.assertEqual(kept, reference([dict(p) for p in points]))
+        self.assertEqual(len(kept), 2)
+        points = [{'位置': [-1.0000000000000003e-9, 0.0]}]
+        points += [{'位置': [i * 10.0, 0.0]} for i in range(1, 70)]
+        points.append({'位置': [0.999999999, 0.0]})
         kept = clean([dict(p) for p in points])
         self.assertEqual(kept, reference([dict(p) for p in points]))
         self.assertEqual(len(kept), 2)

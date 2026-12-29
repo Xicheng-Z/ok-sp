@@ -26,9 +26,7 @@ def clean(points):
     cells = None
 
     def key_of(pos):
-        # 加一点偏移再取格：浮点舍入会让相距正好 1 米的两个点落在相距 2 的格子里
-        # （如 -1e-17 与 1.0），偏移后保证 dist<=1 的点仍落在相邻 3×3 格内。
-        return floor(pos[0] + 1e-9), floor(pos[1] + 1e-9)
+        return floor(pos[0]), floor(pos[1])
 
     for point in points:
         pos = point['位置']
@@ -45,8 +43,10 @@ def clean(points):
                 for i in range(start, len(kept)):  # 含末点，截断时要能从索引里删掉它
                     cells.setdefault(key_of(kept[i]['位置']), []).append(i)
             x, y = key_of(pos)
-            for dx in (-1, 0, 1):
-                for dy in (-1, 0, 1):
+            # 浮点舍入会让 dist<=1 的点落在相距 2 的格子里（如 -1e-17 与 1.0），
+            # 邻域取 5×5 覆盖到 ±2 格，既不移动网格边界也不放宽 1 米判定。
+            for dx in (-2, -1, 0, 1, 2):
+                for dy in (-2, -1, 0, 1, 2):
                     for i in cells.get((x + dx, y + dy), ()):
                         if start <= i < last and (best is None or i < best) and dist(kept[i]['位置'], pos) <= 1:
                             best = i
