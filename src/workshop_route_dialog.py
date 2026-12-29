@@ -3,6 +3,9 @@ from pathlib import Path
 
 from src import workshop_routes as library
 
+INSTALL_ROUTE = '安装并前往采集'
+INSTALL_HINT = '安装后会选用这条路线，保留原文件。到任务页点「运行」才会开始。'
+
 
 def ensure_idle(task):
     """录制和选用路线前，都不能改动正在运行或排队的任务。"""
@@ -10,6 +13,43 @@ def ensure_idle(task):
 
     if task.running or task.enabled or start_queue.busy(task.executor):
         raise library.RouteUnavailable('请先结束正在运行或排队的任务，再录制或选用路线')
+
+
+def gather_task(task=None):
+    from ok import og
+    from ok.ui.qt.tasks.tasks_page import start_pending
+    find = getattr(getattr(og, 'executor', None), 'get_task_by_class_name', None)
+    if task is None and find:
+        task = find('GatherTask')
+    if task is None:
+        raise library.RouteUnavailable('请先在任务页启用自动采集功能。')
+    controller = getattr(getattr(og, 'app', None), 'start_controller', None)
+    if start_pending(task) or getattr(controller, 'starting', False):
+        raise library.RouteUnavailable('任务正在启动，请稍后再试。')
+    return task
+
+
+def go_to_task(window, target, close=None):
+    if close:
+        close()
+    if window is not None and getattr(window, 'tasks_page', None) is not None:
+        window.switch_to(window.tasks_page)
+        window.tasks_page.select_task(target)
+
+
+def install_target(window, task=None):
+    target = gather_task(task)
+    ensure_idle(target)
+    if getattr(window, 'tasks_page', None) is None:
+        raise library.RouteUnavailable('请先打开任务页，或仅保存到路线库。')
+    return target
+
+
+def use_download(window, material, key, *, task=None, close=None):
+    """下载期间可能又开了任务。只在界面线程重新确认并选用刚保存的副本。"""
+    target = install_target(window, task)
+    target.choose_community_route(material, key)
+    go_to_task(window, target, close)
 
 
 def activate_route(task, material, key, *, material_field, mode_field, auto_mode):
@@ -40,6 +80,7 @@ def route_dialog(parent, action='local', *, task=None, client=None, focus_key=No
     if client is None:
         client = Client(previews={(library.KIND,library.SCHEMA):library.preview_shared})
     dialog = QDialog(parent)
+    window = parent.window() if parent else None
     dialog.setWindowTitle('创意工坊 · 采集路线')
     dialog.resize(660,480)
     layout = QVBoxLayout(dialog)
@@ -79,9 +120,11 @@ def route_dialog(parent, action='local', *, task=None, client=None, focus_key=No
     items = []
 
     def browse():
+        from src.workshop_installed import RecordError
+
         page = QDialog(dialog)
         page.setWindowTitle('工坊下载 · 采集路线')
-        page.resize(530,250)
+        page.resize(540,390)
         col = QVBoxLayout(page)
         top = QHBoxLayout()
         code = QLineEdit()
@@ -92,69 +135,130 @@ def route_dialog(parent, action='local', *, task=None, client=None, focus_key=No
         col.addLayout(top)
         results = ComboBox()
         col.addWidget(results)
+        preview = QPlainTextEdit()
+        preview.setReadOnly(True)
+        preview.setAccessibleName('采集路线预览')
+        preview.setPlaceholderText('选择作品后点「预览路线」，核对材料、起点和动作。')
+        col.addWidget(preview, 1)
         message = Label('','secondary',word_wrap=True)
-        col.addWidget(message,1)
-        fetch = Button('下载到路线库','download','primary','small')
-        col.addWidget(fetch)
+        message.setTextFormat(Qt.PlainText)
+        col.addWidget(message)
+        actions = QHBoxLayout()
+        actions.addStretch()
+        fetch = Button('仅保存','download','secondary','small')
+        fetch.setToolTip('只保存到路线库，不改变已选路线')
+        use_route = Button('预览路线',None,'primary','small')
+        use_route.setAutoDefault(False)
+        actions.addWidget(fetch)
+        actions.addWidget(use_route)
+        col.addLayout(actions)
         theme.install(page)
         works = []
         pool = ThreadPoolExecutor(max_workers=1)
         timer = QTimer(page)
         future = None
-        def start(job):
-            nonlocal future
-            search.setEnabled(False)
-            fetch.setEnabled(False)
-            results.setEnabled(False)
+        operation = None
+        previewed = None
+
+        def reset_preview(*_):
+            nonlocal previewed
+            previewed = None
+            preview.clear()
+            use_route.setText('预览路线')
+            use_route.setToolTip('')
+            message.clear()
+
+        def busy(value):
+            for widget in (search, code, results):
+                widget.setEnabled(not value)
+            for widget in (fetch, use_route):
+                widget.setEnabled(not value and 0 <= results.currentIndex() < len(works))
+
+        def start(action, job):
+            nonlocal future, operation
+            if timer.isActive():
+                return
+            operation = action
+            busy(True)
             message.setText('正在连接创意工坊…')
             future = pool.submit(job)
             timer.start(80)
 
         def query():
             text = code.text().strip().upper().removeprefix('SP-')
+            works.clear()
+            results.clear()
+            reset_preview()
+            busy(False)
             if text and not (text.isascii() and text.isdecimal() and len(text)<=12):
                 message.setText('请输入数字分享码，例如 SP-123')
                 return
-            works.clear()
-            results.clear()
             if text and int(text) <= 0:
                 message.setText('请输入有效的分享码')
-                fetch.setEnabled(False)
                 return
-            start(lambda:library.online(client,text))
+            start('query', lambda: library.online(client, text))
 
-        def get():
+        def get(quick):
+            if not 0 <= results.currentIndex() < len(works):
+                return
             item = works[results.currentIndex()]
-            start(lambda:library.download(client,item))
+            if quick and previewed != item:
+                return start('preview', lambda: (item, client.preview(item)))
+            if quick:
+                try:
+                    install_target(window, task)
+                except library.RouteUnavailable as exc:
+                    message.setText(str(exc))
+                    return
+            start('use' if quick else 'save', lambda: library.download(client, item))
 
         def completed():
+            nonlocal previewed
             if not future.done():
                 return
             timer.stop()
-            search.setEnabled(True)
-            results.setEnabled(True)
             try:
                 data = future.result()
-                if isinstance(data,list):
+                if operation == 'query':
                     works[:] = data
                     for work in works:
                         results.addItem(f'{work.name} · @{work.author} · {work.code}')
-                    message.setText(f'共 {len(works)} 条可下载路线。下载后请预览并手动启用。' if works else
+                    message.setText(f'共 {len(works)} 条可下载路线。' if works else
                                     '没有可用的采集路线。可以换一个分享码，或返回导入作者给你的 JSON。')
+                elif operation == 'preview':
+                    item, text = data
+                    if results.currentIndex() >= 0 and works[results.currentIndex()] == item:
+                        previewed = item
+                        preview.setPlainText(text)
+                        use_route.setText(INSTALL_ROUTE)
+                        use_route.setToolTip(INSTALL_HINT)
+                        message.setText(INSTALL_HINT)
                 else:
                     library.save(data)
-                    refresh(library.identity(data))
+                    key = library.identity(data)
+                    refresh(key)
                     status.setText('已下载并校验。确认起点和动作后可启用。')
                     page.accept()
-            except library.RouteUnavailable as exc:
+                    if operation == 'use':
+                        try:
+                            use_download(window, data['material'], key, task=task, close=dialog.accept)
+                        except library.RouteUnavailable as exc:
+                            status.setText('路线已保存，暂未启用。' + str(exc))
+                        except (OSError, ValueError):
+                            status.setText('路线已保存，未能选用，请检查本地路线文件。')
+            except (library.RouteUnavailable, RecordError) as exc:
+                reset_preview()
                 message.setText(str(exc))
             except Exception:
+                reset_preview()
                 message.setText('未能下载或校验作品，请检查网络、分享码和路线版本。')
-            fetch.setEnabled(bool(works))
+            busy(False)
 
         timer.timeout.connect(completed)
+        results.currentIndexChanged.connect(reset_preview)
         search.clicked.connect(query)
-        fetch.clicked.connect(get)
+        fetch.clicked.connect(lambda: get(False))
+        use_route.clicked.connect(lambda: get(True))
         query()
         try:
             page.exec()
@@ -197,39 +301,19 @@ def route_dialog(parent, action='local', *, task=None, client=None, focus_key=No
         combo.blockSignals(False)
         show(combo.currentIndex())
 
-    def gather_task():
-        from ok import og
-        from ok.ui.qt.tasks.tasks_page import start_pending
-        target = task
-        if target is None and getattr(og, 'executor', None) is not None:
-            target = og.executor.get_task_by_class_name('GatherTask')
-        if target is None:
-            raise library.RouteUnavailable('请先在任务页启用自动采集功能。')
-        controller = getattr(getattr(og, 'app', None), 'start_controller', None)
-        if start_pending(target) or getattr(controller, 'starting', False):
-            raise library.RouteUnavailable('任务正在启动，请稍后再试。')
-        return target
-
-    def go_to_task(target):
-        win = parent.window() if parent else None
-        dialog.accept()
-        if win is not None and getattr(win, 'tasks_page', None) is not None:
-            win.switch_to(win.tasks_page)
-            win.tasks_page.select_task(target)
-
     def new_recording():
-        target = gather_task()
+        target = gather_task(task)
         target.prepare_community_recording()
-        go_to_task(target)
+        go_to_task(window, target, dialog.accept)
 
     def toggle():
         key,_,data = items[combo.currentIndex()]
         name = data['material']
-        target = gather_task()
+        target = gather_task(task)
         active = library.choices().get(name)==key
         target.choose_community_route(name, None if active else key)
         if not active:
-            go_to_task(target)
+            go_to_task(window, target, dialog.accept)
             return
         refresh(key)
 

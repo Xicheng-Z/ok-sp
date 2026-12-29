@@ -18,7 +18,8 @@ from src.look.motion import LIGHT, PAGE, POP, Spring, clock, cut
 from src.look.patching import restore
 from src.look.shell import SMOOTH
 from src.workshop_cloud import Work
-from src.workshop_page import AXES, SORT, STATUS, TITLE, VIEWS, VOTES, WARNING, format_description
+from src.workshop_page import AXES, ROUTE, SORT, STATUS, TITLE, VIEWS, VOTES, WARNING, format_description
+from src.workshop_route_dialog import INSTALL_HINT, INSTALL_ROUTE
 
 EDGE, GAP = 30, 16
 RADIUS = glass.KIND['card'][0]
@@ -1111,6 +1112,12 @@ class Details(QWidget):
         line.addStretch()
         if not cloud or item.is_plugin:
             line.addWidget(Label(WARNING, 'secondary'))
+        self.save_only = None
+        if cloud and (item.kind, item.schema) == ROUTE:
+            self.save_only = button('soft', '仅保存', lambda: page.save_data(self.item, self.route_saver))
+            self.save_only.setToolTip('只保存到路线库，不改变已选路线')
+            self.save_only.hide()
+            line.addWidget(self.save_only)
         self.action = Primary('go')
         self.action.clicked.connect(self.activate)
         line.addWidget(self.action)
@@ -1241,6 +1248,8 @@ class Details(QWidget):
             mark = 'next' if self.run else 'bang'
         self.action.set(label, mark)
         self.action.setEnabled(bool(self.run) and not value)
+        if self.save_only:
+            self.save_only.setEnabled(not value and not self.save_only.isHidden())
 
     def activate(self):
         self.running = True
@@ -1259,8 +1268,13 @@ class Details(QWidget):
             self.preview_content = words(value, 'body')
             self.preview_box.addWidget(self.preview_content)
             self.reveal(self.preview_content)
-        if saver:
-            self.action.setToolTip('只添加副本，稍后可在打轴里选用' if (self.item.kind,self.item.schema) in AXES else '保存后请在采集路线中启用')
+        if saver and self.save_only:
+            self.route_saver = saver
+            self.save_only.show()
+            self.action.setToolTip(INSTALL_HINT)
+            self.label, self.run = INSTALL_ROUTE, lambda: self.gallery.page.save_data(self.item, saver, use_route=True)
+        elif saver:
+            self.action.setToolTip('只添加副本，稍后可在打轴里选用')
             self.label, self.run = saver[0], lambda: self.gallery.page.save_data(self.item, saver)
         else:
             self.label, self.run = '已预览', None
@@ -1269,6 +1283,8 @@ class Details(QWidget):
     def saved(self, go, visit):
         if (self.item.kind, self.item.schema) in AXES:
             self.install_notice.hide()
+        if self.save_only:
+            self.save_only.hide()
         self.action.setToolTip('查看刚安装的副本')
         self.label, self.run = go, visit
         self.busy(False)

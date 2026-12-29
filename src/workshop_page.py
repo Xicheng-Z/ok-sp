@@ -5,6 +5,7 @@ import re
 from time import monotonic
 
 from src import workshop, workshop_axis, workshop_installed, workshop_library, workshop_routes
+from src import workshop_route_dialog as route_ui
 from src.workshop_cloud import Client, DEFAULT, Work
 
 TITLE = '创意工坊'
@@ -91,6 +92,8 @@ def explained(operation, *, writing=False, item=None):
         raise
     except Exception as error:
         reason = UNWRITABLE if writing and isinstance(error, OSError) else data_problem(error)
+        if reason == UNWRITABLE and item and (item.kind, item.schema) == ROUTE:
+            reason = '无法写入采集路线库，请检查磁盘空间和文件权限。'
         if item and reason in (MALFORMED, UNSUPPORTED):
             reason = f'作品格式或动作不符合要求。作者要求助手至少为 {item.minimum}，请升级助手或联系作者。'
         raise ValueError(reason) from None
@@ -456,8 +459,7 @@ def build_page(window, *, online=False, client=None, gallery=None):
                 self.account.setText('账号' if self.user else '登录')
 
         def route_library(self):
-            from src.workshop_route_dialog import route_dialog
-            dialog = route_dialog(self, client=client, focus_key=vars(self).pop('saved_route_key', None))
+            dialog = route_ui.route_dialog(self, client=client, focus_key=vars(self).pop('saved_route_key', None))
             dialog.exec()
             dialog.deleteLater()
 
@@ -749,7 +751,8 @@ def build_page(window, *, online=False, client=None, gallery=None):
                 return workshop_axis.read(client.data(item)) if cells else client.preview(item)
 
             def show(value):
-                self.working(False, '' if cells else '仅预览，未应用任何设置。')
+                message = route_ui.INSTALL_HINT if (item.kind, item.schema) == ROUTE else '仅预览，未应用任何设置。'
+                self.working(False, '' if cells else message)
                 if sheet:
                     if self.gallery and self.gallery.sheet is sheet:
                         sheet.preview(value, saver)
@@ -772,22 +775,41 @@ def build_page(window, *, online=False, client=None, gallery=None):
             self.working(False, f'{title}：{reason}')
             show_toast(self, reason, title=title, tone='danger', duration=8000)
 
-        def save_data(self, item, saver):
+        def save_data(self, item, saver, *, use_route=False):
             if self.running or manager._busy:
                 return self.info.setText('请等待当前操作完成后再安装。')
             _, save, go = saver
             route = (item.kind,item.schema)==ROUTE
             sheet = self.gallery and self.gallery.sheet
+            if use_route:
+                if not route:
+                    return
+                try:
+                    route_ui.install_target(window)
+                except workshop_routes.RouteUnavailable as exc:
+                    return self.failed('暂时不能选用路线', str(exc))
 
             def store():
                 payload = explained(lambda: workshop_installed.download(client, item), item=item)
                 if route:
-                    return explained(lambda: (save(payload), workshop_routes.identity(payload)),
-                                     writing=True, item=item)
+                    name = explained(lambda: save(payload), writing=True, item=item)
+                    return name, workshop_routes.identity(payload), payload.get('material')
                 return explained(lambda: save(payload, client.origin, item), writing=True, item=item)
 
             def done(result):
-                name, local_id = result
+                name, local_id = result[:2]
+                if use_route:
+                    self.working(False, f'已保存「{name}」。')
+                    # 关闭预览或切换到其他作品后，不再更改任务设置。
+                    if sheet and (not self.gallery or self.gallery.sheet is not sheet):
+                        return
+                    try:
+                        route_ui.use_download(window, result[2], local_id, close=sheet.dismiss if sheet else None)
+                    except workshop_routes.RouteUnavailable as exc:
+                        self.failed('路线已保存，暂未启用', str(exc))
+                    except (OSError, ValueError):
+                        self.failed('路线已保存', '未能选用路线，请在采集路线库中检查本地文件。')
+                    return
                 def visit():
                     if route:
                         self.saved_route_key = local_id
@@ -853,9 +875,15 @@ def build_page(window, *, online=False, client=None, gallery=None):
             message = format_description(message)
             if saver:
                 message = '<p>' + escape(text).replace('\n', '<br>') + '</p><br>' + message
-            dialog = Dialog(self, title, message, ok_text=saver[0] if saver else '关闭', cancel_text='关闭',
+            route = saver and (item.kind, item.schema) == ROUTE
+            primary = route_ui.INSTALL_ROUTE if route else saver[0] if saver else '关闭'
+            dialog = Dialog(self, title, message, ok_text=primary, cancel_text='关闭',
                             width=min(580 if saver else 550, self.window().width()-32), scroll_message=True)
             dialog.set_cancel_visible(bool(saver))
+            if route:
+                dialog.ok_button.setToolTip(route_ui.INSTALL_HINT)
+                dialog.add_button('save_route', '仅保存')
+                dialog.body.addWidget(Label(route_ui.INSTALL_HINT, 'secondary', word_wrap=True))
             if cloud and item.status == 'published':
                 line = QHBoxLayout()
                 for key, label in VOTES:
@@ -879,6 +907,10 @@ def build_page(window, *, online=False, client=None, gallery=None):
             chosen = dialog.exec()
             choice = dialog.choice
             dialog.deleteLater()
+            if route and chosen:
+                return self.save_data(item, saver, use_route=True)
+            if route and choice == 'save_route':
+                return self.save_data(item, saver)
             if chosen and saver:
                 return self.save_data(item, saver)
             self.choose(item, choice, stars.currentData() if choice == 'stars' else None)
