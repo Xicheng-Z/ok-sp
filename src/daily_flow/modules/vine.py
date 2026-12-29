@@ -6,6 +6,7 @@ from unicodedata import normalize
 from uuid import uuid4
 
 from src.daily_flow.frame_gate import _same_capture
+from src.template_scale import compare_scales
 from src.daily_flow.ocr import blank_hint, read_region_words
 from src.daily_flow.modules.vine_rules import (
     HAND_COUNTS, HAND_TEXTS, SHORT_HANDS, MASKED, RANKS, VALUES, choose, score, thrown_gone,
@@ -51,20 +52,51 @@ NEEDS = tuple('vine_' + k for k in (
     *('d'+str(i) for i in range(5)), *(p+str(i) for p in 'pa' for i in range(1, 5))))
 
 
+def _leading_digit(hit, prefix, region, found, threshold):
+    # unique_hit 只返回中心。仅同一位置的两个候选可复核，按 .02 向上探到次名落选，
+    # 再要求第一名至少多 .06。不同位置、分数接近或同时落选都算冲突。
+    if len(found) != 2:
+        return None
+    # 20×27 模板补偿缩放后宽高可各差两像素，加上中心取整，同一字的中心会略有偏移。
+    (x, y), (u, v) = found.values()
+    if max(abs(x-u), abs(y-v)) > 2:
+        return None
+    for level in range(round(threshold * 100) + 2, 95, 2):
+        ahead = [n for n in found if hit(prefix+str(n), *region, threshold=level/100, strict=True)]
+        if not ahead:
+            return None
+        if len(ahead) == 1:
+            n = ahead[0]
+            if hit(prefix+str(n), *region, threshold=(level+6)/100, strict=True):
+                return n
+            return None
+
+
+@compare_scales()
 def _one(hit, keys, prefix, region, threshold):
-    def read(**relax):
-        found = [v for v in keys if hit(prefix+str(v), *region, threshold=threshold, **relax)]
-        # 未选牌的最后一次出牌。旧模板有光标重叠，另用同格无遮挡的“1”复核。
-        # 新旧模板命中同一数字只计一次；与 2～4 同时命中仍拒绝该帧。
-        clear_threshold = .80 if (relax.get('relax') or getattr(hit, 'read_relax', False)) else .94
-        if prefix == 'p' and 1 not in found and hit('p1_clear', 1235, 673, 1265, 710, threshold=clear_threshold):
-            found.append(1)
-        return found[0] if len(found) == 1 else None
-    value = read()
-    # 已提交后的等待复核档位只在原阈值读不出唯一数字时再试，不能把原阈值下唯一的读数变成冲突。
-    if value is None and getattr(hit, 'counter_relax', False):
-        value = read(relax=True)
-    return value
+    # 每次只读当前帧，从原门槛逐档查到本次允许的下限。已有命中（包括冲突）就不再放宽。
+    passes = min(3, hit.read_pass) if getattr(hit, 'read_relax', False) else 0
+    for i in range(passes + 1):
+        limit = max(.72, threshold - .02*i)
+        found = {}
+        for n in keys:
+            point = hit(prefix+str(n), *region, threshold=limit, strict=True)
+            if point:
+                found[n] = point
+        # 无光标的 1 使用独立小框，不能拿它与整块模板比较分数。
+        clear_threshold = .80 if i or (passes and found) else .94
+        if prefix == 'p' and 1 not in found and hit(
+                'p1_clear', 1235, 673, 1265, 710, threshold=clear_threshold):
+            return None if found else 1
+        if len(found) == 1:
+            return next(iter(found))
+        if found:
+            return _leading_digit(hit, prefix, region, found, limit)
+    if getattr(hit, 'counter_relax', False):
+        found = {n for n in keys if hit(prefix+str(n), *region, threshold=threshold, relax=True)}
+        if prefix == 'p' and hit('p1_clear', 1235, 673, 1265, 710, threshold=.80):
+            found.add(1)
+        return next(iter(found)) if len(found) == 1 else None
 
 
 def _any_counter_hit(match, keys, prefix, region, threshold):
@@ -797,6 +829,7 @@ class Player:
             return hit('vine_'+name, *box, threshold=threshold)
         match.counter_relax = bool(self.counter_pass)
         match.read_relax = bool(self.read_pass)
+        match.read_pass = self.read_pass
 
         if match('notice', 870, 355, 1050, 469, threshold=.86):
             return {'page': 'stuck', 'label': '出现确认提示，未继续红藤操作，请手动核对'}
