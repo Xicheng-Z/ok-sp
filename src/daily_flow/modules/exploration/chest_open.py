@@ -90,14 +90,13 @@ class _Listing:
     def observe(self, view, elapsed):
         previous, self.previous = self.previous, ()
         if view.reward == NONE and view.clear:
-            self.started, self.counts = None, ()
-            self.known.clear()
+            self.started = None  # 这份列表消失了。即使只读全过一帧，也保留它的行和数量。
             return
         if view.reward_owner != LISTED:
             return  # 中间一帧读不准，不能连算两次，也不重置出现时间
         if self.started is None:
-            if self.items:
-                self.conflict = True  # 已有一份完整列表，又来一份，来源不明
+            if self.counts:
+                self.conflict = True  # 消失后再次出现算另一份，即使两份内容相同也分不清来源
                 return
             self.started = elapsed
         if self.started > REWARD_SECONDS or not view.clear:
@@ -314,13 +313,13 @@ def _open(task, gateway, lease, driver, recognise, target_id, action_id, at, key
                 break
             task.sleep(INTERVAL)
             view = look()
+            listing.observe(view, gateway.clock() - pressed)  # 目标矛盾时也要核对最后一帧的数量
             back = track.back(view)
             if State.RESTRICTED in back or (looked and State.UNOPENED in back) or (
                     vanished and back) or (changed and back - {State.CHANGED, State.OPENED}):
                 opened = changed = vanished = False  # 读数前后矛盾，不采信。操作前已确认不是受限的箱子
                 break
             state = view.chests[track.index].state if view.clear and track.placed(view) else State.UNKNOWN
-            listing.observe(view, gateway.clock() - pressed)
             if listing.conflict:
                 break
             gained = track.gained(view)

@@ -124,7 +124,8 @@ class JoinTests(opens.Scene):
         # 中间只是没读准，不算没有；都在 3 秒内也行。
         torn = (word('编号甲', 1674, 408),)
         self.candidate([(gone, LIST)] + [(gone, torn)] * 13 + [(gone, LIST)], cost=.1)
-        self.candidate([(gone, LIST), (gone, ()), (gone, LIST)])
+        # 已看清列表消失，之后再出现的即使内容相同，也无法认定属于这次开箱。
+        self.assertEqual(self.unknown([(gone, LIST), (gone, ()), (gone, LIST)]).reward, co.UNKNOWN)
 
     def test_each_missing_proof_leaves_the_result_unknown(self):
         gone, neither, moved = {'gone': (TARGET,)}, {'gone': (TARGET, OTHER)}, {'gone': (TARGET,), 'dx': 30}
@@ -302,6 +303,27 @@ class UpgradeTests(opens.Scene):
             # 一张读不准的画面不能把同一份列表分成两份，绕过数量冲突。
             torn = replace(view, reward=co.UNKNOWN, reward_owner=None, items=())
             self.assertEqual(self.finish(view, torn, conflict)[1:], (co.UNKNOWN, True))
+
+    def test_one_frame_of_a_different_list_before_a_clear_gap_blocks_confirmation(self):
+        first = self.seen(co.State.OPENED)
+        clear = replace(first, reward=co.NONE, reward_owner=None, items=())
+        later = replace(first, items=(('编号丙', 1), ('编号丁', 2)))
+        result = self.play([opens.READY], [first, clear, later, later])
+        self.assert_released()
+        self.assertEqual((result.reward, result.items, result.pending), (co.UNKNOWN, (), True))
+        self.assertIn('冲突', result.reason)
+        self.assertTrue(self.journal.has_pending())
+        self.assertFalse(self.done)
+
+    def test_restricted_target_does_not_hide_a_quantity_conflict_in_the_same_frame(self):
+        opened = self.seen(co.State.OPENED)
+        restricted = self.seen(co.State.RESTRICTED, items=(('编号甲', 8), ('编号乙', 45)))
+        result = self.play([opens.READY], [opened, opened, restricted])
+        self.assert_released()
+        self.assertEqual((result.opened, result.reward, result.items, result.pending), (False, co.UNKNOWN, (), True))
+        self.assertIn('冲突', result.reason)
+        self.assertTrue(self.journal.has_pending())
+        self.assertFalse(self.done)
 
     def test_equal_counts_do_not_mask_reordered_or_replaced_items(self):
         items = (('编号甲', 5), ('编号乙', 5))
