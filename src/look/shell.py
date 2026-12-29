@@ -16,6 +16,7 @@ from src.look.motion import LEAD, LIGHT, OUT, PAGE, POP, SLIDE, TRAIL, Spring, a
 from src.look.patching import restore
 
 NAV = ('日常', 'check'), ('辅助', 'bolt'), ('打轴', 'bars'), ('跑图', 'route'), ('抽卡', 'star'), ('工坊', 'box'), ('手机远程', 'phone'), ('设置', 'gear')
+ICONS = {'任务': 'check', **dict(NAV)}
 FOOT = '设置',
 # 「设置」里的几页在它左边排成一列。待核验有记录时才出现；查问题用的「诊断」从日志页进，进去了才多出这一行
 GROUP = '设置', '通知', '日志', '待核验', '关于'
@@ -146,8 +147,8 @@ class Dock(QWidget):
         self.now = self.under = self.held = self.menu = self.going = None
         here = [self.update]
         self.top, self.bottom = Spring(0, LEAD, .05, here), Spring(0, LEAD, .05, here)
-        self.hover = {name: Spring(0, LIGHT, .004, here) for name, _ in NAV}
-        self.size_ = {name: Spring(1, POP, .0005, here) for name, _ in NAV}
+        self.hover = {name: Spring(0, LIGHT, .004, here) for name in ICONS}
+        self.size_ = {name: Spring(1, POP, .0005, here) for name in ICONS}
         self.ink = Ink(self)
         theme.changed.connect(self.update)
 
@@ -175,14 +176,19 @@ class Dock(QWidget):
         nav, desk = self.win.navigation, self.desk()
         self.pages = {page_name(nav.item(key).text()): key for key in nav.keys()}
         self.keys = {name: self.pages[name] for name, _ in NAV if name in self.pages}
+        home = '日常'
         if desk is not None:
-            self.keys.update(dict.fromkeys(('日常', '跑图', '辅助'), desk.page.objectName()))
+            if getattr(desk, 'daily_task', True) is None:
+                home = '任务'
+            self.keys.update(dict.fromkeys((home, '跑图'), desk.page.objectName()))
+            if home == '日常' or desk.page.trigger_tasks:
+                self.keys['辅助'] = desk.page.objectName()
         elif '任务' in self.pages:
             # 新任务页没接上时，仍能从竖栏回到框架保留的原版任务页。
             self.keys['日常'] = self.pages['任务']
-        self.names = [name for name, _ in NAV if name in self.keys]
+        self.names = [name for name in ICONS if name in self.keys]
         name = next((n for n, key in self.pages.items() if key == nav.current_key()), None)
-        self.now = self.place(name) if name != '任务' else (desk and desk.origin) or '日常'
+        self.now = self.place(name) if name != '任务' else (desk and desk.origin) or home
         self.follow()
 
     @staticmethod
@@ -316,7 +322,7 @@ class Dock(QWidget):
         p.save()
         p.translate(spot.center())
         p.scale(size, size)
-        dock_label(p, name, dict(NAV)[name], color, spot.height(), dpr, weight)
+        dock_label(p, name, ICONS[name], color, spot.height(), dpr, weight)
         if any(key in self.marked for n, key in self.pages.items() if n != '任务' and self.place(n) == name):
             solid(p, QRectF(9, -23, 7, 7), 3.5, tone('live'))
         p.restore()

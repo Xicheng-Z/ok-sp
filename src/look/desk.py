@@ -169,9 +169,6 @@ class Sheet(QWidget):
                 or len(shown(self.task, tile.every)) > len(shown(self.task, tile.keys))):
             self.all = More(self.rows)
             self.all.clicked.connect(lambda: desk.unfold(self))
-        self.off = More(self.rows, '拿掉这一项', None) if tile.removable() else None
-        if self.off:
-            self.off.clicked.connect(lambda: owner.remove(tile))
         self.build()
         self.setMouseTracking(True)
         QApplication.instance().installEventFilter(self)
@@ -246,14 +243,12 @@ class Sheet(QWidget):
             self.plan.setGeometry(0, y, self.WIDE - 16, high)
             self.plan.show()
             y += high
-        last = [b for b in (self.off, self.all) if b]
-        for i, button in enumerate(last):
-            each = (self.WIDE - 16 - 8 * (len(last) - 1)) / len(last)
-            button.setGeometry(round(i * (each + 8)), y, round(each), 38)
-            button.show()
-        y += 38 if last else 0
+        if self.all:
+            self.all.setGeometry(0, y, self.WIDE - 16, 38)
+            self.all.show()
+            y += 38
         self.rows.setFixedSize(self.WIDE - 16, y + 12)
-        self.high = self.head + y + (8 if last else 12)
+        self.high = self.head + y + (8 if self.all else 12)
         self.follow()
 
     def edited(self, key):
@@ -283,16 +278,10 @@ class Sheet(QWidget):
         self.on = on
         if self.rows.isVisible() or not self.images:
             rows = sorted(filter(None, [self.ask, *self.fields, self.plan, self.all, self.action]), key=lambda f: f.y())
-            self.images = [self.pair() if f is self.all and self.off else picture(f) for f in rows]
-            if self.off and not self.all:
-                self.images.append(picture(self.off))
+            self.images = [picture(f) for f in rows]
         self.rows.hide()
         self.shoot()
         self.grow.aim(float(on), WINDOW if on else CLOSE)
-
-    def pair(self):
-        """最下面并排的两个键拍成一张。"""
-        return picture(self.rows, QRect(0, self.all.y(), self.rows.width(), self.all.height()))
 
     def drop_background(self):
         self.back = None
@@ -497,7 +486,7 @@ class CardsBody(Panel):
         self.plan, self.plain_keys = None, []
         self.tiles = [Tile(self, name, name, symbol, text, own, own) for name, symbol, own, text in more]
         self.title = 0
-        self.off = self.fight = self.energy_key = None
+        self.fight = self.energy_key = None
         if isinstance(getattr(desk, 'came', None), Today.make):
             from src.daily_flow import consumption_plan as cp
             if desk.came.key in (cp.AUTO, '自动重案回顾'):
@@ -510,9 +499,6 @@ class CardsBody(Panel):
                 self.fight.setAccessibleName('战斗时')
                 self.fight.setFixedSize(self.fight.sizeHint())
                 self.fight.changed.connect(self.combat_changed)
-            if desk.came.removable():
-                self.off = More(self, '拿掉这一项', None)
-                self.off.clicked.connect(self.remove_item)
         self.build()
 
     def combat_changed(self, chosen):
@@ -520,12 +506,6 @@ class CardsBody(Panel):
             self.task.config[k] = label in chosen
         self.desk.edited(self)
         self.update()
-
-    def remove_item(self):
-        tile = self.desk.came
-        if tile and not self.desk.locked():
-            self.desk.fold()
-            self.desk.board.remove(tile)
 
     def build(self):
         from src import daily_extended_ui as extended
@@ -618,9 +598,6 @@ class CardsBody(Panel):
             self.fight.move(round(x + wide - self.fight.width() - 18), round(y + (FIGHT - self.fight.height()) / 2))
             self.fight_top = y
             y += FIGHT + 10
-        if self.off:
-            self.off.setGeometry(x, y, 150, 42)
-            y += 48
         self.setMinimumHeight(int(y + 24))
         self.dims()
         self.update()
@@ -1059,11 +1036,19 @@ class Desk(QWidget):
         from src import daily_timer
         daily_timer.run_request(self, 'read', '', self.timed)
 
+    @property
+    def daily_task(self):
+        return next((t for t in self.page.onetime_tasks if getattr(t, 'manual_daily', False)
+                     and not getattr(t, 'weekly_only', False)), None)
+
     def visit(self, name):
-        """左边竖栏的前三格。"""
-        if name == '日常':
+        """专项入口没有日常，回到第一项可用任务。"""
+        if name in ('日常', '任务'):
             self.origin = None
-            daily = next(t for t in self.page.onetime_tasks if getattr(t, 'manual_daily', False) and not getattr(t, 'weekly_only', False))
+            daily = self.daily_task
+            if daily is None:
+                tasks = self.page.onetime_tasks or self.page.trigger_tasks
+                return self.page.select_task(tasks[0] if tasks else None)
             return self.page.select_task(daily) if self.task is not daily or self.came is None else self.fold()
         self.show_shelf(name)
 
@@ -1211,10 +1196,10 @@ class Desk(QWidget):
             stage.clear_old()
         view = self.cache.pop(task, None)
         if self.daily:
-            from src.daily_flow.daily_plans import Plans
+            from src.daily_flow.daily_plans import open_plans
             if not self.plans or self.plans.task is not task:
                 try:
-                    self.plans = Plans(task)
+                    self.plans, self.plan_notice = open_plans(task)
                 except ValueError as error:
                     self.plans = None
                     self.plan_notice = str(error)
@@ -1814,8 +1799,10 @@ class Desk(QWidget):
             base.set_trigger_enabled(task, on)
 
     def refresh(self):
-        if self.temporary and not base.task_active(self.temporary[0]) and not self.temporary[0].running and not self.temporary[0].paused:
-            self.finish_one()
+        if self.temporary:
+            from src.daily_preset_dialog import busy
+            if not busy(self.temporary[0]):     # 从排队到真正开始有一小段什么都不亮，那时还不能把勾选还回去
+                self.finish_one()
         self.list.refresh()
         if self.shelf:
             self.shelf.refresh()

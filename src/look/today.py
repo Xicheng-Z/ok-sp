@@ -33,7 +33,7 @@ def sizes(height, need):
 
 
 class Item(Tile):
-    """没加的小而暗，只写名字；加上以后一边飞上去，一边长成亮的大卡片。"""
+    """没加的小卡也保留刚跑完的结果。"""
 
     def __init__(self, owner, *args, **more):
         self.m, self.swap = Spring(0, PAGE, .002), Spring(1, POP, .004)
@@ -64,10 +64,6 @@ class Item(Tile):
             self.swap.aim(1)
 
     # ---- 小窗里的那一句 ----
-    def removable(self):
-        """点卡片就能取消；还差一步或要看一眼的点了是打开，才在里面放「拿掉这一项」。"""
-        return self.owner.picked(self) and (self.needs or self.kind == 'look')
-
     def question(self, sheet):
         text = plain.advice(self.owner.task, self.key) if self.kind == 'look' else ''
         if self.key == cp.AUTO and not text:
@@ -130,13 +126,15 @@ class Item(Tile):
         self._mark(p, box, d, count, whole)
         x = box.right() + mix(12, 14, m)
         room, y = rect.right() - x - mix(DO + 26, 42, m), mix(mid - 11, mid - 23, m)
+        if self.kind:
+            y = mid - 22 - m
         for px, weight, strength, color in ((14.5, 500, 1 - m, 'text_secondary'), (15.5, 600, m, 'text')):
             if strength > .01:
                 p.setOpacity(whole * strength)
                 p.setFont(font(px, weight))
                 p.setPen(tone(color))
                 p.drawText(QRectF(x, y, room, 22), LEFT, short(self.name, px, weight, room))
-        say = cut(m * 1.8 - .8)
+        say = 1. if self.kind else cut(m * 1.8 - .8)
         if say > .01:
             p.setOpacity(whole * say)
             gold = self.live or self.kind == 'look' or not self.kind and self.needs
@@ -160,6 +158,8 @@ class Item(Tile):
 
     def _mark(self, p, box, d, count, whole):
         k, t = cut(self.badge.x, 0, 1.3), self.swap.x
+        if self.kind:
+            k = max(k, t)
         if k < .02:
             return
         p.save()
@@ -347,7 +347,7 @@ class Today(Board):
     def zone(self, tile, pos):
         """点在卡片右边哪一格：'set' 进设置，'run' 只跑这一件；别处是加上或拿掉。"""
         far, on = tile.rect().right() - pos.x(), self.picked(tile)
-        if tile.keys and far < (46 if on else DO - 18):
+        if (tile.keys or tile.kind == 'look') and far < (46 if on else DO - 18):
             return 'set'
         if not on and self.desk.plans and self.desk.plans.cleared and far < DO + 26:
             return 'run'
@@ -425,13 +425,7 @@ class Today(Board):
             tile.x.v += 240
             tile.x.aim(tile.x.to, (.24, .34))
             return self.desk.hint('正在运行或排队，结束后再改')
-        if self.picked(tile) and (tile.kind == 'look' or tile.needs):
-            return self.open(tile)      # 金色的点开看怎么办，要拿掉在小窗里拿
         self.change(tile, at)
-
-    def remove(self, tile):
-        self.desk.close_sheet()
-        self.change(tile)
 
     def open(self, tile):
         if not tile.keys and tile.kind != 'look':
@@ -469,7 +463,7 @@ class Today(Board):
             self.place()
         said = plain.cards(self.task)
         for tile in self.tiles:
-            say = said.get(tile.key) if self.picked(tile) else None
+            say = said.get(tile.key) if not active or self.picked(tile) else None
             now = active and say is not None and say.kind == 'now'
             if now and not tile.glow.to:
                 tile.flow.jump(0)

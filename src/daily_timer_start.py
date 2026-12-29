@@ -204,7 +204,7 @@ def _watch(runtime, task, restore, cold):
 
 def request_start(runtime, window=None, *, cold=False):
     """两种定时入口共用，不改页面选择和 Windows 参数。"""
-    from src.daily_flow.daily_plans import Plans, borrow_timer
+    from src.daily_flow.daily_plans import borrow_timer
 
     give_back = None
 
@@ -222,9 +222,8 @@ def request_start(runtime, window=None, *, cold=False):
         task = runtime.get_onetime_task(timer.TASK)
         if getattr(task, '_timed_plan', False) is True:
             return record(BUSY, window)
-        if (cold and isinstance(task.config, dict) and getattr(task.config, 'config_file', None)
-                and getattr(task, '_daily_plans', None) is None):
-            Plans(task)  # 上次可能在清空状态下关掉了助手
+        if isinstance(getattr(task, '_plan_error', None), str):
+            return record(task._plan_error, window)
         give_back, message = borrow_timer(task) if isinstance(task.config, dict) else (None, '')
         if give_back:
             _watch(runtime, task, restore, cold)

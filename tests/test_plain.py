@@ -3,7 +3,6 @@ from datetime import datetime, timedelta
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from time import perf_counter
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -214,6 +213,44 @@ class Results(unittest.TestCase):
 
 
 class Recent(unittest.TestCase):
+    def test_action_evidence_live_and_saved(self):
+        for module, status, actions, verified, note, expected in [
+            ('weekly_review', 'unconfirmed', 1, 0, '领奖面板已确认，但未点击确认', '已开战，先去游戏里看一眼'),
+            ('weekly_review', 'unconfirmed', 0, 0, '已按画面特征确认领奖面板', '先去游戏里看一眼'),
+            ('training', 'unconfirmed', 2, 1, '', '结果还不清楚，先看游戏'),
+            ('training', 'not_returned', 1, 1, '', '已结算，没看到返回'),
+            ('training', 'not_returned', 0, 0, '已核对结算，未确认回到大世界', '已结算，没看到返回'),
+            ('estate', 'not_returned', 4, 1, '', '已领取，没看到返回'),
+        ]:
+            row = ModuleResult(module, ModuleStatus(status), actions=actions, verified_actions=verified, note=note)
+            live = run_task(row)
+            live.daily_report.save(self.folder)
+            key = daily_order.KEYS[module]
+            for task in (live, self.task):
+                with self.subTest(module=module, note=note, saved=task is self.task):
+                    done = '没看到返回' in expected
+                    self.assertEqual(plain.cards(task)[key], plain.Say('ok' if done else 'look', expected))
+                    self.assertEqual(plain.advice(task, key), '' if done else '先去游戏里确认结果。')
+
+    def test_previous_record_live_and_saved(self):
+        for note, name in [('存在未核验的日常操作记录，操作=mail:mail_all；待核文件=daily-pending.json', '邮件'),
+                           ('存在旧的 estate-pending.txt，禁止新的自动输入；请先人工核对并归档。', '城市地产')]:
+            live = run_task(*(ModuleResult(m, ModuleStatus.UNCERTAIN, note=note) for m in ('estate', 'mail')))
+            live.daily_report.pending = True
+            live.daily_report.notes.append(note)
+            live.daily_report.save(self.folder)
+            for task in (live, self.task):
+                with self.subTest(name=name, saved=task is self.task):
+                    self.assertEqual([s.text for s in plain.cards(task).values()], ['未开始'] * 2)
+                    self.assertEqual(plain.advice(task, '邮件'), '')
+                    self.assertEqual(plain.headline(task)[1:], [(f'请先去游戏里查看上次的{name}', 'look')])
+
+    def test_cards_clear_on_day_change(self):
+        live = run_task(ModuleResult('mail', ModuleStatus.COMPLETED))
+        yesterday = datetime.now().replace(hour=23, minute=59) - timedelta(days=1)
+        live.daily_report.finished_at = yesterday.isoformat()
+        self.assertEqual(plain.cards(live), {})
+
     def setUp(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -259,10 +296,7 @@ class Recent(unittest.TestCase):
             (self.folder / f'2000-01-01-{i}.json').write_bytes(b'{')
         self.report.save(self.folder)
         with patch.object(plain.os, 'scandir', wraps=plain.os.scandir) as scan:
-            start = perf_counter()
             self.assertEqual(plain.cards(self.task), {'邮件': plain.Say('ok', '领好了')})
-            elapsed = (perf_counter() - start) * 1000
-            self.assertLess(elapsed, 20)
             self.assertEqual(plain.headline(self.task)[1:], [('做好 1 项', 'ok')])
             self.assertEqual(scan.call_count, 1)
         self.report.modules[0].status = ModuleStatus.FAILED

@@ -166,11 +166,11 @@ def adopt_training(daily, training, touched=None):
     from src.daily_flow import consumption_plan as cp
     from src.daily_flow.modules import training_options, training_queue as queue, training_run as run
     old, config = training.config, daily.config
-    if not old.get(queue.QUEUE) and old.get(run.RUNS, 1) == 1:
-        return
-    if old.get(queue.QUEUE):
-        items = queue.read({**old, queue.ENABLE: True})
+    items = queue.read(old)
+    if items:
         visits = [(item.target, item.rounds) for item in items]
+    elif old.get(run.RUNS, 1) == 1:
+        return
     else:
         visits = [(training_options.selected(old), old[run.RUNS])]
     rate = old.get(run.RATE)
@@ -206,8 +206,9 @@ def adopt_training(daily, training, touched=None):
             raise ValueError('副本清单未能核实，旧历练队列已保留') from error
     if touched:
         touched()
-    old[queue.ENABLE] = False
-    old[queue.QUEUE] = []
+    if items:
+        old[queue.ENABLE] = False
+        old[queue.QUEUE] = []
     old[run.RUNS] = 1
     return True
 

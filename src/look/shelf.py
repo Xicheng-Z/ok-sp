@@ -7,11 +7,11 @@ from ok.ui.qt.tasks import tasks_page as base
 from src import axis_local, task_registry as registry
 from src.daily_flow import axis
 from src.look.controls import LEFT, Chips, Segments, Toggle, blend, font, gradient, short, solid, symbol, tone, wide
-from src.look.board import SPACE_X, More, Sliding, Tile, summary
+from src.look.board import SPACE_X, Board, More, Sliding, Tile, summary
 from src.look.desk_meta import common, spec, symbol_of
 from src.look.desk_meta import short as brief
 from src.look.motion import OUT, POP, SLIDE, Spring, cut
-from src.look.today import columns, sizes
+from src.look.today import Today, columns, sizes
 from src.task_registry import DAILY, LIVE
 
 SINGLE, ASSIST = '跑图', '辅助'
@@ -52,11 +52,40 @@ def paint_head(p, box, r, tile, px, room, d):
                   face=font(small), elide=True)
 
 
-class Shelf(Sliding):
-    """两页共用：悬停、按下、滚动。"""
+def other_tasks(desk, tiles):
+    """按实际清单去重。历练和重案用日常的开关键，接着跑的卡片带自己的任务。"""
+    page, daily = desk.page, desk.daily_task
+    covered = {tile.task for tile in tiles}
+    keys = set()
+    if daily is not None:
+        covered.add(daily)
+        for _, rows in Today.items(daily):
+            for row in rows:
+                if len(row) == 7:
+                    covered.add(row[-1])
+                else:
+                    keys.add(row[0])
+    elif page.onetime_tasks:
+        covered.add(page.onetime_tasks[0])  # 竖栏「任务」
+    hosts = {type(t).__name__ for t in page.trigger_tasks}
+    for task in page.onetime_tasks:
+        if task in covered:
+            continue
+        item = registry.definition(task)
+        if item:
+            if item.kind in (registry.PAGE, registry.LAUNCH, registry.BACKGROUND) or item.advanced_for in hosts:
+                continue
+            if item.kind == registry.MANUAL and task.name in keys:
+                continue
+        yield task
+
+
+class Shelf(Board):
+    """沿用日常的方向键、打开和滚动，不建日常清单，也不能拖动排序。"""
+    running = False
 
     def __init__(self, desk, name, parent):
-        super().__init__(desk, None, parent)
+        Sliding.__init__(self, desk, None, parent)
         self.name, self.only, self.heads, self.tops = name, False, [], []
         for title, items in registry.grouped(desk.page.onetime_tasks, desk.page.trigger_tasks):
             if name == SINGLE:
@@ -71,8 +100,34 @@ class Shelf(Sliding):
         if doors:
             self.heads.append(TRIAL)
             self.tiles += [Door(self, page, len(self.heads) - 1) for page in doors]
+        if name == SINGLE and (others := list(other_tasks(desk, self.tiles))):
+            self.heads.append('其他')
+            self.tiles += [self.make(task, len(self.heads) - 1) for task in others]
         self.place(True)
         self.refresh()
+
+    def walk(self):
+        return self.tiles
+
+    def columns(self):
+        return columns(self) if self.name == SINGLE else (1, self.width())
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        if self.tiles and event.reason() in (Qt.TabFocusReason, Qt.BacktabFocusReason):
+            self.focus = self.focus or self.tiles[0]
+            self.reveal(self.focus)
+            self.update()
+
+    def keyPressEvent(self, event):
+        if event.modifiers() & Qt.AltModifier or event.key() == Qt.Key_Escape:
+            return Sliding.keyPressEvent(self, event)
+        super().keyPressEvent(event)
+
+    def open(self, tile):
+        tile.click(tile.rect().center())
+
+    toggle = open
 
     def head(self, group):
         """这一组的名字占多高。"""
@@ -100,13 +155,21 @@ class Shelf(Sliding):
             for tile in self.tiles:
                 tile.paint(p, d)
             self.desk.soften(p, self)
+            if self.focus and self.hasFocus():
+                p.setPen(tone('link'))
+                p.setBrush(Qt.NoBrush)
+                p.drawRoundedRect(self.focus.rect().adjusted(1.5, 1.5, -1.5, -1.5), 22, 22)
             self.fade_edge(p, d)
             self.fade_edge(p, d, True)
 
     def mousePressEvent(self, event):
+        self.focus = None
+        self.update()
         self.down = tile = self.hit(event.position()) if event.button() == Qt.LeftButton else None
         if tile:
             tile.press.aim(tile.sink, OUT)
+
+    mouseDoubleClickEvent = mousePressEvent
 
     def mouseMoveEvent(self, event):
         self.hover(event.position())

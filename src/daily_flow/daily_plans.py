@@ -1,4 +1,6 @@
 """一键日常的本地方案。旧窗口的方案只在首次打开时导入，配置里的授权不随方案走。"""
+from datetime import datetime
+import hashlib
 import json
 from pathlib import Path
 
@@ -7,9 +9,44 @@ from src.daily_flow import daily_order, daily_presets as presets
 
 BASE = '日常'
 _DAMAGED = '日常方案文件损坏或版本不兼容，已保留原文件'
+_RECOVERY_ERROR = '日常设置未恢复，请打开「日常」检查。'
+_HEALED = '方案文件坏了，原文件已留底。请核对一遍勾选和消耗设置'
 
 
-def _read(path):
+class Damaged(ValueError):
+    pass
+
+
+def _snapshot(values, cleared):
+    # 校验整组原值，避免缺项或布尔值损坏后仍按授权处理。
+    raw = json.dumps([values, cleared], sort_keys=True, allow_nan=False).encode()
+    return dict(values=values, cleared=cleared, checksum=hashlib.sha256(raw).hexdigest())
+
+
+def _validate_snapshot(saved):
+    if not isinstance(saved, dict):
+        raise ValueError
+    values, cleared = saved.get('values'), saved.get('cleared')
+    if (not isinstance(values, dict) or type(cleared) is not bool
+            or saved != _snapshot(values, cleared)):
+        raise ValueError
+    training, options = presets.training, presets.training_options
+    flags = {*daily_order.DEFAULT, *presets.TOPUP.values(), presets.REPORT, presets.cp.GOAL, presets.cp.ONLY}
+    allowed = {*flags, daily_order.KEY, training.BUDGET, training.RESERVE, training.RATE,
+               training.TARGET, presets.TIMEOUT, *options.GROUPS}
+    if values.keys() - allowed or any(type(values[k]) is not bool for k in flags & values.keys()):
+        raise ValueError
+    order = values.get(daily_order.KEY, [])
+    if not isinstance(order, list) or any(k not in daily_order.DEFAULT for k in order):
+        raise ValueError
+    for group in values.keys() & options.GROUPS.keys():
+        if values[group] not in (options.CHOOSE, *options.GROUPS[group]):
+            raise ValueError
+    presets.capture(values)
+
+
+def _read(path, loose=False):
+    """loose：借用前的原值坏了就丢掉它，方案照样读出来。"""
     try:
         with path.open('rb') as stream:
             raw = stream.read(presets.MAX_SIZE + 1)
@@ -25,8 +62,17 @@ def _read(path):
             raise ValueError
         state.setdefault('base', BASE)
         state.setdefault('temporary', False)
-        if set(state) != {'version', 'active', 'timer', 'plans', 'base', 'temporary'}:
+        if set(state) - {'original'} != {'version', 'active', 'timer', 'plans', 'base', 'temporary'}:
             raise ValueError
+        if 'original' in state:
+            try:
+                if state['temporary'] is not True:
+                    raise ValueError
+                _validate_snapshot(state['original'])
+            except (TypeError, ValueError, RecursionError):
+                if not loose:
+                    raise
+                del state['original']
         plans = state['plans']
         if (type(state['version']) is not int or state['version'] != 1
                 or not isinstance(plans, dict) or state['base'] not in plans
@@ -41,7 +87,7 @@ def _read(path):
             presets.validate(data)
         return state
     except (TypeError, ValueError, RecursionError) as exc:
-        raise ValueError(_DAMAGED) from exc
+        raise Damaged(_DAMAGED) from exc
 
 
 def _upgrade(config, legacy):
@@ -69,8 +115,12 @@ def _write(path, before, after):
         raise ValueError('日常方案保存失败，请检查磁盘空间和权限') from exc
 
 
-def _patch(task, data):
+def _patch(task, data, saved=None):
     config = task.config
+    if saved:
+        # 借用前已清空时，先还原借走的值，再撤销临时勾选。
+        original = saved['values']
+        config = {**config, **original}
     available = {i for i, key in daily_order.KEYS.items() if key in config}
     if getattr(task, 'executor', None) is not None:
         from src.daily_flow import extras
@@ -78,7 +128,9 @@ def _patch(task, data):
             if i in data['enabled'] and extras.task_of(task, key) is None:
                 available.discard(i)
     patch = presets.changes(config, data, available)
-    validate = getattr(config, 'validate', None)
+    if saved:
+        patch = {**original, **patch} if saved['cleared'] else {**patch, **original}
+    validate = getattr(task.config, 'validate', None)
     if validate and not all(validate(k, v) for k, v in patch.items()):
         raise ValueError('方案设置未通过检查，未切换')
     return patch
@@ -86,6 +138,36 @@ def _patch(task, data):
 
 def _path(task):
     return Path(task.config.config_file).with_name('daily_plans.json')
+
+
+def recover(task):
+    """启动只处理上次中断的方案，不提前创建或迁移方案文件。"""
+    if not getattr(task.config, 'config_file', None):
+        return
+    try:
+        Plans(task, recover_only=True)
+    except (ValueError, OSError):
+        task._plan_error = _RECOVERY_ERROR
+
+
+def open_plans(task):
+    """打开「日常」时用，返回方案和要说的话。文件坏了就改名留底：认得出的方案都留着，
+    丢掉的授权不替玩家打开；都认不出才从现在的勾选重来。"""
+    try:
+        return Plans(task), None
+    except Damaged:
+        path = _path(task)
+    try:
+        state = _read(path, loose=True)
+    except Damaged:
+        state = None
+    try:
+        path.replace(path.with_name(f'daily_plans.{datetime.now():%Y%m%d-%H%M%S}.bad'))
+        if state:
+            presets.write_json(path, state)
+    except OSError as exc:
+        raise ValueError('无法修好日常方案，请检查文件权限') from exc
+    return Plans(task), _HEALED
 
 
 def borrow_timer(task):
@@ -119,9 +201,16 @@ def borrow_timer(task):
         if file and file.read_bytes() != raw:
             atomic_write_bytes(file, raw, before_replace=lambda: presets.check_current_file(file, current))
         # 定时唤起后才创建的页面也要拿到归还后的状态。
-        task._daily_plans._commit(temporary=state['temporary'])
+        task._daily_plans._commit(temporary=state['temporary'], original=None)
 
-    plans._commit(temporary=True)
+    if patch.keys() - original.keys():
+        raise ValueError('日常设置不完整，请打开「日常」检查。')
+    saved = _snapshot({k: original[k] for k in patch}, plans.cleared)
+    try:
+        _validate_snapshot(saved)
+    except (TypeError, ValueError) as exc:
+        raise ValueError('日常设置有一项认不出，请打开「日常」检查。') from exc
+    plans._commit(temporary=True, original=saved)
     task._timed_plan = True
     dict.update(config, patch)
     return restore, message
@@ -130,25 +219,27 @@ def borrow_timer(task):
 class Plans:
     """页面和定时共用。方案和两个选择一起替换，仅在临时操作中断时回填配置。"""
 
-    def __init__(self, task, path=None):
+    def __init__(self, task, path=None, *, recover_only=False):
         self.task = task
         if path is None:
             path = _path(task)
         self.path = Path(path)
         self._cleared = False
         self._state = _read(self.path)
+        if recover_only and not (self._state and self._state['temporary']):
+            return
         if self._state is None:
             state = _upgrade(task.config, self.path.with_name('daily_presets.json'))
             _write(self.path, None, state)
             self._state = state
         elif getattr(task, '_timed_plan', False):
             self._cleared = task._daily_plans.cleared
+        elif self._state['temporary']:
+            self._apply(_patch(task, self._get(self.active), self._state.get('original')))
         else:
-            if self._state['temporary']:
-                self.restore()
-            else:
-                self.touched()  # 旧版本、其他页面或玩家直接改过配置
+            self.touched()  # 旧版本、其他页面或玩家直接改过配置
         task._daily_plans = self
+        task._plan_error = None
 
     @property
     def base(self):
@@ -179,6 +270,8 @@ class Plans:
 
     def _commit(self, **changes):
         state = {**self._state, **changes}
+        if not state['temporary'] or state.get('original') is None:
+            state.pop('original', None)
         if state != self._state:
             _write(self.path, self._state, state)
             self._state = state
@@ -213,7 +306,12 @@ class Plans:
         self._apply(_patch(self.task, self._get(name)), active=name)
 
     def clear(self):
-        self._apply({k: False for k in daily_order.DEFAULT if self.task.config.get(k) is True}, clear=True)
+        if self.cleared:
+            return
+        # 清空只改勾选，和标记一起存下最新方案即可。
+        config = self.task.config
+        self._apply({k: False for k in daily_order.DEFAULT if config.get(k) is True}, clear=True,
+                    plans={**self._state['plans'], self.active: presets.capture(config)})
 
     def restore(self):
         self.switch(self.active)

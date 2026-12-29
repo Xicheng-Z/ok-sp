@@ -84,10 +84,6 @@ class Tile:
     def rect(self):
         return QRectF(self.x.x, self.y.x - self.owner.offset, self.w, self.high)
 
-    def removable(self):
-        """小窗最下面放不放「拿掉这一项」。"""
-        return False
-
     def question(self, sheet):
         """小窗最上面先问的那一句，没有就不放。"""
 

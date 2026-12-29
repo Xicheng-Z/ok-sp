@@ -9,8 +9,10 @@ from pathlib import Path
 import re
 
 from src.daily_flow import consumption_plan as cp, daily_order, roam_topup
-from src.daily_flow.contracts import ModuleStatus
+from src.daily_flow.contracts import ModuleResult, ModuleStatus
+from src.daily_flow.journal import _SCOPES
 from src.daily_flow.modules.gift_plan import NAMES
+from src.daily_flow.report import DailyReport, blocked_by_previous, pending_summary
 
 _WEEK = daily_order.KEYS['weekly_review']
 _REPORTS = Path('reports/daily')
@@ -94,6 +96,11 @@ def summary(task, key):
 
 _PENDING = Say('look', '前面停了，没轮到')
 _UNCERTAIN = Say('look', '可能领到了，去游戏里看一眼')
+_CHECK = Say('look', '结果还不清楚，先看游戏')
+_BATTLE = Say('look', '已开战，先去游戏里看一眼')
+_PANEL = Say('look', '先去游戏里看一眼')
+_SETTLED = Say('ok', '已结算，没看到返回')
+_BLOCKED = Say('none', '未开始')
 _UNSET = Say('look', '没做，还没选花多少精力')
 _RETRY = {verb: Say('look', verb + '，可以再跑一次') for verb in ('没打完', '没送成', '没领成')}
 
@@ -132,7 +139,7 @@ def _completed(module, note, verified):
             'gift': '送好了', 'roam': '领满 100 了'}.get(module, '做好了')
 
 
-def _result(module, status, note='', verified=0):
+def _result(module, status, note='', verified=0, actions=0):
     if status == 'completed' and module == 'training' and '本次历练未执行' in note:
         return Say('none', '精力不够，没打' if '精力不足' in note else '这次没打')
     if status == 'completed':
@@ -163,6 +170,24 @@ def _result(module, status, note='', verified=0):
         return _UNCERTAIN
     if status == 'not_authorized':
         return _UNSET
+    if status in ('unconfirmed', 'not_returned'):
+        # 周本数开战，历练数领奖，地产和邮件还会把导航算进去。
+        battle = module in ('training', 'weekly_review')
+        if battle and actions > verified:
+            return _BATTLE if module == 'weekly_review' else _CHECK
+        if status == 'not_returned' and verified:
+            return _SETTLED if battle else Say('ok', '已领取，没看到返回')
+        if actions or verified:
+            if verified or '未确认唯一可领目标，未领取' not in note:
+                return _CHECK
+        else:
+            if module == 'training' and status == 'not_returned' and '已核对结算' in note:
+                return _SETTLED
+            if module == 'weekly_review' and any(s in note for s in ('已按画面特征确认领奖面板', '领奖面板已确认',
+                                                                     '领奖面板显示当前精力')):
+                return _PANEL
+            if '已发出领取' in note:
+                return _CHECK
     if module in ('training', 'weekly_review') or module in daily_order.EXTRAS:
         return _RETRY['没打完']
     return _RETRY['没送成' if module == 'gift' else '没领成']
@@ -171,6 +196,27 @@ def _result(module, status, note='', verified=0):
 def _manual(notes):
     return any(re.search(r'F10|手动停止|用户停止|用户接管|检测到手动|检测到按键或鼠标', note)
                for note in notes)
+
+
+def _previous(report):
+    if not report or not blocked_by_previous(report):
+        return ''
+    # 原文写「操作=」，存档脱敏后写「操作 」。只显示已知名称。
+    note = report.notes[0]
+    match = re.search(r'操作[= ]([\w.-]+):', note)
+    if not match:
+        match = re.search(r'daily-pending-([\w-]+)\.json', note)
+    if match:
+        return _SCOPES.get(match[1].replace('-', '_'), '操作')
+    if 'estate-pending.txt' in note:
+        return '城市地产'
+    return '咖啡工坊' if note.startswith('存在未核验的咖啡工坊') else '操作'
+
+
+def _row(row, previous):
+    if previous and row.status is ModuleStatus.UNCERTAIN:
+        return _BLOCKED
+    return _result(row.module_id, row.status, row.note or '', row.verified_actions, row.actions)
 
 
 @lru_cache(maxsize=1)
@@ -200,20 +246,30 @@ def _read_report(path):
             or not isinstance(data['modules'], list)):
         return None
     stopped = data.get('overall_status') in ('interrupted', 'stopped')
-    result = {}
+    # 旧地产提示存档后不再以文件名开头，还原成整轮判断能识别的同一句。
+    legacy = '存在旧的 estate-pending.txt'
+    if notes and notes[0] == pending_summary(legacy):
+        for row in data['modules']:
+            if row.get('note') == notes[0]:
+                row['note'] = legacy
+        notes[0] = legacy
+    report = DailyReport('', '', notes=notes, pending=data.get('pending') is True,
+                         action_count=data.get('action_count', 0))
     for row in data['modules']:
         module, status = row['module_id'], row['status']
         note, count = row.get('note', ''), row.get('verified_actions', 0)
-        if not isinstance(note, str) or type(count) is not int or count < 0:
+        actions = row.get('actions', 0)
+        if not isinstance(note, str) or any(type(n) is not int or n < 0 for n in (actions, count)):
             return None
         if status == 'interrupted':
             stopped = True
-        else:
-            ModuleStatus(status)
-        notes.append(note)
-        if module in daily_order.KEYS:
-            result[daily_order.KEYS[module]] = _result(module, status, note, count)
-    return result, finished, stopped or _manual(notes)
+            status = 'failed'
+        report.modules.append(ModuleResult(module, ModuleStatus(status), note=note,
+                                           actions=actions, verified_actions=count))
+    previous = _previous(report)
+    result = {daily_order.KEYS[row.module_id]: _row(row, previous) for row in report.modules
+              if row.module_id in daily_order.KEYS}
+    return result, finished, stopped or _manual(notes) or _manual(row.note for row in report.modules), previous
 
 
 def _recent():
@@ -227,7 +283,7 @@ def _recent():
                 return saved
     except OSError:
         pass
-    return {}, None, False
+    return {}, None, False, ''
 
 
 def _view(task):
@@ -236,6 +292,7 @@ def _view(task):
     if report is None and not running:
         return _recent()
     progress = daily_order.progress(task)
+    previous = _previous(report)
     now = getattr(task, 'daily_now', None)
     skips = getattr(task, '_build_skips', None)
     rows = list(skips) if isinstance(skips, list) else []
@@ -250,18 +307,18 @@ def _view(task):
             module = next(name for name, switch in daily_order.KEYS.items() if switch == key)
             result[key] = _result(module, 'interrupted')
         elif key in latest:
-            row = latest[key]
-            result[key] = _result(row.module_id, row.status, row.note or '', row.verified_actions)
+            result[key] = _row(latest[key], previous)
     if running:
-        return result, None, False
+        return result, None, False, previous
     finished = datetime.fromisoformat(report.finished_at).astimezone() if report.finished_at else None
     stopped = bool(now or report.overall_status in ('interrupted', 'stopped')
                    or _manual(report.notes) or _manual(row.note or '' for row in rows))
-    return result, finished, stopped
+    return result, finished, stopped, previous
 
 
 def cards(task):
-    return dict(_view(task)[0])
+    result, finished, _, _ = _view(task)
+    return {} if finished and finished.date() != datetime.now().date() else dict(result)
 
 
 def _when(finished):
@@ -277,7 +334,9 @@ def _when(finished):
 
 
 def headline(task):
-    result, finished, stopped = _view(task)
+    result, finished, stopped, previous = _view(task)
+    if previous:
+        return [(_when(finished) + '未开始。', ''), (f'请先去游戏里查看上次的{previous}', 'look')]
     if not result:
         return []
     counts = Counter(say.kind for say in result.values())
@@ -301,6 +360,8 @@ def advice(task, key):
         return ''
     if say == _UNCERTAIN:
         return '去游戏里看一眼有没有到账。'
+    if say in (_BATTLE, _CHECK, _PANEL):
+        return '先去游戏里确认结果。'
     if say == _PENDING:
         return '前面有一项停住了，没轮到它。再按一次「运行」。'
     if say in _RETRY.values():

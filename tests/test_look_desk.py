@@ -247,13 +247,13 @@ class DeskTests(unittest.TestCase):
         clock.settle()
         b.bar.setValue(b.bar.maximum())
         # 首次拿掉会新增一组的名字和一行卡片，再拿掉一整行才会缩短。
-        b.remove(b.line()[-1])
+        b.change(b.line()[-1])
         clock.settle()
         b.bar.setValue(b.bar.maximum())
         end = b.offset
         for _ in range(b.columns()[0]):
             last = [t for t in b.line() if b.picked(t)][-1]
-            self.smooth_move(b, lambda: b.remove(last))
+            self.smooth_move(b, lambda: b.change(last))
             if b.offset < end:
                 break
         self.assertLess(b.offset, end)
@@ -283,7 +283,7 @@ class DeskTests(unittest.TestCase):
         b = self.full_board()
         # 留三项在下面，否则宽窗口恰好放得下整个清单。
         for tile in [t for t in b.line() if not t.keys][:3]:
-            b.remove(tile)
+            b.change(tile)
         clock.settle()
         for size in ((900, 600), (1200, 672)):
             self.shell_size(*size)
@@ -1175,6 +1175,21 @@ class DeskTests(unittest.TestCase):
                 self.assertLessEqual(mail.rect().height(), LOOSE[i])
                 self.assertEqual(mail.rect().top() < b.parts[mail.group][1].x - b.offset, on)
 
+    def test_card_missing_a_choice_still_unticks(self):
+        b = self.desk.board
+        review = next(t for t in b.tiles if t.name == '重案回顾')
+        self.click(b, review.rect().center())       # 加上，还没选花多少精力，设置自己打开
+        clock.settle()
+        self.desk.fold()
+        self.desk.close_sheet()
+        clock.settle()
+        self.assertTrue(b.picked(review) and review.needs)
+        b.reveal(review)
+        clock.settle()
+        self.click(b, review.rect().center())
+        clock.settle()
+        self.assertFalse(b.picked(review) or self.desk.came or self.desk.sheet)
+
     def test_today_energy(self):
         from src.daily_flow import consumption_plan as cp
         b = self.desk.board
@@ -1190,7 +1205,9 @@ class DeskTests(unittest.TestCase):
             self.assertEqual(self.daily.config[cp.TRAIN_MODE_KEY], mode)
             if i:
                 self.assertIsNotNone(body.plan)
-                self.click(body.off, body.off.rect().center())
+                self.desk.fold()
+                clock.settle()
+                self.click(b, train.rect().center())
                 clock.settle()
                 self.assertFalse(b.picked(train))
 
@@ -1221,10 +1238,18 @@ class DeskTests(unittest.TestCase):
         b.follow(False)
         clock.settle()
         self.assertEqual(mail.kind, 'look')
-        self.click(b, mail.rect().center())
+        self.assertFalse(mail.keys)
+        side = mail.rect().center()
+        side.setX(mail.rect().right() - 20)
+        self.click(b, side)
         clock.settle()
         self.assertTrue(b.picked(mail))
         self.assertEqual(self.desk.sheet.ask.accessibleName(), '去游戏里看一眼有没有到账。')
+        self.desk.close_sheet()
+        clock.settle()
+        self.click(b, mail.rect().center())
+        clock.settle()
+        self.assertFalse(b.picked(mail))
 
     def test_keyboard_plans_timer_and_instant_clear(self):
         from PySide6.QtCore import Qt
@@ -1396,6 +1421,22 @@ class DeskTests(unittest.TestCase):
         d.change_plan(d.plans.delete, '周末')
         self.assertEqual(d.plans.active, '平日')
 
+    def test_single_card_keeps_its_choice_until_the_start_is_over(self):
+        from ok import og
+        from src.look.desk import base
+        d, b = self.desk, self.desk.board
+        mail = next(t for t in b.tiles if t.key == '邮件')
+        self.daily.config['城市地产'] = True
+        before = dict(self.daily.config)
+        controller = SimpleNamespace(starting=True)
+        with patch.object(og, 'app', SimpleNamespace(start_controller=controller)), patch.object(base, 'start_task'):
+            d.run_one(mail)
+            d.refresh()
+            self.assertEqual([t.key for t in b.tiles if b.picked(t)], ['邮件'])
+            controller.starting = False
+            d.refresh()
+        self.assertEqual(dict(self.daily.config), before)
+
     def test_single_run_stop_settings(self):
         from src.look.desk import base
         d = self.desk
@@ -1457,7 +1498,8 @@ class DeskTests(unittest.TestCase):
         rows = self.helpers()
         fight, axis = rows['CombatAssist'], rows['AxisTask']
         # 同步执行框架交给线程的函数，保留真实任务间的互斥。
-        with patch('ok.ui.qt.tasks.tasks_page.threading') as threads:
+        from src.look.desk import base
+        with patch.object(base, 'threading') as threads:
             threads.Thread.side_effect = lambda target, **kw: SimpleNamespace(start=target)
             for tile, expected in ((fight, (True, False)), (axis, (False, True)), (axis, (False, False))):
                 tile.switch.click()

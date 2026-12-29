@@ -229,6 +229,13 @@ class DailyUnifiedTask(BaseSPTask):
         # 迁移出错时关闭消费授权，等用户重新确认。
         task_settings.load(self, super().load_config, migrate_config, {training_run.ALLOW: False})
 
+    def post_init(self):
+        super().post_init()
+        # 此时追加任务也已登记，恢复方案时才能核对勾选项。
+        if not getattr(self, 'weekly_only', False):
+            from src.daily_flow.daily_plans import recover
+            recover(self)
+
     def build_modules(self):
         try:
             profiles = load_local_profiles()
@@ -530,6 +537,9 @@ class DailyUnifiedTask(BaseSPTask):
         return preview_identity(self, path, cancelled)
 
     def run(self):
+        if getattr(self, '_plan_error', None):
+            self.log_error(self._plan_error, screenshot=False)
+            return
         config = dict(getattr(self, 'config', None) or self.default_config)
         # 一次性手动任务。显式禁用始终优先，旧设置无需迁移。
         config.setdefault('自动执行授权', True)
@@ -664,7 +674,9 @@ class DailyUnifiedTask(BaseSPTask):
                                  ModuleStatus.SKIPPED_PENDING, ModuleStatus.UNCERTAIN) for m in report.modules))
         finally:
             self.info_set('任务结果', report.summary())
-            if not quiet:
+            if quiet and hasattr(og.my_app, 'last'):
+                og.my_app.last = report.to_observation()
+            elif not quiet:
                 og.my_app.ready.emit(None, report.to_observation())
         if bound and through:
             self.check_runtime()
