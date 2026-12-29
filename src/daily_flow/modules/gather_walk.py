@@ -5,6 +5,8 @@ from src.daily_flow.modules.marker_walk import wrap
 from src.daily_flow.modules.street_routes import Route, _foot
 from src.daily_flow.modules.street_way import Way
 
+AHEAD = 6       # 直段上最多看前面多少米
+
 
 class Trail(Route):
     def __init__(self, say):
@@ -13,41 +15,47 @@ class Trail(Route):
         self.offset = 0
 
     def join(self, here):
-        """被挤开后沿路往前找十五米。走回路上才改进度，避免每帧又往前跳十五米。"""
+        """被挤开后沿路往前找十五米。走回路上才改进度，避免每帧又往前跳十五米。返回路上离得最近的是第几段和那一点。"""
         best = self.index
         foot = _foot(self.path[best-1], self.path[best], here)
-        if dist(here, foot) <= .9:
-            return
-        left = 15-dist(foot, self.path[best])
-        for i in range(best+1, len(self.path)):
-            a, b = self.path[i-1], self.path[i]
-            left -= dist(a, b)
-            if left < 0:
+        if dist(here, foot) > .9:
+            left = 15-dist(foot, self.path[best])
+            for i in range(best+1, len(self.path)):
+                a, b = self.path[i-1], self.path[i]
+                left -= dist(a, b)
+                if left < 0:
+                    break
+                near = _foot(a, b, here)
+                if dist(near, here) < dist(foot, here):
+                    best, foot = i, near
+            if dist(here, foot) <= .9:
+                self.index = best
+        return best, foot
+
+    def ahead(self, i, foot):
+        """从路上离人最近的那一点往前看几步，朝那里斜着并回路上。直着走回最近的一点会冲过头，一路左右来回摆。
+
+        只看过去大致直的一段：中间的点偏了 .65 米以上就停在拐角，不抄近路。"""
+        goal, walked, passed = foot, 0., []
+        for step, before in zip(self.path[i:], [foot, *self.path[i:]]):
+            walked += dist(before, step)
+            if walked > AHEAD and passed or any(dist(p, _foot(foot, step, p)) > .65 for p in passed):
                 break
-            near = _foot(a, b, here)
-            if dist(near, here) < dist(foot, here):
-                best, foot = i, near
-        if dist(here, foot) <= .9:
-            self.index = best
-        else:
-            return foot
+            goal = step
+            passed.append(step)
+        return goal
 
     def turn(self, at, blocked=False, nearby=True):
         here = self.local(at)
-        goal = self.join(here)
-        if goal is None:
+        i, foot = self.join(here)
+        if dist(here, foot) <= .9:
             while dist(here, self.path[self.index]) <= .9:
                 self.index += 1
                 if self.index == len(self.path):
                     self.path = []
                     return None
-            goal = self.path[self.index]
-            # 直段多看几步。拐弯时检查所有中间点到捷径的距离，给转弯留些余量。
-            for i in range(self.index+1, len(self.path)):
-                step = self.path[i]
-                if dist(here, step) > 4 or any(dist(p, _foot(here, step, p)) > .65 for p in self.path[self.index:i]):
-                    break
-                goal = step
+            i, foot = self.index, here
+        goal = self.ahead(i, foot)
         return wrap(degrees(atan2(goal[0]-here[0], goal[1]-here[1]))+self.axis-at[2])
 
 
