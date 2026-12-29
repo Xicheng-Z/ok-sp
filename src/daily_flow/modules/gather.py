@@ -19,6 +19,7 @@ from src.daily_flow.reconnect import offline, recoveries, release_on_reconnect
 RECORD, START, ROADS, ROUNDS = '录一条新路线', '起点巡逻点', '采集路线', '轮数'
 PROGRESS = '采集进度'
 READY = '可以走了，走完按 F10'
+F10 = '按下 F10，停止本次前台操作'
 JITTER = 6     # 同一行的文字框中心允许上下浮动的像素数
 
 
@@ -83,6 +84,7 @@ class GatherRun(street.HuntRun):
     pickups = Pickups
     leap = 5        # 录制时相邻两张画面隔开更多米，就当作定位丢了
     linger = 1      # 走完再等多少秒，最后一步的文字可能在松开 W 后才出现
+    by_f10 = False  # 录制是按 F10 收的尾
     # 即使人比图钉近，也要从同一落点开始。
     already_near = BountyRun.already_near
 
@@ -151,6 +153,7 @@ class GatherRun(street.HuntRun):
     def capture(self, route, ground, points, pickups, presses, seen):
         previous = None
         marks = []
+        self.by_f10 = False
 
         def mark(sample):
             frame, xy, yaw, index = sample
@@ -165,8 +168,9 @@ class GatherRun(street.HuntRun):
                 frame = read_frame(self.gate, self.task, self.native, check, capture=self.task.executor.next_frame)
             except Exception as error:
                 # 开了 F10 快捷开关时框架会直接停用任务。这里和点停止一样，只保存，不再输入。
-                if str(error) != '按下 F10，停止本次前台操作' and type(error).__name__ != 'TaskDisabledException':
+                if str(error) != F10 and type(error).__name__ != 'TaskDisabledException':
                     raise
+                self.by_f10 = str(error) == F10
                 if presses and previous:
                     mark(previous)
                 lost = False

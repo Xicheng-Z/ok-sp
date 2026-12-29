@@ -163,6 +163,19 @@ class Roads(unittest.TestCase):
         self.assertTrue(run.routes.skipped)
         self.assertTrue(run.wanted('狼人', NAMES))
 
+    def test_f10_seen_before_it_is_noted_in_the_background_still_skips(self):
+        """按下的那一刻先被取帧前的检查看到，后台每 40 毫秒才记一次，这时还没记上。"""
+        from src.daily_flow import player_input
+        run = self.run
+        run.start, run.destination, run.landing = lambda _: (Trail(run.say), None), ('狼人', NS(point=(500, 500))), [0, 0]
+        run.road = {'怪物': '狼人', '地名': NAMES}
+        self.assertFalse(player_input.stopped_by_f10(self.task))
+        with (patch.object(routes, 'words', return_value=[]), patch.object(gather, 'SpaceWatch', return_value=NS(stop=lambda: None)),
+              patch.object(gather.BountyRun, 'guard', side_effect=RuntimeError(gather.F10)),
+              patch.object(player_input, 'f10_down', return_value=False)):
+            self.assertIn('先不录', run.record_road())
+        self.assertTrue(run.routes.skipped)
+
     def test_legacy_and_broken_skip_list(self):
         data = {'版本': 1, '路线': [road()]}
         self.path = self.folder/routes.FILE

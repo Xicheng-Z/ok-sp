@@ -139,6 +139,10 @@ class HerdRun(GatherRun):
         route.axis = 0
         return route, self.ground
 
+    def ended_by_f10(self):
+        """录制是按 F10 收的尾。按下的那一刻先被取帧前的检查看到，后台记下来要晚几十毫秒，两处都看。"""
+        return self.by_f10 or player_input.stopped_by_f10(self.task)
+
     def record_road(self):
         # 点中以后地图以它为中心，周围的地名看得更全。以后从别的位置看过来，对得上一个就认得出
         names = {name: [name, x, y] for name, x, y in (*herd_routes.landmarks(
@@ -154,12 +158,12 @@ class HerdRun(GatherRun):
         try:
             points, _, seconds, lost = self.take(*start, ready='走到怪跟前按 F10，打起来也算录好')
         except RuntimeError as error:
-            if str(error) != '没有录到可走的路段，未保存路线' or not player_input.stopped_by_f10(self.task):
+            if str(error) != '没有录到可走的路段，未保存路线' or not self.ended_by_f10():
                 raise
             points, lost = [], False
         if lost:
             return '走到一半认不出位置了，这条路没有保存'
-        if player_input.stopped_by_f10(self.task):
+        if self.ended_by_f10():
             # 录制已经停止，不再输入。沿用快捷键的长按时长，按住时保留急停。
             if player_input.f10_down():
                 sleep(.6)
