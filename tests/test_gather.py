@@ -3,7 +3,7 @@ from contextlib import contextmanager, nullcontext
 from importlib.util import find_spec
 from itertools import cycle
 import json
-from math import ceil, dist
+from math import ceil, cos, dist, radians, sin, tan
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
@@ -88,12 +88,34 @@ class Track(unittest.TestCase):
         route.path = [(0, 0), (0, 1), (0, 2), (1, 2), (2, 2), (3, 2)]
         self.assertLessEqual(route.turn((0, 0, 0)), 30)
 
+    def test_a_push_off_the_road_does_not_start_a_swing(self):
+        """12-29 实机：被挤出去一米多就直直往回走，冲过头再折回来，一百多米的路左右摆了三分钟，最后走不通。"""
+        route = gather.Trail(None)
+        route.origin, route.axis = (0, 0), 0
+        route.path = [(0, y) for y in range(60)]
+        x, y, yaw, away, turned = 1.5, 5., 0., [], []
+        for _ in range(12):                         # 转一下、按着 W 走 0.8 秒，看到画面时已经又走出去一段
+            turn = route.turn((x, y, yaw))
+            for angle, metres in ((yaw, .8), (yaw+turn, 2.6)):
+                x, y = x+metres*sin(radians(angle)), y+metres*cos(radians(angle))
+            yaw += turn
+            away.append(abs(x))
+            turned.append(abs(turn))
+        self.assertLess(max(turned), 45)
+        self.assertLess(max(away[3:]), .9)
+
+    def test_a_slant_back_onto_the_road_does_not_cut_a_corner(self):
+        route = gather.Trail(None)
+        route.origin, route.axis = (0, 0), 0
+        route.path = [(0, y) for y in range(10)]+[(x, 9) for x in range(1, 10)]
+        self.assertLess(abs(1.2+4*tan(radians(route.turn((1.2, 5., 0))))), .5)       # 走到拐角那一行时就在拐角上
+
     def test_rejoin_is_limited_by_distance_along_the_road(self):
         route = gather.Trail(None)
         route.origin, route.axis = (0, 0), 0
         route.path = [(0, y) for y in range(24)]+[(2, y) for y in reversed(range(24))]
         for _ in range(5):
-            self.assertAlmostEqual(route.turn((2, 10, 0)), -90)
+            self.assertAlmostEqual(route.turn((2, 10, 0)), -18.4, delta=.1)     # 斜着往前并到旁边那条，不直直往回走
             self.assertEqual(route.index, 1)
         route.turn((.2, 10, 0))
         self.assertEqual(route.index, 11)
