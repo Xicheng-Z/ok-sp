@@ -1354,7 +1354,7 @@ class Desk(QWidget):
         self.back.clicked.connect(self.fold)
         self.help.clicked.connect(self.explain)
         self.hold.clicked.connect(lambda: self.task and self.task.pause())
-        self.go.clicked.connect(lambda: self.play(self.task))
+        self.go.clicked.connect(self.press)
         self.power.toggled.connect(lambda on: self.task and self.switch(self.task, on))
         self.undo.clicked.connect(self.take_back)
         self.reset.clicked.connect(self.restore)
@@ -1802,7 +1802,7 @@ class Desk(QWidget):
         self.title.put(tile.name, animate=False)
         self.sub.put('改完直接生效，返回后继续选', animate=False)
         self.back.show()
-        self.arrange()
+        self.refresh()
         self.cards.body.arrange()
         if seen(self.right):
             self.grow_cards(at, rows, tile)
@@ -1926,6 +1926,13 @@ class Desk(QWidget):
         if base.og.executor.exclusive_owner is None:
             base.og.app.start_controller.start()
 
+    def press(self):
+        """右上角的键。从清单点进来的设置页上只管停止和继续，不从这里开始整个日常。"""
+        task = self.task
+        if self.came is not None and not (base.task_active(task) or task.enabled and task.paused):
+            return self.refresh()
+        self.play(task)
+
     def play(self, task):
         if task is None:
             return
@@ -1961,9 +1968,10 @@ class Desk(QWidget):
         else:
             self.power.hide()
             waiting = self.came is not None
-            self.go.setVisible(True)
+            paused = bool(task.enabled and task.paused)
+            self.go.setVisible(not waiting or active or paused)
             self.hold.setVisible(bool(task.enabled and task.running and not task.paused) and not waiting)
-            self.go.set('停止' if active else '继续' if task.enabled and task.paused else '运行',
+            self.go.set('停止' if active else '继续' if paused else '运行',
                         'stop' if active else 'play', 'stop' if active else 'go')
         if self.cards and self.cards.body.config_type is not self.cards.body.task.config_type:
             # 运行后多选项变了，旧控件里还是建表时的那一份。

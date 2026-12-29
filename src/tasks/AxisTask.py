@@ -11,11 +11,12 @@ from time import monotonic
 from types import SimpleNamespace
 
 from src import axis_local, axis_overlay, task_settings
-from src.daily_flow import axis, axis_keys, reconnect
+from src.daily_flow import axis, axis_keys, classic_combat, reconnect
 from src.daily_flow.axis_follow import RUNNING, Follow
 from src.daily_flow.axis_play import Play, Seen
 from src.daily_flow.axis_record import Recording
 from src.daily_flow.axis_sender import Sender, Timing
+from src.daily_flow.classic_alert import ClassicAlertDetector
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules import combat, fight_icon, finisher, team_wheel
 from src.daily_flow.player_input import f10_down
@@ -28,7 +29,7 @@ NO_AXIS = '还没有可用的轴，请先到左侧「打轴」页选一套或新
 SHOWN = 1.8     # 按错、漏步的说明显示这么久
 CHECKS = 3      # 开打后最多核对几次队伍；连续两次对不上才算数
 UNCHECKED = 2.  # 一直看不清队伍、没法核对时，程序最多等这么久就开始打
-CLASSIC = '经典模式：化解和轴外的闪避要你自己按'
+CLASSIC = '经典模式：已启用经典化解/闪避预警与红圈 F'
 NORMAL = '启动打完了，接着普攻'
 UNTIMED = '无倒计时，仅提醒'
 UNTIMED_FRAMES = 2  # 连续两帧未看到倒计时再提示，避免开场倒计时晚一帧出现时误闪
@@ -58,10 +59,16 @@ def _lit(state, name):
     return True if state.get(name+'_ready') else False if state.get(name+'_dim') else None
 
 
-class AxisPlayer(combat.Player):
-    """轴里写了处决，只在轮到那一步时找红圈，避免常驻追击抢先按掉。"""
-    def options(self, task):
-        return {**super().options(task), combat.FINISH: False}
+class AxisPlayer(classic_combat.ClassicPlayer):
+    """轴里写了处决，只在轮到那一步时找红圈；经典模式下自动补充化解/闪避预警。"""
+    def __init__(self, prompts=None, *, untimed=False, detector=None, axis_handles_finish=True):
+        super().__init__(
+            prompts,
+            untimed=untimed,
+            detector=detector,
+            force_classic=False,
+            axis_handles_finish=axis_handles_finish,
+        )
 
 
 def _finish(step, frame, state):
@@ -105,13 +112,26 @@ class AxisAssist:
         from src.tasks.CombatTask import TIMEOUT
         for name in (combat.ATTACK, combat.SINGLE, combat.LOCK_ONCE, '大招 Q', '技能 E'):
             self.default_config.pop(name, None)
-        self.default_config.update({WHO: SELF, TIMEOUT: 600})
+        self.default_config.update({
+            WHO: SELF,
+            classic_combat.ALERT_MODE_OPT: classic_combat.DEFAULT_ALERT_LABEL,
+            TIMEOUT: 600,
+        })
         self.config_type[WHO] = {'type': 'drop_down', 'options': [SELF, PROGRAM],
                                  'sub_configs': {PROGRAM: [combat.OPTIONAL['parry'], combat.OPTIONAL['dodge']]}}
-        task_settings.arrange(self, [WHO], [combat.FINISH, TIMEOUT],
-                              descriptions={**combat.DESCRIPTIONS,
-                                            WHO: '只提醒：经典、简化模式都行；程序打：用简化模式，只接手有倒计时的战斗。'},
-                              tips=combat.TIPS)
+        self.config_type[classic_combat.ALERT_MODE_OPT] = {
+            'type': 'drop_down',
+            'options': list(classic_combat.ALERT_LABELS),
+        }
+        task_settings.arrange(
+            self, [WHO], [classic_combat.ALERT_MODE_OPT, combat.FINISH, TIMEOUT],
+            descriptions={
+                **combat.DESCRIPTIONS,
+                WHO: '只提醒：经典、简化都行；程序打：简/经典都行，仅接手有倒计时战斗。',
+                classic_combat.ALERT_MODE_OPT: '经典模式下化解（右键）与闪避（Shift）的触发来源。',
+            },
+            tips=combat.TIPS,
+        )
 
     # 录一场 ------------------------------------------------------------
     def start_recording(self, team, controller):
@@ -450,25 +470,41 @@ class AxisAssist:
         self.info_set('状态', f'看到战斗，按「{self._play.axis.name}」打轴')
         timing = self._timing or Timing()
         sender = Sender(self._play, native, journal, timing)
-        with axis_keys.Hands(self._play.track, sender.reaction) as hands:
-            self._listen(False)  # 接下来的按键是程序自己按的，玩家的手由 hands 盯着
-            with self._lock:
-                self._play.fresh(self._follow.give(monotonic()))
-                self._play.hits = self._follow.hits
-                player = AxisPlayer if self._follow.has_finish else None
-                self._red_at = -1e9
-                self._timing, self._sender, self._hands = timing, sender, hands
-                self._driving, self._recovered = True, reconnect.recoveries()
-                if not self._simple:
-                    self._note = monotonic(), CLASSIC
-            try:
-                result = combat.run_combat(self, native, lease, journal, lost_after=self.lost_after, untimed=True,
-                                           player=player, person=hands, allow_manual_skills=False, choose_attack=self.act,
-                                           sender=self._sender)
-            finally:
-                hands.reaction = None
-                self._sender = self._hands = None
-                self._hand_over(hands)
+        detector = ClassicAlertDetector(strategy=classic_combat.alert_strategy_from_config(self.config))
+        detector.start(classic_combat.pid_from_native(native))
+        try:
+            with axis_keys.Hands(self._play.track, sender.reaction) as hands:
+                self._listen(False)  # 接下来的按键是程序自己按的，玩家的手由 hands 盯着
+                with self._lock:
+                    self._play.fresh(self._follow.give(monotonic()))
+                    self._play.hits = self._follow.hits
+                    has_finish = self._follow.has_finish
+
+                    class _BoundAxisPlayer(AxisPlayer):
+                        def __init__(self, prompts=None, *, untimed=False):
+                            super().__init__(
+                                prompts,
+                                untimed=untimed,
+                                detector=detector,
+                                axis_handles_finish=has_finish,
+                            )
+
+                    player = _BoundAxisPlayer
+                    self._red_at = -1e9
+                    self._timing, self._sender, self._hands = timing, sender, hands
+                    self._driving, self._recovered = True, reconnect.recoveries()
+                    if not self._simple:
+                        self._note = monotonic(), CLASSIC
+                try:
+                    result = combat.run_combat(self, native, lease, journal, lost_after=self.lost_after, untimed=True,
+                                               player=player, person=hands, allow_manual_skills=False, choose_attack=self.act,
+                                               sender=self._sender)
+                finally:
+                    hands.reaction = None
+                    self._sender = self._hands = None
+                    self._hand_over(hands)
+        finally:
+            detector.stop()
         self.finish()
         return '战斗结束，继续等下一场' if result.startswith('战斗画面消失') else result
 

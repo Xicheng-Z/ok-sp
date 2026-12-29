@@ -178,6 +178,26 @@ class TapTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, STOP):
             live.window_ready()
 
+    def test_shift_stop_pauses_assist_restored_on_route_exit(self):
+        # 录制和回放期间地图快速传送暂时不可见，任务退出时恢复原开关。
+        travel = NS(live_assist=True, enabled=False)
+        self.executor.trigger_tasks = [travel]
+
+        def pause():
+            self.executor.paused = True
+
+        self.executor.pause = pause
+        self.poll(overlay_keys.F10, 16)
+        self.poll(16)
+        self.assertFalse(self.executor.paused)
+        travel.enabled = True
+        self.executor.current_task = None
+        self.poll()
+        self.assertTrue(self.executor.paused)
+        self.assertTrue(travel.enabled)
+        self.poll()
+        self.assertIsNotNone(self.hotkeys.stop_feedback[1])
+
     def test_holding_without_poll(self):
         self.keys.add(overlay_keys.F10)
         for check in (self.game.native.check, live.window_ready):

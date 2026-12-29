@@ -207,6 +207,8 @@ def switch_mode(read, send, sleep, *, return_world=False, allow_combat=False, fi
     else:
         current = go(current, 'menu', 'world')
         if current[0] == 'menu' and return_world:
+            # 从设置返回时，菜单标志早于按键恢复出现。等过渡结束，go 会在按 Esc 前再核对。
+            sleep(.55)
             go(current, 'world')
     if restore:
         return '已确认经典模式'

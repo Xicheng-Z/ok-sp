@@ -163,6 +163,28 @@ class Library(Local):
             self.assertTrue(item.withdrawn)
             self.assertFalse(item.update or item.previous)
 
+    def test_one_scan_per_check_and_no_cached_names(self):
+        first, _ = self.install()
+        self.client.origin = 'https://two.example'
+        second, _ = self.install()
+        self.store.save(replace(AXIS, name='本地轴'))
+        with patch.object(axis_local, 'identity', wraps=axis_local.identity) as identity:
+            self.assertEqual({e.name for e in library.check(self.client, self.store)}, {first, second})
+            self.assertEqual(identity.call_count, 3)
+        path = self.store.folder / (first+'.axis')
+        copy = self.store.folder / '新名称.axis'
+        copy.write_bytes(path.read_bytes())
+        with self.assertRaisesRegex(records.RecordError, '多份相同编号'):
+            library.check(self.client, self.store)
+        path.unlink()
+        self.assertEqual({e.name for e in library.check(self.client, self.store)}, {'新名称', second})
+
+    def test_changed_installation_during_version_check(self):
+        self.install()
+        with patch.object(library, 'versions', side_effect=lambda *_: (records.save(self.path, []), '')):
+            with self.assertRaisesRegex(records.RecordError, '刷新'):
+                self.check()
+
     def test_two_services_same_name_private_axes_and_missing_copy(self):
         self.store.save(AXIS)
         self.store.use(AXIS.name)

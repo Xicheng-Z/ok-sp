@@ -117,11 +117,21 @@ def export(axis):
     return json.dumps(doc, ensure_ascii=False, separators=(',', ':')).encode('utf8')
 
 
+def locate_many(store, local_ids):
+    """只检查本批安装记录，未关联的本地轴不参与重复判断。"""
+    names = dict.fromkeys(local_ids, '')
+    if names:
+        for name in store.names():
+            local_id = axis_local.identity(store.folder / (name+'.axis'))
+            if local_id in names:
+                if names[local_id]:
+                    raise installed.RecordError('找到多份相同编号的轴，请先在打轴里核对。')
+                names[local_id] = name
+    return names
+
+
 def locate(store, local_id):
-    names = [name for name in store.names() if axis_local.identity(store.folder / (name+'.axis')) == local_id]
-    if len(names) > 1:
-        raise installed.RecordError('找到多份相同编号的轴，请先在打轴里核对。')
-    return names[0] if names else ''
+    return locate_many(store, (local_id,))[local_id]
 
 
 def install(payload, origin, item, store=None):

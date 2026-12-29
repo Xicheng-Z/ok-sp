@@ -114,6 +114,32 @@ class BattleModeTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 self.simulate([page], restore=True)
 
+    def test_restore_waits_and_looks_again_before_leaving_the_menu(self):
+        """从设置返回时，菜单比按键恢复早出现：等一等再看一眼，还是菜单才按 Esc。"""
+        path = ['world', 'menu', 'settings', 'open_simple', 'pick_classic', 'close_classic', 'menu', 'world']
+        for later in ('menu', 'in_combat'):
+            with self.subTest(later=later):
+                actions, waits, screens = [], [], iter((name, None) for name in path)
+                current = next(screens)
+
+                def send(key, _):
+                    nonlocal current
+                    actions.append(key)
+                    current = next(screens)
+
+                def sleep(seconds):
+                    nonlocal current
+                    if actions[-1:] == ['close_classic'] and seconds >= .5:
+                        waits.append(seconds)
+                        current = later, None
+
+                if later == 'menu':
+                    self.assertEqual(switch_mode(lambda: current, send, sleep, restore=True), '已确认经典模式')
+                else:
+                    with self.assertRaises(RuntimeError):
+                        switch_mode(lambda: current, send, sleep, restore=True)
+                self.assertEqual((actions, waits), (path[:-1] if later == 'menu' else path[:-2], [.55]))
+
     def test_no_attempt_after_takeover_or_window_change(self):
         from src.daily_flow import battle_mode as mode
         from src.daily_flow.window_retry import INTERRUPTIONS

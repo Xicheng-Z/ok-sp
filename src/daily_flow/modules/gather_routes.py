@@ -110,3 +110,38 @@ class Routes:
             self.raw = raw
         except OSError as error:
             raise RuntimeError('无法保存采集路线，已保留原文件') from error
+
+
+def import_patrol(source, destination):
+    """合并玩家选中的巡逻路线包，不导入他人的运行记录，不覆盖同名路线。"""
+    if not source.is_file() or source.stat().st_size > 32*1024*1024:
+        raise ValueError('请选用不超过 32 MB 的巡逻点路线文件')
+    incoming = Routes(source)
+    current = Routes(destination)
+    added = []
+    for name, road in incoming.saved.items():
+        if road in current.saved.values():
+            continue
+        label = name
+        n = 2
+        while label in current.all or label in current.last:
+            label = f'{name}（{n}）'
+            n += 1
+        current.saved[label] = road
+        added.append(label)
+    if added:
+        current.save()
+    return added
+
+
+def export_patrol(source, names, destination):
+    if not names:
+        raise ValueError('请先勾选要导出的巡逻点路线')
+    if destination.exists():
+        raise ValueError('请使用新文件名，避免覆盖已有文件')
+    original = Routes(source)
+    if any(name not in original.saved for name in names):
+        raise ValueError('请只勾选已保存的巡逻点路线')
+    package = Routes(destination)
+    package.saved = {name:original.saved[name] for name in names}
+    package.save()
