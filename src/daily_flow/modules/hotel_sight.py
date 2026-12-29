@@ -271,7 +271,7 @@ class DoorEyes:
         return frame if here and self.number is not None else None
 
     # ---- 标记 ----
-    def _wide(self, frame, words, ink=False):
+    def _wide(self, frame, words, ink=False, low=False):
         """环视或跟丢时，沿画面全宽找标记。"""
         white = _white(frame[:self.bottom])
         white[100:345, :330] = 0                          # 左上角的字另看
@@ -279,13 +279,13 @@ class DoorEyes:
         if self.kind == '住宿激励':                        # 画面边上宝箱名字压着壁灯，粗找时容易跳过 35 像素这一档
             sizes = [*sizes, 35.]
         marks, saw = _search(_ink(white) if ink else white, words, sizes)
-        if not marks and self.kind in ('住宿激励', '退房离店'):
+        if not marks and (low or self.kind in ('住宿激励', '退房离店')):
             # 大厅里仰着看，远处的名字会落在画面中线以下。和上半部重叠一行字，免得从中间切断。
             start = TOP-60
             lower = _white(frame[start:640])
             if _key(frame):                               # F 旁边也写着同样的名字
                 lower[520-start:600-start, 1020:1340] = 0
-            marks, scores = _search(lower, words, sizes)
+            marks, scores = _search(_ink(lower) if ink else lower, words, sizes)
             saw = map(max, saw, scores)
             marks = [m._replace(y=m.y+start) for m in marks]
         self.saw = tuple(map(max, saw, self.saw))
@@ -299,7 +299,13 @@ class DoorEyes:
 
     def _all(self, frame):
         if self.kind == START:
-            return [m for m in self._wide(frame, ((0, HEAD), (1, HEAD))) if m.row in FIGHT]
+            words = ((0, HEAD), (1, HEAD), (2, HEAD))
+            marks = [m for m in self._wide(frame, words) if m.row in FIGHT]
+            if not marks:                                  # 名字叠在亮膜、灯或白墙上时换成比周围的笔画再认
+                marks = [m for m in self._wide(frame, words, ink=True) if m.row in FIGHT]
+            if not marks:                                  # 仰角大或沙漏偏低时，名字可能落到了中线以下
+                marks = [m for m in self._wide(frame, words, low=True) if m.row in FIGHT]
+            return marks
         if self.kind:
             row = _row(self.kind)
             return self._wide(frame, ((row, HEAD), (row, TAIL)))
