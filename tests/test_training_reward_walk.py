@@ -14,6 +14,59 @@ from tests.training_walk_sim import RewardWorld
 
 
 class RewardWalkTest(unittest.TestCase):
+    def test_short_icon_flash_cannot_reauthorize_loops_or_extend_lost_timeout(self):
+        loops = tr.Scene('reward_walk', reward_marker=(960, 495), reward_loops=True)
+        icon = tr.Scene('reward_walk', reward_marker=(960, 325), reward_distance=14)
+        for measured in (True, False):
+            for lost in (loops, tr.Scene()):
+                with self.subTest(measured=measured, lost=lost.page):
+                    world = RewardWorld(0, 2560)
+                    if not measured:
+                        world.measure = lambda guard: False
+                    icons = iter([icon]*3 + [tr.Scene('reward_prompt')] + [icon]*3)
+                    with patch.object(world, 'marker', lambda: next(icons, lost) if world.calls else loops):
+                        world.run()
+                    self.assertIn('未重获', world.reason)
+                    self.assertLess(world.seconds, 12)
+                    self.assertEqual(world.calls, [('w', .12)])
+                    self.assertFalse(world.down)
+
+    def test_loops_to_chest_needs_four_new_frames_even_across_a_gap(self):
+        class Switch(RewardWorld):
+            icons = 0
+
+            def marker(self):
+                view = super().marker()
+                if not self.calls:
+                    x, y = view.reward_marker
+                    return tr.replace(view, reward_marker=(x, y+offset), reward_distance=None, reward_loops=True)
+                if len(self.calls) == 1:
+                    if self.icons < 0:
+                        self.icons = 0
+                        return tr.Scene()
+                    self.icons += 1
+                    if alternating:
+                        y = 160 if (self.icons-1)//2 % 2 else 330
+                        return tr.replace(view, reward_marker=(960, y))
+                return view
+
+        for measured in (True, False):
+            for offset, gap, alternating in ((170, False, False), (170, True, False),
+                                             (15, False, False), (170, True, True)):
+                with self.subTest(measured=measured, offset=offset, gap=gap, alternating=alternating):
+                    world = Switch(0, 2560)
+                    world.c.side = 0
+                    world.icons = -1 if gap else 0
+                    if not measured:
+                        world.measure = lambda guard: False
+                    world.run()
+                    if alternating:
+                        self.assertIn('旁边多了一个领奖标记', world.reason)
+                        self.assertEqual(world.calls, [('w', .12)])
+                    else:
+                        self.reached(world)
+                        self.assertGreaterEqual(world.icons, 4)
+
     def test_distant_loops_hand_off_to_normal_marker_before_interaction(self):
         class Distant(RewardWorld):
             def marker(self):

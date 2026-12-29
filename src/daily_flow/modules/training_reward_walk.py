@@ -80,7 +80,7 @@ def _apart(a, b):
     return max(abs(a[0]-b[0]), abs(a[1]-b[1]))
 
 
-class _Spots:
+class RewardSpots:
     """标记先后停过的位置。在两处之间来回换，是旁边还有一个标记。
 
     两个标记也会成对出现（甲、甲、乙、乙），只看两张会以为已经站稳，所以同一处连着 4 张才算。"""
@@ -113,7 +113,7 @@ class _Spots:
                 and _apart(trail[-2], trail[-4]) <= 42)
 
 
-def walk_reward(task, native, sample, guard, measure_turn, search, clock, anchor):
+def walk_reward(task, native, sample, guard, measure_turn, search, clock, anchor, *, anchor_loops=False):
     walker = RewardWalker(mw.Limits(front=5, swerve=12, arrive=2, total=60))
     stillness = Stillness()
     start = last_seen = clock()
@@ -127,7 +127,7 @@ def walk_reward(task, native, sample, guard, measure_turn, search, clock, anchor
     linked = approached = False
     trusted = None
     seen_point = farther = False
-    spots = _Spots()
+    spots = RewardSpots()
 
     def turn(units, check):
         nonlocal pending, previous, anchor
@@ -159,6 +159,7 @@ def walk_reward(task, native, sample, guard, measure_turn, search, clock, anchor
     def look(walking=False):
         nonlocal previous, anchor, last_seen, pending, frame, holds, misses, correction, outward
         nonlocal linked, approached, trusted, seen_point, farther
+        nonlocal anchor_loops, spots
         guard()
         now = clock()
         view = sample(True)
@@ -166,6 +167,8 @@ def walk_reward(task, native, sample, guard, measure_turn, search, clock, anchor
         frame += 1
         old, previous = previous, view
         point = view.reward_marker or view.reward_edge
+        if view.reward_loops and not anchor_loops:
+            point = None  # 已有宝箱指引时，不退回双环，也不借它解除宝箱的位置限制。
         if clock()-start >= walker.limits.total:
             return mw.stop(f'走向宝箱已达 {walker.limits.total:g} 秒')
         # 取帧慢时连看几张就要好几秒。标记正停在原地复核，就看完再说，仍受总时限约束。
@@ -190,6 +193,12 @@ def walk_reward(task, native, sample, guard, measure_turn, search, clock, anchor
         if not point:
             spots.forget()
             return wait()
+        # 双环和宝箱图标不在同一高度。中间可能丢帧，不能只看上一帧的来源。
+        if anchor_loops and not view.reward_loops:
+            anchor_loops = False
+            anchor, linked = None, False
+            spots = RewardSpots()
+            pending = correction = None
         seen_point = True
         if spots.add(point):
             return mw.stop('旁边多了一个领奖标记，分不清是哪一个，未按交互')

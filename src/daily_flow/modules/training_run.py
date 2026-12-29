@@ -14,7 +14,7 @@ from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.modules import combat, energy_refill, marker_walk, training_combat_nav, training_targets, training_options
 from src.daily_flow.modules.marker_walk import LAND, SLANT, SPEED, jump_forward
 from src.daily_flow.modules.street_vision import watching
-from src.daily_flow.modules.training_reward_walk import walk_reward
+from src.daily_flow.modules.training_reward_walk import RewardSpots, walk_reward
 from src.daily_flow.modules.training_targets import EXERCISE, OFF, TARGET, TARGETS
 from src.daily_flow.modules.training_vision import Scene, _balance, _read
 from src.daily_flow.modules.training_reward_vision import (
@@ -986,6 +986,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         lost_since = None
         anchor = view.reward_marker if movement(view) else None
         anchor_distance = view.reward_distance if anchor else None
+        anchor_loops = view.reward_loops if anchor else None
+        handoff = None
         nearest = None
         pending = None      # 上一个移动：(键, 移动前标记, 移动前距离)，待新帧核验
         lateral_shift = False   # 刚横移或对准转向且其后未丢标：容许横坐标跳动
@@ -997,7 +999,12 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 check_budget()
                 journal.assert_clear()
                 fresh = sample(True)
+                if fresh.reward_loops and anchor_loops is False:
+                    fresh = Scene()  # 已看到宝箱，双环不能替代丢失的图标。
                 last = fresh
+                point = fresh.reward_marker or fresh.reward_edge
+                if handoff is not None and not point:
+                    handoff.forget()
                 if fresh.reward_marker is None:
                     lateral_shift = False  # 中间丢标：重现的标记须回到原位附近
                 if fresh.page == 'reward_prompt':
@@ -1012,6 +1019,24 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 if fresh.page not in active_pages:
                     exit_reason = '战后页面已变化'
                     break
+                # 短步和转向后 previous 会清空。切换来源时独立复核四帧，
+                # 旧坐标和上一步的位移均不能作为新图标的接近证据。
+                if point and anchor_loops is None:
+                    anchor_loops = fresh.reward_loops
+                if point and anchor_loops and not fresh.reward_loops:
+                    anchor_loops = False
+                    anchor = anchor_distance = pending = nearest = None
+                    lateral_shift = False
+                    handoff = RewardSpots()
+                if handoff is not None and point:
+                    if handoff.add(point):
+                        exit_reason = '旁边多了一个领奖标记，分不清是哪一个，未按交互'
+                        break
+                    if not handoff.steady:
+                        previous = fresh
+                        task.sleep(.10)
+                        continue
+                    handoff = None
                 if (fresh.page in TURNS and previous.page == fresh.page
                         and previous.reward_loops == fresh.reward_loops
                         and continuous(fresh) and continuous(previous)
@@ -1570,7 +1595,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         check_walk()
         check_turn(check_walk)
     if marker and calibrated:
-        view = walk_reward(task, native, sample, check_walk, measure_turn, search, monotonic, marker)
+        view = walk_reward(task, native, sample, check_walk, measure_turn, search, monotonic, marker,
+                           anchor_loops=view.reward_loops)
     else:
         # 没量到转角时仍按原来的小步和上限逐次核对。
         view = approach(view, 'reward_walk', 'reward_prompt')
