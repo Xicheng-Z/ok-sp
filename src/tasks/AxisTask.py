@@ -5,7 +5,7 @@
 和自动战斗（常驻）同时只开一项。
 
 游戏的操作模式：「只提醒」不挑。「程序打」看右侧有没有「简化模式」一行：有就按住左键，游戏自己连招；
-没有就是经典模式，按住只出重击，普攻改为连点，而且游戏不给化解、闪避提示，要玩家自己按。"""
+没有就是经典模式（试验），按住只出重击，普攻改为连点；游戏不给化解、闪避提示，改看首领身上亮的金星和红星。"""
 from threading import RLock
 from time import monotonic
 from types import SimpleNamespace
@@ -70,6 +70,28 @@ class AxisPlayer(classic_combat.ClassicPlayer):
             axis_handles_finish=axis_handles_finish,
         )
 
+    def step(self, frame, task, hit, now=None):
+        if self.simple_seen or getattr(task, '_simple', False):
+            return super().step(frame, task, hit, now)
+        from src.template_scale import distinct_sizes
+        self._proof_age = 0.
+        token = distinct_sizes.set(True)
+        try:
+            state = super().step(frame, task, hit, now)
+        finally:
+            distinct_sizes.reset(token)
+        if state['page'] == 'combat' and not self.simple_seen:
+            state = dict(state, proof_age=self._proof_age, proof_limit=.35)
+        return state
+
+    def _second_look(self, frame, task, hit, now):
+        last = self.prompted
+        state = super()._second_look(frame, task, hit, now)
+        if state is not None:
+            # 只复核中央提示时，战斗场景的证据还是上一张。
+            self._proof_age = now - last[0]
+        return state
+
 
 def _finish(step, frame, state):
     if step and step.kind == 'finish' and not state.get('bridged'):
@@ -86,7 +108,8 @@ class AxisAssist:
         self.instructions = ('先到左侧「打轴」页选一套轴，进入战斗后提示条自动出现，打完自动收起。'
                              '「只提醒」：游戏的操作模式用经典、简化都行。它不会替你按键；按错时当前那格变红，漏了一步会打叉，'
                              '箭头跟到你正在打的位置。'
-                             '「程序打」：操作模式用简化。用经典也会照着打，但化解和轴外的闪避要你自己按。它只在有倒计时的战斗里接手，'
+                             '「程序打」：操作模式用简化最稳。用经典也会照着打（试验）：首领亮金星时替你化解，亮红星时替你闪避，'
+                             '没亮星的攻击要你自己躲。它只在有倒计时的战斗里接手，'
                              '轴里有处决时，只按轴等红圈，不再额外追击。'
                              '临时格挡或闪避后，松手不到半秒就接着打。你按切人、技能键或持续操作时会让开，松手约一秒后接着打。'
                              '用简化模式时关掉「进攻辅助」「自动释放大招」「自动释放切人」，免得游戏抢着放。按 F10 停止。')
@@ -550,7 +573,12 @@ class AxisAssist:
             seen = Seen(slot, state['skill_ready'], state['skill_dim'], state['ultimate_ready'],
                         state['ultimate_dim'], team_wheel.charged(frame), finish)
             lag = now-state.get('taken', now) + monotonic()-self._seen_at
-            events = self._sender.fill(seen, self._simple, self._hands.take_click(), lag)
+            clicked = self._hands.take_click()
+            if 'input_until' in state and not self._simple:
+                until = self._sender.now() + (state['input_until'] - monotonic())
+                events = self._sender.fill(seen, False, clicked, lag, until)
+            else:
+                events = self._sender.fill(seen, self._simple, clicked, lag)
             if any(e.down and e.key == axis.KINDS['finish'].key for e in events):
                 self._finish_after = now+combat.FINISH_GAP
             # 玩家抢着按技能时，要知道当时亮没亮

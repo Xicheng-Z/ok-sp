@@ -90,6 +90,11 @@ class Sender:
             self.defended()
             self.defending = False
 
+    def casting(self):
+        """刚按下绝技。这时补一下防御会把它打断；放出来以后本来就打不着人。"""
+        step, at = self.play.track.step, self.play.pressed
+        return bool(step and step.kind == 'ultimate' and at is not None and self.now()-at < .6)
+
     def defended(self):
         with self.wake:
             self.released = self.now()
@@ -103,7 +108,10 @@ class Sender:
                 self.released = min(self.released, self.now())
             self.play.reconnected()
 
-    def fill(self, seen, simple, clicked, lag=0.):
+    def fill(self, seen, simple, clicked, lag=0., until=None):
+        if until is not None and self.now() >= until:
+            self.pause()
+            return []
         with self.wake:
             with self.lock:
                 self.check()
@@ -147,8 +155,8 @@ class Sender:
                     self.play.pause(self.now())
                     return []
                 self.queue = queue
-                self.until = now+.5
-                self.renew = now+HELD
+                self.until = now+.5 if until is None else min(now+.5, until)
+                self.renew = min(self.until, now+HELD)
             self.wake.notify()
             return events
 

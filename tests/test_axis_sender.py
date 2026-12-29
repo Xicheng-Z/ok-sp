@@ -55,6 +55,30 @@ class ClockTests(unittest.TestCase):
         self.assertFalse(self.sim.down)
         return planned
 
+    def test_presses_of_the_background_watch_are_counted(self):
+        """后台替主循环按下的化解、闪避也算进次数。只报主循环的，会写成「派发 0 次」。"""
+        class Watch:
+            sent, todo = {}, ['dodge', 'parry', 'dodge']
+
+            def __init__(self, dispatch):
+                self.dispatch = dispatch
+
+            def resume(self, *_):
+                if self.todo:
+                    self.dispatch(self.todo.pop(0), lambda: None)
+
+            park = stop = finish = lambda self: None
+
+        self.begin('1 普攻 2秒')
+        config = {'总超时（秒）': 90, **dict.fromkeys(combat.OPTIONAL.values(), True)}
+        with (patch.object(entries, 'Sim', lambda: self.sim), patch.object(combat, 'send_action'),
+              patch.object(combat.Player, 'defence_watch', lambda player, task, native, sender, dispatch, guard: Watch(dispatch), create=True)):
+            _, result, shown = entries.play('打轴', entries.frames('12A'), config=config, untimed=True, sender=self.sender,
+                                            choose_attack=lambda *_: self.sender.fill(Seen(1), False, False))
+        self.assertNotIsInstance(result, Exception, result)
+        self.assertIn('右键派发 1 次', shown['格挡统计'])
+        self.assertIn('Shift 派发 2 次', shown['闪避统计'])
+
     def test_ambiguous_parry_with_dodge_cancels_pending_keys(self):
         scene = {**entries.SCENES['R'], **entries.DODGE, 'combat_parry_icon': RuntimeError('视觉目标存在多个匹配')}
         self.fight('2A 5x', scene)
