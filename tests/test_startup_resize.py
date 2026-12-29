@@ -342,6 +342,23 @@ class StartHarness(unittest.TestCase):
 
 @unittest.skipIf(np is None, '需要 NumPy 与 OpenCV')
 class LoadTest(StartHarness):
+    def test_global_title_between_prompt_flashes_still_allows_resize(self):
+        def label(name, x, y):
+            return SimpleNamespace(name=name, x=x, y=y, width=60, height=28)
+        boxes = [label(name, 1830, 255+100*i) for i, name in enumerate(('公告', '设置', '登出', '修复'))]
+        boxes.extend([label('白银之城', 920, 480), label('Asia', 930, 870)])
+        frame = np.full((1080, 1920, 3), 90, np.uint8)
+        with patch('src.startup_resize.title_screen', return_value=('other', boxes)):
+            self.assertEqual(resize_page(frame, object()), 'title')
+            boxes.append(label('正在更新', 920, 920))
+            self.assertEqual(resize_page(frame, object()), 'loading')
+            boxes.pop()
+            boxes.append(label('确认', 930, 650))
+            self.assertEqual(resize_page(frame, object()), 'other')
+            boxes.pop()
+            boxes.pop()
+            self.assertEqual(resize_page(frame, object()), 'other')
+
     def test_progress_bar_and_text_on_different_screens(self):
         self.build(SMALL)
         task = SimpleNamespace(ocr=lambda **kwargs: words)
