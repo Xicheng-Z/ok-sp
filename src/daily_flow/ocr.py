@@ -46,16 +46,30 @@ def crop_region(frame, area, *, scale=1):
     return crop
 
 
+def _tilt_crop(frame, area, tilt):
+    """裁出比 area 大一圈的画面并转平。越出画面的那一圈用边缘像素补齐，旋转后四角不会缺。"""
+    import cv2
+    x0, y0, x1, y1 = area
+    rim = 40  # 多取一圈再转，四角不会缺
+    left, top = max(0, x0 - rim), max(0, y0 - rim)
+    right, bottom = min(frame.shape[1], x1 + rim), min(frame.shape[0], y1 + rim)
+    crop = frame[top:bottom, left:right, :3]
+    if not crop.size:
+        return frame[y0:y1, x0:x1, :3]  # 整块都在画面外：没有可转的画面
+    pads = (top - (y0 - rim), y1 + rim - bottom, left - (x0 - rim), x1 + rim - right)
+    if any(pads):
+        crop = cv2.copyMakeBorder(crop, *pads, cv2.BORDER_REPLICATE)
+    size = crop.shape[1::-1]
+    return cv2.warpAffine(crop, cv2.getRotationMatrix2D((size[0]/2, size[1]/2), -tilt, 1), size)[rim:-rim, rim:-rim]
+
+
 def read(frame, task, area, *, scale=1, tilt=0, threshold=.8):
     """一小块里的文字：[(去空白的文字, 中心点)]。tilt 为字往右上斜多少度，转平后再读，中心点也是转平后的。"""
     x0, y0, x1, y1 = area
-    crop = crop_region(frame, (x0, y0, x1, y1), scale=scale)
-    if tilt:
+    crop = _tilt_crop(frame, (x0, y0, x1, y1), tilt) if tilt else crop_region(frame, (x0, y0, x1, y1), scale=scale)
+    if tilt and scale != 1:
         import cv2
-        rim = 40  # 多取一圈再转，四角不会缺
-        crop = frame[y0-rim:y1+rim, x0-rim:x1+rim, :3]
-        size = crop.shape[1::-1]
-        crop = cv2.warpAffine(crop, cv2.getRotationMatrix2D((size[0]/2, size[1]/2), -tilt, 1), size)[rim:-rim, rim:-rim]
+        crop = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
     boxes = task.ocr(frame=crop, threshold=threshold, log=False, screenshot=False)
     return [(re.sub(r'\s', '', b.name), (round(x0 + (b.x + b.width/2)/scale), round(y0 + (b.y + b.height/2)/scale)))
             for b in boxes or ()]

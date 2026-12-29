@@ -40,12 +40,24 @@ class PointTests(unittest.TestCase):
         self.assertEqual(self.seen, ((100, 200, 3), [51, 63], [130, 102], .8))
         self.assertEqual(words, [('图破幕Ａ', (54, 66)), ('破幕记录', (69, 69))])
 
-    def test_tilt_uses_the_original_frame_even_with_scale(self):
-        for scale, points in ((1, [(58, 70), (96, 77)]), (2, [(55, 67), (74, 70)])):
+    def test_tilt_and_scale_share_the_same_coordinates(self):
+        for scale, shape, points in ((1, (40, 80), [(58, 70), (96, 77)]),
+                                     (2, (80, 160), [(55, 67), (74, 70)]),
+                                     (2.5, (100, 200), [(54, 66), (69, 69)])):
             with self.subTest(scale=scale):
                 words = ocr.read(self.frame, self, self.area, tilt=14, scale=scale, threshold=.5)
-                self.assertEqual(self.seen, ((40, 80, 3), [47, 73], [133, 92], .5))
+                self.assertEqual(self.seen, ((*shape, 3), [47, 73], [133, 92], .5))
                 self.assertEqual([point for _, point in words], points)
+
+    def test_tilt_near_the_frame_edge_does_not_crop_empty(self):
+        frame = np.zeros((160, 200, 3), np.uint8)
+        for area, shape in (((25, 20, 120, 80), (60, 95)), ((0, 0, 60, 50), (50, 60)),
+                            ((150, 100, 190, 150), (50, 40)), ((180, 140, 195, 155), (15, 15))):
+            with self.subTest(area=area):
+                self.seen = None
+                self.boxes = []
+                self.assertEqual(ocr.read(frame, self, area, tilt=14), [])
+                self.assertEqual(self.seen, ((*shape, 3), [0, 0], [0, 0], .8))
 
     def test_only_one_box_may_contain_the_text(self):
         first, second = self.boxes
