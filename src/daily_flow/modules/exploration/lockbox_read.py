@@ -18,7 +18,7 @@ class Dials:
 
 @dataclass(frozen=True)
 class Payout:
-    """只记录奖励首行两端的数量。数字本身不能判断物品名称或归属。"""
+    """两项奖励的读数。数值本身不能证明归属，仍须复核同一锁箱。"""
     first: int
     last: int
 
@@ -68,8 +68,48 @@ def _read_dials(frame, ocr, selected):
     return None
 
 
+@dataclass(frozen=True)
+class SidebarPayout(Payout):
+    """仓库五行提示，按晶体、盎司、声望比较。不同布局不能拼成连续回执。"""
+    reputation: int
+
+
+def _five_icons(image):
+    for y in (410, 453, 494, 535, 578):
+        b, g, r = cv2.split(image[y-15:y+15, 1634:1668])
+        if np.count_nonzero((g > 112) & (r > 112) & (b > 106)) < 120 or g.std() < 33:
+            return False
+        if y == 410 and np.count_nonzero((g > 93) & (r > 150) & (b < 136)) < 65:
+            return False
+        if y == 535 and np.count_nonzero((b > 140) & (r < 175)) < 60:
+            return False
+    return True
+
+
+def _sidebar(image, ocr):
+    boxes = ((410, 1673, 1771), (410, 1778, 1829), (535, 1673, 1719),
+             (535, 1778, 1850), (578, 1673, 1717), (578, 1778, 1829))
+    # 给两字的物品名留一点横向边距，使用两个不同的裁剪高度交叉核对。
+    blocks = []
+    for half in (15, 17):
+        for y, x, end in boxes:
+            h = half - 1 if (y, x) == (535, 1673) else half
+            left = x - 1 if h == 14 else x
+            blocks.append(image[y-h:y+h, left:end])
+    rows = _lines(ocr, blocks)
+    if not rows or any(score < .90 for _, score in rows):
+        return None
+    labels = [s.replace('×', 'x').lower() for s, _ in rows]
+    if labels[:6] != labels[6:] or labels[:6:2] != ['反应釜晶体', '盎司', '声望']:
+        return None
+    amounts = labels[1:6:2]
+    if all(re.fullmatch('x[1-9][0-9]{0,4}', s) for s in amounts):
+        return SidebarPayout(*(int(s[1:]) for s in amounts))
+    return None
+
+
 def read(frame, ocr):
-    """返回盘面或本次观察到的六列奖励。未知布局绝不用于按键。"""
+    """返回盘面、六列弹窗或仓库五行奖励。未知布局绝不用于按键。"""
     if getattr(frame, 'shape', ()) not in ((1080, 1920, 3), (1080, 1920, 4)) or frame.dtype != np.uint8:
         return None
     image = frame[:, :, :3]
@@ -77,6 +117,10 @@ def read(frame, ocr):
     if selected is not None:
         return _read_dials(image, ocr, selected)
     rows = _lines(ocr, [image[588:624, 916:1000], image[705:739, 675:714], image[705:739, 1243:1309]])
+    if _five_icons(image):
+        if rows and rows[0][0] == '已获得':
+            return None
+        return _sidebar(image, ocr)
     if not rows or rows[0][0] != '已获得' or any(score < .90 for _, score in rows):
         return None
     if not all(re.fullmatch('[1-9][0-9]{0,4}', s) for s, _ in rows[1:]):
