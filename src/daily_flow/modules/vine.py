@@ -2,6 +2,7 @@
 import json
 import re
 from time import perf_counter_ns
+from unicodedata import normalize
 from uuid import uuid4
 
 from src.daily_flow.frame_gate import _same_capture
@@ -90,13 +91,27 @@ def _plays_left(match, active):
     return _one(match, range(1, 5), 'a' if active else 'p', (1228, 657, 1275, 726), .78)
 
 
+def _ocr_text(words):
+    return ''.join(
+        ''.join(normalize('NFKC', v.name).split())
+        for v in (words or ())
+        if isinstance(getattr(v, 'name', None), str)
+    )
+
+
 def _text(frame, task, box):
-    if task is None or not hasattr(task, 'ocr'):
+    ocr = getattr(task, 'ocr', None)
+    if not callable(ocr) or not hasattr(frame, '__array_interface__'):
+        return ''
+    shape = getattr(frame, 'shape', None)
+    if shape is None or len(shape) != 3 or shape[2] < 3:
+        return ''
+    x, y, r, b = box
+    if not (0 <= x < r <= shape[1] and 0 <= y < b <= shape[0]):
         return ''
     import cv2
-    x, y, r, b = box
     crop = cv2.resize(frame[y:b, x:r, :3], None, fx=2, fy=2)
-    return ''.join(v.name for v in task.ocr(frame=crop, threshold=.82, log=False, screenshot=False)).replace(' ', '')
+    return _ocr_text(ocr(frame=crop, threshold=.82, log=False, screenshot=False))
 
 
 def _pile(text):
@@ -121,16 +136,20 @@ def _bright_prompt(frame, task):
 
 def _button_count(frame, task, box, label, keys):
     """半透明弃牌/出牌按钮叠在 3D 荷官动态背景前时，模板会因背景变动掉分；仅在模板未命中时用完整文案 OCR 兜底。"""
-    if task is None or not hasattr(task, 'ocr') or not hasattr(frame, '__array_interface__'):
+    ocr = getattr(task, 'ocr', None)
+    if not callable(ocr) or not hasattr(frame, '__array_interface__'):
         return None
-    if getattr(frame, 'shape', None) is None or frame.shape[:2] != (1080, 1920):
+    shape = getattr(frame, 'shape', None)
+    if shape is None or len(shape) != 3 or shape[:2] != (1080, 1920) or shape[2] < 3:
+        return None
+    x, y, r, b = box
+    if not (0 <= x < r <= shape[1] and 0 <= y < b <= shape[0]):
         return None
     m = re.fullmatch(rf'{label}[(（]([0-9])[)）]', _text(frame, task, box))
     if not m:
         import cv2
-        x, y, r, b = box
         crop = cv2.resize(frame[y:b, x:r, :3], None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
-        text = ''.join(v.name for v in task.ocr(frame=crop, threshold=.82, log=False, screenshot=False)).replace(' ', '')
+        text = _ocr_text(ocr(frame=crop, threshold=.82, log=False, screenshot=False))
         m = re.fullmatch(rf'{label}[(（]([0-9])[)）]', text)
     return int(m[1]) if m and int(m[1]) in keys else None
 
@@ -157,7 +176,9 @@ def _checked_buttons(frame, task, match, active):
 
 def tutorial_title(frame, task):
     """只识别红藤教学页的外框、标题和单个确认键，忽略框内演示内容。"""
-    if task is None or not hasattr(task, 'ocr') or not hasattr(frame, '__array_interface__'):
+    shape = getattr(frame, 'shape', ())
+    if (task is None or not hasattr(task, 'ocr') or not hasattr(frame, '__array_interface__')
+            or len(shape) != 3 or shape[:2] != (1080, 1920) or shape[2] < 3):
         return ''
     def gold(x, y, r, b):
         patch = frame[y:b, x:r, :3].astype('int16')
@@ -177,7 +198,7 @@ def tutorial_title(frame, task):
 
 
 def skip_to_next(task):
-    config = getattr(task, 'config', {})
+    config = getattr(task, 'config', None) or {}
     count = config.get('领取次数')
     return (type(count) is int and count == 0 and config.get('通关后进入下一关') is True
             and config.get('当前关为末关') is False)
@@ -187,7 +208,7 @@ PAID_ADVANCE_OPTION = '胜利领奖后继续下一关'
 
 
 def continue_paid(task):
-    config = getattr(task, 'config', {})
+    config = getattr(task, 'config', None) or {}
     count = config.get('领取次数')
     return (type(count) is int and count > 0 and config.get(PAID_ADVANCE_OPTION) is True
             and config.get('通关后进入下一关') is True and config.get('当前关为末关') is False)
@@ -207,7 +228,7 @@ def free_retry(state, retries, limit):
 
 def _multi_reason(task):
     """领取次数为 0 时，多份预览不跳过的原因。"""
-    config = getattr(task, 'config', {})
+    config = getattr(task, 'config', None) or {}
     if config.get('当前关为末关') is True:
         return '领取次数为 0 且已标记末关，未领取也未跳过'
     return '领取次数为 0 且未开启「通关后进入下一关」，未领取也未跳过'
@@ -280,7 +301,7 @@ def _result(frame, task, hit, *, repeat=False, skipped=False, old_loss=False):
             return {'page':'transition', 'exit_block':why[0]} if why else {'page':'transition'}
         # 「选中/总数」的第一个数是当前选中份数，游戏可能预先选满（15/15）。领取次数大于 0 时由
         # vine_reward.claim_once 按剩余授权核对份数和费用；这里只处理不领奖又不跳过的情况。
-        amount = not getattr(task, 'config', {}).get('领取次数') and re.fullmatch(r'([1-9]\d*)/([1-9]\d*)', _text(frame, task, (889, 573, 1035, 628)))
+        amount = not (getattr(task, 'config', None) or {}).get('领取次数') and re.fullmatch(r'([1-9]\d*)/([1-9]\d*)', _text(frame, task, (889, 573, 1035, 628)))
         if (amount and int(amount[1]) > 1
                 and _text(frame, task, (1155, 962, 1286, 1017)) == '领取奖励'):
             from src.daily_flow.modules.vine_skip import FEE, parse_preview
@@ -293,8 +314,8 @@ def _result(frame, task, hit, *, repeat=False, skipped=False, old_loss=False):
         again = hit('again', 848, 948, 1090, 1025, threshold=.84)
     elif not cost and hit('exit_free', 595, 948, 811, 1020):
         again = hit('again2', 1090, 948, 1374, 1025, threshold=.84)
-    # 旧败局的多份奖励会让费用模板失配。只补认三按钮中间的免费重开。
-    if (old_loss and not again and exit_button
+    # 败局多份奖励会让消耗:5 模板失配。只补认三按钮中间的免费重新挑战，绝不给右侧领取按钮。
+    if (lost and not again and exit_button
             and _text(frame, task, (850, 960, 1090, 1017)) == '重新挑战'
             and _text(frame, task, (1210, 957, 1402, 1020)) == '领取奖励'):
         again = (974, 988)
@@ -319,6 +340,12 @@ def entry_gap(where, item, detail, **extra):
     return {'page': 'unknown', 'unconfirmed': item, 'where': where, 'detail': detail, **extra}
 
 
+def _stage_progress_ok(text):
+    """续局页「当前进度」模板漏检时的 OCR 核验：认「当前进度」或「当前进度:a/b」(a<=b)。"""
+    m = re.fullmatch(r'当前进度(?:[:：]?([1-9][0-9]?)[/／]([1-9][0-9]?))?', text)
+    return bool(m and (m[1] is None or int(m[1]) <= int(m[2])))
+
+
 def _stage(frame, match, chapter=None, *, rules_text=False, task=None):
     """只用下方的开始、继续或等待结算时的单按钮。续局左侧的提前结算不能点。
 
@@ -333,7 +360,13 @@ def _stage(frame, match, chapter=None, *, rules_text=False, task=None):
     resume = match('stage_resume', 1692, 950, 1861, 1031, threshold=.86)
     begin = match('stage_begin', 1587, 950, 1750, 1031, threshold=.81)
     anchored = rules or (foreign and rules_text)
-    waiting = _text(frame, task, (1590, 897, 1746, 944)) == '等待结算'
+    progress_text = _text(frame, task, (1590, 897, 1746, 944))
+    waiting = progress_text == '等待结算'
+    if not progress and not waiting:
+        progress = _stage_progress_ok(progress_text) or (
+            bool(resume and finish and not begin)
+            and _stage_progress_ok(_text(frame, task, (1570, 886, 1785, 949)))
+        )
     if waiting:
         if (not anchored or begin or resume or progress or finish
                 or _text(frame, task, (1587, 966, 1750, 1012)) != '结算'):
@@ -346,9 +379,7 @@ def _stage(frame, match, chapter=None, *, rules_text=False, task=None):
         label, point = '结算', (1667, 988)
     elif anchored and resume and progress and finish and not begin:
         label, point = '继续游戏', resume
-    elif (begin and not (resume or progress or finish)
-          and (anchored or match('stage_rules', *rule_box, threshold=.85))):
-        # 只放宽免费新开局；原有新帧确认、按钮位置和亮度检查仍生效。
+    elif anchored and begin and not (resume or progress or finish):
         label, point = '开始竞秘', begin
     elif not anchored and (begin or resume):
         return entry_gap('stage', '角色', '关卡页房间效果规则未读到')
@@ -673,7 +704,7 @@ class Player:
             self._emit_audit('receipt', old, after=scores,
                              reason='stable_same_target' if old['scores'] and scores else 'score_unavailable')
             self.confirm_hand(old)
-            if self.record:
+            if self.record and scores:
                 self.record.receipt(self.strategy, plays, discards, scores[0])
             self._submitted = None
         if short:
@@ -733,7 +764,7 @@ class Player:
     def _step(self, frame, task, hit):
         self._audit_log = getattr(getattr(task, 'logger', None), 'info', None)
         if self._key is None:
-            policy = getattr(task, 'config', {}).get(POLICY_OPTION, LOCAL_POLICY)
+            policy = (getattr(task, 'config', None) or {}).get(POLICY_OPTION, LOCAL_POLICY)
             self.strategy.policy = policy if policy in POLICIES else LOCAL_POLICY
             if self.chapter:
                 self.strategy.role = self.chapter[0]
@@ -882,7 +913,7 @@ class Player:
                 status_primary = _text(frame, task, (1500, 972, 1840, 1016))
                 status_text = status_primary or _text(frame, task, (1627, 976, 1760, 1010))
                 # 仅在无 OCR 离线模板单测中保留红蔷薇既有兼容入口；实机与全部 6 角色统一评估。
-                if role == 1 and rose_hit and not status_text and (task is None or not hasattr(task, 'ocr')):
+                if role == 1 and rose_hit and not status_text and not callable(getattr(task, 'ocr', None)):
                     if btn_ok and bright:
                         return {'page': 'challenge', 'click': point, 'chapter': (1, 8),
                                 'chapter_progress': None, 'role_unlocked': True,
@@ -1055,7 +1086,7 @@ class Player:
         key = cards, discards, plays, scores, tuple(sorted(self.levels.items())), short
         if key != self._key:
             needed = scores[1] - scores[0] if scores else None
-            first = self.record and self.strategy.target is None
+            first = bool(self.record and scores and self.strategy.target is None)
             self.strategy.target = scores[1] if scores else None
             if self.strategy.round is None:
                 self.strategy.round = read_round(_text(frame, task, ROUND_BOX))

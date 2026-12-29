@@ -56,8 +56,8 @@ class EstateRunTests(unittest.TestCase):
         self.back()
         self.assertEqual(self.keys[3:-3], [INCOME])
 
-    def test_missing_stage_is_reread_before_giving_up(self):
-        blind = replace(self.mid, stage=None)
+    def test_missing_baseline_is_reread_before_giving_up(self):
+        blind = replace(self.mid, balance=EMPTY)
         self.show(blind, self.mid, self.paid)
         self.back()
         self.assertEqual(self.keys[3:-3], [INCOME])
@@ -65,7 +65,58 @@ class EstateRunTests(unittest.TestCase):
         self.show(blind, blind, blind, blind)
         self.back()
         self.assertEqual(self.keys[3:-3], [])
-        self.assertIn('未读到阶段', self.runflow.report())
+        self.assertIn('未读到余额', self.runflow.report())
+
+    def test_optional_stage_allows_normal_income_in_all_modes_while_rejecting_stage_conflict(self):
+        # 1) 精确核账模式：stage=None 正常领取并核验（冷却同样支持 hh:mm:ss）
+        no_stage = replace(self.mid, stage=None)
+        paid_no_stage = replace(self.paid, stage=None, cooldown=3899)
+        self.show(no_stage, paid_no_stage)
+        self.back()
+        self.assertEqual(self.keys[3:-3], [INCOME])
+        self.assertIn('01:04:59', self.runflow.report())
+
+        # 2) cooldown_only 生产模式：stage=None 正常领取并确认冷却，不锁 UNCERTAIN
+        self.setUp()
+        self.runflow.income_status_only = self.runflow.cooldown_only = True
+        self.show(no_stage)
+        self.assertEqual(self.runflow.pending, INCOME)
+        self.assertIsNone(self.runflow.tick(paid_no_stage, self.time + .4))
+        self.assertEqual(self.runflow.tick(replace(paid_no_stage, cooldown=3898), self.time + .8), ESC)
+        self.keys.append(ESC)
+        self.back()
+        self.assertIsNone(self.runflow.pending)
+        self.assertEqual(self.keys.count(INCOME), 1)
+
+        # 3) income_status_only（非 cooldown_only）模式：stage=None 也能记录清零时间并确认复核增长
+        self.setUp()
+        self.runflow.income_status_only = True
+        before = View(ESTATE, (192558, 8462), (144, 24), (720, 399950), True, None, EMPTY, None, False, False)
+        zero = replace(before, amount=(0, 0), available=False, cooldown=299)
+        grow = replace(zero, amount=(2, 0), cooldown=298)
+        self.show(before)
+        self.assertEqual(self.runflow.pending, INCOME)
+        self.time += 1.0
+        self.assertIsNone(self.runflow.tick(zero, self.time))
+        self.time += 0.8
+        self.assertEqual(self.runflow.tick(grow, self.time), ESC)
+        self.keys.append(ESC)
+        self.back()
+        self.assertIsNone(self.runflow.pending)
+
+        # 4) 安全红线：stage 冲突（1 -> 2）或两帧复核间 stage 冲突（1 -> 2）仍必须拒绝
+        for start_v, post1, post2 in (
+            (self.mid, replace(self.paid, stage=2, cooldown=299), replace(self.paid, stage=2, cooldown=298)),
+            (no_stage, replace(self.paid, stage=1, cooldown=299), replace(self.paid, stage=2, cooldown=298)),
+        ):
+            with self.subTest(start=start_v.stage, p1=post1.stage, p2=post2.stage):
+                self.setUp()
+                self.runflow.income_status_only = self.runflow.cooldown_only = True
+                self.show(start_v)
+                self.assertEqual(self.runflow.pending, INCOME)
+                self.assertIsNone(self.runflow.tick(post1, self.time + .4))
+                self.assertIsNone(self.runflow.tick(post2, self.time + .8))
+                self.assertEqual(self.runflow.pending, INCOME)
 
     def test_uncertain_never_retries(self):
         for first, wrong, key in [(self.start, replace(self.mid, balance=(100, 40)), BONUS),

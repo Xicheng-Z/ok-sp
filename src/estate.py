@@ -13,6 +13,8 @@ def pair(values):
 
 
 def clock(seconds):
+    if seconds >= 3600:
+        return f'{seconds // 3600:02d}:{(seconds % 3600) // 60:02d}:{seconds % 60:02d}'
     return f'{seconds // 60:02d}:{seconds % 60:02d}'
 
 
@@ -56,6 +58,11 @@ def delta(before, after):
     if None in before.balance + after.balance:
         return EMPTY
     return tuple(b - a for a, b in zip(before.balance, after.balance))
+
+
+def same_stage(old: View, view: View) -> bool:
+    """计划阶段为可选字段；仅在两帧均读出阶段且不一致时判为冲突。"""
+    return old.stage is None or view.stage is None or old.stage == view.stage
 
 
 def amount_stable(prev: View, view: View, elapsed: float) -> bool:
@@ -120,7 +127,7 @@ class EstateSession:
         elif old and cd is not None and not self.verified:
             diff = delta(old, view)
             if (view.amount == (0, 0) and diff == old.amount and view.rate == old.rate
-                    and old.stage == view.stage and cd > 0):
+                    and same_stage(old, view) and cd > 0):
                 self.verified = True
                 self.receipt = (f'普通收益 {pair(old.amount)} 清零，余额 {pair(old.balance)} → '
                                 f'{pair(view.balance)}，增量与收益一致，进入冷却。')

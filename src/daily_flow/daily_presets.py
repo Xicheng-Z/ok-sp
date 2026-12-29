@@ -1,10 +1,9 @@
 """一键日常的本地方案。只保存清单、顺序和明确列出的参数。"""
 import json
-import os
 from pathlib import Path
 import re
-import tempfile
 
+from src.atomic_io import atomic_write_bytes
 from src.daily_flow import consumption_plan as cp, daily_order, roam_topup as top
 from src.daily_flow.modules import training_options, training_run as training
 from src.task_registry import ADVANCED
@@ -155,17 +154,7 @@ def write_json(path, data, check=None):
     raw = json.dumps(data, ensure_ascii=False, allow_nan=False, indent=2).encode('utf-8')
     if len(raw) > MAX_SIZE:
         raise ValueError('文件过大，请先减少方案数量')
-    path.parent.mkdir(parents=True, exist_ok=True)
-    f = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
-    tmp = Path(f.name)
-    try:
-        with f:
-            f.write(raw)
-        if check:
-            check()
-        os.replace(tmp, path)
-    finally:
-        tmp.unlink(missing_ok=True)
+    atomic_write_bytes(path, raw, before_replace=check)
 
 
 def _unique(pairs):

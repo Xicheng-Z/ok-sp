@@ -6,7 +6,7 @@ from src.daily_flow import reconnect
 from src.daily_flow.reconnect import monotonic
 from src.daily_flow.actions import check_task_runtime
 from src.daily_flow.contracts import ActionPlan
-from src.estate import ESTATE, amount_stable, pair
+from src.estate import ESTATE, amount_stable, pair, same_stage
 from src.estate_run import BONUS, ESC, INCOME, PARTIAL, button
 
 
@@ -122,11 +122,14 @@ def run_estate_cycle(task: Any, flow: Any, driver: Any, next_image: Callable[[],
                             if current.page != view.page:
                                 raise PageMoved('返回前页面变化，本次未发送。')
                         elif (action == INCOME and getattr(flow, 'income_status_only', False)):
-                            # 收益仍可领取、阶段及里程碑状态未变化才允许使用当前帧的真实按钮。
+                            # 收益仍可领取、阶段（若已读出）及里程碑状态未变化才允许使用当前帧的真实按钮。
                             if not (current.page == ESTATE and current.ready and view.ready
-                                    and view.stage is not None and current.stage == view.stage
+                                    and same_stage(view, current)
                                     and current.milestone_ready == view.milestone_ready):
                                 raise RuntimeError('点击前地产状态已变化，本次未点击。')
+                            if (getattr(flow, 'before', None) is not None
+                                    and flow.before.stage is None and current.stage is not None):
+                                flow.before = replace(flow.before, stage=current.stage)
                         elif action == BONUS:
                             fresh_elapsed = max(0.0, monotonic() - view_now, reconnect.wall_time() - view_wall)
                             cd_ok = ((view.cooldown is None and current.cooldown is None)

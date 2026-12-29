@@ -89,10 +89,20 @@ class ShopTitleTests(unittest.TestCase):
                     state = vine.Player().step(frame, task, hit)
                     self.assertEqual((state['page'], state.get('click')), ('shop', (1209, 968)))
                     self.assertTrue(vine_shop._shop(frame, hit, task))
-        for words in (('更换',), ('5',), ('5', '购买'), ('123', '更换'), ('5', '更换', '4')):
+        for words in (('5', '更换'), ('更换', '12|'), ('4|更换',), ('4更换',), ('5｜更换',),
+                      ('4', '|', '更换'), ('更换', '|', '4'), ('4', '|更换'), ('|更换', '4'),
+                      ('■4|更换',), ('■', '4', '更换'), ('4', '更', '换')):
+            with self.subTest(words=words):
+                self.assertEqual(vine_shop.shop_page(frame, hit, task), (1209, 968))
+        for words in (('更换',), ('5',), ('5', '购买'), ('123', '更换'), ('5', '更换', '4'),
+                      ('4', '确认更换'), ('是否更换', '4'), ('消耗4更换',), ('4|更换全部',),
+                      ('4', '|', '5', '更换'), ('更换', '4|', '|')):
             with self.subTest(words=words):
                 self.assertFalse(vine_shop.shop_page(frame, hit, task))
         words = ('5', '更换')
+        self.assertIsNone(vine_shop.shop_page(None, hit, task))
+        self.assertIsNone(vine_shop.shop_page(np.zeros((720, 1280, 3), np.uint8), hit, task))
+        self.assertIsNone(vine_shop.shop_page(np.zeros((1080, 1920), np.uint8), hit, task))
         for missing in ('shop', 'next', 'shop_ledger'):
             frame = page(drop=('refresh', missing))
             hit = hit_on(frame, FEATURES)
