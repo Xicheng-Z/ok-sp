@@ -439,8 +439,12 @@ class HerdRun(GatherRun):
 
     def check_walkers(self):
         """先保留已核实的掉落，换点前连续核对两帧。"""
-        limit = len(self.only) if self.only else self.task.config[LIMIT]
-        if self.task.config.get(STOP_EXHAUSTED) is not True or self.areas >= limit:
+        if self.task.config.get(STOP_EXHAUSTED) is not True:
+            return
+        if self.only is not None:
+            if all(road in self.over or road == self.road for road in self.only):
+                return
+        elif self.areas >= self.task.config[LIMIT]:
             return
 
         def read_pair(frame):
@@ -512,7 +516,8 @@ class HerdRun(GatherRun):
         people.load()
         skipped, failures = set(), 0
         self.wary = not self.recording      # 刚说找不到、正要去下一处时，怪也会扑上来
-        while self.areas < limit and failures < SKIP_LIMIT:
+        # 途中遇袭也计入战果，但只有选中的路线走完才算完成选路。
+        while (self.only is not None or self.areas < limit) and failures < SKIP_LIMIT:
             if self.only is not None:
                 wanted = next((r['怪物'] for r in self.only if r not in self.over and r['怪物'] not in skipped), None)
                 if not wanted:

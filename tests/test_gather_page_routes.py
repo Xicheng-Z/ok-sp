@@ -164,12 +164,16 @@ class Page(TestCase):
         data = dict(destination='福荣区 · 1', duration_ms=1000, points=[[0, 0]])
         saved = {'甲': data, '乙': data}
         library.library.side_effect = lambda: [(key, '本地', dict(d)) for key, d in saved.items()]
-        shop = type('WorkshopRouteTask', (), {'enabled': False, 'forget': WorkshopRouteTask.forget})()
+        shop = WorkshopRouteTask(self.executor, None)
         shop.config = {ORDER: ['甲', '乙']}
         shop.selected_route_keys = lambda: list(shop.config[ORDER])
         self.executor.onetime_tasks.append(shop)
         self.task.config[ui.JSON_ROUTES] = ['甲', '乙']
-        with patch.object(ui.page, 'remove_local_json', side_effect=saved.pop):
+        def remove(key, aliases):
+            saved.pop(key)
+            return set(aliases)
+
+        with patch.object(ui.page, 'remove_local_json', side_effect=remove), patch('ok.core.events.communicate.task'):
             self.task.delete_route('json:甲')
         self.assertEqual((shop.config[ORDER], self.task.config[ui.JSON_ROUTES]), (['乙'], ['乙']))
         again = ui.GatherTask(self.executor, None)
@@ -177,6 +181,47 @@ class Page(TestCase):
         with patch.object(again, '_launch') as launch:
             again.run_checked(shop)
         self.assertEqual(launch.call_args.args[0].keys, ('json:乙',))
+
+    def local_choice(self):
+        self.enterContext(patch.object(library.routes, 'ROOT', self.root))
+        self.enterContext(patch.object(library, 'checked', lambda data: data))
+        data = dict(version=1, origin={}, checks=[], points=[[0, 0], [0, 1], [0, 4]],
+                    material='白砂', destination='福荣区 · 1', line_number=1)
+        path = library.routes.folder(1)/'轨迹.json'
+        path.parent.mkdir()
+        path.write_bytes(library.encode(data))
+        key = library.identity(data)
+        library.select('白砂', key)
+        library.select('小罐螺', 'a'*64)
+        library.library.side_effect = lambda: [(key, '本地', data)] if path.exists() else []
+        return path, key, data
+
+    def test_deleted_local_route_only_clears_missing_material_choices(self):
+        path, key, data = self.local_choice()
+        self.task.delete_route('json:' + key)
+        self.assertEqual(library.choices(strict=True), {'小罐螺': 'a'*64})
+        self.assertIsNone(library.selected('白砂'))
+        self.assertEqual(path.with_name(f'已删除-{key}.bak').read_bytes(), library.encode(data))
+
+    def test_delete_keeps_a_workshop_copy_selected(self):
+        path, key, data = self.local_choice()
+        library.library.side_effect = lambda: [(key, '本地' if path.exists() else '社区', data)]
+        self.task.delete_route('json:' + key)
+        self.assertFalse(path.exists())
+        self.assertEqual(library.selected('白砂'), data)
+
+    def test_choice_write_failure_restores_the_recording(self):
+        path, key, data = self.local_choice()
+        with patch.object(library, 'atomic_write_bytes', side_effect=OSError), self.assertRaises(library.RouteUnavailable):
+            self.task.delete_route('json:' + key)
+        self.assertEqual(path.read_bytes(), library.encode(data))
+        self.assertEqual(library.selected('白砂'), data)
+
+    def test_changed_selection_reports_how_to_reselect(self):
+        from src.daily_flow.failure import known_cause
+        with self.assertRaises(ValueError) as raised:
+            ui.page.resolve([], ['old'])
+        self.assertIsNotNone(known_cause(str(raised.exception)))
 
     def test_deleting_an_old_recording_does_not_renumber_the_others(self):
         """没写编号的旧录制按排在前面几条来编号。删掉第一条以后，后面几条还得是原来那几条，原文件也不改。"""

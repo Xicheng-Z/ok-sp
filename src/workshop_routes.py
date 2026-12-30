@@ -384,7 +384,21 @@ def select(material, key):
         use[material] = key
     else:
         raise RouteUnavailable('材料或路线编号无效，未更改选用路线。')
+    _save_choices(path, use, original)
 
+
+def forget_choices(gone):
+    """仅清掉在本地和工坊都已不存在的路线，保留其他材料的选用。"""
+    if not gone:
+        return
+    path = routes.ROOT/'工坊选用.json'
+    use, original = _read_choices(path)
+    kept = {name: key for name, key in use.items() if key not in gone}
+    if kept != use:
+        _save_choices(path, kept, original)
+
+
+def _save_choices(path, use, original):
     def unchanged():
         if _choice_bytes(path, writing=True) != original:
             raise RouteUnavailable('「工坊选用.json」已变动，请重新打开路线库。')

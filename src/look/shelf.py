@@ -397,6 +397,12 @@ class Helpers(Shelf):
 
 
 class RoadBar(Segments):
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space, Qt.Key_Menu):
+            self.row.manage()
+        else:
+            super().keyPressEvent(event)
+
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton and self._hit(event.position().x()) == self.current:
             self.row.manage()
@@ -562,6 +568,7 @@ class Road(Helper):
             self.task.set_route_option('选中', key)
             if recent:
                 self.task.set_route_option('最近', key)
+                self.task.pending_route_choice = None
                 self.reload()
         self.selected = key
         self.owner.place(True)
@@ -793,7 +800,8 @@ class Singles(Helpers):
         added = [r for r in tile.rows if r.key not in before]
         if task._saved and len(added) == 1:
             row = added[0]
-            tile.choose(row.key, True)
+            # 别的路线可能已经启动。只在空闲时选中，切走再回来也保留这次选择。
+            task.pending_route_choice = row.key
             self.rec.text = '录好了：' + tile.choices[row.key]
         else:
             self.rec.text = (tile.error or task.route_error or task.info.get('结果')
@@ -825,6 +833,11 @@ class Singles(Helpers):
         if self.previous and self.previous is not active and self.previous is not self.rec:
             self.attempt(self.previous, lambda: self.result(self.previous))
         self.previous = active
+        if not active:
+            for tile in self.runs.values():
+                key = getattr(tile.task, 'pending_route_choice', None)
+                if key and key in tile.choices:
+                    self.attempt(self.rec, lambda: tile.choose(key, True))
         if self.timer.isActive() != bool(active):
             self.timer.start() if active else self.timer.stop()
         if self.desk.shelf is self:

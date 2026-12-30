@@ -194,7 +194,7 @@ def json_rows():
         yield Row('json:'+key, '', area, OWN if source == '本地' else INSTALLED, data, aliases=aliases, duration=duration)
 
 
-def remove_local_json(key):
+def remove_local_json(key, aliases=()):
     from src import workshop_routes as lib
     for slot, data in lib.local(with_slot=True):
         try:
@@ -210,5 +210,12 @@ def remove_local_json(key):
                 raise ValueError('已有同名备份，未删除')
             lib.keep_numbers()
             path.rename(backup)
-            return
+            try:
+                gone = set(aliases or (key,)) - {k for row in json_rows() for k in row.aliases}
+                lib.forget_choices(gone)
+            except (OSError, ValueError):
+                if not path.exists():
+                    backup.rename(path)
+                raise
+            return gone
     raise ValueError('本地路线已变化，请刷新')

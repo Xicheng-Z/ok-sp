@@ -156,6 +156,43 @@ class RouteClicks(TestCase):
         self.assertEqual(self.g._request.keys, ('json:'+key,))
         self.assertEqual(self.count, 3)
 
+    def test_keyboard_opens_selected_route_menu(self):
+        from PySide6.QtCore import Qt
+        self.add_gather()
+        tile = self.routes().runs['gather']
+        tile.bar.setFocus()
+        ui.DeskTests.key(self, tile.bar, Qt.Key_Right)
+        self.assertEqual(tile.selected, self.g.route_rows()[0].key)
+        for key in (Qt.Key_Return, Qt.Key_Space, Qt.Key_Menu):
+            ui.DeskTests.key(self, tile.bar, key)
+            menu = self.desk.menu
+            self.assertIsNotNone(menu)
+            self.assertTrue(menu.opened)
+            self.assertEqual([item[0] for item in menu.items], ['改名', '删除'])
+            ui.DeskTests.key(self, menu, Qt.Key_Escape)
+            clock.settle()
+        ui.DeskTests.key(self, tile.bar, Qt.Key_Left)
+        self.assertEqual(tile.selected, '')
+
+    def test_recording_selection_waits_for_other_route_to_stop(self):
+        b = self.routes()
+        self.tap(b.rec.switch)
+        self.item()
+        self.add_gather()
+        self.g._saved = True
+        self.start(self.h, self.desk)
+        self.finish(self.g)
+        self.assertIs(b.active(), b.runs['hunt'])
+        self.assertTrue(self.h.enabled)
+        self.assertFalse(b.rec.switch.isEnabled())
+        self.assertFalse(self.g.route_option('选中'))
+        self.assertFalse(self.g.route_option('最近'))
+        self.finish(self.h)
+        key = self.g.route_rows()[0].key
+        self.assertEqual(b.runs['gather'].selected, key)
+        self.assertEqual(self.g.route_option('最近'), key)
+        self.assertEqual(self.g.route_option('选中'), key)
+
     def test_rename_and_delete(self):
         from ok.ui.qt.kit import Dialog
         from PySide6.QtWidgets import QLineEdit

@@ -582,6 +582,18 @@ class Round(unittest.TestCase):
         with patch.object(goal, 'choose', side_effect=[street.Ambushed(), None]):
             self.assertEqual(self.run.run(), '打了 1 处 3 只，掉落 盎司 180')
 
+    def test_ambush_before_selected_road_keeps_the_route_and_drops(self):
+        self.run.only = [self.run.routes.saved[1]]
+        visit = self.run.visit
+        def ambush(*args):
+            self.run.visit = visit
+            raise street.Ambushed()
+        self.run.visit = ambush
+        with patch.object(self.run, 'fight_area', return_value=(3, {'盎司': 180})):
+            result = self.run.run()
+        self.assertEqual(self.walked(), [200])
+        self.assertIn('盎司 360', result)
+
     def test_failed_ambush_before_first_road_is_reported(self):
         self.step = 'goal'
         with (patch.object(goal, 'choose', side_effect=[street.Ambushed(), None]),

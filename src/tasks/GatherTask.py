@@ -258,8 +258,7 @@ class GatherTask(page.RouteActions, CombatTask):
             self.config[gather.ROADS] = [k for k in self.config[gather.ROADS] if k != row.patrol]
             self.show_routes()
         else:
-            page.remove_local_json(row.aliases[0])
-            gone = set(row.aliases) - {k for r in self.route_rows() for k in r.aliases}     # 工坊装的同一条还在，就仍可用
+            gone = page.remove_local_json(row.aliases[0], row.aliases)
             self.config[JSON_ROUTES] = [k for k in self.config[JSON_ROUTES] if k not in gone]
             for task in getattr(self.executor, 'onetime_tasks', None) or ():
                 if type(task).__name__ == 'WorkshopRouteTask':
