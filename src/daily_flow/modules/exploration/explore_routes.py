@@ -214,13 +214,12 @@ def load_routes(*, root: Path | None = None) -> ExploreRoutes:
     """只在启动后调用。root 为 configs，资料缺失或错版时抛 ValueError，不生成或修改文件。"""
     root = _CONFIGS if root is None else root
     try:
-        return _load(root)
+        return _load(root, MapResourceManager(root / 'map_resources'))
     except (OSError, RuntimeError, TypeError, KeyError, UnicodeError, OverflowError):
         raise ValueError(_INVALID) from None
 
 
-def _load(root: Path) -> ExploreRoutes:
-    manager = MapResourceManager(root / 'map_resources')
+def _load(root: Path, manager: MapResourceManager) -> ExploreRoutes:
     index = _index(root, manager.active_id())
     loaded = load_survey_map(manager, index['resource_id'])
     if index['map_digest'] != _digest(loaded.manifest.to_dict()):

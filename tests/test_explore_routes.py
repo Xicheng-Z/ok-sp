@@ -1,16 +1,19 @@
 """#871 生成两个合成普通箱站的完整标定包。不包含游戏素材或输入操作。"""
 from dataclasses import replace
 from hashlib import sha256
+from io import BytesIO
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 import cv2
 import numpy as np
 
 from src.daily_flow.modules.exploration.chest_route import next_chest
+from src.daily_flow.modules.exploration.explore_preview import preview_ordinary
 from src.daily_flow.modules.exploration.explore_routes import _digest, available_regions, load_routes
 from src.daily_flow.modules.exploration.locate import Fix
 from src.daily_flow.modules.exploration.resources import MapResourceManager, write_synthetic_resource_pack
@@ -66,6 +69,71 @@ class RouteBundleTests(TestCase):
         return dict(route=self.store(dumps_route(route).encode(), '.json'), stop_id=target,
                     evidence='walked-ground-unique-free-ordinary', box=[640, 600, 120, 90],
                     closed=closed, empty=empty, ground=ground)
+
+    def archive(self, extras=None, omit=()):
+        buffer = BytesIO()
+        with ZipFile(buffer, 'w', compression=ZIP_DEFLATED) as archive:
+            for path in self.folder.iterdir():
+                if path.name not in omit:
+                    archive.writestr(path.name, path.read_bytes())
+            for name, raw in extras or ():
+                archive.writestr(name, raw)
+        return buffer.getvalue()
+
+    def preview(self, raw, kind='explore_chest', schema=1):
+        return preview_ordinary(raw, kind=kind, schema=schema, root=self.root)
+
+    def test_preview_local_work_without_installing_or_replacing_active_routes(self):
+        raw = self.archive()
+        self.index.unlink()
+        before = {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
+        work = self.preview(raw)
+        self.assertEqual(work.targets, ('a', 'b'))
+        self.assertEqual(work.regions, ('合成临河区',))
+        self.assertEqual(work.resource_id, self.ref.resource_id)
+        self.assertEqual(work.digest, sha256(raw).hexdigest())
+        self.assertEqual(before, {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob('*') if p.is_file()})
+        self.assertEqual(available_regions(root=self.root), ())
+        self.manager.import_pack(write_synthetic_resource_pack(self.source, seed=9))
+        with self.assertRaisesRegex(ValueError, '地图已变化'):
+            self.preview(raw)
+
+    def test_preview_rejects_unknown_type_extra_files_or_missing_proof(self):
+        raw = self.archive()
+        for kind, schema in (('plugin', 1), ('gather_route', 2), ('explore_chest', True), ('explore_chest', 2)):
+            with self.assertRaises(ValueError):
+                self.preview(raw, kind, schema)
+        for name in ('../verified.json', 'progress.json', 'macro.py', 'a' * 64 + '.png'):
+            with self.assertRaises(ValueError):
+                self.preview(self.archive([(name, b'x')]))
+        for invalid in (raw[:-32], self.archive(omit=(self.legs[0]['empty'] + '.png',))):
+            with self.assertRaises(ValueError):
+                self.preview(invalid)
+
+    def test_preview_rejects_unknown_fields_even_in_a_rehashed_route(self):
+        leg = self.legs[0]
+        name = leg['route'] + '.json'
+        route = json.loads((self.folder / name).read_bytes())
+        route['segments'][0]['extra'] = {'input': 'x'}
+        leg['route'] = self.store(json.dumps(route).encode(), '.json')
+        self.save()
+        with self.assertRaises(ValueError):
+            self.preview(self.archive(omit=(name,)))
+
+    def test_preview_rejects_appended_data_even_with_matching_image_hash(self):
+        leg = self.legs[0]
+        name = leg['closed'] + '.png'
+        leg['closed'] = self.store((self.folder / name).read_bytes() + b'private', '.png')
+        self.save()
+        with self.assertRaises(ValueError):
+            self.preview(self.archive(omit=(name,)))
+
+    def test_preview_rejects_links_and_oversized_members(self):
+        link = ZipInfo('a' * 64 + '.png')
+        link.external_attr = 0o120777 << 16
+        for key, value in ((link, b'path'), ('a' * 64 + '.png', bytes(1024 * 1024 + 1))):
+            with self.assertRaises(ValueError):
+                self.preview(self.archive([(key, value)]))
 
     def unknown_map(self):
         original = self.loaded.manifest
