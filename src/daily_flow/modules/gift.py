@@ -329,9 +329,9 @@ class GiftRun(PageSession):
             if not current:
                 raise RuntimeError(f'{expected}，未读清兑换详情，没有购买')
             actual = f'实际读到{current.name} {current.count} 件，总价 {current.total}'
-            if (current.name, current.count, current.total) != (good.name, count, cost):
+            if not alike(current.name, good.name) or (current.count, current.total) != (count, cost):
                 raise RuntimeError(f'{expected}，{actual}，没有购买')
-            if previous and (self.gate.resumed or not same(previous, current)):
+            if previous and (self.gate.resumed or not same(previous.confirm, current.confirm)):
                 raise RuntimeError(f'{actual}，画面中断或确认按钮位置变化，没有购买')
             return current
 
