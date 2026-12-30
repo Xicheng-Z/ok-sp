@@ -1401,6 +1401,21 @@ class VineTests(RunCase):
 
 
 class KnownTextTests(unittest.TestCase):
+    def test_window_pos_stop_reasons_keep_background_guidance(self):
+        from src.daily_flow.failure import Kind, RECONNECT, known_cause
+        for reason in ('无法归位，请检查游戏是否为普通窗口模式', '截图目标已切换，未移动窗口', '窗口已被移动或更换，停止移窗'):
+            with self.subTest(reason=reason):
+                cause = known_cause('WindowPos ' + reason + '。')
+                self.assertIs(cause.kind, Kind.STOPPED)
+                self.assertEqual(cause.action, RECONNECT)
+        foreground = known_cause('WindowPos 游戏回到前台，停止后台输入。')
+        self.assertIs(foreground.kind, Kind.FOCUS)
+        self.assertIn('其他应用留在前台', foreground.action)
+        pointer = known_cause('WindowPos 请将鼠标留在遮挡游戏的其他窗口上，停止点击。')
+        self.assertIs(pointer.kind, Kind.STOPPED)
+        self.assertIn('遮挡游戏', pointer.action)
+
+
     def test_gather_stop_causes_match_actual_inputs_and_preserve_unknown_results(self):
         from src.daily_flow.failure import Kind, known_cause
         cases = {
