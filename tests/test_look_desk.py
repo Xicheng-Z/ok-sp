@@ -2,6 +2,7 @@
 import ctypes
 import os
 from tempfile import TemporaryDirectory
+from time import perf_counter
 from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
@@ -1437,6 +1438,23 @@ class DeskTests(unittest.TestCase):
             controller.starting = False
             d.refresh()
         self.assertEqual(dict(self.daily.config), before)
+
+    def test_plan_row_is_not_covered_while_the_daily_page_comes_back(self):
+        """切回「日常」时，过渡画面不能盖住「方案」那一排：盖住了只剩几个空框，过渡完字才突然冒出来。"""
+        self.desk.visit('辅助')
+        clock.settle()
+        self.desk.visit('日常')
+        stage, frames = self.desk.stage, 0
+        self.assertFalse(stage.isHidden())
+        while not stage.isHidden() and frames < 200:       # 从头到尾每一帧都看，中途再盖一次也不行
+            order = self.desk.right.children()
+            for widget in (self.desk.plan_row, self.desk.clear_button):
+                self.assertTrue(widget.isHidden() or order.index(widget) > order.index(stage), frames)
+            clock.toil(perf_counter() + 1)
+            clock.step(.016)
+            frames += 1
+        self.assertTrue(stage.isHidden() and not self.desk.plan_row.isHidden())
+        self.assertGreater(frames, 5)
 
     def test_every_settings_page_has_a_way_back(self):
         """命令行或热键直接打开某一项时，不是从哪一格点进来的，右上角也有返回，回到一键日常。"""

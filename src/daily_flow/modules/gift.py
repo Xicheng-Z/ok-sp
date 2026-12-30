@@ -39,6 +39,8 @@ def release(native):
 
 def same(a, b):
     """两帧结果相同。位置允许差几个像素。"""
+    if isinstance(a, ui.Order) and isinstance(b, ui.Order):
+        return (a.name, a.count, a.total) == (b.name, b.count, b.total) and same(a.confirm, b.confirm)
     if all(isinstance(value, tuple) and len(value) == 2 and all(isinstance(n, int) for n in value) for value in (a, b)):
         return max(abs(x - y) for x, y in zip(a, b)) <= 4
     return a == b
@@ -293,27 +295,73 @@ class GiftRun(PageSession):
         """买一种礼物，返回买完的余额。"""
         task, cost = self.task, good.price*count
 
+        if coins < cost:
+            raise RuntimeError(f'古董币不足，需要 {cost}，只有 {coins}，没有购买')
+
         def form(want):
             def check(frame):
                 order = ui.order(frame, task)
                 right = order and alike(order.name, good.name) and (order.count, order.total) == (want, good.price*want)
                 return order if right else None
             return check
-        order = self.act(lambda: self.click('good', point), form(1), f'没有打开{good.name}的兑换窗口')
+        self.act(lambda: self.click('good', point), form(1), f'没有打开{good.name}的兑换窗口')
         for want in range(2, count+1):
-            order = self.act(lambda: self.click('more', ui.MORE), form(want), '兑换数量没有加上去，没有购买', seconds=2)
+            before = recoveries()
+            for attempt in range(3):
+                self.click('more', ui.MORE)
+                order = self.wait(form(want), 2)
+                if order:
+                    break
+                # 超时可能是画面更新慢。重新核对两帧，只有仍为原数量才能补点。
+                order = self.wait(lambda frame: ui.order(frame, task), 1,
+                                  f'要调到 {want} 件，未能连续读清兑换详情，没有购买')
+                if not alike(order.name, good.name):
+                    raise RuntimeError(f'兑换物品与{good.name}不符，没有购买')
+                if order.total != good.price * order.count:
+                    raise RuntimeError(f'兑换 {order.count} 件，总价 {order.total} 与单价不符，没有购买')
+                if order.count == want:
+                    break
+                if order.count != want - 1 or attempt == 2 or recoveries() != before:
+                    raise RuntimeError(f'要调到 {want} 件，实际读到 {order.count} 件，没有购买')
+        def checked_order(previous=None):
+            current = ui.order(self.frame(), task)
+            expected = f'要买{good.name} {count} 件，总价 {cost}'
+            if not current:
+                raise RuntimeError(f'{expected}，未读清兑换详情，没有购买')
+            actual = f'实际读到{current.name} {current.count} 件，总价 {current.total}'
+            if not alike(current.name, good.name) or (current.count, current.total) != (count, cost):
+                raise RuntimeError(f'{expected}，{actual}，没有购买')
+            if previous and (self.gate.resumed or not same(previous.confirm, current.confirm)):
+                raise RuntimeError(f'{actual}，画面中断或确认按钮位置变化，没有购买')
+            return current
+
         journal = self.gateway.journal
         journal.assert_clear()
+        # 加号可能延迟生效。两帧中任何一帧异常就停，不等它重新变对。
+        first = checked_order()
+        task.sleep(.15)
+        latest = checked_order(first)
         plan = ActionPlan('gift', 'gift_buy', 'gift_shop', 'gift_shop_confirm', f'古董币 {coins} → {coins-cost}',
                           mutating=True)
-        token = journal.begin(plan)
+        token = None
+
+        def before_press():
+            nonlocal token
+            self.guard()
+            if self.native.point is not None:
+                checked_order(latest)
+                self.guard()
+                if token is None:
+                    token = journal.begin(plan)
+
         try:
-            self.click('buy', order.confirm)
+            self.native.click_client('gift_buy', latest.confirm, before_press)
             self.wait(lambda frame: ui.received(frame, task), 10, '没看到「已获得」')
             self.act(lambda: self.click('blank', ui.BLANK), lambda frame: ui.coins(frame, task) == coins-cost,
                      '古董币变化不符')
         except Exception as error:
-            journal.mark_uncertain(token, '购买未核验：' + type(error).__name__)
+            if token is not None:
+                journal.mark_uncertain(token, '购买未核验：' + type(error).__name__)
             raise
         journal.confirm(token, plan.expected_effect)
         self.actions += 1
