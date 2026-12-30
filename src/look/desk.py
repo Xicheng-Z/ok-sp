@@ -158,7 +158,7 @@ class Sheet(QWidget):
         self.rows.hide()
         self.keys = tile.settings() if isinstance(owner, Today) else tile.keys
         self.all = None
-        if not isinstance(owner, Today) and (tile.task is not owner.task
+        if not isinstance(owner, Today) and not getattr(tile, 'flat', False) and (tile.task is not owner.task
                 or extended.has_full_settings(self.task, tile)
                 or len(shown(self.task, tile.every)) > len(shown(self.task, tile.keys))):
             self.all = More(self.rows)

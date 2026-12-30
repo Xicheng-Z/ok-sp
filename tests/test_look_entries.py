@@ -52,8 +52,8 @@ class EntryTests(unittest.TestCase):
         tile.click(tile.rect().center())
         self.assertIs(self.desk.task, plugin)
 
-    def test_all_settings_of_a_shelf_window_open_that_task(self):
-        """「全部设置」不只日常有：路线和辅助的小窗里点它，进那一项自己的设置页。"""
+    def test_road_window_is_one_level_and_the_rest_is_in_the_menu(self):
+        """「路线」的小窗不再往里套「全部设置」。少用的几项从右上角「…」进那一项自己的设置页。"""
         self.daily.executor.onetime_tasks.extend(self.load([registry.manual('HerdTask').entry]))
         self.page.refresh_tasks()
         self.desk.visit('路线')
@@ -61,12 +61,16 @@ class EntryTests(unittest.TestCase):
         tile = next(t for t in shelf.tiles if type(t.task).__name__ == 'HerdTask')
         self.desk.open_sheet(shelf, tile, 0)
         clock.settle()
-        self.assertIsNotNone(self.desk.sheet.all)
-        self.desk.sheet.all.clicked.emit()
+        self.assertIsNone(self.desk.sheet.all)
+        self.assertNotIn('刷哪种材料', [field.key for field in self.desk.sheet.fields])
+        self.desk.close_sheet(True)
         clock.settle()
-        self.assertIsNone(self.desk.sheet)
+        with patch.object(shelf, 'menu') as menu:
+            shelf.more()
+        dict(menu.call_args.args[1])['更多刷怪设置']()
+        clock.settle()
         self.assertIs(self.desk.task, tile.task)
-        self.assertTrue(self.desk.cards.body.fields)
+        self.assertIn('刷哪种材料', [field.key for field in self.desk.cards.body.fields])
 
     def mode(self, mode):
         executor = self.daily.executor

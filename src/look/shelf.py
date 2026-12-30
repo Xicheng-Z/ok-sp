@@ -394,6 +394,7 @@ class RoadBar(Segments):
 
 class Road(Helper):
     link = None
+    flat = True     # 小窗里不再放「全部设置」，少用的几项在右上角「…」里
 
     def __init__(self, owner, task, name, icon, kind):
         Tile.__init__(self, owner, kind, name, icon, '', task=task, on=False)
@@ -415,7 +416,7 @@ class Road(Helper):
         self.error = ''
         if kind == 'hunt':
             from src.daily_flow.modules.combat import ATTACK, OPTIONAL
-            self.keys = ('打几处就停', '刷哪种材料', ATTACK, *OPTIONAL.values())
+            self.keys = ('打几处就停', ATTACK, *OPTIONAL.values())
         elif kind == 'gather':
             self.keys = ('轮数',)
 
@@ -451,9 +452,7 @@ class Road(Helper):
             sheet = self.owner.desk.sheet
             if sheet:
                 for field in sheet.fields:
-                    if field.key == '刷哪种材料':
-                        field.name = '只打哪种怪'
-                    elif field.key == '轮数':
+                    if field.key == '轮数':
                         field.name = '跑几圈'
 
     def reload(self):
@@ -714,6 +713,8 @@ class Singles(Helpers):
         if self.shop:
             rows.append(('工坊路线', self.library))
         rows.append(('使用说明', self.help))
+        if 'hunt' in self.runs:
+            rows.append(('更多刷怪设置', lambda: self.desk.page.select_task(self.runs['hunt'].task)))
         if 'gather' in self.runs:
             rows.append(('更多采集设置', lambda: self.desk.page.select_task(self.runs['gather'].task)))
         if self.shop:
