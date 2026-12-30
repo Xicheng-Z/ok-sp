@@ -9,9 +9,9 @@ from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.modules.exploration import grid_distance as grid
 
 
-def result(value='6m'):
+def result(value='6m', notice=('', 0.0)):
     parts = ['关闭故障电网', '使用液银操控', '将电激核心搬运到指', '定位置', '按下重置', value, value]
-    return [[(s, np.float32(.97)) for s in parts]]
+    return [[(s, np.float32(.97)) for s in parts] + [notice]]
 
 
 class GridDistanceTests(unittest.TestCase):
@@ -57,6 +57,27 @@ class GridDistanceTests(unittest.TestCase):
         self.ocr.ocr.side_effect = [result(), result('2m')]
         self.assertIsNone(self.observe())
 
+    def test_exit_toast_over_stale_objective(self):
+        for text in ('离开突发事件区域', ' 离开 突发事件区域 '):
+            for i in (0, 1):
+                data = [result('18m'), result('18m')]
+                data[i] = result('18m', (text, .99))
+                self.ocr.ocr.side_effect = data
+                self.assertIsNone(self.observe())
+                self.assertEqual(self.ocr.ocr.call_args.args[0][-1].shape, (30, 212, 3))
+
+    def test_exit_region_is_a_veto_only(self):
+        for notice in (None, ('',), (None, .99), ('', float('nan')), ('', True)):
+            self.ocr.ocr.return_value = result(notice=notice)
+            self.assertIsNone(grid.read(self.a, self.ocr))
+        for notice in (('', .0), ('AAMA', .46)):
+            self.ocr.ocr.return_value = result(notice=notice)
+            self.assertEqual(grid.read(self.a, self.ocr), 6)
+        data = result()
+        data[0].pop()
+        self.ocr.ocr.return_value = data
+        self.assertIsNone(grid.read(self.a, self.ocr))
+
     def test_conflict_and_missing_context(self):
         for i in range(7):
             data = result()
@@ -73,7 +94,7 @@ class GridDistanceTests(unittest.TestCase):
             data[0][5] = ('6m', score)
             self.ocr.ocr.return_value = data
             self.assertIsNone(grid.read(self.a, self.ocr))
-        for data in (None, [], [[]], result() * 2, [[None] * 7]):
+        for data in (None, [], [[]], result() * 2, [[None] * 8]):
             self.ocr.ocr.return_value = data
             self.assertIsNone(grid.read(self.a, self.ocr))
 

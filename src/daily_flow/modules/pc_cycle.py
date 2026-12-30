@@ -26,7 +26,7 @@ _RETREAT = {
 }
 
 
-# #103：只有邮件页在首次 Esc 后可有限补按。按模式启用，其他模块照旧只按一次。
+# #103：玩法内部仅邮件页可补按。最后从主菜单返回时各模块共用一次补按机会。
 _ESC_RETRY = {'mail': MAIL}
 _ESC_SETTLE, _ESC_RETRIES = 16, 3
 
@@ -36,6 +36,8 @@ def leave_with_retry(before, destinations, stable, send, gateway, module=None):
     与发送前确认的页面完全相同、无待核验记录、未失焦或接管、剩余读取足以核验时才补按，
     补按仍经网关发送前复读。补按过就守住 _ESC_HOLD 次读取，按最后连续不变的页面报告，
     不把迟到的按键留给下一项。未知页、弹层或页面状态变化只等待，用完共用次数即停止。"""
+    menu_exit = before.page == MENU
+    retries = 1 if menu_exit else _ESC_RETRIES
     used = 0
 
     def counted(predicate):
@@ -61,7 +63,7 @@ def leave_with_retry(before, destinations, stable, send, gateway, module=None):
                 streak = 0  # 没有画面证据，连续计数作废
                 continue
             view, streak = (view, streak + 1) if frame == view else (frame, 1)
-        if not arrived(view):
+        if not arrived(view) and not (menu_exit and view.page == MENU):
             raise UnstableEvidence('补按 Esc 后页面未稳定')
         if module is not None:
             module._esc_unsettled = None
@@ -71,12 +73,16 @@ def leave_with_retry(before, destinations, stable, send, gateway, module=None):
     send(before, ESC)
     pressed = last = 0
     try:
-        for retry in range(_ESC_RETRIES + 1):
-            if retry < _ESC_RETRIES:
+        for retry in range(retries + 1):
+            if retry < retries:
                 try:
                     current = stable(counted(arrived), budget=min(_ESC_SETTLE, _ESC_TOTAL - used))
                 except UnstableEvidence:
                     current = stable(counted(lambda v: arrived(v) or v == before), budget=_ESC_TOTAL - used)
+            elif menu_exit and pressed:
+                # 补按后守候到画面稳定。即使仍在菜单，也保留已经核实的领奖结果。
+                current = stable(counted(lambda v: arrived(v) or v.page == MENU), budget=_ESC_TOTAL - used)
+                return hold(current, last), pressed
             else:
                 current = stable(counted(arrived), budget=_ESC_TOTAL - used)
             if arrived(current):
@@ -105,6 +111,8 @@ def leave_with_retry(before, destinations, stable, send, gateway, module=None):
                 if module is not None:
                     module._esc_unsettled = gateway if pressed else previous
     except UnstableEvidence as error:
+        if menu_exit and not pressed:
+            raise  # 保留行令等模块原有的分阶段诊断。
         raise UnstableEvidence(f'Esc 后未确认离开原页（已补按 {pressed} 次）') from error
 
 
@@ -212,7 +220,7 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
     notes = []
     pass_capped = False
     partial = False
-    if module.mode in _ESC_RETRY and getattr(module, '_esc_unsettled', None) is not gateway:
+    if getattr(module, '_esc_unsettled', None) is not gateway:
         # 只清除其他轮遗留的标记；同一轮（同一网关）被打断后接着做时保留，恢复仍须守候。
         module._esc_unsettled = None
 
@@ -421,9 +429,9 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
     elif current.page == MAIL:
         if current.payload == ('all_ready',):
             current = claim(current, 'mail_all', lambda v: v.page == MAIL and v.payload == ('all_done',))
-            notes.append('领取全部已变灰')
+            notes.append('邮件附件已领完（领取全部已变灰）')
         elif current.payload == ('all_done',):
-            notes.append('领取全部未亮')
+            notes.append('没有可领的')
         else:
             raise FlowError('未确认邮件按钮状态')
     elif current.page == ROAM:
@@ -523,12 +531,17 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
     # 菜单型模块可以停在主菜单交接；未完成（partial）并不等于页面不明。
     # 后续模块同样支持从主菜单进入时，不为“重开菜单”先 Esc 回大世界。
     if current.page == MENU and not keep_menu:
-        current = goto(current, ESC, {HOME})
+        current, pressed = leave_with_retry(current, {HOME}, stable, send, gateway, module)
+        if current.page == MENU:
+            partial = True
+            notes.append('补按一次返回后仍停在主菜单')
+        elif pressed:
+            notes.append('补按一次返回后已回到大世界')
     if current.page not in (HOME, MENU):
         raise FlowError('未确认返回主界面')
     status = (ModuleStatus.PARTIAL if partial else ModuleStatus.COMPLETED
               if counts.verified or pass_capped else ModuleStatus.SKIPPED_NO_WORK)
-    if current.page == MENU:
+    if current.page == MENU and keep_menu:
         notes.append('已回到主菜单，继续下一项')
     result = module.result(status, counts, current.page == HOME, '，'.join(notes))
     result.returned_menu = current.page == MENU

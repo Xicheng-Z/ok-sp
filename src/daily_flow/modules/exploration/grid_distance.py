@@ -29,6 +29,8 @@ def read(frame, ocr):
         a[408:439, 91:243], a[449:478, 91:230], a[449:478, 246:452],
         a[480:507, 90:164], a[540:565, 126:214],
         a[509:534, 93:136], a[508:537, 91:139],
+        # 离场提示出现时，左侧任务栏可能仍显示旧距离。只作否决信号，不能据此判断是否完成。
+        a[897:927, 853:1065],
     ]
     raw = ocr.ocr(regions, det=False)
     if not isinstance(raw, (tuple, list)) or len(raw) != 1:
@@ -37,12 +39,19 @@ def read(frame, ocr):
     if not isinstance(rows, (tuple, list)) or len(rows) != len(regions):
         return None
     words = []
-    for row in rows:
+    for i, row in enumerate(rows):
         if not isinstance(row, (tuple, list)) or len(row) != 2:
             return None
         text, score = row
         if (not isinstance(text, str) or isinstance(score, bool) or not isinstance(score, Real)
-                or not .90 <= score <= 1 or not isfinite(score)):
+                or not 0 <= score <= 1 or not isfinite(score)):
+            return None
+        if i == len(regions) - 1:
+            # 没有提示时此区域通常是空串、零置信度。原七项仍要求高置信度。
+            if '离开突发事件区域' in ''.join(text.split()):
+                return None
+            continue
+        if score < .90:
             return None
         words.append(text.strip())
     if words[:5] != ['关闭故障电网', '使用液银操控', '将电激核心搬运到指', '定位置', '按下重置']:

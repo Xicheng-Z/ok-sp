@@ -149,6 +149,8 @@ class Results(unittest.TestCase):
             ('training', 'completed', '本次历练未执行：精力不足', 'none', '精力不够，没打'),
             ('weekly_review', 'completed', '重案回顾（每周）：按计划最多 3 场，已核验领奖并回到大世界 2 场。', 'ok', '打了 2 次'),
             ('extra_idle', 'completed', '已核验领取 1/1，消耗 20 点空闲行程；剩余 20/300，已点击「退出」', 'ok', '做好了'),
+            ('mail', 'partial', '没有可领的，补按一次返回后仍停在主菜单', 'look', '没有可领的，停在主菜单'),
+            ('mail', 'partial', '邮件附件已领完（领取全部已变灰），补按一次返回后仍停在主菜单', 'look', '已领完，停在主菜单'),
             ('mail', 'skipped_no_work', '领取全部未亮，已回到主菜单，继续下一项', 'none', '没有可领的'),
             ('gift', 'skipped_no_work', '汀思黎今天已送过', 'none', '今天送过了'),
             ('estate_assist', 'skipped_no_work', '协助派遣：没有空着的协助位', 'none', '人都派出去了'),

@@ -75,6 +75,14 @@ class MenuRun(unittest.TestCase):
         self.assertEqual(records, [key for key in self.sent if key != ESC])
         return result
 
+    def test_shared_menu_exit_retries_once(self):
+        rep = self.play(ReputationModule, FIRST, level(), FIRST, FIRST, WORLD)
+        self.assertEqual(self.sent, ['rep_entry', ESC, ESC, ESC])
+        self.assertTrue(rep.returned_home)
+        ach = self.play(AchievementModule, FIRST, OTHER, GONE, OTHER, FIRST, FIRST, WORLD)
+        self.assertEqual(self.sent, ['menu_arrow', 'achievement_entry', ESC, 'menu_back', ESC, ESC])
+        self.assertTrue(ach.returned_home)
+
     def test_nothing_and_menu_handover(self):
         rep = self.play(ReputationModule, WORLD, FIRST, level(), FIRST, keep=True)
         self.assertEqual(self.sent, [ESC, 'rep_entry', ESC])
