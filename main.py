@@ -27,6 +27,8 @@ def create_app(config, close=None):
     install_template_scale()
     from src.ocr_button import install as install_ocr_button
     install_ocr_button()
+    from src.ocr_threads import install_executor as install_ocr_threads
+    install_ocr_threads()
     from src.log_export import install as install_log_export
     install_log_export()
     config['global_configs'] = [look.option(), ConfigOption(

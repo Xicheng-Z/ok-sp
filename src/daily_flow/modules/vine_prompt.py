@@ -48,7 +48,7 @@ CONTRAST = .15      # 笔画对比度相对模板的下限，排除几乎看不�
 OFF = (12, 8)       # 文字中心允许的偏移
 
 
-@lru_cache(maxsize=None)
+@lru_cache(maxsize=8)  # 牌桌四条、商店两条，另留两组离线诊断缩放档
 def _glyphs(line, scales):
     """每个缩放档的整行宽高和 [(笔画边缘, x 偏移)]。模板缺失或校验不符时为 None。"""
     import cv2
