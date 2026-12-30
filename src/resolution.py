@@ -10,6 +10,9 @@ MAX_SIZE = (3840, 2160)
 ASPECT_TOLERANCE_DENOMINATOR = 200
 # 尺寸不对时自动改成的客户区，取游戏所在屏幕放得下的第一个。前三档是常用的 4K、2K、1080p，其余留给小屏幕。
 RESIZE_TO = ((3840, 2160), (2560, 1440), (1920, 1080), (1600, 900), (1366, 768), (1280, 720))
+WINDOW_SIZES = {f'{w}×{h}': (w, h) for w, h in RESIZE_TO}
+CHILD_SIZES = {label: size for label, size in WINDOW_SIZES.items() if size <= BASE}
+CHILD_DESKTOPS = {'1080p': BASE, '720p': MIN_SIZE}
 # OK 原生画面检查的配置。原生容差为 1%，本项目为 0.5%，所以它只作补充，不能代替 unsupported_reason。
 # 不写 resize_to：原生检查会在尚未核对新帧时自行调窗，调窗只由启动流程在核实窗口后执行。
 NATIVE_SUPPORTED_RESOLUTION = {'ratio': '16:9', 'min_size': MIN_SIZE, 'force_ratio': True}

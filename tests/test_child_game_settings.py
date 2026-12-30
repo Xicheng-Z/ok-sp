@@ -1,0 +1,115 @@
+"""离线验证子会话分辨率恢复和自动进入的短时失焦处理。"""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+from src import child_game_settings as settings, child_title
+
+
+def config(size=(1280, 720)):
+    return (b'\xef\xbb\xbf[Other]\r\nResolutionSizeX=99\r\n[/Script/Engine.GameUserSettings]\r\n'
+            + b''.join(f'{key}={size[i%2]}\r\n'.encode() for i, key in enumerate(settings.KEYS))
+            + b'FullscreenMode=2\r\n[Other2]\r\nValue=10\r\n')
+
+
+class SettingsTests(TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.ini = self.root/'GameUserSettings.ini'
+        self.exe = self.root/'Game.exe'
+        self.exe.touch()
+        self.ini.write_bytes(config())
+        self.probe = dict(session=4, game_path=str(self.exe))
+        self.enterContext(patch.object(settings, 'paths', return_value=(self.exe, self.ini)))
+        self.enterContext(patch.object(settings.guard, 'idle', return_value=True))
+        self.running = self.enterContext(patch.object(settings, 'game_running', return_value=False))
+        self.options = dict(backup_resolution=True, game_fullscreen=True, desktop_size='720p')
+
+    def begin(self):
+        settings.save_before(self.root, self.exe, self.options, 4)
+        settings.mark(self.root, self.probe)
+
+    def test_disabled_does_not_back_up(self):
+        self.options['backup_resolution'] = False
+        settings.save_before(self.root, self.exe, self.options, 4)
+        self.assertFalse((self.root/'game-size.json').exists())
+
+    def test_preserve_other_settings(self):
+        self.ini.write_bytes(config((1920, 1080)))
+        self.begin()
+        self.ini.write_bytes(config().replace(b'Value=10', b'Value=25'))
+        settings.restore(self.root)
+        self.assertEqual(self.ini.read_bytes(), config((1920, 1080)).replace(b'Value=10', b'Value=25'))
+        self.assertFalse((self.root/'game-size.json').exists())
+
+    def test_manual_edit_before_stop(self):
+        self.begin()
+        self.ini.write_bytes(config((1600, 900)))
+        settings.restore(self.root)
+        self.assertEqual(self.ini.read_bytes(), config((1600, 900)))
+
+    def test_edit_after_disconnect(self):
+        self.begin()
+        self.ini.write_bytes(config((2560, 1440)))
+        settings.restore(self.root)
+        self.assertEqual(self.ini.read_bytes(), config((2560, 1440)))
+
+    def test_game_restarted(self):
+        self.begin()
+        self.running.return_value = True
+        settings.restore(self.root)
+        self.assertEqual(self.ini.read_bytes(), config())
+
+    def test_crash_restores_previous_size(self):
+        self.ini.write_bytes(config((1600, 900)))
+        self.begin()
+        self.ini.write_bytes(config())
+        settings.restore(self.root)
+        self.assertEqual(self.ini.read_bytes(), config((1600, 900)))
+
+    def test_unconfirmed_launch(self):
+        settings.save_before(self.root, self.exe, self.options, 4)
+        with self.assertRaises(ValueError):
+            settings.mark(self.root, dict(self.probe, session=5))
+        settings.restore(self.root)
+        self.assertEqual(self.ini.read_bytes(), config())
+
+    def test_invalid_config(self):
+        for data in (config()+config(), b'', config().replace(b'ResolutionSizeX', b'Missing')):
+            with self.assertRaises(ValueError):
+                settings.fields(data)
+
+
+class FocusTests(TestCase):
+    def setUp(self):
+        self.entry = child_title.TitleEntry(Mock(), Mock(), SimpleNamespace(pressed=False))
+        self.entry.loading_probe = True
+        self.entry.driver = Mock()
+        self.entry.record = lambda key: key == '_ok_title_started_pid'
+        self.entry.card = SimpleNamespace(sent=False)
+        self.entry.last = ('wake', (960, 660))
+
+    def test_wait_and_discard_frame(self):
+        self.entry.driver._call.side_effect = [{}, {'launcher_in_front': True}, {'foreground': True}]
+        self.assertTrue(self.entry.loading_interrupted())
+        self.entry.adapter.hwnd_window.bring_to_front.assert_called_once()
+        self.assertIsNone(self.entry.last)
+        self.entry.driver._require_front.assert_called_once()
+
+    def test_interruption_during_wait(self):
+        self.entry.driver._call.side_effect = [{}, {'down': [1]}]
+        self.entry.driver._forbid_manual.side_effect = [None, RuntimeError('manual')]
+        with self.assertRaisesRegex(RuntimeError, 'manual'):
+            self.entry.loading_interrupted()
+        self.entry.adapter.hwnd_window.bring_to_front.assert_not_called()
+
+    def test_after_title_stays_strict(self):
+        self.entry.record = lambda key: True
+        self.entry.check = Mock()
+        self.assertFalse(self.entry.loading_interrupted())
+        self.entry.check.assert_called_once()
+        self.entry.driver._call.assert_not_called()

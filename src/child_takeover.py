@@ -1,0 +1,459 @@
+"""Reversible, current-user startup entries for the dedicated manual test build."""
+import base64
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+import uuid
+import winreg
+from xml.etree import ElementTree as ET
+
+from ok.child_session import host, protocol, win_api
+from src import child_msix_lab as guard, child_startup_isolation as isolation
+from src import child_startup_preview as inventory
+from src.child_startup_plan import eligible, load_plan
+
+ROOT = Path(__file__).resolve().parents[1] / '.child_session_state' / 'takeover'
+RUN = r'Software\Microsoft\Windows\CurrentVersion\Run'
+
+
+def selected():
+    rows = load_plan(ROOT/'selection.json')
+    if not all(eligible(row) for row in rows):
+        raise ValueError('存在未确认或受保护的入口，请重新保存')
+    return sorted(rows)
+
+
+def link(row):
+    name = row[1]
+    if Path(name).name != name or ':' in name or not name.lower().endswith('.lnk'):
+        raise ValueError('非法快捷方式路径')
+    return Path(host.startup_folder()) / name
+
+
+def check_link(path, row):
+    import pythoncom
+    from win32com.shell import shell
+    fingerprint = guard.fingerprint(path)
+    shortcut = pythoncom.CoCreateInstance(shell.CLSID_ShellLink, None, pythoncom.CLSCTX_INPROC_SERVER,
+                                          shell.IID_IShellLink)
+    shortcut.QueryInterface(pythoncom.IID_IPersistFile).Load(str(path), 0)
+    target = Path(shortcut.GetPath(shell.SLGP_RAWPATH)[0])
+    if not target.is_absolute() or target.name.casefold() != row[2].casefold() or not target.is_file():
+        raise ValueError('快捷方式目标已变化')
+    return fingerprint
+
+
+def package(family):
+    import ctypes as c
+    from ctypes import wintypes as w
+    get = c.WinDLL('kernel32').GetPackagesByPackageFamily
+    get.argtypes = [w.LPCWSTR, c.POINTER(w.UINT), c.POINTER(w.LPWSTR), c.POINTER(w.UINT), w.LPWSTR]
+    count, size = w.UINT(), w.UINT()
+    if get(family,c.byref(count),None,c.byref(size),None) != 122 or count.value != 1:
+        raise ValueError('无法唯一确认应用包')
+    names = (w.LPWSTR * count.value)()
+    buf = c.create_unicode_buffer(size.value)
+    if get(family,c.byref(count),names,c.byref(size),buf) or not names[0]:
+        raise ValueError('无法核对包版本')
+    return names[0]
+
+
+def key(entry, write=False):
+    path = RUN
+    if entry['row'][0] == 'MSIX':
+        family, task = entry['family'], entry['task']
+        if any(not x or '\\' in x or '/' in x for x in (family,task)) or package(family) != entry['package']:
+            raise ValueError('应用包身份已变化')
+        path = guard.PREFIX + '\\' + family + '\\' + task
+    return winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0,
+                          winreg.KEY_QUERY_VALUE | (winreg.KEY_SET_VALUE if write else 0))
+
+
+def task_for(row):
+    import win32com.client
+    sid, accounts = inventory.task_accounts()
+    path = row[1].replace('当前用户',sid)
+    if not path.startswith('\\') or path.casefold().startswith('\\microsoft\\') or '..' in path:
+        raise ValueError('不支持系统任务')
+    folder, name = path.rsplit('\\',1)
+    service = win32com.client.dynamic.Dispatch('Schedule.Service')
+    service.Connect()
+    task = service.GetFolder(folder or '\\').GetTask(name)
+    d = task.Definition
+    if (task.Path != path or d.Triggers.Count != 1 or d.Triggers.Item(1).Type != 9
+            or not d.Triggers.Item(1).Enabled or (d.Triggers.Item(1).UserId or '').casefold() not in accounts
+            or (d.Principal.UserId or '').casefold() not in accounts or d.Actions.Count != 1
+            or d.Actions.Item(1).Type != 0 or inventory._exe(d.Actions.Item(1).Path) != row[2]):
+        raise ValueError('任务身份或触发条件已变化')
+    return task
+
+
+def task_identity(xml):
+    doc = ET.fromstring(xml)
+    settings = doc.find('{*}Settings')
+    enabled = settings.find('{*}Enabled')
+    if enabled is not None:
+        settings.remove(enabled)
+    return ET.tostring(doc,encoding='unicode')
+
+
+def run_value(k, name):
+    try:
+        return list(winreg.QueryValueEx(k,name))
+    except FileNotFoundError:
+        return None
+
+
+def prepare(rows):
+    if not rows or not all(eligible(r) for r in rows):
+        raise ValueError('无效启动项')
+    packages = list(isolation.package_records()) if any(r[0]=='MSIX' for r in rows) else []
+    entries = []
+    for row in rows:
+        kind, name, exe = row
+        entry = dict(row=list(row))
+        if kind == '启动文件夹':
+            path = link(row)
+            if path.stat().st_dev != ROOT.stat().st_dev:
+                raise ValueError('启动文件夹不在同一卷')
+            entry.update(path=str(path), fingerprint=check_link(path,row))
+        elif kind == 'Run':
+            with key(entry) as k:
+                data = run_value(k,name)
+            if (not data or data[1] not in (winreg.REG_SZ, winreg.REG_EXPAND_SZ)
+                    or inventory._run_exe(data[0]) != exe):
+                raise ValueError('Run 内容已变更')
+            entry['original'] = data
+        elif kind == '登录任务':
+            task = task_for(row)
+            if not task.Enabled:
+                raise ValueError('任务已停用，请刷新')
+            entry['xml'] = task.Xml
+        elif kind == 'MSIX':
+            pkg, = [p for p in packages if (p['package']+' / '+p['id'],p['exe']) == (name,exe)]
+            entry.update(family=pkg['family'], package=pkg['full'], task=pkg['id'])
+            with key(entry) as k:
+                state = guard.read(k)
+            if state['values'].get('State') not in ([2,4],[0,4],[1,4]):
+                raise ValueError('未知或策略管理的启动状态')
+            entry['original'] = state
+        entries.append(entry)
+    return entries
+
+
+def journal_path():
+    return ROOT/'pending.json'
+
+
+def backup(entries):
+    import win32crypt
+    data = json.dumps(entries,ensure_ascii=False).encode()
+    protected = win32crypt.CryptProtectData(data,'ok-sp startup',None,None,None,1)
+    guard.save(journal_path(),dict(version=1, data=base64.b64encode(protected).decode()))
+    if read_backup()!=entries:
+        raise ValueError('备份校验失败')
+
+
+def read_backup():
+    import win32crypt
+    saved = protocol.read_json(journal_path())
+    if not saved or saved.get('version')!=1:
+        raise ValueError('备份不可读')
+    description, data = win32crypt.CryptUnprotectData(base64.b64decode(saved['data'],validate=True),None,None,None,1)
+    entries = json.loads(data)
+    if description!='ok-sp startup' or not entries or not all(eligible(e['row']) for e in entries):
+        raise ValueError('备份身份不匹配')
+    return entries
+
+
+def held(index):
+    return ROOT/f'held-{index}.lnk'
+
+
+def transition(e, i, restore=False):
+    row = e['row']
+    kind, name, _ = row
+    if kind == '启动文件夹':
+        path = link(row)
+        if str(path)!=e['path']:
+            raise ValueError('启动目录变化')
+        src, dst = (held(i),path) if restore else (path,held(i))
+        if restore and not os.path.lexists(src) and guard.fingerprint(dst)==e['fingerprint']:
+            return
+        if os.path.lexists(dst) or guard.fingerprint(src)!=e['fingerprint']:
+            raise ValueError('快捷方式发生变化')
+        src.rename(dst)
+        if guard.fingerprint(dst)!=e['fingerprint']:
+            raise ValueError('快捷方式校验失败')
+    elif kind == 'Run':
+        with key(e,True) as k:
+            value = run_value(k,name)
+            if restore:
+                if value==e['original']:
+                    return
+                if value is not None:
+                    raise ValueError('已存在同名 Run 项')
+                text, typ = e['original']
+                winreg.SetValueEx(k,name,0,typ,text)
+                if run_value(k,name)!=e['original']:
+                    raise ValueError('Run 恢复失败')
+            else:
+                if value!=e['original']:
+                    raise ValueError('Run 已变化')
+                winreg.DeleteValue(k,name)
+    elif kind == '登录任务':
+        task = task_for(row)
+        if task_identity(task.Xml)!=task_identity(e['xml']):
+            raise ValueError('任务已修改')
+        if bool(task.Enabled) == restore:
+            if restore:
+                return
+            raise ValueError('任务状态变化')
+        task.Enabled = restore
+        if bool(task.Enabled)!=restore:
+            raise ValueError('未能切换任务')
+    elif kind == 'MSIX':
+        original = e['original']
+        if original['values']['State'] != [2,4]:
+            return
+        with key(e,True) as k:
+            current = guard.read(k)
+            # 只接管 State。若用户已自行恢复，不覆盖登录后变化的通知等字段。
+            if restore and current['values'].get('State') == original['values']['State']:
+                return
+            if current != (e.get('applied') if restore else original):
+                raise ValueError('应用包启动配置已变化')
+            winreg.SetValueEx(k,'State',0,winreg.REG_DWORD,2 if restore else 0)
+            result = guard.read(k)
+            expected = dict(original['values'],State=[2 if restore else 0,4])
+            if result['values']!=expected:
+                raise ValueError('应用包写入验证失败')
+            if not restore:
+                e['applied'] = result
+
+
+def verify(entries):
+    if not guard.idle():
+        raise RuntimeError('会话已变化')
+    for i,e in enumerate(entries):
+        kind,name,_=e['row']
+        if kind=='启动文件夹':
+            valid = not os.path.lexists(link(e['row'])) and guard.fingerprint(held(i))==e['fingerprint']
+        elif kind=='登录任务':
+            task = task_for(e['row'])
+            valid = not task.Enabled and task_identity(task.Xml)==task_identity(e['xml'])
+        elif kind=='Run':
+            with key(e) as k:
+                valid = run_value(k,name) is None
+        else:
+            with key(e) as k:
+                current = guard.read(k)
+            valid = current == e.get('applied',e['original']) and current['values']['State'] in ([0,4],[1,4])
+        if not valid:
+            raise RuntimeError('启动入口复核失败')
+
+
+def apply(entries):
+    if journal_path().exists() or not guard.idle() or any(ROOT.glob('held-*.lnk')):
+        raise RuntimeError('存在未恢复记录或其他会话')
+    backup(entries)
+    for i,e in enumerate(entries):
+        if not guard.idle():
+            raise RuntimeError('会话已变化')
+        e['started']=True
+        backup(entries)
+        try:
+            transition(e,i)
+        except Exception:
+            guard.save(ROOT/'failed.json', {'name': e['row'][1], 'type': e['row'][0]})
+            raise
+        backup(entries)
+    verify(entries)
+
+
+def restore():
+    if not guard.idle():
+        return False
+    entries=read_backup()
+    conflicts=[]
+    for i,e in reversed(list(enumerate(entries))):
+        if not e.get('started') or e.get('done'):
+            continue
+        try:
+            transition(e,i,True)
+        except Exception as exc:
+            print('conflict',i,type(exc).__name__,flush=True)
+            conflicts.append(e['row'][1])
+        else:
+            e['done']=True
+            backup(entries)
+    guard.save(ROOT/'result.json',dict(conflicts=conflicts))
+    print('restore conflicts',len(conflicts),flush=True)
+    if not conflicts:
+        journal_path().unlink()
+    return not conflicts
+
+
+def restore_all():
+    from src import child_game_settings
+    try:
+        if journal_path().exists():
+            restore()
+    finally:
+        try:
+            child_game_settings.restore(ROOT)
+        except Exception as exc:
+            print('game settings pending', type(exc).__name__, flush=True)
+
+
+def supervise(parent, token):
+    import msvcrt
+    import win32api
+    import win32event
+    if not isolation.TAKEOVER or uuid.UUID(token).hex != token:
+        raise ValueError('manual build only')
+    with (ROOT/'worker.lock').open('a+b') as lock:
+        msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
+        def pending():
+            return journal_path().exists() or (ROOT/'game-size.json').exists()
+        if not parent:
+            if pending():
+                while not guard.idle():
+                    time.sleep(2)
+                restore_all()
+            return
+        owner = win32api.OpenProcess(0x100000,False,parent)
+        if pending():
+            raise RuntimeError('pending recovery')
+        try:
+            names = selected()
+            if [list(r) for r in names] != protocol.read_json(ROOT/(token+'.request')):
+                raise ValueError('selection changed')
+            (ROOT/'failed.json').unlink(missing_ok=True)
+            prepared = prepare(names) if names else []
+            if (ROOT/(token+'.end')).exists() or win32event.WaitForSingleObject(owner,0)!=258:
+                return
+            (ROOT/'result.json').unlink(missing_ok=True)
+            if prepared:
+                apply(prepared)
+            else:
+                verify([])
+            (ROOT/(token+'.ready')).touch(exist_ok=False)
+            print('disabled',len(names),flush=True)
+            observed = False
+            while win32event.WaitForSingleObject(owner,200)==258:
+                if win_api.child_session_id() is not None:
+                    observed = True
+                if (ROOT/(token+'.end')).exists() or (observed and guard.idle()):
+                    break
+        finally:
+            owner.Close()
+            if pending():
+                # Never restore during a transient disconnect or WTS teardown.
+                while True:
+                    if guard.idle():
+                        time.sleep(1)
+                        if guard.idle():
+                            break
+                    time.sleep(.5)
+                restore_all()
+            for suffix in ('.request','.ready','.end'):
+                (ROOT/(token+suffix)).unlink(missing_ok=True)
+
+
+def launch(parent, token):
+    ROOT.mkdir(parents=True,exist_ok=True)
+    with (ROOT/'worker.log').open('ab') as log:
+        return subprocess.Popen([sys.executable,'-E','-s','-B','-X','utf8','-m','src.child_takeover',
+                                 str(parent),token],cwd=Path(__file__).resolve().parents[1],
+                                stdin=subprocess.DEVNULL,stdout=log,stderr=log,
+                                creationflags=subprocess.CREATE_NO_WINDOW)
+
+
+def archive_conflicts():
+    import msvcrt
+    with (ROOT/'worker.lock').open('a+b') as lock:
+        msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
+        result = protocol.read_json(ROOT/'result.json')
+        if not guard.idle() or not result or not result.get('conflicts'):
+            raise ValueError('没有可归档的冲突')
+        entries = read_backup()
+        remaining = [e['row'][1] for e in entries if e.get('started') and not e.get('done')]
+        if sorted(remaining)!=sorted(result['conflicts']):
+            raise ValueError('恢复状态已变化')
+        dest = ROOT/('conflict-'+uuid.uuid4().hex)
+        dest.mkdir()
+        for i,entry in enumerate(entries):
+            if entry['row'][0]=='启动文件夹' and held(i).is_file():
+                held(i).rename(dest/held(i).name)
+        journal_path().rename(dest/'pending.json')
+        return dest
+
+
+def recover():
+    if journal_path().exists() or (ROOT/'game-size.json').exists():
+        return launch(0,uuid.uuid4().hex)
+
+
+def wait_for_ready(process, token, tab):
+    timeout = time.monotonic()+35
+
+    def done():
+        return ((ROOT/(token+'.ready')).exists() or process.poll() is not None
+                or time.monotonic() >= timeout)
+
+    if tab is None:
+        while not done():
+            time.sleep(.05)
+    else:
+        from ok.ui.qt.kit.dialogs import Dialog
+        from PySide6.QtCore import QTimer
+        progress = Dialog(tab,'正在接管启动项','正在核对身份、加密备份并临时禁用。取消后会自动回滚。',cancel_text='取消')
+        progress.ok_button.hide()
+        timer = QTimer(progress)
+        timer.timeout.connect(lambda: progress.accept() if done() else None)
+        timer.start(100)
+        try:
+            if not progress.exec() or tab._disposed:
+                raise RuntimeError('已取消，正在回滚')
+        finally:
+            timer.stop()
+            progress.deleteLater()
+    if not (ROOT/(token+'.ready')).exists() or process.poll() is not None:
+        failed = protocol.read_json(ROOT/'failed.json')
+        if isinstance(failed,dict):
+            raise RuntimeError(f"{failed['type']} · {failed['name']}，请核对权限或文件占用")
+        raise RuntimeError('准备失败，请检查入口权限和备份')
+
+
+def begin(names, tab=None):
+    if journal_path().exists() or (ROOT/'game-size.json').exists():
+        raise RuntimeError('仍有备份未恢复，请先在管理启动项中检查')
+    if selected() != names:
+        raise RuntimeError('选择已变化，请重新启动')
+    if not names and not getattr(tab, 'settings', {}).get('backup_resolution'):
+        return None
+    token = uuid.uuid4().hex
+    guard.save(ROOT/(token+'.request'), [list(r) for r in names])
+    process = launch(os.getpid(), token)
+    try:
+        wait_for_ready(process, token, tab)
+        verify(read_backup() if names else [])
+        if process.poll() is not None:
+            raise RuntimeError('恢复进程已退出')
+        return token
+    except BaseException:
+        release(token)
+        raise
+
+
+def release(token):
+    if token:
+        (ROOT/(token+'.end')).touch(exist_ok=True)
+
+
+if __name__ == '__main__':
+    supervise(int(sys.argv[1]),sys.argv[2])

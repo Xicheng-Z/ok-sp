@@ -78,6 +78,7 @@ class FakeAgentClient(WireClient):
         self.owned, self.latched, self.ignore_move = set(), False, False
         self.state = {
             'agent_pid': 12, 'session': 2, 'elevated': True, 'exists': True, 'hwnd': GAME_HWND, 'window_binding': True,
+            'loading_probe': True,
             'title': 'SilverPalace ', 'width': size[0], 'height': size[1], 'visible': True, 'iconic': False,
             'foreground': True, 'match_count': 1, 'match_hwnds': [GAME_HWND], 'target_matches_spec': True,
             'game_class': rt.GAME_CLASS, 'game_pid': 88, 'game_exe': rt.GAME_EXE, 'game_age': 1000,
@@ -89,7 +90,7 @@ class FakeAgentClient(WireClient):
     def names(self):
         return [cmd for cmd, _ in self.calls]
 
-    def probe(self, x=None, y=None):
+    def probe(self, x=None, y=None, *, sizing=False):
         reply = dict(self.state, down=list(self.state['down']), cursor_client=list(self.state['cursor_client']))
         reply['cursor'] = list(reply['cursor_client'])
         (cx, cy), (w, h) = reply['cursor'], (reply['width'], reply['height'])
@@ -102,9 +103,13 @@ class FakeAgentClient(WireClient):
         given = x is not None and y is not None
         reply['point_clear'] = bool(given and reply['point_clear'])
         reply['cursor_at_point'] = bool(given and reply['cursor_at_point'] and reply['cursor_client'] == [x, y])
-        if rt.F10_VK in reply['down'] or not reply['exists'] or not reply['foreground']:
+        lost = not reply['exists'] or not reply['foreground']
+        if not self.latched and (rt.F10_VK in reply['down'] or (bool(reply['down']) if sizing else lost)):
+            self.stop_reason = ('F10' if rt.F10_VK in reply['down'] else 'manual' if sizing
+                                else 'missing' if not reply['exists'] else 'focus')
             self.latched = True
         reply['safety_stop'] = bool(self.latched or reply['safety_stop'])
+        reply['stop_reason'] = getattr(self, 'stop_reason', None) if self.latched else None
         return reply
 
     def refusal(self, kwargs):
@@ -128,10 +133,13 @@ class FakeAgentClient(WireClient):
     def call(self, cmd, **kwargs):
         self.calls.append((cmd, dict(kwargs)))
         down = self.state['down']
+        if cmd == 'ok_size_probe':
+            return self.probe(sizing=True)
         if cmd == 'ok_probe':
             return self.probe(**kwargs)
         if cmd == 'ok_clear_stop':
             self.latched = False
+            self.stop_reason = None
             return {'ok': True}
         if cmd in ('key_up', 'mouse_up'):
             vks = _vks(kwargs['key'])

@@ -93,9 +93,10 @@ def build_config(exe: str, hwnd_class: str = '', title: str | re.Pattern = '', *
 
 def child_session_config(resolution=(1920, 1080)) -> dict:
     """Opt-in configuration enabling ok-script's child-session capture and agent."""
+    from src.resolution import CHILD_DESKTOPS
     if not (isinstance(resolution, (tuple, list)) and len(resolution) == 2
-            and all(type(n) is int for n in resolution) and resolution in ((1920, 1080),)):
-        raise ValueError('子会话当前仅开放已核对的 1920×1080 分辨率')
+            and all(type(n) is int for n in resolution) and tuple(resolution) in CHILD_DESKTOPS.values()):
+        raise ValueError('子会话桌面仅支持 1280×720 或 1920×1080')
     return {'resolution': tuple(resolution)}
 
 

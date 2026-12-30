@@ -52,6 +52,12 @@ class LauncherClickTests(unittest.TestCase):
             agent._click_launcher_button(7, self.point, **kwargs)
         self.assert_no_mouse()
 
+    def test_child_rechecks_button_after_move(self):
+        self.gui.GetForegroundWindow.return_value = 7
+        with self.assertRaisesRegex(RuntimeError, "launcher or start button changed"):
+            agent._click_launcher_button(7, self.point, verify=lambda: False)
+        self.user32.mouse_event.assert_not_called()
+
     def test_already_in_front_only_checks_keys_before_move_and_down(self):
         self.gui.GetForegroundWindow.return_value = 7
         self.keys.side_effect = [set(), set()]

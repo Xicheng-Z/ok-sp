@@ -1,0 +1,133 @@
+"""独立版：只管理本次游戏的分辨率字段，注销后由现有恢复进程处理。"""
+import os
+from pathlib import Path
+import re
+import tempfile
+
+from ok.child_session import protocol
+from src import child_msix_lab as guard
+from src.resolution import CHILD_DESKTOPS, CHILD_SIZES
+
+KEYS = ('ResolutionSizeX', 'ResolutionSizeY', 'LastUserConfirmedResolutionSizeX',
+        'LastUserConfirmedResolutionSizeY', 'DesiredScreenWidth', 'DesiredScreenHeight',
+        'LastUserConfirmedDesiredScreenWidth', 'LastUserConfirmedDesiredScreenHeight')
+SECTION = re.compile(rb'(?m)^\[/Script/Engine\.GameUserSettings\]\r?\n')
+FIELD = re.compile(rb'(?m)^(' + b'|'.join(k.encode() for k in KEYS) + rb')=(\d+)(?=\r?$)')
+
+
+def paths():
+    exe = Path(os.getenv('OK_SP_CHILD_GAME_PATH', ''))
+    if (not exe.is_absolute() or exe.name.lower() != 'silverpalaceclient-win64-shipping.exe'
+            or not exe.is_file() or exe.parent.name.lower() != 'win64'):
+        raise ValueError('游戏路径无法核实')
+    ini = exe.parents[2] / 'Saved/Config/WindowsClient/GameUserSettings.ini'
+    if not ini.is_file() or ini.resolve() != ini.absolute() or ini.stat().st_nlink != 1:
+        raise ValueError('配置文件不存在或为链接')
+    return exe, ini
+
+
+def fields(data):
+    section, = SECTION.finditer(data)
+    end = data.find(b'\n[', section.end())
+    matches = list(FIELD.finditer(data, section.end(), len(data) if end < 0 else end+1))
+    result = {m[1].decode(): int(m[2]) for m in matches}
+    if len(result) != len(matches) or set(result) not in (set(KEYS), set(KEYS[:4])):
+        raise ValueError('分辨率字段重复或不完整')
+    return result, matches
+
+
+def save_before(root, game, settings, session):
+    if not settings.get('backup_resolution'):
+        return
+    exe, ini = paths()
+    if not exe.samefile(game):
+        raise ValueError('游戏路径与独立版不符')
+    pending = root/'game-size.json'
+    if pending.exists():
+        raise ValueError('已有游戏配置备份，保留首次记录')
+    child = (CHILD_DESKTOPS.get(settings.get('desktop_size') or '1080p') if settings.get('game_fullscreen')
+             else CHILD_SIZES.get(settings.get('game_size')))
+    values, _ = fields(ini.read_bytes())
+    guard.save(pending, dict(session=session, path=str(ini), original=values, child=child and list(child),
+                             armed=False))
+
+
+def mark(root, probe):
+    pending = root/'game-size.json'
+    if not pending.exists():
+        return
+    record = protocol.read_json(pending)
+    exe, ini = paths()
+    if (probe.get('session') != record['session'] or str(ini) != record['path']
+            or not probe.get('game_path') or not exe.samefile(probe['game_path'])):
+        raise ValueError('游戏身份不一致')
+    current, _ = fields(ini.read_bytes())
+    record['armed'] = True
+    record.setdefault('ready', current)
+    if not compatible(record, current):
+        record['changed'] = True
+    guard.save(pending, record)
+
+
+def compatible(record, current):
+    original = record['original']
+    if current.keys() != original.keys():
+        return False
+    for i in range(0, len(current), 2):
+        x, y = KEYS[i:i+2]
+        allowed = ([original[x], original[y]], record['child'])
+        if [current[x], current[y]] not in allowed:
+            return False
+    return True
+
+
+def merged(record, data):
+    current, matches = fields(data)
+    if record.get('changed') or not compatible(record, current):
+        return None
+    for m in reversed(matches):
+        value = record['original'][m[1].decode()]
+        data = data[:m.start(2)] + str(value).encode() + data[m.end(2):]
+    return data
+
+
+def restore(root):
+    pending = root/'game-size.json'
+    if not pending.exists():
+        return
+    record = protocol.read_json(pending)
+    result = '未确认启动，跳过'
+    if record['armed']:
+        exe, ini = paths()
+        if str(ini) != record['path'] or not guard.idle():
+            raise ValueError('路径或会话已变化')
+        data = ini.read_bytes()
+        updated = merged(record, data)
+        if updated is None:
+            result = '用户配置变化，保留当前值'
+        elif updated == data:
+            result = '配置已一致'
+        elif game_running(exe):
+            result = '游戏已重新运行，保留当前值'
+        else:
+            with tempfile.NamedTemporaryFile(dir=ini.parent, delete=False) as out:
+                tmp = Path(out.name)
+                out.write(updated)
+            try:
+                if not guard.idle() or game_running(exe) or ini.read_bytes() != data:
+                    result = '检测到并发修改，保留当前值'
+                else:
+                    os.replace(tmp, ini)
+                    if ini.read_bytes() != updated:
+                        raise ValueError('写入后核验失败')
+                    result = '已核实启动前分辨率'
+            finally:
+                tmp.unlink(missing_ok=True)
+    print('game settings', result, flush=True)
+    guard.save(root/'game-size-result.json', dict(result=result, backup=record))
+    pending.unlink()
+
+
+def game_running(exe):
+    import psutil
+    return any((p.info['name'] or '').lower() == exe.name.lower() for p in psutil.process_iter(['name']))
