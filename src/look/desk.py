@@ -739,7 +739,9 @@ class Stage(QWidget):
         image.setDevicePixelRatio(self.ground.devicePixelRatio())
         image.fill(Qt.transparent)
         area = view.geometry()
-        tall = max(4, int(100_000 / max(1, area.width()) / image.devicePixelRatio() ** 2) // 4 * 4)
+        # 卡片页每分一段都要重新遍历卡片。沿用整页切换的分段大小，设置表单仍按小段画。
+        pixels = 600_000 if isinstance(view, Board) else 100_000
+        tall = max(4, int(pixels / max(1, area.width()) / image.devicePixelRatio() ** 2) // 4 * 4)
         for y in range(area.y(), area.bottom() + 1, tall):
             if self.isHidden() or view is self.old and self.out.x < .02:
                 return

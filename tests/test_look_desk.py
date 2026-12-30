@@ -1439,6 +1439,31 @@ class DeskTests(unittest.TestCase):
             d.refresh()
         self.assertEqual(dict(self.daily.config), before)
 
+    def test_switching_cards_does_not_render_every_few_pixels(self):
+        """按双倍像素画切页快照，限制重复绘制次数，不用机器快慢判定。"""
+        from PySide6.QtGui import QPixmap
+        from src.look.shell import at_once
+
+        self.size_window(1200, 800)
+        stage = self.desk.stage
+        for name in ('日常', '辅助'):
+            with self.subTest(name=name):
+                self.desk.visit(name)
+                clock.settle()
+                view = self.desk.board or self.desk.shelf
+                stage.base(88)
+                stage.ground = QPixmap(stage.size() * 2)
+                stage.ground.setDevicePixelRatio(2)
+                stage.show()
+                try:
+                    with patch.object(view, 'render', wraps=view.render) as render:
+                        shot = at_once(stage.take(view))
+                    self.assertEqual(shot.size(), stage.ground.size())
+                    self.assertGreater(render.call_count, 1)
+                    self.assertLessEqual(render.call_count, 8)
+                finally:
+                    stage.stop()
+
     def test_plan_row_is_not_covered_while_the_daily_page_comes_back(self):
         """切回「日常」时，过渡画面不能盖住「方案」那一排：盖住了只剩几个空框，过渡完字才突然冒出来。"""
         self.desk.visit('辅助')
