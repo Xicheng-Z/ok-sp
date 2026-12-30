@@ -1,6 +1,7 @@
 """Exercise the mobile dialog offscreen with a temporary store and a fake clipboard."""
 import importlib.util
 import json
+import threading
 import unittest
 from unittest.mock import Mock, patch
 
@@ -112,6 +113,45 @@ class MobilePageTests(unittest.TestCase):
         self.assertTrue(self.out.is_file())
         self.assertTrue(dialog.feedback.text())
         self.assertNotEqual(dialog.feedback.text(), failure)
+
+    def test_slow_export_opens_immediately_and_cannot_replace_the_next_account(self):
+        from src.gacha.mobile import prepare
+
+        self.store.add('0007', ui.pulls('2001', [], 2000))
+        self.store.add('0008', ui.WEAPONS)
+        page = self.page(self.importer)
+        page._switch_account('0007')
+        gate, done = threading.Event(), threading.Event()
+
+        def delayed(store, uid):
+            if uid != '0007':
+                return prepare(store, uid)
+            gate.wait(2)
+            data = prepare(store, uid)
+            done.set()
+            return data
+
+        with patch('src.gacha.mobile_dialog.prepare', delayed):
+            try:
+                dialog = self.open_mobile(page)
+                self.assertFalse(done.is_set())
+                self.assertFalse(dialog.copy_button.isEnabled() or dialog.save_button.isEnabled())
+                page._switch_account('0008')
+            finally:
+                gate.set()
+            self.assertTrue(done.wait(2))
+            self.settle(seconds=.08)
+            dialog.copy_button.click()
+        self.assertEqual(json.loads(self.clipboard.setText.call_args.args[0])['uid'], '0008')
+
+    def test_long_export_becomes_available_without_a_second_click(self):
+        rows = ui.pulls('2001', [], 2000)
+        self.store.add('0007', rows)
+        dialog = self.open_mobile(self.page(self.importer))
+        self.settle(dialog.copy_button.isEnabled, seconds=2)
+        self.assertTrue(dialog.save_button.isEnabled())
+        dialog.copy_button.click()
+        self.assertEqual(json.loads(self.clipboard.setText.call_args.args[0])['pulls'], rows)
 
     def test_replaced_code_falls_back_to_search(self):
         from src.gacha import mobile_dialog

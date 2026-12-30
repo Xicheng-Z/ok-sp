@@ -2,8 +2,9 @@
 import time
 from hashlib import sha256
 from pathlib import Path
+from queue import SimpleQueue
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QRectF, QSize, Qt, QThreadPool, QTimer
 from PySide6.QtGui import QGuiApplication, QIcon, QPixmap
 from PySide6.QtWidgets import (QBoxLayout, QFileDialog, QFrame, QHBoxLayout, QPushButton,
                                QScrollArea, QVBoxLayout, QWidget)
@@ -11,7 +12,7 @@ from PySide6.QtWidgets import (QBoxLayout, QFileDialog, QFrame, QHBoxLayout, QPu
 from ok.ui.qt.kit import Button, Label
 from ok.ui.qt.kit.dialogs import Dialog
 from ok.ui.qt.kit.theme import rgba, theme
-from src.gacha.mobile import prepare
+from src.gacha.mobile import MobileExport, prepare
 from src.gacha.paint import paint
 from src.look.controls import Pill
 from src.look.icons import icon
@@ -22,6 +23,25 @@ SCAN = '微信扫一扫，打开破幕抽卡记录本'
 SEARCH = '或在微信小程序搜索『破幕抽卡记录本』'
 CENTER = Qt.AlignmentFlag.AlignCenter
 ACROSS, DOWN = QBoxLayout.Direction.LeftToRight, QBoxLayout.Direction.TopToBottom
+
+
+def start_export(page) -> SimpleQueue | None:
+    """按下时提前整理长记录。每次请求单独交接，切换账号或关窗即可丢弃旧结果。"""
+    if page.summary.total < 1500 and not any(pool.gap for pool in page.summary.pools):
+        return None
+    store, uid = page.store, page.uid
+    result = SimpleQueue()
+
+    def read():
+        try:
+            data = prepare(store, uid)
+        except Exception:
+            message = '整理失败，请关闭窗口后重试。'
+            data = MobileExport(copy_error=message, file_error=message)
+        result.put(data)
+
+    QThreadPool.globalInstance().start(read)
+    return result
 
 
 def _line(text='', role='body', centered=False):
@@ -106,7 +126,8 @@ class MobileDialog(Dialog):
         self.split.addLayout(self._scan(), 1)
         self.stack.addWidget(box)
         self._instructions()
-        self.refresh()
+        self.wait = QTimer(self, interval=20)
+        self.wait.timeout.connect(self._receive)
 
     def _export(self):
         col = QVBoxLayout()
@@ -236,9 +257,30 @@ class MobileDialog(Dialog):
         self.scroll.setFixedHeight(min(limit, high))
         super()._fit()
 
-    def refresh(self):
-        self.uid = uid = self.page.uid
-        self.data = data = prepare(self.page.store, uid)
+    def refresh(self, pending=None):
+        self.wait.stop()
+        self.uid = self.page.uid
+        self.pending = pending if pending is not None else start_export(self.page)
+        if self.pending is None:
+            self._fill(prepare(self.page.store, self.uid))
+        elif self.pending.empty():
+            self._fill(MobileExport(saved=self.page.saved, copy_error='正在整理抽卡记录…', file_error='正在整理抽卡记录…'))
+            self.number.setText('…')
+            self.wait.start()
+        else:
+            self._receive()
+
+    def _receive(self):
+        # 动画中间重新排版会让弹窗直接跳到终点。等这次进场结束再换掉等待提示。
+        if self.pending.empty() or getattr(getattr(self, 'twin', None), 'moving', False):
+            return
+        self.wait.stop()
+        self._fill(self.pending.get_nowait())
+        self.pending = None
+
+    def _fill(self, data):
+        self.data = data
+        uid = self.uid
         masked = uid[:2] + '••••' + uid[-3:] if len(uid) >= 7 else '••••' + uid[2:][-2:]
         self.account.setText(f'UID  {masked}' if uid else '暂无抽卡记录')
         self.number.setText(f'{data.count:,}')
@@ -288,6 +330,8 @@ class MobileDialog(Dialog):
             for closed in (dialog.accepted, dialog.rejected):
                 closed.connect(self._zoom_closed)
             self.page._open(dialog)
+            if getattr(dialog, 'twin', None):
+                dialog.twin.button = self.code_button, QRectF(self.code_button.rect())
 
     def _zoom_closed(self):
         self.zoom_dialog = None

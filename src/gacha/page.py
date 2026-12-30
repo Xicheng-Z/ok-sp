@@ -2,7 +2,7 @@
 import threading
 import time
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt, QUrl, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QIcon, QPixmap, QRegion
 from PySide6.QtWidgets import QBoxLayout, QFrame, QGridLayout, QHBoxLayout, QScrollArea, QVBoxLayout, QWidget
 
@@ -12,7 +12,7 @@ from ok.ui.qt.kit.theme import theme
 from src.gacha import PROBLEMS, TITLE, GachaError
 from src.gacha.board import GAP, Empty, Hero, Pools, Records, Steps
 from src.gacha.importer import Result, run
-from src.gacha.mobile_dialog import MobileDialog
+from src.gacha.mobile_dialog import MobileDialog, start_export
 from src.gacha.paint import Floor, Painted, begin, block, fresh, paint
 from src.gacha.poster import Share
 from src.gacha.records import Store
@@ -122,7 +122,7 @@ class GachaPage(QWidget):
         self.setObjectName('ok_sp_gacha')
         self.store, self._import = store or Store(), importer
         self.uid, self._stop = '', None  # _stop 有值就是正在导入
-        self.mobile_dialog = None
+        self.mobile_dialog = self._mobile_shell = self._exporting = None
         self.new = fresh()  # 装上新界面时用新控件，没有就用框架原来的
         self._build()
         self.progress.connect(self._show_progress)
@@ -189,7 +189,9 @@ class GachaPage(QWidget):
             self.mobile = Button('手机查看', QIcon(phone))
             self.tools = self.account, self.folder, self.remove, self.share, self.mobile, self.button
         self.mobile.setToolTip('用微信小程序看保底、查出金、生成分享长图，也可备份到云端')
+        self.mobile.pressed.connect(self._prepare_export)
         self.mobile.clicked.connect(self._mobile)
+        theme.changed.connect(self._discard_shell)
         self.share.setToolTip('把总览和限定池的五星存成一张图')
         self.share.clicked.connect(self._share)
         words = QVBoxLayout()
@@ -313,6 +315,8 @@ class GachaPage(QWidget):
         if self.new and old:
             self.cover.play(old, QRect(QPoint(), old.deviceIndependentSize().toSize()))
         self._enter()
+        if self.new:
+            QTimer.singleShot(950, self, self._warm_mobile)
 
     def _enter(self):
         for first, part in enumerate((self.empty, self.hero, self.pools, self.records)):
@@ -349,6 +353,7 @@ class GachaPage(QWidget):
         self._swap(self._show, self.empty, self.hero, self.pools, self.records)
 
     def _show(self):
+        self._exporting = None
         try:
             pulls, saved = self.store.load(self.uid) if self.uid else ([], 0)
             partial = self.store.partial(self.uid) if self.uid else {}
@@ -441,9 +446,25 @@ class GachaPage(QWidget):
         dialog.open()
         dialog.cancel_button.setFocus()
 
+    def _warm_mobile(self):
+        """进场结束后只搭空面板，未点按钮时不读取或导出任何记录。"""
+        if self.isVisible() and not clock.moving and not self.mobile_dialog and not self._mobile_shell:
+            self._mobile_shell = MobileDialog(self)
+
+    def _discard_shell(self):
+        if self._mobile_shell:
+            self._mobile_shell.deleteLater()
+            self._mobile_shell = None
+
+    def _prepare_export(self):
+        self._exporting = start_export(self) if not self.mobile_dialog else None
+
     def _mobile(self):
         if self.mobile_dialog is None:
-            dialog = self.mobile_dialog = MobileDialog(self)
+            dialog = self.mobile_dialog = self._mobile_shell or MobileDialog(self)
+            self._mobile_shell = None
+            dialog.refresh(self._exporting)
+            self._exporting = None
             for closed in (dialog.accepted, dialog.rejected):
                 closed.connect(self._mobile_closed)
             self._open(dialog)
