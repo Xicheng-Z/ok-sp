@@ -112,7 +112,7 @@ class DeskTests(unittest.TestCase):
             self.enterContext(patch.object(og, key, value, create=True))
         tasks = [kind(executor=executor, app=None) for kind in (DailyUnifiedTask, TrainingTask, HotelTask, StoryAssist)]
         executor.onetime_tasks, executor.trigger_tasks = tasks[:3], tasks[3:]
-        if self._testMethodName == 'test_single_run_stop_settings':
+        if self._testMethodName in ('test_single_run_stop_settings', 'test_every_settings_page_has_a_way_back'):
             from src.tasks.GatherTask import GatherTask
             from src.tasks.HerdTask import HerdTask
             from src.tasks.WorkshopRouteTask import WorkshopRouteTask
@@ -372,7 +372,7 @@ class DeskTests(unittest.TestCase):
             target = 0
         elif action in ('page', 'resize'):
             if action == 'page':
-                self.desk.visit('跑图')
+                self.desk.visit('路线')
             else:
                 self.win.resize(1200, 1000)
                 self.page.setGeometry(self.win.rect())
@@ -1437,13 +1437,33 @@ class DeskTests(unittest.TestCase):
             d.refresh()
         self.assertEqual(dict(self.daily.config), before)
 
+    def test_every_settings_page_has_a_way_back(self):
+        """命令行或热键直接打开某一项时，不是从哪一格点进来的，右上角也有返回，回到一键日常。"""
+        # 生成采集页时会在长列表中间主动推一帧。手拨时钟没有创建 Qt 定时器。
+        self.enterContext(patch.object(clock, 'timer', MagicMock()))
+        d, gather = self.desk, self.routes[0]
+        for origin, home in ((None, '一键日常'), ('路线', '路线')):
+            with self.subTest(origin=origin):
+                self.pick(self.daily)
+                d.visit(origin or '日常')
+                clock.settle()
+                self.page.select_task(gather)
+                clock.settle()
+                self.assertFalse(d.back.isHidden())
+                self.assertEqual(d.back.accessibleName(), home)
+                self.assertEqual(d.back.height(), d.go.height())      # 和「运行」一样大
+                d.fold()
+                clock.settle()
+                self.assertTrue(d.back.isHidden())
+                self.assertEqual((d.task is self.daily, bool(d.shelf)), (origin is None, origin is not None))
+
     def test_single_run_stop_settings(self):
         from src.look.desk import base
         d = self.desk
         # 生成采集页时会在长列表中间主动推一帧。手拨时钟没有创建 Qt 定时器。
         self.enterContext(patch.object(clock, 'timer', MagicMock()))
         gather = self.routes[0]
-        d.visit('跑图')
+        d.visit('路线')
         clock.settle()
         b = d.shelf
         self.assertEqual([t.task for t in b.tiles], self.routes)

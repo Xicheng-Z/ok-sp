@@ -386,11 +386,11 @@ class Cast(Drawn):
 # ---- 按钮 ----
 
 class Pill(Cast, QAbstractButton):
-    """按钮。go 主按钮，stop 停止，round 圆玻璃，glass 玻璃胶囊，soft 小按钮。"""
+    """按钮。go 主按钮，stop 停止，round 圆玻璃，glass 玻璃胶囊，back 和主按钮一样大的玻璃返回键，soft 小按钮。"""
 
-    TALL = dict(go=44, stop=44, round=44, glass=36, soft=28)
-    ICON = dict(go=14, stop=14, round=20, glass=12, soft=12)
-    TEXT = dict(go=(14.5, 600), stop=(14.5, 600), round=(13, 400), glass=(13, 400), soft=(12.5, 400))
+    TALL = dict(go=44, stop=44, round=44, glass=36, back=44, soft=28)
+    ICON = dict(go=14, stop=14, round=20, glass=12, back=14, soft=12)
+    TEXT = dict(go=(14.5, 600), stop=(14.5, 600), round=(13, 400), glass=(13, 400), back=(14.5, 600), soft=(12.5, 400))
 
     def __init__(self, kind, text='', symbol=None, parent=None, least=96):
         """least 是主按钮最窄多宽：会换字的给足，换字时就不会忽宽忽窄。"""
@@ -433,7 +433,7 @@ class Pill(Cast, QAbstractButton):
             return size
         w = wide(text, *self.TEXT[self.kind]) if text else 0
         mark = self.ICON[self.kind] if self.symbol else 0
-        if self.kind in ('go', 'stop'):
+        if self.kind in ('go', 'stop', 'back'):
             return max(self.least, ceil(19 + mark + (9 if mark else 0) + w + 24))
         if self.kind == 'glass':
             return ceil((11 + mark + 5 if mark else 15) + w + 15)
@@ -498,7 +498,7 @@ class Pill(Cast, QAbstractButton):
             if not self.isEnabled():
                 p.setOpacity(self.shade * .4)
             path = glass.shape(rect, r)
-            if kind in ('round', 'glass'):
+            if kind in ('round', 'glass', 'back'):
                 p.setClipPath(path)
             squeeze(p, rect, self.held)
             over = cut(self.over.x)
@@ -543,7 +543,7 @@ class Pill(Cast, QAbstractButton):
         if self.kind == 'round':
             x = rect.center().x()
         else:
-            mark = size + dict(go=9, stop=9, glass=5, soft=6)[self.kind] if self.symbol else 0
+            mark = size + dict(go=9, stop=9, glass=5, back=9, soft=6)[self.kind] if self.symbol else 0
             left, tail = (rect.width() - w - mark) / 2, self.symbol == 'next'    # 「下一步」的箭头放在字后面
             x = rect.width() - left - size / 2 if tail else left + size / 2
             p.setFont(font(px, weight))

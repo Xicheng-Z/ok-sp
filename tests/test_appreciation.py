@@ -25,7 +25,7 @@ class AppreciationTests(unittest.TestCase):
         self.addCleanup(self.window.close)
         self.window.resize(900, 560)
         self.nav = self.window.navigation = NavigationView(self.window)
-        for title in ('任务', '日志', '待核验', '打轴', '抽卡', '路线', '工坊', '设置', '关于'):
+        for title in ('任务', '日志', '待核验', '打轴', '抽卡', '路线编辑', '工坊', '设置', '关于'):
             self.nav.add_item(title, title, 'info', 'run', bottom=title in ('设置', '关于'))
         self.nav.set_current('任务')
         self.nav.resize(self.nav.width(), self.window.height())
@@ -82,7 +82,7 @@ class AppreciationTests(unittest.TestCase):
         self.assertNotIn('辅助', dock.names)
         page.desk = SimpleNamespace(page=page, origin=None)
         dock.sync()
-        self.assertEqual(dock.names, ['日常', '辅助', '打轴', '跑图', '抽卡', '工坊', '设置'])
+        self.assertEqual(dock.names, ['日常', '辅助', '打轴', '路线', '抽卡', '工坊', '设置'])
         dock.show()
         for height in (476, 716):
             dock.resize(84, height)

@@ -16,7 +16,7 @@ class EntryTests(unittest.TestCase):
     def setUp(self):
         desk.DeskTests.setUp(self)
         self.moves = False
-        self.win.dock.pages = {'路线': 'route'}
+        self.win.dock.pages = {'路线编辑': 'route'}
 
     def load(self, entries):
         executor = self.daily.executor
@@ -40,7 +40,7 @@ class EntryTests(unittest.TestCase):
         routes = self.load([registry.manual(n).entry for n in ('GatherTask', 'HerdTask', 'WorkshopRouteTask')])
         executor.onetime_tasks.extend([*routes, plugin])
         self.page.refresh_tasks()
-        self.desk.visit('跑图')
+        self.desk.visit('路线')
         shelf = self.desk.shelf
         self.assertEqual([t.task for t in shelf.tiles], [*routes, None, plugin])
         tile = shelf.tiles[-1]
@@ -52,10 +52,10 @@ class EntryTests(unittest.TestCase):
         self.assertIs(self.desk.task, plugin)
 
     def test_all_settings_of_a_shelf_window_open_that_task(self):
-        """「全部设置」不只日常有：跑图和辅助的小窗里点它，进那一项自己的设置页。"""
+        """「全部设置」不只日常有：路线和辅助的小窗里点它，进那一项自己的设置页。"""
         self.daily.executor.onetime_tasks.extend(self.load([registry.manual('HerdTask').entry]))
         self.page.refresh_tasks()
-        self.desk.visit('跑图')
+        self.desk.visit('路线')
         shelf = self.desk.shelf
         tile = next(t for t in shelf.tiles if type(t.task).__name__ == 'HerdTask')
         self.desk.open_sheet(shelf, tile, 0)
@@ -99,12 +99,12 @@ class EntryTests(unittest.TestCase):
                 dock.sync()
                 self.assertEqual(dock.now, '任务')
                 self.assertIs(self.desk.task, tasks[0])
-                self.desk.visit('跑图')
+                self.desk.visit('路线')
                 self.assertEqual([t.task for t in self.desk.shelf.tiles if t.task], tasks[1:])
 
     def test_daily_visit_without_daily(self):
         tasks = self.mode('combat')
-        self.desk.visit('跑图')
+        self.desk.visit('路线')
         self.desk.visit('日常')
         self.assertIs(self.desk.task, tasks[0])
 
@@ -128,11 +128,11 @@ class EntryTests(unittest.TestCase):
         route, = self.load([registry.manual('HerdTask').entry])
         self.daily.executor.onetime_tasks.append(route)
         self.page.refresh_tasks()
-        shelf = self.tab_in('跑图')
+        shelf = self.tab_in('路线')
         self.key(shelf, Qt.Key_Right)
         with patch.object(self.desk, 'open_page') as opened:
             self.key(shelf, Qt.Key_Space)
-            opened.assert_called_once_with('路线')
+            opened.assert_called_once_with('路线编辑')
         self.key(shelf, Qt.Key_Left)
         self.key(shelf, Qt.Key_Return)
         self.assertIs(self.desk.task, route)

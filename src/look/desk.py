@@ -854,7 +854,7 @@ class Desk(QWidget):
         self.line = Line(head)      # 一键日常标题下面那一句
         self.tabs = Segments(['全部', '已选', '本次进度'], 0, 42, parent=self.right)
         self.tabs.picked.connect(self.tab)
-        self.back = Pill('glass', '一键日常', 'back', self.right)
+        self.back = Pill('back', '一键日常', 'back', self.right)
         self.help = Pill('round', symbol='info', parent=self.right)
         self.presets = Pill('glass', '日常方案', parent=self.right)
         self.presets.setToolTip('保存当前清单，或预览并切换日常方案')
@@ -927,7 +927,7 @@ class Desk(QWidget):
         if self.shelf:
             self.shelf.setGeometry(GAP - self.shelf.LEFT, 88, w - GAP + self.shelf.LEFT, self.height() - 88)
         if self.board:
-            y = 149 - Board.TOP     # 和「跑图」第一排一样高，切过去不跳
+            y = 149 - Board.TOP     # 和「路线」第一排一样高，切过去不跳
             self.board.setGeometry(GAP - Board.LEFT, y, w - GAP + Board.LEFT, self.height() - y)
         for view in (self.cards, self.info):
             if view:
@@ -1026,7 +1026,7 @@ class Desk(QWidget):
                 view.deleteLater()
         self.cache.clear()
 
-    # ---- 「跑图」「辅助」 ----
+    # ---- 「路线」「辅助」 ----
     def open_page(self, name):
         """跟着某张卡片走的页面，比如打轴。"""
         dock = self.window().dock
@@ -1157,7 +1157,7 @@ class Desk(QWidget):
             self.trigger = trigger
             return self.refresh()
         self.list.select(task)
-        # 从「跑图」「辅助」进来时 self.task 是空的，那一页本身就是要换下去的画面。
+        # 从「路线」「辅助」进来时 self.task 是空的，那一页本身就是要换下去的画面。
         animate = (self.task is not None or self.shelf is not None) and task is not None and seen(self.right)
         stage = self.stage
         if not animate:
@@ -1181,8 +1181,9 @@ class Desk(QWidget):
         self.daily = bool(getattr(task, 'manual_daily', False)) and not getattr(task, 'weekly_only', False)
         self.words = ['全部', '已选', '本次进度'] if self.daily else ['设置', '本次进度']
         self.dots.show()
-        if self.origin and not self.daily:
-            self.back.set(self.origin, 'back', 'glass')
+        # 不是从哪一格点进来的（命令行或别处直接打开这一项），也要退得回去
+        if not self.daily and (home := self.origin or self.daily_task and '一键日常'):
+            self.back.set(home, 'back', 'back')
             self.back.show()
         self.refresh()
         cached = self.cache.get(task)
@@ -1706,6 +1707,8 @@ class Desk(QWidget):
         tile, cards = self.came, self.cards
         if not tile and self.origin:
             return self.show_shelf(self.origin)
+        if not tile and not self.daily and self.daily_task:
+            return self.visit('日常')
         if not tile or not self.board:
             return
         self.close_sheet(True)
@@ -1718,7 +1721,7 @@ class Desk(QWidget):
         cards.deleteLater()
         self.board.show()
         self.back.hide()
-        self.back.set(kind='glass')
+        self.back.set(kind='back')
         self.board.words()
         self.title.put(base.display_name(self.task), -1)
         self.sub.put(summary(self.task), -1)

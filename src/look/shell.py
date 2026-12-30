@@ -16,13 +16,13 @@ from src.look.controls import (CENTER, VEIL, Drawn, Ink, Menu, behind, blend, dr
 from src.look.motion import LEAD, LIGHT, OUT, PAGE, POP, SLIDE, TRAIL, Spring, animations, clock, cut, mix
 from src.look.patching import restore
 
-NAV = ('日常', 'check'), ('辅助', 'bolt'), ('打轴', 'bars'), ('跑图', 'route'), ('抽卡', 'star'), ('工坊', 'box'), ('手机远程', 'phone'), ('设置', 'gear')
+NAV = ('日常', 'check'), ('辅助', 'bolt'), ('打轴', 'bars'), ('路线', 'route'), ('抽卡', 'star'), ('工坊', 'box'), ('手机远程', 'phone'), ('设置', 'gear')
 ICONS = {'任务': 'check', **dict(NAV)}
 FOOT = '设置',
 # 「设置」里的几页在它左边排成一列。待核验有记录时才出现；查问题用的「诊断」从日志页进，进去了才多出这一行
 GROUP = '设置', '通知', '日志', '待核验', '关于'
 DEEP = '诊断',
-HOME = {'插件': '工坊', '路线': '跑图'}         # 跟着用得到它的那一格
+HOME = {'插件': '工坊', '路线编辑': '路线'}         # 跟着用得到它的那一格
 SHOWN = {'设置': '常规'}
 SIDE = 28       # 各页卡片离右边多远，给影子留的
 SMOOTH = QPainter.Antialiasing | QPainter.TextAntialiasing | QPainter.SmoothPixmapTransform
@@ -32,7 +32,8 @@ def page_name(title):
     """导航里的标题 → 这里用的短名字。"""
     if title == 'Notification':
         return '通知'
-    return next((n for n in (*dict(NAV), *GROUP, *DEEP, *HOME) if title.startswith((n, '创意' + n))), title)
+    # HOME 在前：「路线编辑」不能认成「路线」那一格
+    return next((n for n in (*HOME, *dict(NAV), *GROUP, *DEEP) if title.startswith((n, '创意' + n))), title)
 
 
 def watch(widget, callback):
@@ -181,7 +182,7 @@ class Dock(QWidget):
         if desk is not None:
             if getattr(desk, 'daily_task', True) is None:
                 home = '任务'
-            self.keys.update(dict.fromkeys((home, '跑图'), desk.page.objectName()))
+            self.keys.update(dict.fromkeys((home, '路线'), desk.page.objectName()))
             if home == '日常' or desk.page.trigger_tasks:
                 self.keys['辅助'] = desk.page.objectName()
         elif '任务' in self.pages:

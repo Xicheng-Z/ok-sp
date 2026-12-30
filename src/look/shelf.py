@@ -1,4 +1,4 @@
-"""「跑图」「辅助」两页。跑图是一页小卡片，点右边的键只做这一件；辅助一样占一行，常用的选项直接摆在外面。"""
+"""「路线」「辅助」两页。路线是一页小卡片，点右边的键只做这一件；辅助一样占一行，常用的选项直接摆在外面。"""
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QWidget
@@ -14,14 +14,14 @@ from src.look.motion import OUT, POP, SLIDE, Spring, cut
 from src.look.today import Today, columns, sizes
 from src.task_registry import DAILY, LIVE
 
-SINGLE, ASSIST = '跑图', '辅助'
-SAY = {SINGLE: '点右边的箭头就开始，点卡片改设置', ASSIST: '滑开就在帮忙，关掉就不管。点卡片改更多设置'}
+SINGLE, ASSIST = '路线', '辅助'
+SAY = {SINGLE: '采集、刷怪物材料、跑图都在这里。点右边的箭头就开始，点卡片改设置', ASSIST: '滑开就在帮忙，关掉就不管。点卡片改更多设置'}
 # 摆在外面的字要短。没写在这里的开关不摆出来，仍在它自己的设置页里
 TICKS = {'左键长按普攻': '普攻', '右键格挡': '格挡', 'Shift 闪避': '闪避'}
 CHOICES = {'只提醒，我自己打': '只提醒我', '程序打': '替我打'}
 FOLLOW = {'AxisTask': '打轴'}      # 有自己一整页的那几样
 TRIAL = '试验'
-DOORS = {'路线': ('路线编辑', 'pen', '离线画路线，现在还不能拿来跑')}     # 不是任务的页，放在「跑图」最下面
+DOORS = {'路线编辑': ('路线编辑', 'pen', '离线画路线，现在还不能拿来跑')}     # 不是任务的页，放在「路线」最下面
 
 
 def name_of(task):

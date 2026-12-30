@@ -327,10 +327,10 @@ class TurnTests(unittest.TestCase):
 
     def test_the_route_editor_belongs_to_routes_and_not_to_settings(self):
         win = self.window(('路线编辑', '诊断'))
-        self.assertEqual(win.dock.place('路线'), '跑图')
-        self.assertIn('路线', win.dock.pages)
+        self.assertEqual(win.dock.place('路线编辑'), '路线')
+        self.assertIn('路线编辑', win.dock.pages)
         from src.look.settings import Side
-        self.assertNotIn('路线', Side.ORDER)
+        self.assertNotIn('路线编辑', Side.ORDER)
 
     def test_arrow_keys_walk_down_the_column(self):
         from PySide6.QtCore import QEvent, Qt

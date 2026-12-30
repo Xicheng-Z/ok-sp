@@ -300,15 +300,15 @@ def workshop(page):
 
 
 def route(page):
-    """路线编辑从「跑图」点进来：大标题和别的页一样，右上角能退回去。"""
+    """路线编辑从「路线」点进来：大标题和别的页一样，右上角能退回去。"""
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QHBoxLayout
     from ok.ui.qt.kit.theme import set_style_property
     from src.look.controls import Pill
     title, column = page.title_label, page.title_label.parentWidget().layout()
-    margins, row, back = column.contentsMargins(), QHBoxLayout(), Pill('go', '跑图', 'back')
+    margins, row, back = column.contentsMargins(), QHBoxLayout(), Pill('go', '路线', 'back')
     page.way_back = back
-    back.clicked.connect(lambda: page.window().dock.pick('跑图'))
+    back.clicked.connect(lambda: page.window().dock.pick('路线'))
     at = column.indexOf(title)
     column.removeWidget(title)
     row.addWidget(title, 1, Qt.AlignVCenter)
