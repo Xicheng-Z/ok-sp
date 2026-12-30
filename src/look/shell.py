@@ -1436,19 +1436,28 @@ def placeholder(parent, name, text):
 
 
 def logs(page):
-    margins, width = page.layout().contentsMargins(), page.level_combo.width()
+    """只留「导出日志」和「诊断」。级别、过滤、暂停、清空一般人用不上，要细看就把文件导出来。"""
+    margins = page.layout().contentsMargins()
     page.layout().setContentsMargins(28, 22, SIDE, 22)
-    page.level_combo.setFixedWidth(124)
+    gone = [w for w in (page.level_combo, page.filter_edit, page.pause_button, page.clear_button, page.status_label)
+            if not w.isHidden()]
+    for widget in gone:
+        widget.hide()
     empty = placeholder(page.view.viewport(), 'log', '运行助手后，日志会显示在这里。')
     from src.look.plates import box
     box(page.view)
     from ok.ui.qt.kit import Button
     row = next(line for line in (page.layout().itemAt(i).layout() for i in range(page.layout().count()))
                if line is not None and line.indexOf(page.level_combo) >= 0)
-    check = Button('诊断', None, 'subtle')
+    before = page.export_button.variant
+    page.export_button.set_variant('primary')
+    check = Button('诊断')
     check.setToolTip('截图、识别文字，查问题时用')
     check.clicked.connect(lambda: page.window().dock.go('设置', page.window().dock.pages['诊断']))
     row.addWidget(check)
+    words = QLabel('出了问题，点「导出日志」，把存好的文件发到群里。')
+    words.setProperty('role', 'secondary')
+    row.insertWidget(row.indexOf(page.level_combo), words, 1)
     gap = row.itemAt(1).spacerItem()        # 藏起来的大标题后面那一截空
     far = gap.sizeHint().width() if gap else 0
     if gap:
@@ -1460,13 +1469,16 @@ def logs(page):
 
     def undo():
         page.view.textChanged.disconnect(refresh)
-        row.removeWidget(check)
-        check.hide()
-        check.deleteLater()
+        for widget in (check, words):
+            row.removeWidget(widget)
+            widget.hide()
+            widget.deleteLater()
+        for widget in gone:
+            widget.show()
+        page.export_button.set_variant(before)
         page.layout().setContentsMargins(margins)
         if gap:
             gap.changeSize(far, 0, QSizePolicy.Fixed, QSizePolicy.Minimum)
-        page.level_combo.setFixedWidth(width)
         for widget in empty:
             widget.hide()
             widget.deleteLater()
