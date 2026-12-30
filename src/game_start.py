@@ -144,7 +144,7 @@ def _monitors_game(launcher, folder):
 
 def _registered_launcher(game_path):
     folder = _game_folder(game_path)
-    if not folder or '754910' in folder.parts or '754910' in Path(game_path).parts:
+    if game_path and (not folder or '754910' in folder.parts or '754910' in Path(game_path).parts):
         return None
     try:
         import winreg
@@ -153,15 +153,22 @@ def _registered_launcher(game_path):
 
     uninstall = r'Software\Microsoft\Windows\CurrentVersion\Uninstall'
     candidates = set()
-    parts = {p.casefold() for p in (*folder.parts, *Path(game_path).parts)}
-    is_epic = folder.name.casefold() == EPIC_GAME_DIR or EPIC_ROOT in parts
-    entries = (
-        ((EPIC_UNINSTALL_KEY, EPIC_ROOT, 'epic', (_CN_ROOT, GLOBAL_ROOT)),)
-        if is_epic else (
+    parts = {p.casefold() for p in (*folder.parts, *Path(game_path).parts)} if folder else set()
+    if folder is None:
+        entries = (
             ('SilverPalaceLauncherCN', _CN_ROOT, '', (GLOBAL_ROOT, EPIC_ROOT)),
             ('SilverPalaceLauncherGlobal', GLOBAL_ROOT, '', (_CN_ROOT, EPIC_ROOT)),
+            (EPIC_UNINSTALL_KEY, EPIC_ROOT, 'epic', (_CN_ROOT, GLOBAL_ROOT)),
         )
-    )
+    else:
+        is_epic = folder.name.casefold() == EPIC_GAME_DIR or EPIC_ROOT in parts
+        entries = (
+            ((EPIC_UNINSTALL_KEY, EPIC_ROOT, 'epic', (_CN_ROOT, GLOBAL_ROOT)),)
+            if is_epic else (
+                ('SilverPalaceLauncherCN', _CN_ROOT, '', (GLOBAL_ROOT, EPIC_ROOT)),
+                ('SilverPalaceLauncherGlobal', GLOBAL_ROOT, '', (_CN_ROOT, EPIC_ROOT)),
+            )
+        )
     for key_name, root_name, subdir, others in entries:
         if any(other in parts for other in others):
             continue
@@ -171,11 +178,24 @@ def _registered_launcher(game_path):
                     with winreg.OpenKey(hive, uninstall + '\\' + key_name, 0, winreg.KEY_READ | view) as key:
                         root = Path(winreg.QueryValueEx(key, 'InstallLocation')[0])
                     launcher_dir = root / subdir if subdir else root
-                    if root.name.casefold() == root_name and (launcher := _launcher_at(launcher_dir)):
-                        candidates.add(launcher)
+                    if root.name.casefold() != root_name or not (launcher := _launcher_at(launcher_dir)):
+                        continue
+                    if not folder:
+                        # 首次连接只认同目录的完整标准安装，仍由 request_start 验证签名。
+                        if subdir == 'epic':
+                            game = (root / 'epic' / 'Game' / EPIC_GAME_DIR / 'SilverPalace'
+                                    / 'Binaries' / 'Win64' / GAME_EXE)
+                        else:
+                            game = (root / 'Silver Palace' / 'SilverPalace'
+                                    / 'Binaries' / 'Win64' / GAME_EXE)
+                        if native_launcher(game) != launcher:
+                            continue
+                    candidates.add(launcher)
                 except (OSError, TypeError, ValueError):
                     continue
     if len(candidates) > 1:
+        if not folder:
+            raise RuntimeError('发现多个官方安装，无法选择区服。请先手动打开本次要使用的客户端。')
         candidates = {path for path in candidates if _monitors_game(path, folder)}
         if len(candidates) != 1:
             raise RuntimeError(_NO_LAUNCHER)
@@ -278,7 +298,8 @@ def request_start(desktop, processes, open_url, *, game_path=None, open_launcher
                                           f'/{EPIC_ROOT}/epic/launcher.exe')):
                 return '启动器已在运行。请在启动器完成启动、登录或更新。'
     launcher = native_launcher(game_path) if open_launcher else None
-    if open_launcher and launcher is None:
+    if open_launcher and launcher is None and (game_path or not desktop
+            or not validate_shortcut(Path(desktop) / '白银之城.url')):
         launcher = _registered_launcher(game_path)
         if play:
             play.registered_launcher = launcher
