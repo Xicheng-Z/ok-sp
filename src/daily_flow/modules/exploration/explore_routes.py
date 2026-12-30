@@ -242,9 +242,10 @@ def _load(root: Path) -> ExploreRoutes:
     if index['regions'] != {rid: loaded.manifest.regions[rid].name for rid in regions}:
         raise ValueError('短线区域与地图不符')
 
-    from src.daily_flow.modules.exploration.locate import Matcher, Tracker
+    from src.daily_flow.modules.exploration.explore_minimap import PatrolMatcher
+    from src.daily_flow.modules.exploration.locate import Tracker
     from src.daily_flow.modules.exploration.step_scene import SPEC
 
-    tracker = Tracker(Matcher(load_resource_ground(loaded), SPEC))
+    tracker = Tracker(PatrolMatcher(load_resource_ground(loaded), SPEC))
     verified = frozenset((r.route_id, r.segments[0].segment_id) for r in routes)
     return ExploreRoutes(tuple(routes), loaded, verified, _digest(index), tracker, stations, tuple(marks))

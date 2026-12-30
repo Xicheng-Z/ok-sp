@@ -38,7 +38,7 @@ class PatrolTests(TestCase):
             routes.append(Route(target, self.ref, segment.points[0], (segment,), (stop,), route_id=target))
         tracker = NS(observe=self.observe, epoch=0, lose=Mock(),
                      is_current=lambda fix, now: fix is self.fix and 0 <= now-fix.stamp <= .5,
-                     matcher=NS(spec=NS(rotation_means='camera')))
+                     matcher=NS(spec=NS(rotation_means='camera'), prepare=lambda frame: nullcontext()))
         self.data = NS(routes=tuple(routes), loaded=loaded, map_digest='a'*64, tracker=tracker,
                        verified={(r.route_id, 'one') for r in routes},
                        stations={t: NS(target_id=t) for t in self.locations.values()},

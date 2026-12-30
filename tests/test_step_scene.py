@@ -312,7 +312,8 @@ class SceneTests(unittest.TestCase):
 
     def test_only_used_for_exploration(self):
         users = {p.name for p in (ROOT / 'src').rglob('*.py') if 'step_scene' in p.read_text(encoding='utf8')}
-        self.assertEqual(users, {'explore_run.py', 'explore_routes.py', 'chest_station.py'})
+        self.assertEqual(users, {'explore_run.py', 'explore_routes.py', 'chest_station.py',
+                                 'explore_minimap.py'})
 
 
 if __name__ == '__main__':

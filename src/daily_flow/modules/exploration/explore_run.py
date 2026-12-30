@@ -134,16 +134,22 @@ class _Patrol:
         target = self.leg.stop.stop_id if self.leg else '选站'
         self.task.info_set('探索进度', f'{self.region} · {target} · {step}')
 
-    def scene(self, frame) -> StepView:
+    def scene(self, frame, *, check_profile=False) -> StepView:
         resource = self.data.observe_ground(frame)
         if not isinstance(resource, MapResourceRef) or resource.floor != GROUND_FLOOR:
             raise ProgressError('未确认地面层或地图资源，停止探索')
         if self.resource is not None and resource != self.resource:
             raise ProgressError('区域、楼层或地图版本改变')
         target = self.leg.stop.stop_id if self.leg else None
-        scene = read_scene(frame, self.task, stop_id=target, key='f', resource=resource, floor=resource.floor)
-        if not scene.clear:
-            raise ProgressError(scene.reason or '未确认大世界现场')
+        with self.data.tracker.matcher.prepare(frame):
+            scene = read_scene(frame, self.task, stop_id=target, key='f', resource=resource, floor=resource.floor)
+            if not scene.clear:
+                raise ProgressError(scene.reason or '未确认大世界现场')
+            if check_profile:
+                mark = _profile(self.gateway.journal, frame, self.task, create=self.profile is None)
+                if self.profile is not None and mark != self.profile:
+                    raise ProgressError('当前账号变化，停止使用原进度')
+                self.profile = mark
         if target and not scene.target:
             # #844 无提示要隔开至少 0.1 秒再读；只在松键的 inspect 中等待。
             remaining = .11 - (time() - self.executor._last_frame_time)
@@ -163,16 +169,12 @@ class _Patrol:
             stamp = self.executor._last_frame_time
             if stamp <= after:
                 raise ProgressError('未取得本次定位的新帧')
-            view = self.scene(frame)
+            view = self.scene(frame, check_profile=True)
             if self.at_station:
                 if view.target != self.leg.stop.stop_id:
                     raise ProgressError('到达后未确认同一开箱提示')
             elif view.target is not None:
                 raise ProgressError('尚未出发就有交互提示，停止走位')
-            mark = _profile(self.gateway.journal, frame, self.task, create=self.profile is None)
-            if self.profile is not None and mark != self.profile:
-                raise ProgressError('当前账号变化，停止使用原进度')
-            self.profile = mark
             fix = tracker.observe(view.crop, stamp, floor=view.floor)
             self.guard()
             if fix.reason in ('jump', 'stale', 'invalid', 'floor'):
