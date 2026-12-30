@@ -309,6 +309,41 @@ except ProgressError as error:
         self.assertEqual(load(self.root).report()[Status.UNTRIED], ['box-3'])
         self.assertEqual(len(list(self.folder.glob('chest-progress-*.json'))), 2)
 
+    def test_reviewed_switch_and_rollback_keep_both_histories(self):
+        def switch(digest):
+            with self.assertRaises(ProgressError) as caught:
+                load(self.root, map_digest=digest)
+            code = str(caught.exception).split('输入 ')[1].split()[0]
+            return load(self.root, map_digest=digest, review=code)
+
+        first = load(self.root)
+        visit(first, walk=lambda *_: Status.BLOCKED)
+        original = first._path.read_bytes()
+        with self.assertRaises(ProgressError):
+            load(self.root, map_digest='b'*64, review='切换-000000000000')
+        self.assertEqual(first._path.read_bytes(), original)
+        second = switch('b'*64)
+        self.assertEqual(second.report()[Status.BLOCKED], [])
+        self.assertEqual(next(self.folder.glob('chest-history-*.json')).read_bytes(), original)
+        with self.assertRaises(ProgressError):
+            first.report()
+        visit(second, EAST, walk=lambda *_: None)
+        self.assertEqual(switch('a'*64).report()[Status.BLOCKED], ['box-2'])
+        self.assertEqual(switch('b'*64).report()[Status.MISSED], ['box-3'])
+
+    def test_pending_prevents_scope_switch_and_wrong_review(self):
+        progress = load(self.root)
+        with self.assertRaises(TimeoutError):
+            visit(progress, open_once=Mock(side_effect=TimeoutError))
+        with self.assertRaisesRegex(ProgressError, '待核验'):
+            load(self.root, map_digest='b'*64, review='切换-000000000000')
+        message = progress.review_pending('错误')
+        self.assertEqual(load(self.root).report()[Status.PENDING], ['box-2'])
+        code = message.split('输入 ')[1].split()[0]
+        self.assertIn('已人工核对', progress.review_pending(code))
+        self.assertEqual(load(self.root).report()[Status.SKIPPED], ['box-2'])
+        self.assertFalse(progress.confirmed_this_run)
+
     def test_bad_inputs_and_duplicate_targets(self):
         for routes, args in [((WEST, WEST), {}), ((WEST, route('east', 'box-2', 'box-3')), {}),
                              ((WEST, EAST), dict(ordinary={'other'})), ((WEST, EAST), dict(profile='../')),

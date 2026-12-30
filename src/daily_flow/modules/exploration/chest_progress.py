@@ -80,7 +80,7 @@ class ChestProgress:
     """传入本档完整路线集和已核准的普通箱 stop_id 集合。按区域筛选时不改变构造参数。"""
 
     def __init__(self, routes: tuple[Route, ...], *, profile: str, map_digest: str,
-                 ordinary: set[str], journal: ActionJournal):
+                 ordinary: set[str], journal: ActionJournal, review: str = ''):
         if not isinstance(profile, str) or not ID.fullmatch(profile) or LONG_DIGITS.search(profile):
             raise ValueError('请使用稳定的本地存档代号')
         if not isinstance(map_digest, str) or not re.fullmatch('[0-9a-f]{64}', map_digest):
@@ -113,14 +113,21 @@ class ChestProgress:
         self._scope = _digest([1, profile, map_digest, sorted(ordinary),
                                sorted((r.route_id, _digest(asdict(r))) for r in routes)])
         self._raw = self._read()
-        self._rows = self._restore() if self._raw is not None else {}
+        self._rows = {}
+        if self._raw is not None:
+            scope, rows = self._decode(self._raw)
+            if scope != self._scope:
+                self._switch(scope, rows, review)
+            else:
+                self._rows = rows
         self._new = set()
 
-    def _read(self):
-        if self._path.is_symlink():
+    def _read(self, path=None):
+        path = self._path if path is None else path
+        if path.is_symlink():
             raise ProgressError('进度文件不能是符号链接')
         try:
-            with self._path.open('rb') as f:
+            with path.open('rb') as f:
                 raw = f.read(_MAX_BYTES + 1)
         except FileNotFoundError:
             return None
@@ -128,19 +135,21 @@ class ChestProgress:
             raise ProgressError('进度文件过大')
         return raw
 
-    def _restore(self):
+    def _decode(self, raw):
         try:
-            data = json.loads(self._raw.decode('ascii'), object_pairs_hook=unique_json_pairs)
+            data = json.loads(raw.decode('ascii'), object_pairs_hook=unique_json_pairs)
             if not isinstance(data, dict) or set(data) != {'scope', 'rows', 'digest'}:
                 raise ValueError
-            if data['scope'] != self._scope:
-                raise ProgressError('存档、地图或路线版本不一致，请核对原档')
+            scope = data['scope']
+            if not isinstance(scope, str) or not re.fullmatch('[0-9a-f]{64}', scope):
+                raise ValueError
             rows = data['rows']
-            if not isinstance(rows, dict) or data['digest'] != _digest([self._scope, rows]):
+            if not isinstance(rows, dict) or data['digest'] != _digest([scope, rows]):
                 raise ValueError
             result = {}
             for target, row in rows.items():
-                if target not in self._ordinary or not isinstance(row, list):
+                if (not ID.fullmatch(f'open-{target}') or LONG_DIGITS.search(target)
+                        or (scope == self._scope and target not in self._ordinary) or not isinstance(row, list)):
                     raise ValueError
                 state, count = row
                 state = Status(state)
@@ -150,9 +159,51 @@ class ChestProgress:
                 result[target] = state, count
             if sum(state == Status.PENDING for state, _ in result.values()) > 1:
                 raise ValueError
-            return result
+            return scope, result
         except (ValueError, TypeError, RecursionError) as error:
             raise ProgressError('进度文件损坏，保留原档并停止') from error
+
+    def _switch(self, old, rows, review):
+        if any(state == Status.PENDING for state, _ in rows.values()) or self._journal.has_pending():
+            raise ProgressError('旧范围有待核验操作，请先在原版本核对，未切换进度')
+        code = '切换-' + _digest([old, self._scope, rows])[:12]
+        if review != code:
+            raise ProgressError(f'地图或路线版本不一致（{old[:8]} → {self._scope[:8]}）。'
+                                f'核对后在「进度核对码」输入 {code} 再开始，仅切换并保留旧档')
+        with _write_lock(self._path):
+            self._fresh()
+            self._journal.assert_clear()
+            archive = self._path.with_name(f'chest-history-{old}.json')
+            restore = self._path.with_name(f'chest-history-{self._scope}.json')
+            raw = self._read(restore)
+            if raw is None:
+                raw = _encode(dict(scope=self._scope, rows={}, digest=_digest([self._scope, {}])))
+            scope, records = self._decode(raw)
+            if scope != self._scope or any(state == Status.PENDING for state, _ in records.values()):
+                raise ProgressError('目标存档不符或待核验，未切换')
+            prior = self._read(archive)
+            if prior is not None:
+                saved_scope, saved = self._decode(prior)
+                if saved_scope != old or any(state == Status.PENDING for state, _ in saved.values()):
+                    raise ProgressError('历史记录不符或待核验，未切换')
+            atomic_write_bytes(archive, self._raw, fsync=True, before_replace=self._fresh)
+            atomic_write_bytes(self._path, raw, fsync=True, before_replace=self._fresh)
+            self._raw, self._rows = raw, records
+
+    def review_pending(self, review):
+        self._fresh()
+        if self._journal.has_pending():
+            return '存在待核验操作，请先在待核页核对原操作，不会重发 F'
+        for target, (state, count) in self._rows.items():
+            if state != Status.PENDING:
+                continue
+            code = '跳过-' + _digest([self._scope, target, count])[:12]
+            if review != code:
+                return (f'宝箱 {target} 待核验。核对游戏后在「进度核对码」输入 {code} 再开始，'
+                        '仅跳过此站，不补计奖励')
+            self.skip_after_review(target, reviewed=True)
+            return f'已人工核对并跳过 {target}，未发出游戏操作'
+        return None
 
     def _fresh(self):
         if self._read() != self._raw:
@@ -206,7 +257,7 @@ class ChestProgress:
             raise ProgressError('须人工核对同一待确认点位')
         return self._save(target, Status.SKIPPED, self._rows[target][1])
 
-    def visit(self, route_id: str, target: str, *, locate, walk, open_once, check) -> Status:
+    def visit(self, route_id: str, target: str, *, locate, walk, open_once, check, unsent=None) -> Status:
         """只处理协调器已选定、已验证可走的一站。停止、超时、失焦和存档异常原样上抛。
 
         locate() 用新帧核对区域和资源。walk(route, stop) 只能走位，返回实到的 RouteStop、
@@ -248,9 +299,17 @@ class ChestProgress:
         relocate()
         # 覆盖调用 #189 前至其确认后、本地进度落盘前的中断窗口。
         self._save(target, Status.PENDING, count)
-        check()
         done = set()
-        outcome = open_once(target_id=target, done=done)
+        entered = False
+        try:
+            check()
+            entered = True
+            outcome = open_once(target_id=target, done=done)
+        except Exception:
+            # 无账本本身不能证明未操作。必须尚未调用开箱，或由本次唯一驱动明确证明未进入按键。
+            if (not entered or (unsent is not None and unsent() is True)) and not self._journal.has_pending():
+                self._save(target, Status.MISSED, count)
+            raise
         state = _result(outcome, target, done)
         if state == Status.PENDING or self._journal.has_pending():
             return Status.PENDING

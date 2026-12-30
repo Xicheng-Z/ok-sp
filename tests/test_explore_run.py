@@ -141,6 +141,25 @@ class PatrolTests(TestCase):
             self.assertIn('宿主', self.start())
         driver.assert_not_called()
 
+    def test_last_frame_rejection_releases_only_provably_unsent(self):
+        with patch.object(run.ActionGateway, 'dispatch', side_effect=run.ProgressError('最后一帧拒绝')):
+            self.assertIn('最后一帧拒绝', self.start())
+        self.assertEqual(self.events, ['d'])
+        self.assertFalse(self.journal.for_module('exploration').has_pending())
+        self.x = 80
+        self.assertIn('本轮确认开箱 2', self.start())
+        self.assertEqual(self.events.count('f-a'), 1)
+
+    def test_review_code_only_switches_scope(self):
+        self.task.config = {}
+        self.start(limit=1)
+        self.data.map_digest = 'b'*64
+        message = self.start(resume=False)
+        self.task.config[run.REVIEW] = message.split('输入 ')[1].split()[0]
+        self.assertIn('已核对当前范围', self.start(resume=False))
+        self.assertEqual(self.task.config[run.REVIEW], '')
+        self.assertEqual(self.events, ['d', 'f-a'])
+
     def test_resume_at_previous_stop(self):
         self.assertIn('本轮确认开箱 1', self.start(limit=1))
         self.assertIn('未重置进度', self.start(resume=False))

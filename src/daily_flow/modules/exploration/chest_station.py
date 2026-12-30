@@ -61,6 +61,8 @@ class Station:
         closed, empty = (cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) for image in (self.closed, self.empty))
         if min(closed.std(), empty.std()) < CONTRAST or _score(closed, empty) >= .5:
             raise ValueError('箱体和空地证据无法区分')
+        if not all(_matches(image, image) for image in (closed, empty)):
+            raise ValueError('箱体或空地参考图未通过四象限复核')
 
 
 def _elsewhere(gray: np.ndarray, closed: np.ndarray, box: tuple[int, int, int, int]) -> bool:

@@ -16,7 +16,7 @@ from .chest_open import open_once
 from .chest_progress import ChestProgress, ProgressError, Status
 from .chest_route import next_chest
 from .chest_station import StationEyes
-from .explore_options import ALL
+from .explore_options import ALL, REVIEW
 from .explore_routes import ExploreRoutes, load_routes
 from .route import GROUND_FLOOR, MapResourceRef
 from .step_scene import read_scene
@@ -104,6 +104,7 @@ class _Patrol:
         self.reasons = {}
         self.rewards = {}
         self.progress = None
+        self.driver = None
 
     def guard(self):
         self.lease.assert_valid()
@@ -225,7 +226,7 @@ class _Patrol:
                 raise ProgressError('开箱时账号、地面或区域证据不一致，保留待核验')
             return eyes(frame)
 
-        result = open_once(self.task, self.gateway, self.lease, _Interact(self.native, self.guard),
+        result = open_once(self.task, self.gateway, self.lease, self.driver,
                            recognise, target_id=target_id, at=eyes.at, key='f', check=self.guard, done=done)
         self.reasons[target_id] = result.reason
         self.rewards[target_id] = result.items
@@ -253,8 +254,18 @@ class _Patrol:
         if not region or not region.supported or self.region not in (ALL, region.name):
             raise ProgressError('当前区域与选择不符或未核验，本期不自动传送')
         self.region = region.name
+        config = getattr(self.task, 'config', {})
+        review = config.get(REVIEW, '')
+        if not isinstance(review, str):
+            raise ProgressError('进度核对码无效，未启动探索')
+        if review:
+            config[REVIEW] = ''
+        self.guard()
         self.progress = ChestProgress(data.routes, profile=self.profile, map_digest=data.map_digest,
-                                      ordinary=set(data.stations), journal=self.gateway.journal)
+                                      ordinary=set(data.stations), journal=self.gateway.journal, review=review)
+        message = self.progress.review_pending(review)
+        if message or review:
+            return self.summary(message or '已核对当前范围，请确认版本和进度后重新启动探索')
         report = self.progress.report(self.resource.region_id)
         if not resume and any(ids for state, ids in report.items() if state not in (Status.UNTRIED, Status.UNSUPPORTED)):
             return self.summary('已有记录，请启用继续上次探索，未重置进度')
@@ -283,8 +294,9 @@ class _Patrol:
             if self.leg is None:
                 return self.summary('当前位置没有可接续的已核实短线')
             target = self.leg.stop.stop_id
+            self.driver = _Interact(self.native, self.guard)
             state = self.progress.visit(self.leg.route_id, target, locate=self.locate, walk=self.walk,
-                                        open_once=self.open, check=self.guard)
+                                        open_once=self.open, check=self.guard, unsent=lambda: not self.driver.pending)
             self.task.info_set('探索统计', self.summary('已记录本站'))
             if state != Status.CONFIRMED:
                 return self.summary('本站未确认开箱和到账，停止巡宝')

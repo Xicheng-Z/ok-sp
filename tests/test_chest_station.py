@@ -51,6 +51,14 @@ class StationTests(opens.Scene):
         with self.assertRaises(ValueError):
             StationEyes(self.task, self.station, key='g')
 
+    def test_reject_flat_quadrant_on_either_reference(self):
+        for name in ('closed', 'empty'):
+            image = getattr(self.station, name).copy()
+            h, w = image.shape[:2]
+            image[:h//2, :w//2] = 100
+            with self.assertRaisesRegex(ValueError, '四象限'):
+                replace(self.station, **{name: image})
+
     def test_one_verified_chest_only(self):
         self.assertEqual(self.eyes.at, (785, 746))
         self.assertEqual(self.eyes(self.scene()).prompt, chest_open.Prompt(0, True, 'f', True))

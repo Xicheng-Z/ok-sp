@@ -3,7 +3,7 @@ from ok import BaseTask
 from ok.task.exceptions import TaskDisabledException
 from ok.ui.qt.kit import icon
 
-from src.daily_flow.modules.exploration.explore_options import REGIONS, availability
+from src.daily_flow.modules.exploration.explore_options import REGIONS, REVIEW, availability
 from src.tasks.BaseSPTask import BaseSPTask
 
 REGION = '探索区域'
@@ -27,7 +27,7 @@ class ExploreTask(BaseSPTask):
             '只处理唯一且已确认免费的普通宝箱。遇到其他交互、未核实的结果或位置不明时停止。'
             '在「本次进度」中查看已确认的开箱和待核验记录。'
         )
-        self.default_config.update({REGION: REGIONS[0], CONTENT: ORDINARY, LIMIT: 2, MINUTES: 10, RESUME: True})
+        self.default_config.update({REGION: REGIONS[0], CONTENT: ORDINARY, LIMIT: 2, MINUTES: 10, RESUME: True, REVIEW: ''})
         self.config_type.update({
             REGION: {'type': 'drop_down', 'options': list(REGIONS)},
             CONTENT: {'type': 'drop_down', 'options': [ORDINARY]},
@@ -36,6 +36,7 @@ class ExploreTask(BaseSPTask):
         })
         self.config_description.update({
             REGION: supported,
+            REVIEW: '平时留空。仅在核对结果后填写本次显示的切换或跳过码，启动时只处理进度，不走位或开箱。',
             CONTENT: '仅支持已验证的免费普通箱，机关箱和守卫箱暂不处理。',
             LIMIT: '只统计本轮已确认开箱并收到奖励的目标。',
             RESUME: '仅沿用当前账号和相同地图、路线的进度。关闭不会删除记录或重试待核验交互。',
@@ -43,6 +44,8 @@ class ExploreTask(BaseSPTask):
 
     def exploration_summary(self) -> str:
         config = self.config
+        if config.get(REVIEW):
+            return '仅核对探索进度，不走位或开箱'
         return (f'{config.get(REGION)} · {config.get(CONTENT)} · '
                 f'最多 {config.get(LIMIT)} 箱 · {config.get(MINUTES)} 分钟')
 
