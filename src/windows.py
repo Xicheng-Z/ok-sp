@@ -156,7 +156,7 @@ def game_config(*, diagnostics=False):
     config = build_config(GAME_EXE, GAME_CLASS, GAME_TITLE_RE, diagnostics=diagnostics)
     if not diagnostics:
         config['windows'].update(capture_method=['WGC'], interaction=[地产前台键鼠, 后台PostMessage, 后台WindowPos])
-        config.update(game_name='白银之城', start_timeout=120, oksp_start_from_ui=True)
+        config.update(game_name='白银之城', start_timeout=300, oksp_start_from_ui=True)
     return config
 
 
