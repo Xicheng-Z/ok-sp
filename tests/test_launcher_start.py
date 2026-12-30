@@ -451,6 +451,38 @@ class RegisteredLauncherTest(LauncherCase):
         self.assert_started()
         self.assertEqual(self.opened, [game_start.EPIC_URL])
 
+    def test_registered_epic_launcher_reuses_already_open_launcher_and_rejects_other_channels(self):
+        epic_launcher = self.world.exe(EPIC_EXE)
+        self.entries['用户', game_start.EPIC_UNINSTALL_KEY, 64 | 1] = epic_launcher.parent.parent
+        path = self.world.exe('自选目录/Silver Palace Epic/SilverPalace/Binaries/Win64/' + GAME_EXE)
+        self.manager.config['pc_full_path'] = self.desktop.path = self.game_path = str(path)
+        self.show(child_label(), EPIC_VERSIONED_EXE, title='白银之城Global')
+        self.assert_started()
+        self.assertEqual(self.opened, [])
+
+        # 已开启动器复用注册表绑定时，仍拒绝未通过签名核验的注册表入口、其他渠道启动器与其他客户端窗口。
+        self.start_world(timeout=20)
+        self.world.unsigned.add(epic_launcher)
+        self.manager.config['pc_full_path'] = self.desktop.path = self.game_path = str(path)
+        self.show(child_label(), EPIC_VERSIONED_EXE, title='白银之城Global')
+        self.assert_no_click('签名')
+        self.assertEqual(self.opened, [])
+
+        self.start_world(timeout=20)
+        self.manager.config['pc_full_path'] = self.desktop.path = self.game_path = str(path)
+        self.show(child_label(), GLOBAL_EXE, title='白银之城Global')
+        self.assert_no_click('安装目录不符')
+        self.assertEqual(self.opened, [])
+
+        self.start_world(timeout=20)
+        self.manager.config['pc_full_path'] = self.game_path = str(path)
+        self.desktop.path = str(self.world.exe('另一份/Silver Palace Epic/SilverPalace/Binaries/Win64/' + GAME_EXE))
+        self.show(child_label(), EPIC_VERSIONED_EXE, title='白银之城Global')
+        self.assertFalse(self.start())
+        self.assertIn('安装目录不符', self.error())
+        self.assertEqual(self.opened, [])
+        self.assertEqual(self.approved, [])
+
     def test_epic_protocol_unavailable_classifies_as_not_submitted(self):
         epic_launcher = self.world.exe(EPIC_EXE)
         self.entries['用户', game_start.EPIC_UNINSTALL_KEY, 64 | 1] = epic_launcher.parent.parent

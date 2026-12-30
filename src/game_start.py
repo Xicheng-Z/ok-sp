@@ -1077,6 +1077,8 @@ class LauncherPlay:
     def __init__(self, not_before=0.0, *, game_path=None):
         self.game_path = game_path
         self.registered_launcher = None
+        self._registered_checked = False
+        self._registered_candidate = None
         self.attempted = False
         self.state, self.label = 'missing', ''
         self._outcome = ''
@@ -1105,30 +1107,71 @@ class LauncherPlay:
     def _wait(self, state, label=''):
         self.state, self.label = state, label
 
-    def _trusted(self, window):
+    def _trusted_exe(self, exe, stamp=None):
         """每个程序文件得出结果后不再核验；None 表示还没能完成。"""
-        key = window.exe, window.stamp
+        if stamp is None:
+            try:
+                stat = exe.stat()
+            except OSError:
+                return False
+            stamp = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+        key = exe, stamp
         result, count, retry_at = self._signed.get(key, (None, 0, 0.0))
         if result is None and count < SIGNATURE_CHECKS and (not count or time.monotonic() >= retry_at):
-            result = trusted_native_launcher(window.exe)
+            result = trusted_native_launcher(exe)
             self._signed[key] = result, count + 1, time.monotonic() + SIGNATURE_RETRY
         return result
 
-    def _region_matches(self, target):
-        """保存过安装路径时，只接受与它同一区服、同一安装目录的启动器。"""
-        if self.registered_launcher:
-            root = self.registered_launcher.parent
-            expected_exe = GLOBAL_EXE if _epic_launcher(self.registered_launcher) else root.name.casefold() + '.exe'
-            return target.exe == self.registered_launcher or (
+    def _trusted(self, window):
+        return self._trusted_exe(window.exe, window.stamp)
+
+    def _ensure_registered_launcher(self):
+        """已打开启动器跳过 request_start 时，也在首次复用前解析并核验注册表绑定。"""
+        if self.registered_launcher is not None:
+            return 'ok', self.registered_launcher
+        if not self.game_path:
+            return 'none', None
+        if not self._registered_checked:
+            self._registered_checked = True
+            if native_launcher(self.game_path) is None:
+                try:
+                    self._registered_candidate = _registered_launcher(self.game_path)
+                except RuntimeError:
+                    self._registered_candidate = None
+        candidate = self._registered_candidate
+        if candidate is None:
+            return 'none', None
+        trusted = self._trusted_exe(candidate)
+        if trusted is None:
+            return 'unchecked', None
+        if not trusted:
+            return 'untrusted', None
+        self.registered_launcher = candidate
+        return 'ok', candidate
+
+    def _region_state(self, target):
+        """返回 'ok' 或拒绝原因（'region' / 'unchecked' / 'untrusted'）。"""
+        status, registered = self._ensure_registered_launcher()
+        if status in ('unchecked', 'untrusted'):
+            return status
+        if registered:
+            root = registered.parent
+            expected_exe = GLOBAL_EXE if _epic_launcher(registered) else root.name.casefold() + '.exe'
+            matched = target.exe == registered or (
                 target.exe.parent.parent == root and target.exe.name.casefold() == expected_exe
                 and re.fullmatch(r'[0-9]+(?:\.[0-9]+){3}', target.exe.parent.name) is not None)
+            return 'ok' if matched else 'region'
         if not self.game_path or not (_global_install(self.game_path) or _global_launcher(target.exe)):
-            return True
+            return 'ok'
         expected = native_launcher(self.game_path)
         if not expected or not _global_launcher(expected) or not _global_launcher(target.exe):
-            return False
+            return 'region'
         root = target.exe.parent.parent if target.exe.name.casefold() == GLOBAL_EXE else target.exe.parent
-        return root == expected.parent
+        return 'ok' if root == expected.parent else 'region'
+
+    def _region_matches(self, target):
+        """保存过安装路径时，只接受与它同一区服、同一安装目录的启动器。"""
+        return self._region_state(target) == 'ok'
 
     def find(self):
         """返回唯一可信启动器的主窗口。没有、有多个或有弹窗时返回 None，并记下原因。"""
@@ -1147,8 +1190,9 @@ class LauncherPlay:
         # 同一进程的其他窗口（登录、更新等）标题不一定含游戏名，也算弹窗。
         if target.owned or sum((window.pid, window.started) == (target.pid, target.started) for window in windows) > 1:
             return self._wait('popup')
-        if not self._region_matches(target):
-            return self._wait('region')
+        region = self._region_state(target)
+        if region != 'ok':
+            return self._wait(region)
         return target
 
     def already_open(self):
