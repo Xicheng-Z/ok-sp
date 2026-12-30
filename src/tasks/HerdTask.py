@@ -24,7 +24,8 @@ class HerdTask(CombatTask):
                              '只统计右侧看清的掉落，不花精力和空闲行程。只能在前台运行，持续操作键鼠或按住 F10 会停止。')
         self.default_config.pop(combat.SINGLE)
         common = {herd.MATERIAL: herd_goal.AUTO, herd.LIMIT: 5, herd.RECORD: False,
-                  herd.STOP_EXHAUSTED: False, TIMEOUT: 900, minimap_lock.ALLOW: False}
+                  TIMEOUT: 900, minimap_lock.ALLOW: False}
+        self.default_config[herd.STOP_EXHAUSTED] = False
         self.default_config.update(common)
         self.config_type[herd.LIMIT] = {'min': 1}
         self.config_type[TIMEOUT] = {'min': 10}
@@ -33,7 +34,7 @@ class HerdTask(CombatTask):
             **combat.DESCRIPTIONS, herd.MATERIAL: '按培养目标从上往下打，或填列表里的怪物名，如狼人。',
             herd.LIMIT: '打完这么多处就停，走不到或没人不算。',
             herd.RECORD: '传送到还没录过的一处，走到怪跟前按 F10，打起来也算。',
-            herd.STOP_EXHAUSTED: '战后换点前核对左下角。两人都力竭或看不清就停下，保留已统计的掉落。不会使用道具。',
+            herd.STOP_EXHAUSTED: '换点前两人都力竭或看不清就停，保留掉落统计，不用道具。',
             TIMEOUT: '看目标、赶路和战斗合计的最长时间。',
             minimap_lock.ALLOW: minimap_lock.DESCRIPTION},
             tips={**combat.TIPS, minimap_lock.ALLOW: minimap_lock.TIP})

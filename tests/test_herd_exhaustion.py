@@ -25,6 +25,15 @@ def frame(first=True, second=True):
 
 
 class Portraits(unittest.TestCase):
+    def test_partial_results_retain_confirmed_drops(self):
+        from src.daily_flow.failure import Kind, known_cause
+        for message in ('换点前又遇敌，未能核对队员，已停下', '没看清一、二号位的状态，已停下', '一、二号位都已力竭，已停下'):
+            for suffix in ('', '，打了 1 处 2 只，没读到掉落', '，打了 1 处 2 只，掉落 盎司 180'):
+                with self.subTest(message=message, suffix=suffix):
+                    cause = known_cause(message + suffix)
+                    self.assertIs(cause.kind, Kind.PARTIAL)
+                    self.assertEqual(cause.reason, message + suffix)
+
     def test_each_pair(self):
         for first in (False, True):
             for second in (False, True):
@@ -128,6 +137,10 @@ class NativeEntry(unittest.TestCase):
         task = entry.HerdTask(executor=SimpleNamespace(scene=None), app=None)
         task.config = dict(task.default_config)
         self.assertIs(task.config[herd.STOP_EXHAUSTED], False)
+        self.assertIn(herd.STOP_EXHAUSTED, task.advanced_keys)
+        from src.look.desk_meta import groups
+        self.assertEqual([name for name, _, keys, _ in groups(task) if herd.STOP_EXHAUSTED in keys], ['战斗'])
+        self.assertLessEqual(len(task.config_description[herd.STOP_EXHAUSTED]), 36)
         task.config[herd.STOP_EXHAUSTED] = True
 
         def finished(run):
