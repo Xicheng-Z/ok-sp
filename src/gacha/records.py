@@ -52,6 +52,11 @@ class Store:
         """没读全的卡池：每池一段 {pulls 从旧到新, gap 差在哪}，有接不上的旧段才多一个 others 列表。"""
         return self._read(uid)[2]
 
+    @unnamed('damaged')
+    def snapshot(self, uid: str) -> tuple[list[dict], float, dict]:
+        """一次读取同一份存档的正式记录、上次导入时间（秒）和未读全的卡池。"""
+        return self._read(uid)
+
     def _read(self, uid):
         path = self._path(uid)
         if not path.exists():
