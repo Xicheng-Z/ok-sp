@@ -250,6 +250,8 @@ class DailyTraining(_Training):
         except RuntimeError as error:
             if gateway.journal.has_pending():
                 return result(ModuleStatus.UNCERTAIN, '历练领取结果不明，已保留待核记录')
+            if isinstance(error, training_return.ReturnStopped):
+                return result(ModuleStatus.NOT_RETURNED, str(error))
             return result(ModuleStatus.FAILED, str(error))
         finally:
             task._training_gateway = None
@@ -407,6 +409,8 @@ class DailyTrainingAll(_Training):
             task.info_set('历练停止', f'{type(error).__name__}: {error}')
             if gateway.journal.has_pending():
                 return result(ModuleStatus.UNCERTAIN, '历练领取结果不明，已保留待核记录')
+            if isinstance(error, training_return.ReturnStopped):
+                return result(ModuleStatus.NOT_RETURNED, str(error))
             return result(ModuleStatus.FAILED, str(error))
         finally:
             task._training_gateway = None
@@ -513,6 +517,8 @@ class DailyTrainingCount(_Training):
             task.info_set('历练停止', f'{type(error).__name__}: {error}')
             if gateway.journal.has_pending():
                 return result(ModuleStatus.UNCERTAIN, '历练领取结果不明，已保留待核记录')
+            if isinstance(error, training_return.ReturnStopped):
+                return result(ModuleStatus.NOT_RETURNED, str(error))
             return result(ModuleStatus.FAILED, str(error))
         finally:
             task._training_gateway = None
