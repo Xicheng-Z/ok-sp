@@ -35,7 +35,7 @@ A, B, C = queues.A, queues.B, queues.C
 FORBIDDEN = ('清空日志', '清日志', '删除', '重装', '重新运行', '重跑')
 SECRETS = ('C:\\Users\\Some One\\x', 'UID：12345 6789', '昵称：夜航星', '识别到：亲爱的玩家您好')
 LEAKS = ('Some One', '12345', '6789', '夜航星', '亲爱的')
-CHECK_FIRST = '不用手动归档，下次运行照常做'
+CHECK_FIRST = '游戏内核对'
 STUBS = ('src.tasks.BaseSPTask', 'src.tasks.CombatTask', 'src.tasks.HotelTask', 'src.tasks.TrainingTask', 'src.tasks.ActivityTask',
          'src.tasks.StreetHuntTask')
 
@@ -1254,7 +1254,7 @@ class VineTests(RunCase):
         advice = line.partition('｜建议：')[2]
         self.assertTrue(advice.startswith('先核对「局内商店」：看一眼库存和线索就行'), advice)
         self.assertIn('再核对「结算领奖」：', advice)
-        self.assertIn('不用手动归档', advice)
+        self.assertIn('游戏内核对', advice)
 
     def test_shop_doubt_and_another_tasks_record_are_both_named(self):
         def click(key, point, guard):
@@ -1265,7 +1265,7 @@ class VineTests(RunCase):
         line = self.shop(self.buy, error=vine_shop.VineShopUncertain)
         self.assertIn('局内商店｜提交结果不明：', line)
         self.assertIn('「地产领取记录（estate-pending.txt）」', line)
-        self.assertIn('助手开下一局就恢复', line)
+        self.assertIn('确认进入新局后才恢复', line)
 
     def new_game(self, error=None, last='已到最后一个挑战角色，不重复循环'):
         """买入结果不明后在同一次运行里开新局：真实流程把旧记录留档。"""

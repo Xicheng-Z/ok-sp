@@ -2899,6 +2899,14 @@ class RecoveryOffscreenTests(Fixture):
         page.open_button.click()
         self.assertEqual(self.overview()._manager.list.count(), 2)
 
+    def test_vine_shop_waits_for_confirmed_new_game(self):
+        self.write('daily-pending-vine-shop.json', vine_record())
+        page = self.overview().PendingPage(self.journal, self.leases)
+        self.addCleanup(page.deleteLater)
+        self.assertIn('确认进入新局', page.hint.text())
+        self.assertIn('这一局不再买东西', page.records_text())
+        self.assertNotIn('不影响下次运行', page.summary.text())
+
     def test_page_shows_empty_records_and_read_error_states(self):
         page = api(self, 'PendingPage', self.overview())(self.journal, self.leases)
         self.addCleanup(page.deleteLater)

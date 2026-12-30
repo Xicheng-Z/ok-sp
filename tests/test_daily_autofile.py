@@ -341,13 +341,50 @@ class ContinueTests(unittest.TestCase):
                 self.assertEqual((left, energy), (0, 60))
                 self.assertIn('不再花共享的空闲行程额度', notes)
                 path.write_bytes(keep)
-        # 核对过或手动归档的，以及没归档成、原件还在原位的，都不占额度
-        for status in ('已归档', '未归档：无法移出原记录，原记录保留在原位'):
-            with self.subTest(status):
-                result.write_bytes(changed(status=status))
-                self.assertEqual(restart(noon)[:2], (40, 60))
+        result.write_bytes(changed(status='已归档'))
+        self.assertEqual(restart(noon)[:2], (40, 60))
         result.write_bytes(changed())
         self.assertEqual(restart(noon)[:2], (20, 60))
+
+    def coffee_archive(self):
+        from src.daily_flow.reward_budget import SharedBudget
+        self.task.config.update({'跨任务共享预算': True, '共享空闲行程上限': 40})
+        self.addCleanup(setattr, self.task, 'shared_budget', None)
+        scope = self.root.coffee_reward()
+        scope.begin(ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim',
+                               '空闲行程 120 → 100，获得道具 20000', mutating=True))
+        self.task.shared_budget = SharedBudget(self.task.config)
+        self.play(FakeModule('vine'))
+        copy, = self.archives()
+        self.assertFalse(scope.path.exists())
+        result = copy.with_suffix('.result.json')
+        return scope.path, copy, result, json.loads(result.read_bytes())
+
+    def test_swapped_manual_result_holds_budget(self):
+        _, _, result, meta = self.coffee_archive()
+        result.write_text(json.dumps(dict(meta, status='已归档', sha256='0'*64)), encoding='utf-8')
+        self.assertEqual(self.root.filed_today(lambda _: True), ([], {'coffee'}))
+
+    def test_failed_archive_needs_the_same_original(self):
+        path, copy, result, meta = self.coffee_archive()
+        result.write_text(json.dumps(dict(meta, status='未归档：无法移出原记录')), encoding='utf-8')
+        path.write_bytes(copy.read_bytes())
+        self.assertEqual(self.root.filed_today(lambda _: True), ([], set()))
+        path.unlink()
+        self.assertEqual(self.root.filed_today(lambda _: True), ([], {'coffee'}))
+
+    def test_interrupted_copy_counts_once_across_restarts(self):
+        from src.daily_flow.reward_budget import SharedBudget
+        path, copy, result, _ = self.coffee_archive()
+        path.write_bytes(copy.read_bytes())
+        with self.subTest('已写结果但尚未移走'):
+            self.assertEqual(self.root.filed_today(lambda _: True), ([], set()))
+        result.unlink()
+        for n in range(3):
+            self.task.shared_budget = budget = SharedBudget(self.task.config)
+            self.play(FakeModule('vine'))
+            with self.subTest(restart=n+1):
+                self.assertEqual(budget.idle_trip.available(balance=100, authorized=40), 20)
 
     def test_changed_archive_cannot_restore_energy(self):
         from src.daily_flow.reward_budget import SharedBudget

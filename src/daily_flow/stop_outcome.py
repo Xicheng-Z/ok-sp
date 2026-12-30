@@ -18,7 +18,7 @@ from src.daily_flow.journal_parse import DAILY, LEGACY_ESTATE, VINE_SHOP
 from src.daily_flow.window_retry import INTERRUPTIONS
 
 SHOP = '局内商店'
-SHOP_ACTION = '看一眼库存和线索就行，这一局不再买东西，助手开下一局就恢复'
+SHOP_ACTION = '看一眼库存和线索就行，这一局不再买东西，确认进入新局后才恢复'
 SHOP_NO_RECORD = '没有留下待核验记录；先在本局商店核对库存和线索，再决定是否继续'
 _VINE_START = '停在大世界、主菜单或红藤的关卡选择、牌局画面后再启动'
 # 与咖啡共用的原文在红藤里换成自己的说法：原因 → (原因, 建议)。
@@ -108,6 +108,8 @@ def _frames(chain, function):
 
 def _doubt(task, claim, record, first, *, action='', gone=NO_RECORD_DAILY, retries=''):
     reason = (f'{claim.what}已点击，未核验结果' if claim.sent else f'{claim.what}过程中断，无法确认是否已发出')
+    if record and not action:
+        action = _record_action(record)
     return Failure(task, claim.step, Kind.SUBMITTED if claim.sent else Kind.UNCLEAR, reason,
                    (action if record else gone), '；'.join(filter(None, (first.retries if first else '', retries))),
                    f'{first.kind.value}：{first.reason}' if first else '', record.file_name if record else None, True)
@@ -131,9 +133,17 @@ def _sorted_records(run, own):
     return main, shop, [record for record in fresh if record not in (main, shop)]
 
 
+def _record_action(record):
+    if blocks_all_inputs(record):
+        return GLOBAL_PENDING_ACTION
+    if record.kind == VINE_SHOP:
+        return SHOP_ACTION
+    return GLOBAL_PENDING_ACTION if record.cost != 0 else PENDING_ACTION
+
+
 def _with_foreign(found, foreign):
     return with_claims(found, [Failure(found.task, _owner(record), Kind.UNCLEAR, '',
-                                       GLOBAL_PENDING_ACTION if blocks_all_inputs(record) else PENDING_ACTION,
+                                       _record_action(record),
                                        record=record.file_name, pending=True) for record in foreign], False)
 
 
@@ -153,7 +163,7 @@ def _settle(task, outcome, run, step, *, own='', claim=None, wrapper=(), words=N
     elif main is not None:
         found = _doubt(task, Claim(step, what='操作'), main, first, retries=retries)
     elif error is not None and (named := next((record for record in foreign if record.file_name == block.file_name), None)):
-        found = Failure(task, step, Kind.STOPPED, f'被运行期间出现的「{_owner(named)}」拦下，没有继续操作', PENDING_ACTION,
+        found = Failure(task, step, Kind.STOPPED, f'被运行期间出现的「{_owner(named)}」拦下，没有继续操作', _record_action(named),
                         retries, record=named.file_name, pending=True)
         foreign.remove(named)
     elif error is not None and (block.kind or isinstance(error, PendingOperationError)):

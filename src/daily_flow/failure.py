@@ -1102,7 +1102,7 @@ def coffee_result(outcome, info=None, *, hard_stop=None, kept=False, start=()) -
         first = first_cause(origin, stop)
         reason = '领奖已点击，未核验到账画面' if sent else '领奖过程中断，无法确认是否已点击'
         return Failure('咖啡工坊', '结算领奖', Kind.SUBMITTED if sent else Kind.UNCLEAR, reason,
-                       '' if kept else NO_RECORD_ACTION,
+                       GLOBAL_PENDING_ACTION if kept else NO_RECORD_ACTION,
                        first='' if sent or first is None else f'{first.kind.value}：{first.reason}',
                        retries=first.retries if first else '', record=COFFEE_RECORD if kept else None, pending=True)
     block = classify_block(str(outcome))
@@ -1111,7 +1111,7 @@ def coffee_result(outcome, info=None, *, hard_stop=None, kept=False, start=()) -
             return Failure('咖啡工坊', step, Kind.NOT_SUBMITTED, '已有操作尚未核验，没有继续操作', GLOBAL_PENDING_ACTION,
                            record=block.file_name, pending=True)
         return Failure('咖啡工坊', step, Kind.UNCLEAR, '运行中发现待核验记录异常，无法确认相关操作是否已发出',
-                       PENDING_ACTION if block.file_name else NO_RECORD_ACTION, record=block.file_name, pending=True)
+                       GLOBAL_PENDING_ACTION if block.file_name else NO_RECORD_ACTION, record=block.file_name, pending=True)
     return _coffee(stop or error_cause(outcome), step, False)
 
 
@@ -1120,7 +1120,7 @@ def _coffee(found, step, kept):
         step = f'「{found.step}」' if found.kind is Kind.TIMEOUT else f'「{found.step}」之后'
     if kept:
         return Failure('咖啡工坊', '结算领奖', Kind.UNCLEAR, '本轮保留了待核验记录，无法确认是否已点击',
-                       first=f'{found.kind.value}：{found.reason}', retries=found.retries, record=COFFEE_RECORD,
+                       GLOBAL_PENDING_ACTION, first=f'{found.kind.value}：{found.reason}', retries=found.retries, record=COFFEE_RECORD,
                        pending=True)
     action = COFFEE_NEXT if found.reason == '到达结算页，未领奖' else found.action
     return Failure('咖啡工坊', '本轮结束' if found.kind in QUIET_KINDS else step, found.kind, found.reason,

@@ -444,6 +444,7 @@ def _now() -> str:
 
 @dataclass
 class DailyReport:
+    lock_action = PENDING_ACTION  # 只用于本轮提示，不写进报告文件
     color_hint = ''  # 只用于本轮显示，不写进报告文件
     run_id: str
     started_at: str
@@ -471,15 +472,11 @@ class DailyReport:
         if module_id not in self.unconfirmed_modules:
             self.unconfirmed_modules.append(module_id)
 
-    @property
-    def lock_action(self):
-        if any(r.file_name in self.locks and r.cost != 0 for r in (self.initial_locks or {}).values()):
-            return GLOBAL_PENDING_ACTION
-        return PENDING_ACTION
-
     def locked(self, records, continued=False):
         self.pending = True
+        records = tuple(records)
         self.locks = {r.file_name: r.title for r in records}
+        self.lock_action = GLOBAL_PENDING_ACTION if any(r.cost != 0 for r in records) else PENDING_ACTION
         if len(self.locks) > 1:
             self.pending_hint = ''
         self.lock_note = self.pending_hint or '已锁定' + '、'.join(name.removesuffix('记录') for name in self.locks.values())

@@ -129,26 +129,36 @@ class ActionJournal:
         原件移走后锁就没了，那些点数却可能真的花掉了，再次重新开始时仍要替它们留着上限。
         today(时刻) 说明那一刻算不算今天。原件和结果成对核对，是哪一项看文件名，不看可能写坏的内容：
         核对过的（含手动归档）和没归档成、原件还在原位的不用管；结果缺了、状态不认识或两边对不上，就是算不准。"""
-        folder, found, unsure = self._root.parent / ARCHIVE_DIR_NAME, {}, set()
-        kinds = {path.stem: kind for kind, path in _record_paths(self) if kind in _ENERGY | _TRIPS}
+        folder, found = self._root.parent / ARCHIVE_DIR_NAME, {}
+        kinds = {path.stem: (kind, path) for kind, path in _record_paths(self) if kind in _ENERGY | _TRIPS}
         names = set(_list_names(folder))
         pairs = {m[0]: m for name in sorted(names) if (m := _ARCHIVED_NAME.match(name)) and m['stem'] in kinds}
+        originals, verified, uncertain = {}, set(), set()
         for base, name in pairs.items():
-            kind = kinds[name['stem']]
+            kind, path = kinds[name['stem']]
+            if kind not in originals:
+                originals[kind] = _snapshot(kind, path)
+            original = originals[kind]
             try:
                 meta = json.loads(_read_capped(folder / f'{base}.result.json') or b'')
                 status = meta['status'] if isinstance(meta['status'], str) else ''
             except (OSError, ValueError, KeyError, TypeError, RecursionError):
                 meta, status = {}, ''
-            if status == '已归档' or status.startswith('未归档：'):
-                continue
             kept = next((n for n in (f'{base}.json', f'{base}.released.json') if n in names), None)
             record = _snapshot(kind, folder / kept) if kept else None
             # 摘要覆盖花费说明。旧结果没有单列点数，按配对原件解析。
-            if (record and record.archivable and record.cost is not None and status == _UNCHECKED
-                    and meta.get('kind') == kind and meta.get('sha256') == record.digest
-                    and meta.get('created_at') == record.created_at and meta.get('operation') == record.operation
-                    and meta.get('cost', record.cost) == record.cost):
+            key = (kind, record.digest if record else None)
+            paired = (record and record.archivable
+                      and meta.get('kind') == kind and meta.get('sha256') == record.digest
+                      and meta.get('created_at') == record.created_at and meta.get('operation') == record.operation
+                      and meta.get('cost', record.cost) == record.cost)
+            if original and original.digest and record and original.digest == record.digest:
+                continue  # 原位锁仍有效，本轮移出时才预留。
+            if paired and status == '已归档':
+                verified.add(key)
+                continue
+            if paired and status == _UNCHECKED and record.cost is not None:
+                verified.add(key)
                 if record.cost and today(datetime.fromisoformat(record.created_at)):
                     found[record.digest] = record
                 continue
@@ -157,11 +167,12 @@ class ActionJournal:
             try:
                 stamp = datetime.strptime(name['stamp'], '%Y%m%d-%H%M%S').astimezone()
             except (ValueError, OverflowError, OSError):
-                unsure.add(kind)
+                uncertain.add(key)
                 continue
             if today(stamp) or any(today(datetime.fromisoformat(t)) for t in times if _valid_time(t)):
-                unsure.add(kind)
-        return list(found.values()), unsure
+                uncertain.add(key)
+        # 中断留下的副本可能早于同一笔的完整归档，等全部核对后再判定。
+        return list(found.values()), {kind for kind, _ in uncertain - verified}
 
     def file_unverified(self, lease, previous=None):
         """仅留档已知的非扣费分项；复用原归档保护，明确结果未核对。"""

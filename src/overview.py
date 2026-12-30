@@ -217,7 +217,7 @@ def _effect(record):
         if not blocks_all_inputs(record) and record.cost:
             return record.scope + '一键日常开启共享预算后可预留点数，单独启动前请核对。'
         return record.scope
-    return ('这一局不再买东西，助手开下一局就恢复。' if record.kind == VINE_SHOP
+    return ('这一局不再买东西，确认进入新局后才恢复。' if record.kind == VINE_SHOP
             else '这一轮不再重复领，下次运行照常做。')
 
 
@@ -226,7 +226,7 @@ def _instructions(record):
         hint = record.check_hint()
         if not _needs_check(record):
             hint = hint.removesuffix('能确认结果后再归档；不能确认时保留记录。')
-            hint += '不用手动归档，开下一局后自己收起来。' if record.kind == VINE_SHOP else '不用手动归档，下次运行会自己收起来。'
+            hint += '不用手动归档，确认进入新局后才自动归档。' if record.kind == VINE_SHOP else '不用手动归档，下次运行会自己收起来。'
         return '核对方法', hint
     reason = record.refusal
     if record.unreadable:
@@ -518,8 +518,8 @@ class BlockedPrompt(PopupWindow):
         if error:
             reason = error
         elif (self.target or found.kind == KEPT) and records and not any(map(_needs_check, records)):
-            reason = ('这一笔买卖没看清结果，没有重复点。这一局不再买东西，助手开下一局就恢复。'
-                      if self.target and self.target.kind == VINE_SHOP else
+            reason = ('这一笔买卖没看清结果，没有重复点。这一局不再买东西，确认进入新局后才恢复。'
+                      if any(r.kind == VINE_SHOP for r in ([self.target] if self.target else records)) else
                       '这一笔没看清到没到账，已经记下，没有重复点。不用手动归档，下次运行照常做。')
         elif found.kind == KEPT:
             reason = ('本次操作结果不明，已保留待核验记录，用来防止重复领取。请先在游戏内核对这笔操作是否已生效，'
@@ -755,6 +755,9 @@ class PendingPage(QWidget):
         records = records or []
         if error:
             tone, (summary, hint) = 'danger', _error_lines(error)
+        elif records and not any(map(_needs_check, records)) and any(r.kind == VINE_SHOP for r in records):
+            tone, summary = 'success', '红藤局内商店本局不再自动购买。'
+            hint = '重新启动仍是同一局时不会解除限制。确认进入新局后，助手才会自动归档商店记录。'
         elif records and not any(map(_needs_check, records)):
             tone, summary = 'success', f'有 {len(records)} 笔没看清结果，不影响下次运行。'
             hint = '不用手动归档，再次运行时会自己收起来。想核对就进游戏看一眼，怎么看写在详情里。'

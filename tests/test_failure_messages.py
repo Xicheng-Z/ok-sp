@@ -303,7 +303,7 @@ class CoffeeRunTests(unittest.TestCase):
         self.assertEqual(self.clicks, [])
         self.assertIn('｜提交结果不明：领奖过程中断，无法确认是否已点击', line)
         self.assertNotIn('已提交', line)
-        self.assertIn('不用手动归档，下次运行照常做', line)
+        self.assertIn('游戏内核对', line)
 
     def test_record_kept_by_a_failed_journal_write_is_still_reported(self):
         def on_click(key):
