@@ -13,6 +13,14 @@ _AFTER = {'pin': _END | {'map', 'list'}, 'map': _END | {'list'},
           'detail': _END | {'map', 'list'}, 'list': _END, 'menu': {'world'}}
 
 
+_PAGES = {'pin': '图钉提示', 'map': '地图', 'detail': '副本详情', 'list': '待办事项列表',
+          'menu': '主菜单', 'world': '大世界'}
+
+
+class ReturnStopped(RuntimeError):
+    pass
+
+
 def _title_score(frame, template):
     """不同窗口大小下字距差一两个像素。图标、待办、事项、历、练各自对齐，取最低分。"""
     import cv2
@@ -84,6 +92,11 @@ def back(task, native, lease, gateway, target, *, keep_menu=False, home_only=Fal
     """settings：独立队列传入自己的设置核对（变化时抛出），代替按一键日常下拉框核对目标。"""
     gate = FrameGate()
     deadline = monotonic() + 8
+    last = '未认出页面'
+
+    def timeout():
+        return ReturnStopped(f'历练返回超时，最后确认：{last}')
+
     features = task.executor.feature_set
 
     def guard():
@@ -93,7 +106,7 @@ def back(task, native, lease, gateway, target, *, keep_menu=False, home_only=Fal
         gateway.journal.assert_clear()
         native.check()  # 包括 F10、窗口身份、前台及 WGC 目标检查
         if monotonic() >= deadline or gateway.expired():
-            raise RuntimeError('历练返回超时')
+            raise timeout()
         if settings is not None:
             settings()
         elif training_run.training_options.selected(task.config,daily=True) != target or not training_run.authorized(task):
@@ -120,7 +133,10 @@ def back(task, native, lease, gateway, target, *, keep_menu=False, home_only=Fal
     previous = None
     for _ in range(48):
         current = sample()
-        if not gate.resumed and current and current == previous and current[0] in allowed:
+        stable = not gate.resumed and current and current == previous
+        if stable:
+            last = _PAGES[current[0]]
+        if stable and current[0] in allowed:
             page, point = current
             if page == 'world' or (page == 'menu' and keep_menu):
                 return page
@@ -129,14 +145,16 @@ def back(task, native, lease, gateway, target, *, keep_menu=False, home_only=Fal
                 previous = fresh
                 continue
             if fresh != current:
-                return None
+                raise ReturnStopped(f'历练返回前画面变化，最后确认：{last}，没有按键')
             if page == 'pin':
                 native.click_client('training_cancel', point, guard)
             else:
                 native.send_reward_esc(guard)
+            # 每次确认并操作后单独留 8 秒验下一页。最长为详情→地图→列表→菜单，最多 4 次 Esc。
+            deadline = monotonic() + 8
             allowed = _AFTER[page]  # 同一页面只发一次，未切页不补按。
             previous = None
         else:
             previous = current
         task.sleep(.12)
-    return None
+    raise timeout()
