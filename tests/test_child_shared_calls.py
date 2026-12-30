@@ -26,7 +26,7 @@ HOST_ONLY = {'estate_live.py', 'estate_input.py', 'windows.py'}
 NAMED = {'src/daily_flow/estate_runner.py': {'driver': 'estate_input'}}
 # (文件, 方法): 为什么子会话驱动可以没有，或参数可以不同。补上以后要从这里删掉。
 EXEMPT = {
-    ('src/daily_flow/modules/exploration/step_walk.py', 'is_background'): 'walk_segment 入口先拒绝子会话，只允许宿主后台',
+    ('src/daily_flow/modules/exploration/step_walk.py', 'is_background'): 'walk_segment 入口先拒绝子会话，只允许宿主窗口',
     ('src/daily_flow/modules/exploration/step_walk.py', '_post'): '入口已拒绝子会话，持键前及期间检查宿主消息绑定不变',
     ('src/daily_flow/modules/street_hunt.py', 'view_turn'): '自动刷狼人和自动采集不支持子会话，任务一开始就拒绝',
     # #687 材料采集只支持前台；GatherTask.run、下列入口均明确拒绝子会话，
