@@ -518,13 +518,17 @@ class BaselineTests(unittest.TestCase):
                         config[key] = True
                 sim, result, shown = play(entry, frames('4A 5I 4R 14A 5P 6A 5D 6A C W'), config=config)
                 self.assertNotIsInstance(result, Exception)
-                manual = entry != '一键日常历练'
-                first = [(.04, 'q'), (.56, 'e'), (.76, 'left')] if manual else [(.04, 'left'), (.56, 'left')]
                 self.assertEqual([(t, key) for t, kind, key in sim.events if kind == 'down'],
-                                 first + [(1.12, 'right'), (1.36, 'left'), (1.56, 'shift'), (1.8, 'left')])
+                                 [(.04, 'q'), (.56, 'e'), (.76, 'left'),
+                                  (1.12, 'right'), (1.36, 'left'), (1.56, 'shift'), (1.8, 'left')])
                 self.assertFalse(sim.down)
                 self.assertEqual(shown.history.count(('战斗识别', '计时仍在，已松键等候战斗提示恢复')),
                                  int(entry in ('独立历练', '一键日常历练')))
+
+    def test_daily_fights_leave_lock_and_skills_to_the_game_by_default(self):
+        """日常里多出来的开场锁敌、大招和技能默认都关，不改的话和以前一样只按普攻、格挡和闪避。"""
+        config = settings('一键日常历练')
+        self.assertEqual([config[key] for key in (combat.LOCK_ONCE, '大招 Q', '技能 E')], [False] * 3)
 
     def test_training_recorder_and_hotel_handoff(self):
         from src.daily_flow.modules import training_combat_nav as nav

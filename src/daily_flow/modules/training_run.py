@@ -602,8 +602,28 @@ def _retry_cta(frame, task):
     return None, None
 
 
+HALF_PROMPT = '看到了开启历练，没认出交互键', '看到了交互键，没认出开启历练'     # 已经走到门口，只是有一样没认准
+
+
 def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None, marker_evidence=None, near_hint=None, glow=None, bright_key=None, plain_key=None,
-              shape=None, landing=False, prefer_result=False, features=None):
+              shape=None, landing=False, prefer_result=False, features=None, walking=False):
+    def pressable():
+        return (hit('training_interact', 896,504,986,628,.81) or hit('training_reward_f',896,504,986,628,.85)
+                or plain_key is not None and plain_key())
+
+    if walking:
+        # 按住键走的时候只等「开启历练」或「领取」。提示走过去只露面约 0.7 秒，而非 1080p 的窗口里，画面上没有的图标
+        # 要换几种大小各找一遍，像平时那样全找一眼要零点三秒，会错过或停得太晚。入口的名字在起步前已经认过。
+        # 左上角按键不在了，就是换了画面。
+        on_foot = lambda: hit('hud_h',310,25,365,88,.84) or bright_key is not None and bright_key()
+        if in_run:
+            if pressable() and hit('training_take', 1021,505,1223,630,.84):
+                return Scene('reward_prompt')
+            corner = hit('hud_alt',1780,77,1895,135,.81) or hit('hud_esc',1780,77,1895,135,.81)
+            return Scene('reward_world') if corner and on_foot() else Scene()
+        if hit('training_start', 1021,505,1223,630,.86):
+            return Scene('open_prompt') if pressable() else Scene(detail=HALF_PROMPT[0])
+        return Scene('gate_walk') if on_foot() else Scene()
     if training_targets.indirect(hit):
         raise TargetUnavailable('没有副本直达按钮，未前往或追踪')
     if not in_run and (percent := loading_percent(frame, task)):
@@ -667,15 +687,30 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None,
         if (scene := result_scene(leave_mark=leave_mark, got_mark=None if leave_mark else got_mark)) is not None:
             return scene
     if mark('payout', 438,246,701,351):
-        confirm = mark('confirm', 1040,711,1223,813,.83)
-        if not (confirm and mark('confirm_text', 513,337,1039,415)
-                and mark('x1', 673,439,963,521,.85)):
-            return unknown
-        if not _payout_line(_read(task, frame, (761,451,941,508)), 30):
-            return unknown
+        confirm = mark('confirm', 1040,711,1223,813,.83) or result_text('领取奖励', (1040,711,1223,813))
+        if not confirm or frame[746:780, 1028:1070, :3].mean() < 165:
+            return Scene(detail='未确认可用的领取奖励按钮')
+        if not (mark('confirm_text', 513,337,1039,415)
+                or result_text('可消耗精力领取对应奖励,请确认是否领取', (513,337,1039,415))):
+            return Scene(detail='未确认消耗精力的领奖说明')
+
+        def price(fee):
+            # 字形变化时分开核对图标两侧，避免精力图标被读成正文。仍须逐行核对费用。
+            if fee == 30:
+                row = mark('x1', 673,439,963,521,.85)
+                box = (761,451,941,508)
+            else:
+                row = mark('x2', 669,567,1004,669,.85)
+                box = (763,585,1013,640)
+            if not row and not result_text('消耗', (689,box[1],748,box[3])):
+                return False
+            return _payout_line(_read(task, frame, box), fee)
+
+        if not price(30):
+            return Scene(detail='未确认单倍消耗30精力')
         energy, cap = _balance(task, frame, 1742)
-        if energy is None or frame[746:780, 1028:1070, :3].mean() < 165:
-            return unknown
+        if energy is None:
+            return Scene(detail='未读清领奖页右上角精力')
         def radio(key, y):
             return mark(key, 1284,y-26,1345,y+26,.91)
         one, two = radio('selected',477), radio('selected',611)
@@ -687,19 +722,19 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None,
             return (frame[y-5:y+6, 1309:1320, :3].min(axis=2) > 93).sum()
         # 1 倍领奖仅要求核实 x30 行与单倍选中态；双倍行未核实时不提供 alternate，禁止切到双倍。
         if one and not two and not empty1 and dots(477) >= 45 and dots(611) < 10:
-            x2_ok = bool(empty2 and mark('x2', 669,567,1004,669,.85)
-                         and _payout_line(_read(task, frame, (763,585,1013,640)), 60))
-            return Scene('single', confirm, energy, alternate=empty2 if x2_ok else None, energy_cap=cap)
+            alternate = empty2 if empty2 and price(60) else None
+            return Scene('single', confirm, energy, alternate=alternate, energy_cap=cap,
+                         detail='未确认双倍消耗60精力' if empty2 and not alternate else '')
         if two and not one and empty1 and not empty2 and dots(611) >= 45 and dots(477) < 10:
-            if mark('x2', 669,567,1004,669,.85) and _payout_line(_read(task, frame, (763,585,1013,640)), 60):
+            if price(60):
                 return Scene('double', confirm, energy, alternate=empty1, energy_cap=cap)
-        return unknown
+            return Scene(detail='未确认双倍消耗60精力')
+        return Scene(detail='未确认领奖倍率选中状态')
 
     if hit('combat_clock',870,140,999,214,.74):
         # 计时器仍在而目标或右侧 HUD 暂时漏检，不接管交互。
         return Scene('battle') if combat.training_visible(frame, hit) else unknown
-    key = (mark('interact', 896,504,986,628,.81) or mark('reward_f',896,504,986,628,.85)
-           or plain_key is not None and plain_key())
+    key = pressable()
     if key and mark('take', 1021,505,1223,630,.84):
         return Scene('reward_prompt')
     if in_run:
@@ -732,7 +767,7 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None,
             return result_scene() or unknown
         return view
     if mark('start', 1021,505,1223,630,.86):
-        return Scene('open_prompt') if key else Scene(detail='看到了开启历练，没认出交互键')
+        return Scene('open_prompt') if key else Scene(detail=HALF_PROMPT[0])
     fee = mark('fee',1553,877,1808,964)
     enter = mark('enter',1525,950,1817,1035,.83)
     if fee or (enter and _entry_fee_ocr(frame, task)):
@@ -740,7 +775,7 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None,
     if locked_detail(frame, hit):
         return _difficulty(frame,task,hit,target,None)
     if key:
-        return Scene(detail='看到了交互键，没认出开启历练')
+        return Scene(detail=HALF_PROMPT[1])
     view = training_targets.recognize(frame, task, hit, target, bright_key=bright_key, landing=landing)
     if view.page == 'unknown' and not result_checked:
         scene = result_scene()
@@ -793,17 +828,19 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     raw_sample = sample
     landing = False
     try:
-        supports_prefer = 'prefer_result' in signature(raw_sample).parameters
+        supported = set(signature(raw_sample).parameters)
     except (TypeError, ValueError):
-        supports_prefer = False
+        supported = set()
 
-    def sample(reward=False, *, prefer_result=False):
+    def sample(reward=False, *, prefer_result=False, walking=False):
         try:
             kwargs = {}
             if landing:
                 kwargs['landing'] = True
-            if prefer_result and supports_prefer:
+            if prefer_result and 'prefer_result' in supported:
                 kwargs['prefer_result'] = True
+            if walking and 'walking' in supported:
+                kwargs['walking'] = True
             return raw_sample(reward, **kwargs) if kwargs else raw_sample(reward)
         except TargetUnavailable as error:
             if picked[0]:
@@ -867,6 +904,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                                                          or last.page in accepted):
             # 未读清，或指引只出现一帧（如转向后由屏边变为画内）：仅交给原地重读，不授权输入。
             return Scene()
+        if last and last.page == 'unknown' and last.detail and accepted <= {'single', 'double'}:
+            reason += f'（{last.detail}）'
         if not receipt.entered and last and accepted.intersection({'travel', 'list', 'gate_walk', 'open_prompt'}):
             detail = last.detail
             if last.page in accepted:
@@ -944,6 +983,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             task.sleep(.40)
         elif view.page in ('single', 'double'):
             y = 477 if limit == 30 else 611
+            if not view.alternate and view.detail:
+                raise RuntimeError(f'未确认历练下一步，停止操作（{view.detail}）')
             if not view.alternate or not (1284 <= view.alternate[0] <= 1345 and abs(view.alternate[1]-y) <= 12):
                 raise RuntimeError('未确认目标倍率的未选中圆点')
             native.click_client('training_'+view.page, view.alternate, check)
@@ -1299,6 +1340,27 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                            f'左={near.steps["a"]}/5，右={near.steps["d"]}/5，向前={near.advances}/36，'
                            f'跨过={near.crossings}，对准转向={near.aims}/{NEAR_AIM_CAP}，进入近点={near.entries} 次，交回转向={near.handoffs} 次；未领奖')
 
+    def settled(page, check, reason):
+        """松键后人还会往前滑将近一秒，停稳再看。走过头或贴得太近时提示会消失，往回退到看见为止，只退一次。
+
+        只有还看得出站在入口前或战后的大世界里才退。加载、战斗、菜单和认不出的画面都不按键，退到一半变了就马上松手。"""
+        def still_here(view):
+            return (view.page.startswith('reward_') if reward
+                    else view.page in ('gate_walk', 'world') or view.detail in (training_targets.NO_NAME, *HALF_PROMPT))
+
+        def back():
+            view = sample(reward, walking=True)
+            return view.page == page or not still_here(view)
+
+        for _ in range(10):     # 等的时候没按着键，F10、遮挡和接管照样马上停
+            check()
+            task.sleep(.08)
+        view = sample(reward)
+        if view.page != page and still_here(view):
+            task.info_set('历练导航', '走过了一点，往回退到能按 F 的地方')
+            native.activity_keys(('s',), 1.2, check, release_when=back)
+        return wait({page}, 3, reason=reason)
+
     def approach_gate(view):
         """与战后宝箱共用持键和松键流程。看到开启提示就松键，入场前再复核。"""
         if view.page != 'gate_walk':
@@ -1315,7 +1377,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                     return marker_walk.stop('到达前进时限')
                 guard()
                 journal.assert_clear()
-                last = sample(False)
+                last = sample(False, walking=walking)
                 if last.page == 'open_prompt':
                     return marker_walk.Intent(marker_walk.ARRIVED, '已看到开启历练提示')
                 if last.page != 'gate_walk' or (not walking and not _same_view(view, last)):
@@ -1326,14 +1388,14 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 return marker_walk.Intent(marker_walk.WALK, '走向历练入口', seconds=remaining)
 
             end = marker_walk.follow(native, look, guard, turn=None, steer=None)
-            if end.action == marker_walk.ARRIVED:
-                return wait({'open_prompt'}, 3, reason=reason)
+            if end.action == marker_walk.ARRIVED or last.detail in HALF_PROMPT:
+                return settled('open_prompt', guard, reason)
             if last.page not in ('gate_walk', 'world', 'unknown'):
                 raise RuntimeError('接近目标时页面变化，停止移动')
             if started is not None:
                 remaining -= monotonic() - started
             if remaining <= 0:
-                return wait({'open_prompt'}, 3, reason=reason)
+                return settled('open_prompt', guard, reason)
             view = wait({'gate_walk', 'open_prompt'}, 3, reason=reason)
             if view.page == 'open_prompt':
                 return view
@@ -1759,6 +1821,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     else:
         # 没量到转角时仍按原来的小步和上限逐次核对。
         view = approach(view, 'reward_walk', 'reward_prompt')
+    if view.page == 'reward_prompt':
+        view = settled('reward_prompt', check_walk, '走到宝箱旁，没停在能领取的地方')
     send(view, True)
     view = wait({'single','double'})
     if view.energy is None:
@@ -1899,7 +1963,7 @@ def open_session(task, native, lease, *, target, settings, navigable=False, auto
             return frame if view.page in (*TURNS, 'reward_world', 'reward_search_world', 'reward_walk', 'reward_adjacent') else None
         return turn_rate.ready(native, picture, check, task.sleep)
 
-    def sample(reward=False, *, leaving=False, with_frame=False, landing=False, prefer_result=False):
+    def sample(reward=False, *, leaving=False, with_frame=False, landing=False, prefer_result=False, walking=False):
         nonlocal checked, turn_last, turn_pending, marker_last, near_hint
         guard()
         frame = read_frame(gate, task, native, guard)
@@ -1955,7 +2019,7 @@ def open_session(task, native, lease, *, target, settings, navigable=False, auto
                          marker_evidence=evidence, near_hint=near_hint, glow=glow if reward else None,
                          shape=shape if reward else None,
                          bright_key=bright_key, plain_key=plain_key, landing=landing, prefer_result=prefer_result,
-                         features=features)
+                         features=features, walking=walking)
         if (reward and view.page in ('reward_walk','reward_adjacent') and view.reward_marker is not None
                 and not view.reward_recovered and not view.reward_loops):
             near_hint = view.reward_marker

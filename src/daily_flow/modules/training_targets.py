@@ -35,6 +35,9 @@ def _ordered_words(words):
     return tuple(text for _, text in items)
 
 
+NO_NAME = '没认出入口的副本名或分类'     # 左上角按键还在，人还在大世界
+
+
 def _gate_matches(seen, target):
     group = category(target)
     if not group or not seen:
@@ -163,7 +166,7 @@ def recognize(frame, task, hit, target, *, bright_key=None, landing=False):
             return Scene('gate_walk')
         if _gate_matches(words((641,214,1056,464)), target):
             return Scene('gate_walk')
-        return Scene(detail='没认出入口的副本名或分类')
+        return Scene(detail=NO_NAME)
     if hit('training_travel', 1490, 932, 1793, 1035, .84):
         return Scene(detail='没认出快速移动的标价')
 

@@ -12,6 +12,8 @@ from src.look.motion import PAGE, POP, SLIDE, Spring, clock, cut
 from src.look.settings import Mark
 from src.look.shell import SMOOTH, restore, watch
 
+ROUTE = 'ok_sp_route_editor'
+
 
 def melting(where):
     """改之前照一张，改完让它淡掉。where(页面) 给出要淡的那几块。"""
@@ -297,12 +299,43 @@ def workshop(page):
     wrap(page, 'rebuild', results, page.sort.picked)
 
 
+def route(page):
+    """路线编辑从「路线」点进来：大标题和别的页一样，右上角能退回去。"""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QHBoxLayout
+    from ok.ui.qt.kit.theme import set_style_property
+    from src.look.controls import Pill
+    title, column = page.title_label, page.title_label.parentWidget().layout()
+    margins, row, back = column.contentsMargins(), QHBoxLayout(), Pill('go', '路线', 'back')
+    page.way_back = back
+    back.clicked.connect(lambda: page.window().dock.pick('路线'))
+    at = column.indexOf(title)
+    column.removeWidget(title)
+    row.addWidget(title, 1, Qt.AlignVCenter)
+    row.addWidget(back, 0, Qt.AlignVCenter)
+    column.insertLayout(at, row)
+    column.setContentsMargins(28, 20, 28, 28)
+    set_style_property(title, 'role', 'display')
+
+    def undo():
+        set_style_property(title, 'role', 'title')
+        del page.way_back
+        row.removeWidget(back)
+        back.hide()
+        back.deleteLater()
+        column.setContentsMargins(margins)
+
+    restore(page, undo)
+
+
 def built(lazy):
     page = lazy._page
     if type(page).__name__ == 'Workshop' and page.gallery and 'rebuild' not in vars(page):
         workshop(page)
     elif lazy.objectName() == 'ok_sp_axis' and 'refresh' not in vars(page):
         axis(page)
+    elif lazy.objectName() == ROUTE and 'way_back' not in vars(page):
+        route(page)
 
 
 def added(win):
