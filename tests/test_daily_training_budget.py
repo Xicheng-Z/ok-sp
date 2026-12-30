@@ -538,9 +538,24 @@ class DailyPlanExecutorTests(TestCase):
                          (ModuleStatus.UNCERTAIN, 1, 2))
         self.assertFalse(result.returned_home)
 
+        self.assertIn('计划上限 90 精力，已核验结算 1 场，共 30 精力', result.note)
+        self.assertIn('各场领奖前精力依次为 150，另有 1 场未核实费用', result.note)
+
+    def test_duplicate_receipt_is_reported_only_once(self):
+        class RepeatedReceipt(PlanGame):
+            def execute(self, *args, receipt, **kwargs):
+                note = super().execute(*args, receipt=receipt, **kwargs)
+                receipt.later_rounds.append(receipt)
+                return note
+
+        _, _, _, result = self.play(RepeatedReceipt(150), entries=(('凶手的执意', 30),))
+        self.assertEqual((result.actions, result.verified_actions), (1, 1))
+        self.assertIn('已核验结算 1 场，共 30 精力，各场领奖前精力依次为 150。', result.note)
+
     def test_all_executor_distributes_actual_energy_across_groups(self):
         targets = ('资金筹集', '凶手的执意')
         module, game, seen, result = self.play(PlanGame(170), targets=targets)
+        self.assertIn('初始分配 150 精力，已核验结算 3 场，共 150 精力，各场领奖前精力依次为 170、110、80。', result.note)
         self.assertEqual(seen[0]['all_plan_targets'], targets)
         self.assertIs(seen[0]['potions'], module.potions)
         self.assertIsNone(seen[1]['potions'])
@@ -606,6 +621,7 @@ class DailyPlanSkipReturnTests(TestCase):
         self.assertFalse(result.returned_home)
         self.assertFalse(result.returned_menu)
         self.assertIn('未确认返回', result.note)
+        self.assertIn('已核验结算 2 场，共 60 精力', result.note)
         self.assertEqual(result.verified_actions, 2)  # 已核验的第一副本仍然计入
 
     def test_all_later_group_skip_verifies_world_return(self):
@@ -707,3 +723,38 @@ class DailyPlanSkipReturnTests(TestCase):
         self.assertEqual(result.status, ModuleStatus.FAILED)
         self.assertIn('历练消耗计划或授权已变化', result.note)
         self.assertFalse(result.returned_home)
+
+
+@skipIf(tr is None, '需要 numpy')
+class LastBalanceTests(TestCase):
+    def read(self, readings, reserve=0, common=0, limit=150, cap=240, pending=False):
+        cfg = {reward_budget.ENABLED: True, reward_budget.ENERGY_LIMIT: limit,
+               reward_budget.ENERGY_RESERVE: common, tr.RESERVE: reserve}
+        task = SimpleNamespace(config=cfg, shared_budget=reward_budget.SharedBudget.start(cfg),
+                               sleep=Mock(), info_set=Mock())
+        shared = task.shared_budget.energy
+        shared.journal_locked = pending
+        gateway = SimpleNamespace(expired=lambda:False, journal=NoPendingJournal())
+        last = tr.TrainingReceipt(energy_before=89 + max(reserve, common), charged=60, energy_cap=240)
+        session = SimpleNamespace(guard=Mock(), sample=Mock(side_effect=[
+            tr.Scene('list', energy=n, energy_cap=cap) for n in readings]))
+        with patch.object(tr, 'open_session', return_value=session), patch.object(daily_training.training_nav, 'prepare'):
+            return daily_training._settled_balance(task, Mock(), Mock(), gateway, tr.EXERCISE, last,
+                                                   lambda:None, shared, reserve)
+
+    def test_recovery_can_cross_threshold(self):
+        self.assertEqual(self.read([29,30,30]), 30)
+        self.assertEqual(self.read([29,29]), 29)
+
+    def test_preserves_both_reserves_and_shared_limit(self):
+        for personal, common in [(30, 0), (0, 30), (30, 60), (60, 30)]:
+            value = 29 + max(personal, common)
+            self.assertEqual(self.read([value, value], personal, common), 29)
+        self.assertEqual(self.read([30,30],limit=29),29)
+        with self.assertRaises(RuntimeError):
+            self.read([30,30],pending=True)
+
+    def test_unreliable_reading_does_not_authorize_a_round(self):
+        for values,cap in [([None]*6,240),([30]*6,350),([28]*6,240),([60]*6,240),([30,29]*3,240)]:
+            with self.subTest(values=values,cap=cap),self.assertRaises(RuntimeError):
+                self.read(values,cap=cap)
