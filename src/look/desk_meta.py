@@ -155,7 +155,7 @@ AFTER = {
 
 
 def after_items(task):
-    """日常做完后可以接着跑的任务，设置就是它们自己的。"""
+    """能排进一键日常的单独任务，设置就是它们自己的。"""
     out = []
     for key in extras.TASKS:
         text, names = AFTER[key]

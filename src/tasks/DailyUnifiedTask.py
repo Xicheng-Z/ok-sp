@@ -54,6 +54,9 @@ def check_camera_input(daily, modules, more, config):
 
 def _insert_build_skips(report, skippeds, config, orders):
     """把未启动的历练/周本按各自模块的实际先后补进报告。"""
+    if skippeds:
+        orders.update({extras.IDS[key]: index * 10 for index, key in enumerate(daily_order.arranged(config), 1)
+                       if key in extras.IDS})
     for skipped in skippeds:
         key, default = (
             (daily_order.MODULES[skipped.module_id], weekly_plan_runner.WeeklyPlanModule.order)
@@ -159,7 +162,7 @@ class DailyUnifiedTask(BaseSPTask):
                              '历练默认关闭；开启后可按培养目标或手选副本打，另行授权才消耗精力。默认最高已解锁难度、单倍 30 精力，'
                              '可选双倍 60。不设固定场数：按实际余额、领取倍率、剩余预算和预留精力逐场决定，'
                              '每场结算核验后才继续。运行开始时显示本轮预计最多消耗。'
-                             '还可以勾上旅馆、咖啡、红藤、刷狼人、悬赏和速清空闲行程：日常做完后依次接着跑，'
+                             '还可以勾上旅馆、咖啡、红藤、刷狼人、悬赏和速清空闲行程，按清单顺序运行，'
                              '用它们各自的设置，做完退回大世界，最后再领一次足迹和行令。这几项默认都关闭。'
                              '窗口失焦、遮挡、手动操作或按 F10 停止并松开按键。')
         self.default_config.update({
@@ -598,16 +601,18 @@ class DailyUnifiedTask(BaseSPTask):
             self.checkpoint_journal = journal
             self._checkpoint_progress = _on_progress
             self._extra_started = _started
+            schedule = extras.Schedule(more)
             orchestrator = DailyOrchestrator(
                 self, modules, gateway, config=config,
                 propagate_exceptions=(FinishedException, TaskDisabledException),
-                on_progress=_on_progress)
+                on_progress=_on_progress, extra_schedule=schedule if more else None)
             report = orchestrator.run()
             last_report = report
             orders = {module.module_id: getattr(module, 'order', 0) for module in modules}
+            through = (extras.run(self, report, schedule.tail) if schedule.tail
+                       else not more or not report.round_stopped)
             _insert_build_skips(report, getattr(self, '_build_skips', ()), config, orders)
             recorder.on_progress(report)
-            through = not more or extras.run(self, report, more)
             if through and more:
                 self.claim_again(config, report, topup=topup)
             if through and topup and not extras.stopped(report):

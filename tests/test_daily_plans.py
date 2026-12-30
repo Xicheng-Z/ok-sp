@@ -24,7 +24,7 @@ class PlanTests(TestCase):
         self.file = self.folder / 'DailyUnifiedTask.json'
         self.config = Config(settings(), **roam_topup.DEFAULTS)
         self.config.config_file = self.file
-        self.config[order.KEY] = order.grouped(reversed(order.DEFAULT))
+        self.config[order.KEY] = [*reversed(order.DAILY), *reversed(order.EXTRAS.values())]
         self.task = SimpleNamespace(config=self.config)
 
     def reopen(self):
@@ -82,6 +82,19 @@ class PlanTests(TestCase):
         for name, expected in saved.items():
             plans.switch(name)
             self.assertEqual(presets.capture(self.config), expected)
+
+    def test_mixed_order_survives_plan_switch_and_restart(self):
+        plans = Plans(self.task)
+        plans.add('周末')
+        wanted = ['速清空闲行程', '城市地产', '希尔伯特旅馆', '邮件']
+        self.config['自动悬赏'] = False
+        self.config['速清空闲行程'] = self.config['希尔伯特旅馆'] = True
+        self.config[order.KEY] = [*wanted, *(k for k in order.DEFAULT if k not in wanted)]
+        plans.touched()
+        plans.switch(BASE)
+        self.reopen().switch('周末')
+        self.assertEqual([k for k in self.config[order.KEY] if self.config[k]], wanted)
+        self.assertEqual(presets.selected(presets.capture(self.config)), wanted)
 
     def test_clear_and_restart(self):
         plans = Plans(self.task)

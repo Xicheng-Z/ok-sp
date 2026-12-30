@@ -513,7 +513,8 @@ class DeskTests(unittest.TestCase):
         mouse(QEvent.MouseButtonRelease, at)
         clock.settle()
         self.assertEqual(b.offset, 0)
-        self.assertEqual(last.no, 11)  # 接续任务仍排在十项日常之后
+        self.assertEqual(last.no, 1)
+        self.assertEqual(b.order[0], last.key)
         self.assertIsNone(b.held)
 
     def test_daily_board_partial_sheet_and_return(self):
