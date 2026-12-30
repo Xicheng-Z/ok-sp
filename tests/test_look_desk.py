@@ -93,7 +93,7 @@ class DeskTests(unittest.TestCase):
         from ok.ui.qt.tasks.tasks_page import TasksPage
         from ok.util.config import Config
         from src.look import controls, glass, melt, motion
-        from src.tasks.AssistTask import StoryAssist
+        from src.tasks.AssistTask import CombatAssist
         from src.tasks.DailyUnifiedTask import DailyUnifiedTask
         from src.tasks.HotelTask import HotelTask
         from src.tasks.TrainingTask import TrainingTask
@@ -110,7 +110,7 @@ class DeskTests(unittest.TestCase):
         for key, value in dict(executor=executor, task_manager=None, app=SimpleNamespace(tr=lambda s: s),
                                config={'gui_title': 'ok-sp助手'}, device_manager=MagicMock()).items():
             self.enterContext(patch.object(og, key, value, create=True))
-        tasks = [kind(executor=executor, app=None) for kind in (DailyUnifiedTask, TrainingTask, HotelTask, StoryAssist)]
+        tasks = [kind(executor=executor, app=None) for kind in (DailyUnifiedTask, TrainingTask, HotelTask, CombatAssist)]
         executor.onetime_tasks, executor.trigger_tasks = tasks[:3], tasks[3:]
         if self._testMethodName in ('test_single_run_stop_settings', 'test_every_settings_page_has_a_way_back'):
             from src.tasks.GatherTask import GatherTask
@@ -1200,6 +1200,7 @@ class DeskTests(unittest.TestCase):
             body = self.desk.cards.body
             field = body.fields[0]
             self.assertEqual(field.control.accessibleName(), '花多少精力')
+            self.assertIn(cp.TRAIN_PREVIEW_KEY, [f.key for f in body.fields])
             field.control.picked.emit(field.choices.index(mode))
             self.assertIs(self.daily.config[cp.ALLOW], True)
             self.assertEqual(self.daily.config[cp.TRAIN_MODE_KEY], mode)
@@ -1498,9 +1499,9 @@ class DeskTests(unittest.TestCase):
         clock.settle()
 
     def helpers(self):
-        from src.tasks.AssistTask import AxisTask, CombatAssist, TravelAssist
+        from src.tasks.AssistTask import AxisTask, CombatAssist, StoryAssist, TravelAssist
         executor = self.daily.executor
-        for kind in (AxisTask, CombatAssist, TravelAssist):
+        for kind in (AxisTask, CombatAssist, StoryAssist, TravelAssist):
             task = kind(executor=executor, app=None)
             task.load_config()
             task._enabled = False
@@ -1513,6 +1514,22 @@ class DeskTests(unittest.TestCase):
         self.desk.visit('辅助')
         clock.settle()
         return {type(t.task).__name__: t for t in self.desk.shelf.tiles}
+
+    def test_helpers_that_fit_on_one_row_have_no_page_of_their_own(self):
+        """自动剧情只有一个模式，快速传送只有开关，都在「辅助」那一行里。点它不再往里进一层，别处要打开它也停在这一页。"""
+        tiles = self.helpers()
+        for name in ('StoryAssist', 'TravelAssist'):
+            with self.subTest(task=name):
+                tile = tiles[name]
+                tile.click(tile.rect().center())
+                self.page.detail.show_task(tile.task, True)
+                clock.settle()
+                self.assertIsNone(self.desk.task)
+                self.assertTrue(self.desk.shelf.isVisible())
+        fight = tiles['CombatAssist']
+        fight.click(fight.rect().center())
+        clock.settle()
+        self.assertIs(self.desk.task, fight.task)
 
     def test_helpers_switch(self):
         rows = self.helpers()

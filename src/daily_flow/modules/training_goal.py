@@ -153,7 +153,7 @@ def _check(task):
 
 def leave(task, native, lease, journal, target):
     """所选副本不能直达时退回大世界或主菜单，不追踪、不跑图。"""
-    gateway = SimpleNamespace(journal=journal, expired=lambda: False)  # 返回自带 8 秒上限
+    gateway = SimpleNamespace(journal=journal, expired=lambda: False)  # 返回每步自带 8 秒上限
     page = training_return.back(task, native, lease, gateway, target, keep_menu=True, settings=lambda: _check(task))
     return page in ('world', 'menu')
 

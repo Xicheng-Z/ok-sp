@@ -213,7 +213,7 @@ class Panel(QWidget):
                 tile.moved()
             if tile.light.to != float(tile is found):
                 tile.light.aim(float(tile is found))
-        self.setCursor(Qt.PointingHandCursor if found else Qt.ArrowCursor)
+        self.setCursor(Qt.PointingHandCursor if found and getattr(found, 'deep', True) else Qt.ArrowCursor)
 
     def leaveEvent(self, _):
         self.hover(None)

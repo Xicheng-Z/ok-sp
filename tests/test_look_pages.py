@@ -104,6 +104,23 @@ class PageTests(SettingsCase):
         self.assertFalse(self.folds())
         self.assertFalse(self.form().config_widget_by_key['第0组第0项'].isHidden())
 
+    def test_log_page_only_offers_export_and_diagnosis(self):
+        from ok.ui.qt.kit import Button
+        from ok.ui.qt.shell.log_page import LogPage
+        from src.look import shell
+        log = self.show(LogPage(Path(self.enterContext(TemporaryDirectory())) / '日志'))
+        if not vars(log).get('dressed'):
+            shell.logs(log)
+        seen = lambda: [b.text() for b in log.findChildren(Button) if not b.isHidden() and b is not log.tail_button]
+        extra = log.level_combo, log.filter_edit, log.pause_button, log.clear_button, log.status_label
+        self.assertEqual(seen(), [log.export_button.text(), '诊断'])
+        self.assertTrue(all(w.isHidden() for w in extra))
+        log.append_lines(['一行'])
+        self.assertFalse(log.view.document().isEmpty())     # 藏起来的筛选不会把日志也筛没
+        self.rollback()
+        self.assertFalse(any(w.isHidden() for w in extra))
+        self.assertNotIn('诊断', seen())
+
     def test_log_can_still_be_used_while_fading(self):
         from ok.ui.qt.shell.log_page import LogPage
         from PySide6.QtCore import Qt
@@ -173,6 +190,7 @@ class PageTests(SettingsCase):
 
     def test_cards_and_sheet_keep_the_control_and_reverse(self):
         from PySide6.QtWidgets import QWidget
+        from src.look.board import Tile
         from src.look.desk import Cards, Sheet
         task = SimpleNamespace(config={'展开': False, '次数': 1, '下一项': True}, config_description={},
                                config_type={'展开': {'sub_configs': {True: ['次数']}}})
@@ -181,10 +199,14 @@ class PageTests(SettingsCase):
         desk = SimpleNamespace(window=lambda: self.win, reset=QWidget(self.win), edited=lambda _: None,
                                host_sky=lambda _: None, soften=lambda *_: None, sky=lambda *_: None,
                                thrown=lambda: (), throw=lambda *_: None)
-        cards = self.show(Cards(desk, task, keys, [('选项', 'gear', keys, '')], self.win))
+        cards = self.show(Cards(desk, task, keys, [], self.win))
         for body in (cards.body, None):
             if body is None:
-                body = desk.sheet = Sheet(desk, cards.body, cards.body.tiles[0], 0)
+                tile = Tile(cards.body, '选项', '选项', 'gear', '', keys, keys)
+                tile.w = 236
+                tile.x.jump(30)
+                tile.y.jump(200)
+                body = desk.sheet = Sheet(desk, cards.body, tile, 0)
                 self.addCleanup(body.close_now)
                 self.step(1)
             first, last = body.fields

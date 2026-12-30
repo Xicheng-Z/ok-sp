@@ -604,7 +604,14 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
 
         def serve(run):
             run.frame, run.back = lambda: None, lambda: None
-            run.click = lambda name, point: clicks.append(name)
+            run.guard = lambda: None
+
+            def click(action, target, guard):
+                run.native.point = target
+                guard()
+                clicks.append(action.removeprefix('gift_'))
+
+            run.native = MagicMock(click_client=click)
 
             def refill(name, need, notes):
                 run.restock([good.name], need)

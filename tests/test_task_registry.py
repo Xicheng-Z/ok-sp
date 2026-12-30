@@ -545,31 +545,34 @@ class PageTests(unittest.TestCase):
     def test_advanced_row_uses_saved_manual_task(self):
         from ok import og
         from src.look import desk
+        from src.look.motion import clock
         from src.log_overlay import _task_name
         from src.overlay_keys import running_task
         page, live, once, path = self.combat_page()
         view = page.desk
         body = view.cards.body
-        tile = next(t for t in body.tiles if t.key == '高级设置')
-        self.assertIsNone(view.sheet)
-        view.open_sheet(body, tile, 0)
-        sheet = view.sheet
-        self.addCleanup(view.close_sheet, True)
-        row = sheet.action
+        row = body.action
         self.assertTrue(row.isVisible())
         self.assertTrue(row.settings.isVisible())
-        self.assertGreaterEqual(row.y(), sheet.fields[-1].geometry().bottom())
+        self.assertGreaterEqual(row.y(), body.fields[-1].geometry().bottom())
         self.assertEqual((row.name, row.text), ('只打一场', '打完这一场就停，开打前会自己切成简化模式'))
-        row.settings.click()
-        self.assertTrue(all(f.task is once for f in sheet.fields))
-        self.assertCountEqual([f.key for f in sheet.fields], [*desk.common(once), *once.advanced_keys])
         key = '总超时（秒）'
-        timeout = next(f.control for f in sheet.fields if f.key == key)
+        self.assertEqual(next(f.control.value for f in body.fields if f.key == key), 300)
+        self.assertIsNone(view.sheet)       # 所有设置都在这一页，不再另开小窗
+        row.settings.click()
+        clock.settle()
+        self.assertIs(view.task, once)
+        single = view.cards.body
+        self.assertTrue(all(f.task is once for f in single.fields))
+        self.assertCountEqual([*(f.key for f in single.fields), *single.combat_keys], [*desk.common(once), *once.advanced_keys])
+        timeout = next(f.control for f in single.fields if f.key == key)
         self.assertEqual(timeout.value, 123)
         timeout.turn(1)
         self.assertEqual(json.loads(path.read_text(encoding='utf-8'))[key], 183)
-        row.settings.click()
-        self.assertEqual(next(f.control.value for f in sheet.fields if f.key == key), 300)
+        page.select_task(live)
+        clock.settle()
+        self.assertEqual(next(f.control.value for f in view.cards.body.fields if f.key == key), 300)
+        row = view.cards.body.action
         row.go.click()
         og.app.start_controller.start.assert_called_once_with(once)
         self.assertFalse(live.enabled)
