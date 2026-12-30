@@ -50,6 +50,7 @@ class PatrolTests(TestCase):
         executor = NS(method=capture, interaction=NS(post_enabled=lambda: True), next_frame=self.frame,
                       check_enabled=Mock())
         self.task = NS(executor=executor, info_set=Mock(), next_frame=self.frame, sleep=self.wait)
+        self.enterContext(patch.object(step_walk, 'sleep', self.wait))
         for name, value in {
             'time': lambda: self.now, 'monotonic': lambda: self.now, '_foreground': lambda: self.front,
             'uid': lambda *_: self.number, 'f10_down': lambda: False, 'load_routes': lambda: self.data,

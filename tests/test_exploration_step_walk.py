@@ -37,6 +37,7 @@ class StepTest(TestCase):
         for module, name in ((walk, 'time'), (walk, 'monotonic'), (key_runtime, 'monotonic')):
             self.enterContext(patch.object(module, name, lambda: self.now))
         self.enterContext(patch.object(key_runtime, 'sleep', self.sleep))
+        self.enterContext(patch.object(walk, 'sleep', self.sleep))
 
         window = SimpleNamespace(hwnd=111, hwnds=[(111,)])
         capture = SimpleNamespace(hwnd_window=window)
@@ -116,6 +117,60 @@ class StepTest(TestCase):
         result = self.follow(START, None, (104, 100, 0), (108, 100, 0))
         self.assertEqual(result.steps, 2)
         self.assertEqual(self.events, ['+d', '-d']*2)
+
+    def test_delayed_motion_after_release_does_not_trigger_a_second_step(self):
+        capture = self.capture
+        released = []
+
+        def delayed(time_out):
+            frame = capture(time_out)
+            if released and self.now - released[-1] < .65:
+                frame.view = scene(START)
+            return frame
+
+        release = self.release
+
+        def mark(key):
+            release(key)
+            released.append(self.now)
+
+        self.release = mark
+        self.task.executor.next_frame = delayed
+        result = self.follow(START, (105, 100, 0), path=route((100, 100), (105, 100)))
+        self.assertEqual((result.steps, self.events), (1, ['+d', '-d']))
+
+    def test_stopping_while_settling_never_represses_or_reads(self):
+        def stop():
+            self.assertFalse(self.held)
+            self.front = self.native.target
+
+        with patch.object(walk, 'sleep', side_effect=lambda _: stop()), self.assertRaisesRegex(RuntimeError, '焦点'):
+            self.follow(START)
+        self.assertEqual(self.events, ['+d', '-d'])
+
+    def test_not_enough_fresh_time_for_a_single_step(self):
+        self.tracker.is_current = lambda f, now: 0 <= now - f.stamp <= .08
+        with self.assertRaisesRegex(RuntimeError, '定位剩余时间'):
+            self.follow_frames(*([START] * 5))
+        self.assertEqual(self.events, [])
+
+    def test_slow_frame_is_replaced_before_first_input(self):
+        observe = self.tracker.observe
+        count = 0
+
+        def slow(*args, **kwargs):
+            nonlocal count
+            result = observe(*args, **kwargs)
+            count += 1
+            if count == 2:
+                self.now += .44
+            if count <= 3:
+                self.assertEqual(self.events, [])
+            return result
+
+        self.tracker.observe = slow
+        self.follow_frames(START, START, START, (108, 100, 0), (108, 100, 0))
+        self.assertEqual(self.events, ['+d', '-d'])
 
     def test_permanent_loss_does_not_retry_motion(self):
         with self.assertRaisesRegex(RuntimeError, '重新确认'):

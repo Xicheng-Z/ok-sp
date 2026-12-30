@@ -17,6 +17,7 @@ from src.daily_flow.modules.exploration.resources import MapResourceManager, wri
 from src.daily_flow.modules.exploration.route import (
     MapResourceRef, Route, RoutePoint, RouteSegment, RouteStop, dumps_route,
 )
+from src.daily_flow.modules.exploration.survey_map import survey_manifest
 
 
 class RouteBundleTests(TestCase):
@@ -65,6 +66,45 @@ class RouteBundleTests(TestCase):
         return dict(route=self.store(dumps_route(route).encode(), '.json'), stop_id=target,
                     evidence='walked-ground-unique-free-ordinary', box=[640, 600, 120, 90],
                     closed=closed, empty=empty, ground=ground)
+
+    def unknown_map(self):
+        original = self.loaded.manifest
+        region = replace(original.regions['linhe'], supported=False, verified_note='未验证')
+        return replace(original, coord_version='unknown', source='local_dev_pack_export',
+                       license='local_personal_use_only', redistributable=False, regions={'linhe': region})
+
+    def import_map(self, manifest):
+        (self.source / 'manifest.json').write_text(json.dumps(manifest.to_dict()), encoding='utf8')
+        self.manager.import_pack(self.source)
+        self.data.update(map_digest=_digest(manifest.to_dict()), resource_id=manifest.resource_id)
+        self.save()
+
+    def test_local_survey_cannot_approve_a_region_or_reuse_other_geometry(self):
+        local = survey_manifest(self.unknown_map())
+        self.assertFalse(local.supported_regions)
+        self.ref = replace(self.ref, resource_id=local.resource_id, coord_version=local.coord_version)
+        self.data['legs'] = [self.leg('a', 80, 90), self.leg('b', 90, 100)]
+        self.import_map(local)
+        with self.assertRaisesRegex(ValueError, '核准'):
+            load_routes(root=self.root)
+        checked = replace(local, regions=self.loaded.manifest.regions)
+        self.import_map(checked)
+        self.assertEqual(set(load_routes(root=self.root).stations), {'a', 'b'})
+        x, y = checked.center_world
+        self.import_map(replace(checked, center_world=(x + 1, y)))
+        with self.assertRaisesRegex(ValueError, '坐标参数'):
+            load_routes(root=self.root)
+
+    def test_survey_only_accepts_unverified_personal_exports(self):
+        unknown = self.unknown_map()
+        for invalid in (replace(unknown, source='other'), replace(unknown, redistributable=True),
+                        replace(unknown, coord_version=self.ref.coord_version),
+                        replace(unknown, regions=self.loaded.manifest.regions)):
+            with self.assertRaises(ValueError):
+                survey_manifest(invalid)
+        self.import_map(unknown)
+        with self.assertRaises(ValueError):
+            load_routes(root=self.root)
 
     def test_no_map_or_survey_performs_no_setup(self):
         root = self.root / 'absent'

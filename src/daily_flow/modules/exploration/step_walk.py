@@ -5,7 +5,7 @@
 """
 from dataclasses import dataclass
 from math import atan2, degrees, dist, isfinite
-from time import monotonic, time
+from time import monotonic, sleep, time
 
 from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.key_runtime import check_key_runtime
@@ -129,6 +129,8 @@ def walk_segment(task, native, lease, route, segment_id, tracker, inspect, *, re
         after = time()
         until = min(deadline, monotonic()+5.)
         previous = previous_target = None
+        slow_anchor = None
+        slow_frames = 0
         for _ in range(60):
             guard()
             left = until-monotonic()
@@ -172,12 +174,23 @@ def walk_segment(task, native, lease, route, segment_id, tracker, inspect, *, re
             # 稳定双帧只决定何时结束等待，不能掩盖此前任一已确认的位置或朝向异常。
             if check_motion is not None:
                 check_motion(fix)
+            if slow_anchor is not None and (
+                    fix.epoch != slow_anchor.epoch or dist(fix.position, slow_anchor.position) > 1.5
+                    or angle_diff(fix.camera_heading, slow_anchor.camera_heading) > 8.):
+                raise RuntimeError('等待新定位时位置或方向变化，已停止探索')
             if view.target is not None and dist(fix.position, points[-1].xy) > RADIUS:
                 raise RuntimeError('目标提示与轨迹终点不符')
             if (previous is not None and previous.epoch == fix.epoch and previous_target == view.target
                     and dist(previous.position, fix.position) <= 1.5
                     and angle_diff(previous.camera_heading, fix.camera_heading) <= 8.):
-                return (previous, fix), view.target
+                # 识别偶发慢帧时只在原地等。沿用同一时限，不延长定位寿命或重发按键。
+                if (dist(fix.position, points[-1].xy) <= RADIUS or target_seen
+                        or tracker.is_current(fix, time() + .10)):
+                    return (previous, fix), view.target
+                if slow_frames >= 3:
+                    raise RuntimeError('定位剩余时间不足，未移动')
+                slow_anchor = slow_anchor or fix
+                slow_frames += 1
             previous, previous_target = fix, view.target
         raise RuntimeError('未能重新确认位置与方向，已停止探索')
 
@@ -208,7 +221,13 @@ def walk_segment(task, native, lease, route, segment_id, tracker, inspect, *, re
                     current(fix)
 
                 check_step()
-                duration = .12 if distance > 4. else .07
+                duration = .12 if distance > 6. else .07
+                # 预留短按全程和驱动检查时间。不能等到按下之后才发现这帧快过期了。
+                now = time()
+                if duration > .07 and not tracker.is_current(fix, now + duration + .02):
+                    duration = .07
+                if not tracker.is_current(fix, now + duration + .02):
+                    raise RuntimeError('定位剩余时间不足，未移动')
                 if deadline-monotonic() < duration:
                     raise RuntimeError('探索剩余时间不足，未移动')
                 # 原驱动 run -> hold_keys 按键前注册独立松键，异常时也先释放。
@@ -226,6 +245,11 @@ def walk_segment(task, native, lease, route, segment_id, tracker, inspect, *, re
                     if moved >= 1. and angle_diff(_bearing(before.position, observed.position), direction) > 55.:
                         raise RuntimeError('实际位移与按键方向不符')
 
+                # 教堂北区实测松键后约 0.1 秒仍像原地，随后才显示大部分位移。
+                # 先在松键状态下等惯性减弱，再开始取新帧。等待期间保持接管、失焦与 F10 检查。
+                for _ in range(28):
+                    guard()
+                    sleep(.025)
                 pair, target = locate(check_motion)
                 fix = pair[-1]
                 left = dist(fix.position, goal)

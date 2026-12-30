@@ -11,11 +11,13 @@ from typing import TYPE_CHECKING
 
 from src.daily_flow.modules.exploration.resource_schema import _png_size, _read_regular_bytes
 from src.daily_flow.modules.exploration.resources import (
-    DEFAULT_COORD_VERSION, LoadedMapResource, MapResourceManager, check_route_compatibility, load_resource_ground,
+    LoadedMapResource, MapResourceManager, check_route_compatibility, load_resource_ground,
 )
 from src.daily_flow.modules.exploration.route import (
     MapResourceRef, Route, loads_route, point_distance, unique_json_pairs, validate_clean_identifier,
 )
+
+from .survey_map import load_survey_map
 
 if TYPE_CHECKING:
     import numpy as np
@@ -220,7 +222,7 @@ def load_routes(*, root: Path | None = None) -> ExploreRoutes:
 def _load(root: Path) -> ExploreRoutes:
     manager = MapResourceManager(root / 'map_resources')
     index = _index(root, manager.active_id())
-    loaded = manager.load_active(expected_coord_version=DEFAULT_COORD_VERSION)
+    loaded = load_survey_map(manager, index['resource_id'])
     if index['map_digest'] != _digest(loaded.manifest.to_dict()):
         raise ValueError('地图已变化，请使用本版地图核验过的短线')
     folder = (root / 'exploration').resolve()
