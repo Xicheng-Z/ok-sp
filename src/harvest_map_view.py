@@ -451,7 +451,7 @@ class ClueCanvas(Canvas):
 class ClueMap(QDialog):
     """浏览窗口只使用采集地图的图像及现有定位，不创建取帧线程。"""
     def __init__(self, owner, catalog):
-        from src.daily_flow.modules.atlas_clues import NEARBY
+        from src.daily_flow.modules.atlas_clues import NEARBY, WITH_CONDITION
         super().__init__(owner)
         self.setWindowTitle('OK-SP · 机关与宝箱')
         self.setAttribute(Qt.WA_DeleteOnClose)
@@ -474,7 +474,8 @@ class ClueMap(QDialog):
         self.search = QLineEdit()
         self.search.setPlaceholderText('搜编号、区域、机关、楼层或四位线索')
         self.kind = QComboBox()
-        self.kind.addItems(['全部类型', '有四位线索', *sorted({p.name for p in catalog.items.values()})])
+        self.kind.addItems(['全部类型', '有四位线索', WITH_CONDITION,
+                            *sorted({p.name for p in catalog.items.values()})])
         self.unfinished = QCheckBox('隐藏已完成')
         self.nearest = QPushButton('按距我远近排序')
         top.addWidget(self.search, 1)
@@ -553,7 +554,10 @@ class ClueMap(QDialog):
                 text += '\n四位线索  ' + (p.code + '（请现场确认）' if p.code else '未确定')
             self.description.setText(text)
             for near in self.catalog.related(p):
-                self.links.addItem(f'{near.name}  ·  {near.key}  ·  {near.access}', near.key)
+                detail = near.access
+                if p.world_z is not None and near.world_z is not None:
+                    detail += f' · 高差 {near.world_z-p.world_z:+g}'
+                self.links.addItem(f'{near.name}  ·  {near.key}  ·  {detail}', near.key)
         else:
             self.focus = (-10000, -10000)
             self.description.setText('没有匹配点位')

@@ -90,7 +90,9 @@ class MapTrailTests(TestCase):
         m = self.open()
         m.pose = (90, 74, 0)
         items = [clues.Marker('SP1', 5, '测试区', (90, 74), '0012', '高处'),
-                 clues.Marker('SP2', 59, '测试区', (102, 83), '', '楼梯')]
+                 clues.Marker('SP2', 59, '测试区', (102, 83), '', '楼梯'),
+                 clues.Marker('SP3', 2, '测试区', (123, 80), '', '楼层未知', 500, True),
+                 clues.Marker('SP4', 3, '测试区', (133, 80), '', '楼层未知', 0, False)]
         with TemporaryDirectory() as folder:
             catalog = clues.Catalog({p.key: p for p in items}, Path(folder)/'flags.json')
             with (patch.object(clues, 'load', return_value=catalog),
@@ -114,6 +116,13 @@ class MapTrailTests(TestCase):
                 self.assertEqual(panel.current.key, 'SP2')
                 panel.finished_flag.click()
                 self.assertEqual(catalog.arrived, {'SP1'})
+                self.assertEqual(catalog.completed, {'SP2'})
+                panel.kind.setCurrentText(clues.WITH_CONDITION)
+                self.assertEqual(panel.current.key, 'SP3')
+                self.assertEqual(panel.results.count(), 1)
+                self.assertIn('箱体高度 Z 500', panel.description.text())
+                self.assertIn('有解锁条件', panel.description.text())
+                self.assertIn('高差 -500', panel.links.itemText(1))
                 self.assertEqual(catalog.completed, {'SP2'})
                 panel.search.setText('无匹配')
                 self.assertIsNone(panel.current)
