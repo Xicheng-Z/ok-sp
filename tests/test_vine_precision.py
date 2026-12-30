@@ -505,6 +505,41 @@ class PrecisionBoundaryTest(unittest.TestCase):
                     expected = precision_play._rollout(*args, (), None)[:5]
                     self.assertEqual(precision_play.rollout_from_state(*args), expected)
 
+    def test_crn_cache_is_local_to_one_deck_without_changing_results(self):
+        cards = 'AM KR 9S 8F 7S 5R 4M 2F'.split()
+        afu = dict(plays=3, disc=3, knowers=[], levels={}, role=2, cur_round='4/14', money=25, pile=44)
+        rose = dict(afu, plays=4, role=1, cur_round='12/14', knowers=[_knower('双射之冠'), _knower('最后一战')])
+        for st, need in ((afu, 1501), (rose, 20001)):
+            with self.subTest(role=st['role']):
+                # Keep one identical proposal profile across all decks as the reference.
+                shared = precision_core.CompiledScorer(st)
+                shared.proposal_cache = {}
+
+                def reuse(hand, scorer):
+                    return precision_moves.proposal_data(hand, shared)
+
+                expected_stats, stats = {}, {}
+                with patch.object(precision_play, 'proposal_data', reuse):
+                    expected = precision_play.choose(cards, st, need, stats=expected_stats)
+
+                local = precision_core.CompiledScorer(st)
+                sizes = []
+
+                class DeckRandom(random.Random):
+                    def sample(self, population, k):
+                        sizes.append(len(local.proposal_cache))
+                        return super().sample(population, k)
+
+                with patch.object(precision_play, 'CompiledScorer', return_value=local), \
+                        patch.object(precision_play.random, 'Random', DeckRandom):
+                    actual = precision_play.choose(cards, st, need, stats=stats)
+                self.assertEqual((actual, stats), (expected, expected_stats))
+                self.assertEqual(stats['precision_mode'], 'crn_halving')
+                self.assertEqual(sizes, [0] * stats['sample_count'])
+                # Only two finalists remain, each taking at most one proposal per follow-up.
+                bound = 2 * (st['plays'] + st['disc'] - 1)
+                self.assertTrue(0 < len(local.proposal_cache) <= bound < len(shared.proposal_cache))
+
     def test_paired_holdout_and_deadline(self):
         self.assertEqual(precision_play.paired_pvalue(5, 0), 1 / 32)
         self.assertEqual(precision_play.paired_pvalue(130, 0), 2 ** -130)
@@ -735,6 +770,167 @@ class PrecisionShopSpeedTest(unittest.TestCase):
         for changes in (dict(fated=True), dict(fated=None), dict(sellable=False),
                         dict(description=''), dict(name='未知'), dict(name='特权')):
             self.assertIsNone(precision_shop.refund_for(dict(held, **changes)))
+
+
+class PrecisionEarlyShopTest(unittest.TestCase):
+    def setUp(self):
+        self.st = dict(knowers=[], levels={}, slots=6)
+
+    def test_afu_r2_first_refresh_insures_the_r4_cliff(self):
+        shop = precision_shop.PrecisionShop(self.st, 14, 2, 14, role=2, cur_target=225)
+        original = deepcopy(shop.st)
+        scenario = shop._scenario
+        paths = shop._samples(shop.st, 12)
+        self.assertTrue(all(p.won and not p.survived for p in paths))
+        self.assertAlmostEqual(shop._refresh_gain(4, 0, False), 3.8079490991354055)
+        self.assertIs(shop.should_refresh(4, 0), True)
+        self.assertAlmostEqual(shop._refresh_gain(5, 1, False), -8.6193953797)
+        self.assertIs(shop.should_refresh(5, 1), False)
+        self.assertEqual(shop.choose([], allow_refresh=False).kind, 'leave')
+        self.assertEqual(shop.choose([], allow_refresh=True).kind, 'reroll')
+        self.assertIs(shop._scenario, scenario)
+        self.assertEqual(shop._samples(shop.st, 12), paths)
+        self.assertEqual(shop.st, original)
+        for money, expected in ((10, False), (11, True)):
+            shop = precision_shop.PrecisionShop(self.st, money, 2, 14, role=2)
+            self.assertIs(shop.should_refresh(4, 0), expected)
+        for price, count in ((4, False), (4, True), (4, 2), (5, 0), (3, 0), (True, 0), (None, 0)):
+            self.assertEqual(shop._refresh_gain(price, count, False), 0.0)
+
+    def test_cliff_probe_preserves_baseline_outside_naked_afu_r2(self):
+        # Refresh gains at 8884965, including builds which already want to refresh.
+        cases = (
+            (2, 2, 14, dict(knowers=[_knower('饱和集')]), 6.4115134331),
+            (2, 2, 14, dict(levels={'双发': [60, 4]}), -7.6649208395),
+            (2, 2, 14, dict(max_plays=4), -4.2516712580),
+            (2, 2, 8, {}, 21.3053543374),
+            (2, 1, 14, {}, -2.6289271493),
+            (2, 3, 14, {}, 30.9557714938),
+            (1, 2, 14, {}, -2.8473664384),
+            (1, 2, 14, dict(max_plays=3), -3.5186622359),
+            (3, 2, 14, {}, -.4037197029),
+            (4, 2, 14, {}, 1.5855395426),
+            (5, 2, 14, {}, 1.3663860444),
+            (6, 2, 14, {}, -2.1002332422),
+        )
+        for role, rnd, total, changes, expected in cases:
+            with self.subTest(role=role, rnd=rnd, total=total, changes=changes):
+                shop = precision_shop.PrecisionShop(dict(self.st, **changes), 14, rnd, total, role=role)
+                self.assertAlmostEqual(shop._refresh_gain(4, 0, False), expected)
+
+    def test_cliff_probe_requires_native_rollout_and_a_threefold_jump(self):
+        class UnhashableRollout:
+            __hash__ = None
+
+            def __call__(self, hand, deck, p, d, need, scorer, weights):
+                return int(need < 500), 1, d, (), min(need, 500)
+
+        shop = precision_shop.PrecisionShop(self.st, 14, 2, 14, role=2)
+        with patch.object(precision_shop, 'rollout_from_state', UnhashableRollout()):
+            self.assertAlmostEqual(shop._refresh_gain(4, 0, False), -5.4188770285)
+        for targets, gain in (((300,), -7.6441503646), ((300, 899), -4.3455509058), ((300, 900), .2770056671)):
+            with patch.object(precision_shop, 'project_targets', return_value=targets):
+                shop = precision_shop.PrecisionShop(self.st, 14, 2, 14, role=2)
+                self.assertAlmostEqual(shop._refresh_gain(4, 0, False), gain)
+
+    def test_afu_fallback_checks_remaining_singles_once_in_rank_order(self):
+        cases = (
+            (1, 11, [('烟熏拉格', 3), ('孤独拉格', 3), ('偶合之冠', 4), ('镜中之冠', 6)],
+             [3, 2, 0, 1], '偶合之冠', 13.5125),
+            (2, 19, [('四彩拉格', 3), ('饱和集', 5), ('最后一战', 6), ('辐射', 5)],
+             [1, 0, 3, 2], '饱和集', 1.9762),
+            (3, 25, [('三花拉格', 3), ('苦修', 7), ('奇数至上', 4), ('流淌之冠', 6)],
+             [0, 1, 2, 3], '流淌之冠', 16.0805),
+        )
+        for rnd, money, rows, order, name, gain in cases:
+            with self.subTest(rnd=rnd):
+                shop = precision_shop.PrecisionShop(self.st, money, rnd, 14, role=2)
+                items = [dict(name=n, price=p, desc=market.EFFECTS.get(n, '')) for n, p in rows]
+                with patch.object(shop, '_confirm', wraps=shop._confirm) as confirm:
+                    plan = shop.choose(items, allow_sale=False, allow_refresh=True)
+                singles = [a.slot for (a, b, *_), _ in confirm.call_args_list if b is None]
+                self.assertEqual(singles, order)
+                self.assertEqual((plan.kind, items[plan.slot]['name'], plan.gain), ('buy', name, gain))
+
+    def test_rejected_pair_still_allows_each_single_and_checks_deadline(self):
+        shop = precision_shop.PrecisionShop(dict(self.st, slots=6), 19, 2, 14, role=2)
+        items = [dict(name=n, price=p, desc=market.EFFECTS.get(n, '')) for n, p in (
+            ('完美拉格', 3), ('上流阶层', 6), ('同乐之冠', 5), ('同心拉格', 3))]
+        with patch.object(shop, '_confirm', return_value=None) as confirm:
+            self.assertEqual(shop.choose(items).kind, 'leave')
+        calls = [(a.slot, b and b.slot) for (a, b, *_), _ in confirm.call_args_list]
+        singles = [slot for slot, second in calls if second is None]
+        self.assertEqual(sorted(singles), [0, 1, 2, 3])
+        self.assertEqual(len(singles), 4)
+
+        # Expire just after the first fallback single, before checking the next one.
+        with patch.object(shop, '_confirm', return_value=None) as confirm, \
+                patch.object(precision_shop.time, 'perf_counter', side_effect=lambda: float(confirm.call_count >= 2)):
+            self.assertEqual(shop.choose(items, deadline_ms=10).reason, 'deadline_hit')
+            self.assertEqual(confirm.call_count, 2)
+
+    def test_primary_buy_skips_fallback_and_deadline_prevents_confirmation(self):
+        shop = precision_shop.PrecisionShop(self.st, 11, 1, 14, role=2)
+        items = [dict(name=n, price=p, desc=market.EFFECTS.get(n, '')) for n, p in (
+            ('双料拉格', 3), ('孤独拉格', 3), ('偶合之冠', 4), ('镜中之冠', 6))]
+        with patch.object(shop, '_confirm', wraps=shop._confirm) as confirm:
+            self.assertEqual(shop.choose(items, deadline_ms=0).reason, 'deadline_hit')
+            confirm.assert_not_called()
+            plan = shop.choose(items)
+        self.assertEqual((plan.kind, plan.slot, plan.gain), ('buy', 0, 21.6408))
+        self.assertEqual([(a.slot, b) for (a, b, *_), _ in confirm.call_args_list], [(0, None), (3, None)])
+
+    def test_rejected_primaries_do_not_extend_search_outside_empty_early_shops(self):
+        items = [dict(name=n, price=p) for n, p in (
+            ('四彩拉格', 3), ('饱和集', 5), ('最后一战', 6), ('辐射', 5))]
+        for role, rnd, total, changes, slots in (
+            (2, 2, 14, dict(knowers=[_knower('节俭')]), [1]),
+            (2, 2, 14, dict(levels={'双发': [60, 4]}), [1]),
+            (2, 4, 14, {}, [1, 0]),
+            (2, 0, 14, {}, []),
+            (2, -1, 14, {}, [1]),
+            (2, 2, 8, {}, [1, 2]),
+            (1, 2, 14, dict(slots=5), [1]),
+            (2, 2, 14, dict(max_plays=4), [1]),
+            (3, 2, 14, dict(slots=5, max_plays=3), [0]),
+            (6, 2, 14, dict(slots=5, max_plays=3), [1]),
+        ):
+            with self.subTest(role=role, rnd=rnd, total=total, changes=changes):
+                shop = precision_shop.PrecisionShop(dict(self.st, **changes), 19, rnd, total, role=role)
+                with patch.object(shop, '_confirm', return_value=None) as confirm:
+                    self.assertEqual(shop.choose(items).kind, 'leave')
+                self.assertEqual([call.args[0].slot for call in confirm.call_args_list], slots)
+
+    def test_shop_rejects_bool_parameters_and_preserves_cross_instance_determinism(self):
+        for kw in (
+            dict(money=True, round_no=1, total_rounds=14, role=2),
+            dict(money=14, round_no=True, total_rounds=14, role=2),
+            dict(money=14, round_no=1, total_rounds=True, role=2),
+            dict(money=14, round_no=1, total_rounds=14, role=True),
+        ):
+            with self.subTest(kw=kw), self.assertRaises(TypeError):
+                precision_shop.PrecisionShop(
+                    self.st, kw['money'], kw['round_no'], kw['total_rounds'], role=kw['role'],
+                )
+        items = [dict(name='饱和集', price=4, desc='')]
+        # Exact P1-02 & P2-01 regressions: round_no=0 stays leave; bool round raises and never pollutes cache.
+        self.assertEqual(precision_shop.PrecisionShop(self.st, 14, 0, 14, role=2).choose(items).kind, 'leave')
+        first = precision_shop.PrecisionShop(self.st, 14, 1, 14, role=2).choose(items)
+        with self.assertRaises(TypeError):
+            precision_shop.PrecisionShop(self.st, 14, True, 14, role=2)
+        second = precision_shop.PrecisionShop(self.st, 14, 1, 14, role=2).choose(items)
+        self.assertEqual(first, second)
+        self.assertEqual(first.kind, 'leave')
+        # Exact P1-01 regression: resumed 4-play roles observing plays=3 stay identical to baseline.
+        self.assertEqual(
+            precision_shop.PrecisionShop(dict(self.st, slots=5, max_plays=3), 14, 2, 14, role=3).choose(items).kind,
+            'leave',
+        )
+        kulati_items = [dict(name='血亲之冠', price=4, desc='')]
+        self.assertEqual(
+            precision_shop.PrecisionShop(dict(self.st, slots=5, max_plays=3), 14, 2, 14, role=6).choose(kulati_items).kind,
+            'leave',
+        )
 
 
 class PrecisionShopCostTest(unittest.TestCase):

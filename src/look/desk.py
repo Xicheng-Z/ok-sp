@@ -701,7 +701,14 @@ class Stage(QWidget):
         for spring in springs:
             spring.heard.append(self.follow)
         self.show()
+        self.lift()
+
+    def lift(self):
         self.raise_()
+        if self.y():        # 只换内容区时，方案那一排压在它的上沿：盖住了会先剩几个空框，过渡完才突然冒出来
+            for name in ('plan_row', 'clear_button'):
+                if widget := getattr(self.desk, name, None):
+                    widget.raise_()
 
     def leave(self, top, view=None, before=None):
         """切任务时先在旧内容上淡入底色，首帧不用拍照。"""
@@ -742,7 +749,7 @@ class Stage(QWidget):
         return image
 
     def enter(self, view, way):
-        self.raise_()
+        self.lift()
         self.job = self.fill(view, way)
         clock.work(self.job)
 
