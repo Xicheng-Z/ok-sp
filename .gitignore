@@ -8,6 +8,14 @@ logs/
 reports/
 cache/
 .ruff_cache/
+tests/fixtures/**/*.png
+tests/fixtures/**/*.jpg
+tests/fixtures/**/*.jpeg
+tests/fixtures/**/*.webp
+tests/classic/*.png
+tests/classic/*.jpg
+tests/classic/*.jpeg
+tests/classic/*.webp
 runtime/
 dist/
 build/

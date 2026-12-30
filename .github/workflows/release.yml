@@ -178,6 +178,11 @@ jobs:
           if ($LASTEXITCODE) { throw '解压失败' }
           $app = Join-Path $target 'ok-sp/data/apps/ok-sp'
           Set-Location "$app/working"
+          # 只在已验证 ZIP 的临时解压目录中还原，旧标签没有此工具。
+          if (Test-Path -LiteralPath 'tools/test_images.py') {
+            python -I tools/test_images.py restore --fetch
+            if ($LASTEXITCODE) { throw '测试图片未完整还原' }
+          }
           & "$app/python/python.exe" -B -X utf8 -X faulthandler -c "import os,sys,unittest;sys.path.insert(0,os.getcwd());import pyappify;assert pyappify.is_package_install();r=unittest.TextTestRunner().run(unittest.defaultTestLoader.discover('tests', pattern=os.environ['PATTERN']));sys.exit(not r.wasSuccessful() or not r.testsRun)"
           if ($LASTEXITCODE) { throw '包内测试失败' }
 
