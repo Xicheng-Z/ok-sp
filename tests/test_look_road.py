@@ -190,7 +190,7 @@ class RouteClicks(TestCase):
         self.assertNotIn(area, tile.choices)
         self.assertFalse(any(r.area == area for r in self.h.route_rows()))
         self.tap(self.desk.dots)
-        self.item(4)
+        self.item(5)
         self.assertIn(area, tile.choices)
         self.assertEqual(len(self.h.route_rows()), 15)
 

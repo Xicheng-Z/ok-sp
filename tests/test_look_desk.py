@@ -1487,7 +1487,8 @@ class DeskTests(unittest.TestCase):
             self.click(b, pickup.rect().center())
             clock.settle()
             self.assertIs(d.sheet.task, gather)
-            d.sheet.all.clicked.emit()
+            d.close_sheet(True)
+            self.page.select_task(gather)       # 「…」里的更多采集设置
             clock.settle()
             self.assertIs(d.task, gather)
             self.assertIs(d.cards.body.task, gather)
