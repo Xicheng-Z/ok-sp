@@ -1332,7 +1332,9 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             view = sample(reward, walking=True)
             return view.page == page or not still_here(view)
 
-        task.sleep(.8)
+        for _ in range(10):     # 等的时候没按着键，F10、遮挡和接管照样马上停
+            check()
+            task.sleep(.08)
         view = sample(reward)
         if view.page != page and still_here(view):
             task.info_set('历练导航', '走过了一点，往回退到能按 F 的地方')

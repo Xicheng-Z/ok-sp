@@ -254,7 +254,7 @@ class HuntTests(WalkCases, unittest.TestCase):
 class TrainingTests(WalkCases, unittest.TestCase):
     entry, arrived = tr, '交接'
     steps = [2.64]
-    seen_while_held = [True]*9 + [False]*2   # 第一张提示松键，再核对两张才按 F
+    seen_while_held = [True]*9 + [False]*5   # 第一张提示松键，停稳后看一张，确认还在原处两张，再核对两张才按 F
     turn, steer = 2915, [('微调', 211)]
     finish, aside, lost_steps = ['f', '-f'], [], []
     lost, stuck, timeout = '未重获', '转向后宝箱', '60 秒'
