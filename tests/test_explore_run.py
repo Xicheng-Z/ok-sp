@@ -112,8 +112,9 @@ class PatrolTests(TestCase):
         see.at = (710, 610)
         return see
 
-    def start(self, limit=2, resume=True, region=run.ALL):
-        return run.run_exploration(self.task, region=region, content='普通宝箱', limit=limit, minutes=1, resume=resume)
+    def start(self, limit=2, resume=True, region=run.ALL, review=''):
+        return run.run_exploration(self.task, region=region, content='普通宝箱', limit=limit, minutes=1,
+                                   resume=resume, review=review)
 
     def test_two_independent_chests(self):
         result = self.start()
@@ -170,9 +171,24 @@ class PatrolTests(TestCase):
         self.start(limit=1)
         self.data.map_digest = 'b'*64
         message = self.start(resume=False)
-        self.task.config[run.REVIEW] = message.split('输入 ')[1].split()[0]
-        self.assertIn('已核对当前范围', self.start(resume=False))
-        self.assertEqual(self.task.config[run.REVIEW], '')
+        self.assertIn('核对进度', message)
+        text, code = self.task.review_request
+        self.assertNotIn(code, text)
+        self.assertNotIn(code, message)
+        self.assertIn('已核对当前范围', self.start(resume=False, review=code))
+        self.assertIsNone(self.task.review_request)
+        self.assertIn('已失效', self.start(review=code))
+        self.assertFalse(self.task.config)
+        self.assertEqual(self.events, ['d', 'f-a'])
+
+    def test_old_approval_does_not_apply_to_a_new_scope_or_start_walking(self):
+        self.start(limit=1)
+        self.data.map_digest = 'b'*64
+        self.assertIn('核对进度', self.start())
+        _, old = self.task.review_request
+        self.data.map_digest = 'c'*64
+        self.assertIn('核对进度', self.start(review=old))
+        self.assertNotEqual(self.task.review_request[1], old)
         self.assertEqual(self.events, ['d', 'f-a'])
 
     def test_resume_at_previous_stop(self):
@@ -183,6 +199,21 @@ class PatrolTests(TestCase):
         self.assertEqual(self.events, ['d', 'f-a', 'd', 'f-b'])
         self.assertIn('没有可接续', self.start())
         self.assertEqual(len(self.events), 4)
+
+    def test_progress_only_pending_takes_review_without_new_input_or_credit(self):
+        with patch.object(run, 'open_once', return_value=NS(reason='未确认', items=())):
+            self.assertIn('待核验', self.start())
+        self.assertEqual(self.events, ['d'])
+        self.x = 80
+        self.assertIn('核对进度', self.start())
+        prompt, code = self.task.review_request
+        self.assertIn('宝箱 a', prompt)
+        self.assertNotIn(code, prompt)
+        result = self.start(review=code)
+        self.assertIn('已人工核对并跳过 a', result)
+        self.assertIn('本轮确认开箱 0', result)
+        self.assertIsNone(self.task.review_request)
+        self.assertEqual(self.events, ['d'])
 
     def test_no_retry_when_unconfirmed(self):
         self.unknown = True

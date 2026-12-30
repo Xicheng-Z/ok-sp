@@ -661,8 +661,24 @@ class Exploration(Tile):
         self.switch.clicked.connect(self.play)
 
     def play(self):
-        if self.owner.active() in (None, self):
+        active = self.owner.active()
+        if active not in (None, self):
+            return
+        request = self.task.review_request
+        if active is self or not request:
+            self.task.approved_review = ''
             self.owner.desk.play(self.task)
+            return
+        dialog = Dialog(self.owner, '核对探索进度', request[0], ok_text='已核对，继续', cancel_text='取消', width=420)
+        try:
+            if not dialog.exec() or self.owner.active() or self.task.review_request is not request:
+                return
+            self.task.approved_review = request[1]
+            self.owner.desk.play(self.task)
+        finally:
+            if not base.task_active(self.task):
+                self.task.approved_review = ''
+            dialog.deleteLater()
 
     def click(self, _):
         self.owner.desk.page.select_task(self.task)
@@ -685,7 +701,8 @@ class Exploration(Tile):
             self.switch.set('停止', 'stop', 'stop')
             text = self.task.info.get('探索进度') or '正在检查，按 F10 停止'
         else:
-            self.switch.set('开始', 'play', 'back')
+            self.task.approved_review = ''
+            self.switch.set('核对进度' if self.task.review_request else '开始', 'play', 'back')
             text = self.task.info.get('结果') or stats or self.task.exploration_summary()
         self.say.put(str(text).splitlines()[0])
         self.switch.setToolTip(f'{text}\n{stats}' if stats and stats != text else str(text))

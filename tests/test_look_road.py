@@ -114,6 +114,7 @@ class RouteClicks(TestCase):
             self.tap(shelf, shelf.explore.rect().center())
             self.assertIs(self.desk.task, task)
             fields = {field.key: field for field in self.desk.cards.body.fields}
+            self.assertNotIn('进度核对码', fields)
             self.assertIn('测试区域已核实', fields[explore.REGION].text)
             self.assertEqual(fields[explore.CONTENT].choices, ['普通宝箱'])
             fields[explore.REGION].control.picked.emit(1)
@@ -125,6 +126,34 @@ class RouteClicks(TestCase):
             self.assertEqual(other.exploration_summary(), '测试区域 · 普通宝箱 · 最多 3 箱 · 15 分钟')
             self.assertIs(other.config[explore.RESUME], False)
             self.started.assert_not_called()
+
+    def test_exploration_review_requires_a_current_dialog_and_never_saves_the_code(self):
+        from ok.ui.qt.kit import Dialog
+
+        task = self.add_explore()
+        shelf = self.routes()
+        tile = shelf.explore
+        task.review_request = ('只核对当前进度', '本次确认')
+        shelf.refresh()
+        with patch.object(Dialog, 'exec', return_value=False):
+            self.tap(tile.switch)
+        self.started.assert_not_called()
+        self.assertFalse(task.approved_review)
+
+        def changed():
+            task.review_request = ('新范围', '新确认')
+            return True
+
+        with patch.object(Dialog, 'exec', side_effect=changed):
+            self.tap(tile.switch)
+        self.started.assert_not_called()
+        with patch.object(Dialog, 'exec', return_value=True):
+            self.tap(tile.switch)
+        self.started.assert_called_once_with(task, self.desk)
+        self.assertEqual(task.approved_review, '新确认')
+        self.assertNotIn('进度核对码', task.config)
+        self.tap(tile.switch)
+        self.assertFalse(task.approved_review)
 
     def test_exploration_uses_native_start_progress_and_stop(self):
         task = self.add_explore()

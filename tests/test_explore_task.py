@@ -21,9 +21,22 @@ class ExplorationEntryTests(TestCase):
         self.run_flow.return_value = '确认 1 个，待核验 1 个'
         self.task.run()
         self.run_flow.assert_called_once_with(
-            self.task, region='全部已支持区域', content='普通宝箱', limit=2, minutes=10, resume=True,
+            self.task, region='全部已支持区域', content='普通宝箱', limit=2, minutes=10, resume=True, review='',
         )
         self.assertEqual(self.task.info['结果'], self.run_flow.return_value)
+
+    def test_review_consumed_even_when_preflight_fails(self):
+        self.assertNotIn('进度核对码', self.task.default_config)
+        self.task.config['进度核对码'] = '历史设置'
+        self.task.approved_review = '本次核对'
+        self.run_flow.side_effect = RuntimeError('中断')
+        with self.assertRaises(RuntimeError):
+            self.task.run()
+        self.assertEqual(self.run_flow.call_args.kwargs['review'], '本次核对')
+        self.run_flow.side_effect = None
+        self.run_flow.return_value = '停止'
+        self.task.run()
+        self.assertEqual(self.run_flow.call_args.kwargs['review'], '')
 
     def test_read_does_not_click_mode_prompt(self):
         with patch('src.daily_flow.mode_prompt.next_frame') as close:

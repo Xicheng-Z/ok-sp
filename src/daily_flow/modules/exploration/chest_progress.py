@@ -35,6 +35,14 @@ class ProgressError(RuntimeError):
     """无法安全使用当前巡宝进度，保留原档。"""
 
 
+class ReviewNeeded(ProgressError):
+    """本次请求只在内存中传递。用户确认后再按账号、版本和状态重新核对。"""
+
+    def __init__(self, message: str, code: str):
+        super().__init__(message)
+        self.code = code
+
+
 @contextmanager
 def _write_lock(path):
     """同档写者始终锁住独立的空文件，避免 JSON 替换或删除锁文件导致锁定对象变化。"""
@@ -113,11 +121,13 @@ class ChestProgress:
         self._scope = _digest([1, profile, map_digest, sorted(ordinary),
                                sorted((r.route_id, _digest(asdict(r))) for r in routes)])
         self._raw = self._read()
+        self.switched = False
         self._rows = {}
         if self._raw is not None:
             scope, rows = self._decode(self._raw)
             if scope != self._scope:
                 self._switch(scope, rows, review)
+                self.switched = True
             else:
                 self._rows = rows
         self._new = set()
@@ -168,8 +178,8 @@ class ChestProgress:
             raise ProgressError('旧范围有待核验操作，请先在原版本核对，未切换进度')
         code = '切换-' + _digest([old, self._scope, rows])[:12]
         if review != code:
-            raise ProgressError(f'地图或路线版本不一致（{old[:8]} → {self._scope[:8]}）。'
-                                f'核对后在「进度核对码」输入 {code} 再开始，仅切换并保留旧档')
+            raise ReviewNeeded(f'地图或路线版本不一致（{old[:8]} → {self._scope[:8]}）。'
+                               '确认后仅切换到对应进度，保留旧档，不走位或开箱。', code)
         with _write_lock(self._path):
             self._fresh()
             self._journal.assert_clear()
@@ -199,8 +209,8 @@ class ChestProgress:
                 continue
             code = '跳过-' + _digest([self._scope, target, count])[:12]
             if review != code:
-                return (f'宝箱 {target} 待核验。核对游戏后在「进度核对码」输入 {code} 再开始，'
-                        '仅跳过此站，不补计奖励')
+                raise ReviewNeeded(f'宝箱 {target} 待核验。请先核对游戏。确认后只跳过此站，'
+                                   '不重发交互，不补计奖励。', code)
             self.skip_after_review(target, reviewed=True)
             return f'已人工核对并跳过 {target}，未发出游戏操作'
         return None

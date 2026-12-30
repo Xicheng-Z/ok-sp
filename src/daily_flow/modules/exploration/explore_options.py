@@ -1,7 +1,6 @@
 """路线页的只读探索设置。列出本机资料中的候选区域，启动时重新验包。"""
 from .explore_routes import available_regions
 
-REVIEW = '进度核对码'
 ALL = '全部已支持区域'
 REGIONS = (ALL, *available_regions())
 

@@ -13,10 +13,10 @@ from src.daily_flow.ocr import uid
 from src.daily_flow.player_input import PlayerInput, f10_down, player_idle
 
 from .chest_open import open_once
-from .chest_progress import ChestProgress, ProgressError, Status
+from .chest_progress import ChestProgress, ProgressError, ReviewNeeded, Status
 from .chest_route import next_chest
 from .chest_station import StationEyes
-from .explore_options import ALL, REVIEW
+from .explore_options import ALL
 from .explore_routes import ExploreRoutes, load_routes
 from .route import GROUND_FLOOR, MapResourceRef
 from .step_scene import read_scene
@@ -247,25 +247,22 @@ class _Patrol:
             parts.append(f'{_LABELS[status]} {len(ids)} · ' + '、'.join(rows))
         return '；'.join(parts)
 
-    def run(self, limit, resume) -> str:
+    def run(self, limit, resume, review) -> str:
         data = self.data
         self.resource = self.locate()
         region = data.loaded.manifest.regions.get(self.resource.region_id)
         if not region or not region.supported or self.region not in (ALL, region.name):
             raise ProgressError('当前区域与选择不符或未核验，本期不自动传送')
         self.region = region.name
-        config = getattr(self.task, 'config', {})
-        review = config.get(REVIEW, '')
-        if not isinstance(review, str):
-            raise ProgressError('进度核对码无效，未启动探索')
-        if review:
-            config[REVIEW] = ''
         self.guard()
         self.progress = ChestProgress(data.routes, profile=self.profile, map_digest=data.map_digest,
                                       ordinary=set(data.stations), journal=self.gateway.journal, review=review)
         message = self.progress.review_pending(review)
-        if message or review:
-            return self.summary(message or '已核对当前范围，请确认版本和进度后重新启动探索')
+        if message:
+            return self.summary(message)
+        if review:
+            return self.summary('已核对当前范围，请确认版本和进度后重新启动探索' if self.progress.switched
+                                else '核对请求已失效，未修改进度，请重新开始')
         report = self.progress.report(self.resource.region_id)
         if not resume and any(ids for state, ids in report.items() if state not in (Status.UNTRIED, Status.UNSUPPORTED)):
             return self.summary('已有记录，请启用继续上次探索，未重置进度')
@@ -342,9 +339,12 @@ def _wait_focus(task, interaction, lease, gateway) -> bool:
     return False
 
 
-def run_exploration(task, *, region: str, content: str, limit: int, minutes: int, resume: bool) -> str:
+def run_exploration(task, *, region: str, content: str, limit: int, minutes: int, resume: bool,
+                    review: str = '') -> str:
     """从玩家主动启动的任务进入。资料、账号、宿主输入模式未核实前不按键。"""
+    task.review_request = None
     if (not isinstance(region, str) or not region or content != '普通宝箱' or type(resume) is not bool
+            or not isinstance(review, str)
             or type(limit) is not int or not 1 <= limit <= 20 or type(minutes) is not int or not 1 <= minutes <= 60):
         raise ValueError('自动探索设置不在支持范围')
     interaction = task.executor.interaction
@@ -368,10 +368,10 @@ def run_exploration(task, *, region: str, content: str, limit: int, minutes: int
     with acquire_window_lease() as lease:
         if not background and not _wait_focus(task, interaction, lease, gateway):
             return '前台等待已停止或未确认游戏焦点，未启动探索'
-        return _start(task, background, data, gateway, lease, region, limit, resume)
+        return _start(task, background, data, gateway, lease, region, limit, resume, review)
 
 
-def _start(task, background, data, gateway, lease, region, limit, resume):
+def _start(task, background, data, gateway, lease, region, limit, resume, review):
     with _input(task, background) as native:
         if getattr(native, 'is_child_session', False):
             return '自动探索不支持子会话'
@@ -382,7 +382,10 @@ def _start(task, background, data, gateway, lease, region, limit, resume):
         with PlayerInput(foreground_target=native.target) as player:
             patrol = _Patrol(task, data, gateway, native, lease, player, region)
             try:
-                return patrol.run(limit, resume)
+                return patrol.run(limit, resume, review)
+            except ReviewNeeded as error:
+                task.review_request = (str(error), error.code)
+                return f'{error} 请在路线页选择「核对进度」。'
             except ProgressError as error:
                 if patrol.progress is None:
                     return str(error)
