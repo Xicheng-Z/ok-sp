@@ -52,12 +52,17 @@ class LoopStops(unittest.TestCase):
                 with self.subTest(event=event, holding=holding):
                     self.training(event, holding)
 
-    def training(self, event, holding):
+    def test_training_stops_while_waiting_to_stand_still(self):
+        for event in (COVER, F10, MANUAL):
+            with self.subTest(event=event):
+                self.training(event, True, settling=True)
+
+    def training(self, event, holding, settling=False):
         run = self.begin()
         journal = self.journal.for_module('training')
         receipt = tr.TrainingReceipt()
         now, sent = 0., []
-        token = clicked = None
+        token = clicked = pressed = fought = None
         view = tr.Scene('battle')
 
         def sleep(seconds):
@@ -65,11 +70,13 @@ class LoopStops(unittest.TestCase):
             now += seconds
 
         def combat(*args, **kwargs):
-            nonlocal view
-            view = tr.Scene('reward_prompt')
+            nonlocal view, fought
+            view, fought = tr.Scene('reward_prompt'), now
             return '模拟战斗结束'
 
         def guard():
+            if settling and fought is not None and now >= fought + .3:
+                interrupt(event)
             if holding and sent == ['按下 f']:
                 interrupt(event)
             if token and now >= clicked + .08:
@@ -90,7 +97,12 @@ class LoopStops(unittest.TestCase):
                 interrupt(event)
             view = tr.Scene('result', (708, 988), double_badge=True)
 
-        keyboard = NS(press=lambda key: sent.append('按下 '+key), release=lambda key: sent.append('松开 '+key))
+        def press(key):
+            nonlocal pressed
+            pressed = now
+            sent.append('按下 '+key)
+
+        keyboard = NS(press=press, release=lambda key: sent.append('松开 '+key))
         task = NS(config={tr.ALLOW: True, tr.RATE: tr.DOUBLE}, sleep=sleep, info_set=lambda *a: None)
         native = NS(activity_keys=keys, click_client=click)
         with (patch.object(tr.combat, 'run_combat', autospec=True, side_effect=combat),
@@ -105,11 +117,14 @@ class LoopStops(unittest.TestCase):
                 shown = stop_outcome.training_result('自动历练', error, {}, run, receipt)
             else:
                 self.fail('中断后仍在继续历练')
-        expected = ['按下 f', '松开 f']
+        expected = [] if settling else ['按下 f', '松开 f']
         self.assertEqual(sent, expected if holding else expected + ['training_confirm'])
         self.assertFalse(receipt.verified or receipt.exited or receipt.restarted)
         if holding:
-            self.assertLessEqual(now, .16)  # 战斗、奖励提示各等一帧，按下 F 后立即停
+            if settling:
+                self.assertLessEqual(now-fought, .3+.08)    # 还没按 F，最多晚一小段就停
+            else:
+                self.assertEqual(now, pressed)      # 从按下 F 被打断起算，一刻都不多按
             self.assertFalse(receipt.submitted or journal.has_pending())
             kind = '窗口失焦' if event == COVER else '提交结果不明' if event == UNCLEAR else '手动接管'
             self.assertIn(f'{kind}：{event.rstrip("。")}', shown.headline())
