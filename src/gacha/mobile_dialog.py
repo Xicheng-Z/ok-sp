@@ -167,7 +167,7 @@ class MobileDialog(Dialog):
         badge = Label()
         badge.setPixmap(icon('shield', paint('text_secondary').name(), 14, self.devicePixelRatioF()))
         privacy.addWidget(badge)
-        privacy.addWidget(_line('含游戏 UID 和抽卡记录，请只发给自己', 'caption'), 1)
+        privacy.addWidget(_line('仅在你点击复制或保存时导出 UID 和抽卡记录。OK-SP 不会上传，请只发给自己。', 'caption'), 1)
         col.addLayout(privacy)
         col.addStretch()
         return col

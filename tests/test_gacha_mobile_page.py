@@ -55,6 +55,7 @@ class MobilePageTests(unittest.TestCase):
         page.look.set_current('cards')
         page.pools.pick('3001')
         dialog = self.open_mobile(page)
+        self.assertIn('仅在你点击复制或保存时导出 UID 和抽卡记录。OK-SP 不会上传，请只发给自己。', self.words(dialog))
         dialog.copy_button.click()
         self.clipboard.setText.assert_called_once()
         copied = self.clipboard.setText.call_args.args[0]
@@ -166,8 +167,8 @@ class MobilePageTests(unittest.TestCase):
         self.assertTrue(dialog.image.isNull())
 
     def test_escape_dismisses_only_the_enlarged_code(self):
-        from PySide6.QtCore import Qt
-        from PySide6.QtTest import QTest
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QKeyEvent
 
         self.store.add('0007', ui.ROLES)
         dialog = self.open_mobile(self.page(self.importer))
@@ -177,7 +178,7 @@ class MobilePageTests(unittest.TestCase):
         zoom = dialog.zoom_dialog
         self.assertIsNotNone(zoom)
         self.assertTrue(zoom.isVisible())
-        QTest.keyClick(zoom, Qt.Key.Key_Escape)
+        self.app.sendEvent(zoom, QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier))
         self.settle(lambda: dialog.zoom_dialog is None)
         self.assertIsNone(dialog.zoom_dialog)
         self.assertTrue(dialog.isVisible() and dialog.copy_button.isEnabled())
