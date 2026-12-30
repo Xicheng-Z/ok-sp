@@ -190,6 +190,7 @@ def transition(e, i, restore=False):
         if os.path.lexists(dst) or guard.fingerprint(src)!=e['fingerprint']:
             raise ValueError('快捷方式发生变化')
         src.rename(dst)
+        e['started'] = True
         if guard.fingerprint(dst)!=e['fingerprint']:
             raise ValueError('快捷方式校验失败')
     elif kind == 'Run':
@@ -208,6 +209,7 @@ def transition(e, i, restore=False):
                 if value!=e['original']:
                     raise ValueError('Run 已变化')
                 winreg.DeleteValue(k,name)
+                e['started'] = True
     elif kind == '登录任务':
         task = task_for(row)
         if task_identity(task.Xml)!=task_identity(e['xml']):
@@ -216,6 +218,8 @@ def transition(e, i, restore=False):
             if restore:
                 return
             raise ValueError('任务状态变化')
+        # COM 调用可能在任务状态已写入后报错，保留这次写入的恢复记录。
+        e['started'] = True
         task.Enabled = restore
         if bool(task.Enabled)!=restore:
             raise ValueError('未能切换任务')
@@ -231,6 +235,7 @@ def transition(e, i, restore=False):
             if current != (e.get('applied') if restore else original):
                 raise ValueError('应用包启动配置已变化')
             winreg.SetValueEx(k,'State',0,winreg.REG_DWORD,2 if restore else 0)
+            e['started'] = True
             result = guard.read(k)
             expected = dict(original['values'],State=[2 if restore else 0,4])
             if result['values']!=expected:
@@ -267,11 +272,15 @@ def apply(entries):
     for i,e in enumerate(entries):
         if not guard.idle():
             raise RuntimeError('会话已变化')
-        e['started']=True
-        backup(entries)
+        # 先落盘写入意图以便进程崩溃后恢复。内存只在通过预检并执行写入时标记，
+        # 避免把预检失败（如用户刚删除 Run 项）当成本程序已修改。
+        intent = entries.copy()
+        intent[i] = dict(e, started=True)
+        backup(intent)
         try:
-            transition(e,i)
+            transition(e, i)
         except Exception:
+            backup(entries)
             guard.save(ROOT/'failed.json', {'name': e['row'][1], 'type': e['row'][0]})
             raise
         backup(entries)

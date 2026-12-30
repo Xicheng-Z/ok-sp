@@ -14,14 +14,29 @@ SECTION = re.compile(rb'(?m)^\[/Script/Engine\.GameUserSettings\]\r?\n')
 FIELD = re.compile(rb'(?m)^(' + b'|'.join(k.encode() for k in KEYS) + rb')=(\d+)(?=\r?$)')
 
 
-def paths():
-    exe = Path(os.getenv('OK_SP_CHILD_GAME_PATH', ''))
-    if (not exe.is_absolute() or exe.name.lower() != 'silverpalaceclient-win64-shipping.exe'
-            or not exe.is_file() or exe.parent.name.lower() != 'win64'):
+def paths(game):
+    from src.config import GAME_EXE
+    exe = Path(game or '')
+    if (not exe.is_absolute() or exe.name.casefold() != GAME_EXE.casefold()
+            or not exe.is_file() or exe.parent.name.lower() != 'win64' or len(exe.parents) < 3):
         raise ValueError('游戏路径无法核实')
     ini = exe.parents[2] / 'Saved/Config/WindowsClient/GameUserSettings.ini'
     if not ini.is_file() or ini.resolve() != ini.absolute() or ini.stat().st_nlink != 1:
         raise ValueError('配置文件不存在或为链接')
+    return exe, ini
+
+
+def _identity(exe):
+    info = exe.stat()
+    return [info.st_dev, info.st_ino]
+
+
+def _backup_paths(record):
+    # 旧版记录没有可执行文件路径，只允许用旧环境变量并匹配原配置文件。
+    game = record['game'] if 'game' in record else os.getenv('OK_SP_CHILD_GAME_PATH')
+    exe, ini = paths(game)
+    if str(ini) != record['path'] or ('game' in record and _identity(exe) != record.get('identity')):
+        raise ValueError('备份对应的游戏或配置路径已变化')
     return exe, ini
 
 
@@ -38,17 +53,15 @@ def fields(data):
 def save_before(root, game, settings, session):
     if not settings.get('backup_resolution'):
         return
-    exe, ini = paths()
-    if not exe.samefile(game):
-        raise ValueError('游戏路径与独立版不符')
+    exe, ini = paths(game)
     pending = root/'game-size.json'
     if pending.exists():
         raise ValueError('已有游戏配置备份，保留首次记录')
     child = (CHILD_DESKTOPS.get(settings.get('desktop_size') or '1080p') if settings.get('game_fullscreen')
              else CHILD_SIZES.get(settings.get('game_size')))
     values, _ = fields(ini.read_bytes())
-    guard.save(pending, dict(session=session, path=str(ini), original=values, child=child and list(child),
-                             armed=False))
+    guard.save(pending, dict(session=session, game=str(exe), identity=_identity(exe), path=str(ini),
+                             original=values, child=child and list(child), armed=False))
 
 
 def mark(root, probe):
@@ -57,8 +70,8 @@ def mark(root, probe):
     if not pending.exists():
         return
     record = protocol.read_json(pending)
-    exe, ini = paths()
-    if (probe.get('session') != record['session'] or str(ini) != record['path']
+    exe, ini = _backup_paths(record)
+    if (probe.get('session') != record['session']
             or not probe.get('game_path') or not exe.samefile(probe['game_path'])):
         raise ValueError('游戏身份不一致')
     current, _ = fields(ini.read_bytes())
@@ -99,8 +112,8 @@ def restore(root):
     record = protocol.read_json(pending)
     result = '未确认启动，跳过'
     if record['armed']:
-        exe, ini = paths()
-        if str(ini) != record['path'] or not guard.idle():
+        exe, ini = _backup_paths(record)
+        if not guard.idle():
             raise ValueError('路径或会话已变化')
         data = ini.read_bytes()
         updated = merged(record, data)

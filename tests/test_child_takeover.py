@@ -47,12 +47,59 @@ class LiveTakeover(unittest.TestCase):
     def test_partial_rollback(self):
         t=self.t
         entries=[dict(row=['Run',str(i),'sample.exe']) for i in range(3)]
-        with patch.object(t,'transition',side_effect=[None,OSError(),None,None]) as action:
+        def fail_after_write(entry, index, restore=False):
+            entry['started'] = True
+            if index == 1 and not restore:
+                raise OSError()
+
+        with patch.object(t, 'transition', side_effect=fail_after_write) as action:
             with self.assertRaises(OSError):
                 t.apply(entries)
             self.assertTrue(t.restore())
             self.assertEqual([c.args[1] for c in action.call_args_list],[0,1,1,0])
             self.assertFalse(t.journal_path().exists())
+
+    def test_user_removed_run_before_apply_is_not_recreated(self):
+        t = self.t
+        entry = dict(row=['Run', 'demo', 'sample.exe'], original=['sample.exe', 1])
+        with (patch.object(t, 'key'), patch.object(t, 'run_value', return_value=None),
+              patch('winreg.DeleteValue') as delete, patch('winreg.SetValueEx') as write):
+            with self.assertRaisesRegex(ValueError, 'Run 已变化'):
+                t.apply([entry])
+            self.assertTrue(t.restore())
+            delete.assert_not_called()
+            write.assert_not_called()
+
+    def test_user_disabled_logon_task_before_apply_stays_disabled(self):
+        from types import SimpleNamespace
+
+        t = self.t
+        xml = '<Task><Settings><Enabled>true</Enabled></Settings></Task>'
+        entry = dict(row=['登录任务', 'demo', 'sample.exe'], xml=xml)
+        task = SimpleNamespace(Xml=xml.replace('true', 'false'), Enabled=False)
+        with patch.object(t, 'task_for', return_value=task):
+            with self.assertRaisesRegex(ValueError, '任务状态变化'):
+                t.apply([entry])
+            self.assertTrue(t.restore())
+            self.assertFalse(task.Enabled)
+
+    def test_mixed_batch_only_restores_our_changes(self):
+        t = self.t
+        values = {'first': ['sample.exe', 1]}
+        entries = [dict(row=['Run', name, 'sample.exe'], original=['sample.exe', 1])
+                   for name in ('first', 'removed')]
+
+        def write(key, name, reserved, kind, value):
+            values[name] = [value, kind]
+
+        with (patch.object(t, 'key'), patch.object(t, 'run_value', side_effect=lambda key, name: values.get(name)),
+              patch('winreg.DeleteValue', side_effect=lambda key, name: values.pop(name)),
+              patch('winreg.SetValueEx', side_effect=write)):
+            with self.assertRaisesRegex(ValueError, 'Run 已变化'):
+                t.apply(entries)
+            self.assertEqual(values, {})
+            self.assertTrue(t.restore())
+            self.assertEqual(values, {'first': ['sample.exe', 1]})
 
     def test_msix_user_change_same_value(self):
         t=self.t

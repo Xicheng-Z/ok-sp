@@ -2389,10 +2389,11 @@ def install():
             self.settings_group.add_row(SettingRow(
                 '游戏启动分辨率', '窗口模式下次启动生效。720p 桌面建议开启游戏全屏。', panel,
                 control_width=280))
-            self.backup_resolution = Switch(self.settings.get('backup_resolution', False), self)
-            self.backup_resolution.toggled.connect(self._set_backup_resolution)
-            self.settings_group.add_row(SettingRow(
-                '备份游戏分辨率配置', '注销后恢复启动前的配置，检测到其他尺寸时保留修改。', self.backup_resolution))
+            if child_startup_isolation.TAKEOVER:
+                self.backup_resolution = Switch(self.settings.get('backup_resolution', False), self)
+                self.backup_resolution.toggled.connect(self._set_backup_resolution)
+                self.settings_group.add_row(SettingRow(
+                    '备份游戏分辨率配置', '注销后恢复启动前的配置，检测到其他尺寸时保留修改。', self.backup_resolution))
             # 留出子会话预览空间，保留框架对长说明的自动换行。
             self.aspect_view.setMinimumSize(224, 126)
             for row in self.settings_group.rows:

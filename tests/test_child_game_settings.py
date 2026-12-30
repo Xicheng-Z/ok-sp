@@ -19,12 +19,16 @@ class SettingsTests(TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.ini = self.root/'GameUserSettings.ini'
-        self.exe = self.root/'Game.exe'
+        from src.config import GAME_EXE
+        self.ini = self.root / 'Saved/Config/WindowsClient/GameUserSettings.ini'
+        self.exe = self.root / 'Binaries/Win64' / GAME_EXE
+        self.ini.parent.mkdir(parents=True)
+        self.exe.parent.mkdir(parents=True)
         self.exe.touch()
         self.ini.write_bytes(config())
         self.probe = dict(session=4, game_path=str(self.exe))
-        self.enterContext(patch.object(settings, 'paths', return_value=(self.exe, self.ini)))
+        self.enterContext(patch.dict(settings.os.environ))
+        settings.os.environ.pop('OK_SP_CHILD_GAME_PATH', None)
         self.enterContext(patch.object(settings.guard, 'idle', return_value=True))
         self.running = self.enterContext(patch.object(settings, 'game_running', return_value=False))
         self.options = dict(backup_resolution=True, game_fullscreen=True, desktop_size='720p')
@@ -32,6 +36,43 @@ class SettingsTests(TestCase):
     def begin(self):
         settings.save_before(self.root, self.exe, self.options, 4)
         settings.mark(self.root, self.probe)
+
+    def test_device_path_survives_environment_change(self):
+        self.ini.write_bytes(config((1920, 1080)))
+        settings.save_before(self.root, str(self.exe), self.options, 4)
+        settings.os.environ['OK_SP_CHILD_GAME_PATH'] = str(self.root / 'other.exe')
+        settings.mark(self.root, self.probe)
+        self.ini.write_bytes(config())
+        settings.restore(self.root)
+        self.assertEqual(self.ini.read_bytes(), config((1920, 1080)))
+
+    def test_changed_executable_preserves_configuration_and_backup(self):
+        self.ini.write_bytes(config((1920, 1080)))
+        self.begin()
+        self.exe.rename(self.exe.with_suffix('.old'))
+        self.exe.touch()
+        self.ini.write_bytes(config())
+        with self.assertRaises(ValueError):
+            settings.restore(self.root)
+        self.assertEqual(self.ini.read_bytes(), config())
+        self.assertTrue((self.root / 'game-size.json').exists())
+
+    def test_legacy_backup_requires_matching_environment(self):
+        from ok.child_session import protocol
+
+        self.ini.write_bytes(config((1920, 1080)))
+        self.begin()
+        pending = self.root / 'game-size.json'
+        record = protocol.read_json(pending)
+        del record['game'], record['identity']
+        settings.guard.save(pending, record)
+        self.ini.write_bytes(config())
+        with self.assertRaises(ValueError):
+            settings.restore(self.root)
+        self.assertTrue(pending.exists())
+        settings.os.environ['OK_SP_CHILD_GAME_PATH'] = str(self.exe)
+        settings.restore(self.root)
+        self.assertEqual(self.ini.read_bytes(), config((1920, 1080)))
 
     def test_disabled_does_not_back_up(self):
         self.options['backup_resolution'] = False
