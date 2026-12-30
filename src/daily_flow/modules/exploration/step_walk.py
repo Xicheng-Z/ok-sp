@@ -85,6 +85,9 @@ def walk_segment(task, native, lease, route, segment_id, tracker, inspect, *, re
     ready() 须为非阻塞检查，仅在本段可通行、授权有效、无人接管、没有待核验操作时返回 True。
     每次持键前和持键中都复核。返回 Arrival 或停下抛出异常，不补发、不自动切换路线。
     """
+    # 子会话没有宿主 WGC 和后台消息绑定。先拒绝，不能触碰该驱动的窗口或取帧接口。
+    if getattr(native, 'is_child_session', False):
+        raise RuntimeError('探索短步只支持宿主后台窗口，不支持子会话')
     if (type(max_steps) is not int or not 1 <= max_steps <= 200
             or type(timeout) not in (int, float) or not 0 < timeout <= 120):
         raise ValueError('探索步数或时间上限无效')
@@ -104,8 +107,8 @@ def walk_segment(task, native, lease, route, segment_id, tracker, inspect, *, re
         lease.assert_valid()
         check_key_runtime(task)
         native.check()
-        if (native.is_background is not True or post is None or native._post is not post
-                or getattr(native, 'is_child_session', False) or task.executor is not executor
+        if (getattr(native, 'is_child_session', False) or native.is_background is not True
+                or post is None or native._post is not post or task.executor is not executor
                 or executor.method is not capture or native.capture is not capture
                 or capture.hwnd_window is not window or native.hwnd_window is not window
                 or native.target != hwnd or window.hwnd != hwnd or post.hwnd != hwnd

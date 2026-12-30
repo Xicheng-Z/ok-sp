@@ -637,6 +637,7 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     (r'没看清培养目标里的怪物、数量或前往按钮|没看清聚集区的位置或前往按钮',
      _U, None, '核对培养目标和地图上的聚集区'),
     (r'没有确认聚集区开战，已停下|聚集区战斗后没有回到大世界，已停下', _U, None, RETURN_HOME),
+    (r'探索短步只支持宿主后台窗口，不支持子会话', _N, None, '请在宿主桌面选择后台窗口模式'),
     # 自动采集
     (r'已录好路线「.+」，.+|走完 \d+ 条路线，.+', Kind.FINISHED, None, ''),
     (r'采集有路段未走完，.+', Kind.PARTIAL, None, '查看跳过的路段，必要时重新录制'),

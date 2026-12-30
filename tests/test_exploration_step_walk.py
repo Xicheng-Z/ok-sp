@@ -200,6 +200,24 @@ class StepTest(TestCase):
             self.follow(START)
         self.assertEqual(self.events, ['+d', '-d'])
 
+    def test_child_rejected_before_host_access_or_input(self):
+        from src.daily_flow.failure import Kind, known_cause
+
+        class Child:
+            is_child_session = True
+
+            def __getattr__(self, name):
+                raise AssertionError(f'子会话不应访问 {name}')
+
+        self.native = Child()
+        with patch.object(walk, '_foreground', side_effect=AssertionError), self.assertRaisesRegex(RuntimeError, '子会话') as caught:
+            self.follow(START)
+        self.lease.assert_valid.assert_not_called()
+        self.task.executor.check_enabled.assert_not_called()
+        self.assertEqual(self.events, [])
+        self.assertEqual(len(self.scene), 2)
+        self.assertIs(known_cause(str(caught.exception)).kind, Kind.NOT_SUBMITTED)
+
     def test_driver_cannot_fall_back_to_global_input(self):
         for key, value in (('is_background', False), ('_post', None)):
             with patch.object(self.native, key, value), self.assertRaisesRegex(RuntimeError, '绑定'):
