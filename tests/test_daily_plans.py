@@ -101,15 +101,28 @@ class PlanTests(TestCase):
         self.assertEqual(self.config, initial)
 
     def test_single_selection_returns_only_checkmarks_even_after_restart(self):
+        from src.daily_flow import extras
+        from tests.test_daily_order import run, steps
         plans = Plans(self.task)
         before = dict(self.config)
+        saved = self.file.read_bytes()
+        active = plans.active
+        entries = json.loads(plans.path.read_bytes())['plans']
         restore = plans.borrow_selection('邮件')
         self.assertEqual([k for k in order.DEFAULT if self.config[k]], ['邮件'])
+        self.assertEqual(self.file.read_bytes(), saved)
+        self.assertEqual(plans.active, active)
+        self.assertEqual(json.loads(plans.path.read_bytes())['plans'], entries)
         self.config[BUDGET] = before[BUDGET] + 30
         restore()
         self.assertEqual(self.config, {**before, BUDGET: before[BUDGET] + 30})
         before = dict(self.config)
         plans.borrow_selection('成就奖励')
+        log = []
+        task = SimpleNamespace(config={**self.config, '自动执行授权': True})
+        run(task, steps(log))
+        self.assertEqual([module for module, _ in log], ['achievement'])
+        self.assertFalse(extras.chosen(task.config))
         self.assertFalse(self.reopen().cleared)
         self.assertEqual(self.config, before)
 

@@ -341,6 +341,12 @@ class Today(Board):
     def fixed(self, tile):
         return not self.picked(tile)
 
+    def picked(self, tile):
+        # 单跑只改变执行范围，清单仍显示玩家原来的选择和编号。
+        if self.desk.temporary:
+            return tile.key in self.desk.temporary.picked
+        return super().picked(tile)
+
     def walk(self):
         return [t for t in self.line() if self.picked(t)] + [t for t in self.tiles if not self.picked(t)]
 
@@ -403,7 +409,8 @@ class Today(Board):
             for i, tile in enumerate(own):
                 put(tile, i, y + HEAD, small + self.gap, part)
                 move(tile.m, 0)
-                move(tile.o, dim)
+                single = self.desk.temporary
+                move(tile.o, 1. if single and single.tile.key == tile.key else dim)
             if own:
                 y += HEAD - (-len(own) // n) * (small + self.gap)
         self.fit(y - self.gap, still, move)
@@ -456,12 +463,15 @@ class Today(Board):
             self.running = active
             if active:
                 self.desk.close_sheet()
-                self.scroll_to(0, feel=(.40, 1.))
+                if not self.desk.temporary:
+                    self.scroll_to(0, feel=(.40, 1.))
                 self.desk.hint()        # 「撤销」不留到跑起来以后，马上写做到第几项
             self.place()
         said = plain.cards(self.task)
+        single = self.desk.temporary
         for tile in self.tiles:
-            say = said.get(tile.key) if not active or self.picked(tile) else None
+            included = tile.key == single.tile.key if single else self.picked(tile)
+            say = said.get(tile.key) if not active or included else None
             now = active and say is not None and say.kind == 'now'
             if now and not tile.glow.to:
                 tile.flow.jump(0)

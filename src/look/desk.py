@@ -2,7 +2,9 @@
 
 启动、停止、读写设置都用框架原来的函数，这里只管样子和操作。框架自带的列表和详情仍在，只是藏起来。
 """
+from collections.abc import Callable
 from itertools import groupby
+from typing import NamedTuple
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QLinearGradient, QPainter, QPixmap, QRegion
@@ -863,6 +865,12 @@ class Stage(QWidget):
                 p.restore()
 
 
+class SingleRun(NamedTuple):
+    tile: Tile
+    picked: frozenset[str]
+    restore: Callable | None
+
+
 class Desk(QWidget):
     """整个任务页。"""
 
@@ -1509,8 +1517,8 @@ class Desk(QWidget):
         from src.daily_flow import plain
         if not self.board.running:
             return []
-        if self.temporary and self.temporary[0] is not self.task:
-            return [(f'正在做 {base.display_name(self.temporary[0])}', 'now')]
+        if self.temporary:
+            return [(f'单次运行 · {self.temporary.tile.name}', 'now')]
         return plain.headline(self.task) or [('正在准备日常', '')]
 
     def headline(self):
@@ -1821,17 +1829,17 @@ class Desk(QWidget):
             return self.refresh()
         self.close_sheet(True)
         target = tile.task
+        picked = frozenset(t.key for t in self.board.tiles if self.board.picked(t))
         restore = None
         if target is self.task:
             if not self.plans:
                 return self.hint('日常方案不可用，请检查后重试')
             try:
                 restore = self.plans.borrow_selection(tile.key)
-            except ValueError as error:
+            except (ValueError, OSError) as error:
                 return self.hint(str(error))
-        self.temporary = target, restore
+        self.temporary = SingleRun(tile, picked, restore)
         try:
-            self.reload()
             self.play(target)
         except Exception:
             if self.temporary:
@@ -1839,19 +1847,17 @@ class Desk(QWidget):
             raise
 
     def finish_one(self):
-        _, restore = self.temporary
+        restore = self.temporary.restore
         if restore:
             try:
                 restore()
-            except ValueError as error:
+            except (ValueError, OSError) as error:
                 return self.hint(str(error))
         self.temporary = None
-        if self.board:
-            self.reload()
 
     def press(self):
         """右上角的键。从清单点进来的设置页上只管停止和继续，不从这里开始整个日常。"""
-        task = self.temporary[0] if self.temporary and self.board else self.task
+        task = self.temporary.tile.task if self.temporary and self.board else self.task
         if self.board and (self.came or self.temporary) and not (base.task_active(task) or task.enabled and task.paused):
             return self.refresh()
         if self.temporary and self.board:
@@ -1875,7 +1881,7 @@ class Desk(QWidget):
     def refresh(self):
         if self.temporary:
             from src.daily_preset_dialog import busy
-            if not busy(self.temporary[0]):     # 从排队到真正开始有一小段什么都不亮，那时还不能把勾选还回去
+            if not busy(self.temporary.tile.task):     # 从排队到开始的空隙里仍要保留本次执行范围
                 self.finish_one()
         self.list.refresh()
         if self.shelf:
@@ -1901,7 +1907,7 @@ class Desk(QWidget):
         else:
             self.power.hide()
             waiting = self.came is not None
-            running = self.temporary[0] if self.board and self.temporary else task
+            running = self.temporary.tile.task if self.board and self.temporary else task
             paused = bool(running.enabled and running.paused)
             self.once.setVisible(isinstance(self.came, Today.make) and not active and not paused)
             self.once.setEnabled(not self.once.isHidden() and not self.locked())

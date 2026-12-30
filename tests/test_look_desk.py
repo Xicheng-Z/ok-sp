@@ -1378,10 +1378,12 @@ class DeskTests(unittest.TestCase):
         clock.settle()
         before = dict(self.daily.config)
         saved = dict(d.plans.data[d.plans.active])
+        positions = [(t.key, t.slot, t.no) for t in b.line() if b.picked(t)]
         calls = []
 
         def start(task, parent):
-            calls.append((task, [t.key for t in b.tiles if b.picked(t)]))
+            self.assertEqual([(t.key, t.slot, t.no) for t in b.line() if b.picked(t)], positions)
+            calls.append((task, [t.key for t in b.tiles if self.daily.config[t.key]]))
 
         self.enterContext(patch.object(base, 'start_task', start))
         for tile in b.tiles:
@@ -1480,7 +1482,7 @@ class DeskTests(unittest.TestCase):
         calls = []
 
         def start(task, parent):
-            calls.append((task, [t.key for t in b.line() if b.picked(t)], dict(task.config)))
+            calls.append((task, [t.key for t in b.line() if self.daily.config[t.key]], dict(task.config)))
 
         with patch.object(base, 'start_task', start):
             for tile in b.tiles:
@@ -1532,7 +1534,9 @@ class DeskTests(unittest.TestCase):
             d.run_one(mail)
             start.assert_called_once_with(self.daily, d)
             d.refresh()
-            self.assertEqual([t.key for t in b.tiles if b.picked(t)], ['邮件'])
+            clock.settle()
+            self.assertEqual([t.key for t in b.tiles if self.daily.config[t.key]], ['邮件'])
+            self.assertEqual([t.key for t in b.tiles if b.picked(t)], [t.key for t in b.tiles if before[t.key]])
             controller.starting = False
             d.refresh()
         self.assertEqual(dict(self.daily.config), before)
