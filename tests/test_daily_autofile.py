@@ -365,6 +365,22 @@ class ContinueTests(unittest.TestCase):
         result.write_text(json.dumps(dict(meta, status='已归档', sha256='0'*64)), encoding='utf-8')
         self.assertEqual(self.root.filed_today(lambda _: True), ([], {'coffee'}))
 
+    def test_manual_archive_supersedes_only_its_own_unchecked_copy(self):
+        from src.daily_flow.journal import archive_pending_record, list_pending_records
+        path, copy, _, _ = self.coffee_archive()
+        path.write_bytes(copy.read_bytes())  # 自动归档写完结果后中断，原件还在。
+        record, = list_pending_records(self.root)
+        archive_pending_record(record, journal=self.root, confirmed=True, lease_manager=WindowLeaseManager())
+        self.assertEqual(self.root.filed_today(lambda _: True), ([], set()))
+
+        self.root.coffee_reward().begin(ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim',
+                                                   '空闲行程 100 → 80，获得道具 20000', mutating=True))
+        self.play(FakeModule('vine'))
+        pending, uncertain = self.root.filed_today(lambda _: True)
+        self.assertFalse(uncertain)
+        self.assertEqual(len(pending), 1)
+        self.assertNotEqual(pending[0].digest, record.digest)
+
     def test_failed_archive_needs_the_same_original(self):
         path, copy, result, meta = self.coffee_archive()
         result.write_text(json.dumps(dict(meta, status='未归档：无法移出原记录')), encoding='utf-8')

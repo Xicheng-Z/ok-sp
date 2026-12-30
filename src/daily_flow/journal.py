@@ -133,7 +133,7 @@ class ActionJournal:
         kinds = {path.stem: (kind, path) for kind, path in _record_paths(self) if kind in _ENERGY | _TRIPS}
         names = set(_list_names(folder))
         pairs = {m[0]: m for name in sorted(names) if (m := _ARCHIVED_NAME.match(name)) and m['stem'] in kinds}
-        originals, verified, uncertain = {}, set(), set()
+        originals, verified, uncertain, manual = {}, set(), set(), set()
         for base, name in pairs.items():
             kind, path = kinds[name['stem']]
             if kind not in originals:
@@ -156,11 +156,12 @@ class ActionJournal:
                 continue  # 原位锁仍有效，本轮移出时才预留。
             if paired and status == '已归档':
                 verified.add(key)
+                manual.add(key)
                 continue
             if paired and status == _UNCHECKED and record.cost is not None:
                 verified.add(key)
                 if record.cost and today(datetime.fromisoformat(record.created_at)):
-                    found[record.digest] = record
+                    found[key] = record
                 continue
             # 对不上时，任一时间落在今天就不能退回额度。
             times = [record.created_at if record else '', meta.get('created_at')]
@@ -172,7 +173,7 @@ class ActionJournal:
             if today(stamp) or any(today(datetime.fromisoformat(t)) for t in times if _valid_time(t)):
                 uncertain.add(key)
         # 中断留下的副本可能早于同一笔的完整归档，等全部核对后再判定。
-        return list(found.values()), {kind for kind, _ in uncertain - verified}
+        return [record for key, record in found.items() if key not in manual], {kind for kind, _ in uncertain - verified}
 
     def file_unverified(self, lease, previous=None):
         """仅留档已知的非扣费分项；复用原归档保护，明确结果未核对。"""
