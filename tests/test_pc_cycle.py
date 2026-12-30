@@ -1009,3 +1009,30 @@ class MailEscRetryTests(unittest.TestCase):
         self.assertTrue(result.returned_home)
         self.assertEqual(final, HOME)
         self.assertGreaterEqual(elapsed, 2.4 + 32 * .15)  # 切页等待 16 次、恢复守候 32 次成功读取
+
+
+class OverlayCloseOcrFallbackTests(unittest.TestCase):
+    def _read_overlay(self, title_hit, ocr_text):
+        import numpy as np
+        from src.daily_flow.modules import pc_ui
+
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        task = SimpleNamespace(ocr=lambda *a, **kw: [SimpleNamespace(name=ocr_text)])
+
+        def fake_hit(img, features, spec, threshold, **kw):
+            if spec.name == 'sp_auto_obtained' and title_hit:
+                return (960, 230)
+            return None
+
+        with patch.object(pc_ui, 'unique_hit', fake_hit):
+            return pc_ui.read_pc(frame, task, object(), 'mail')
+
+    def test_title_with_close_ocr_fallback_detects_overlay(self):
+        snap = self._read_overlay(True, '点击空白区域关闭')
+        self.assertEqual(snap.page, OVERLAY)
+        self.assertEqual(snap.targets, (Target(CLOSE, (960, 910)),))
+
+    def test_close_ocr_alone_without_title_does_not_detect_overlay(self):
+        snap = self._read_overlay(False, '点击空白区域关闭')
+        self.assertNotEqual(snap.page, OVERLAY)
+        self.assertEqual(snap.targets, ())
