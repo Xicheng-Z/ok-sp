@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from math import hypot, isfinite
 
 from .grid_layout import Layout, Point
-from .terrain_walk import Node, Patch
+from .terrain_walk import Patch
 
 
 @dataclass(frozen=True)
@@ -26,16 +26,17 @@ def approach(patch: Patch, origin: tuple[float, float], layout: Layout, *, near:
         return None
     ox, oy = origin
 
-    def cell(point: Point) -> Node:
+    def cell(point: Point) -> Point:
+        # 只有步行节点位于格心。观测距离和视线使用物体在格内的真实位置。
         x, y, z = point
-        return round((x-ox)/patch.cell), round((y-oy)/patch.cell), z
+        return (x-ox)/patch.cell, (y-oy)/patch.cell, z
 
     def positions(target):
         return patch.viewpoints(target, near=near, far=far, eye=eye, above=above)
 
     core = cell(layout.core)
     seat = cell(layout.seated)
-    if core[:2] == seat[:2]:
+    if tuple(map(round, core[:2])) == tuple(map(round, seat[:2])):
         return None
     starts = positions(core)
     ends = {p for p in positions(seat) if p[:2] not in avoid}

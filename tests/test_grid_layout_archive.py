@@ -1,11 +1,16 @@
 """在内存中生成最小资料包，核对缺失、冲突和损坏。"""
 import json
+import sys
+from contextlib import redirect_stderr
 from hashlib import sha256
-from io import BytesIO
+from io import BytesIO, StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import TestCase
-from zipfile import ZipFile
+from unittest.mock import patch
+from zipfile import ZIP_DEFLATED, ZipFile
 
-from tools.grid_layout import inspect
+from tools.grid_layout import inspect, main
 
 
 def _zip(rows):
@@ -54,6 +59,25 @@ class ArchiveTest(TestCase):
         for data in [_pack(damage=True), _pack(repeated=True)]:
             with self.assertRaises(ValueError):
                 inspect(data)
+
+    def test_corrupt_deflate_stream_reports_cli_error(self):
+        stream = BytesIO()
+        with ZipFile(stream, 'w', compression=ZIP_DEFLATED) as archive:
+            archive.writestr('SHA256SUMS.txt', 'a'*64 + '  分包/12_a.zip')
+            offset = archive.getinfo('SHA256SUMS.txt').header_offset
+        # 首个 DEFLATE 块使用保留块类型，保留有效的 ZIP 索引和本地文件头。
+        data = bytearray(stream.getvalue())
+        data[offset + 30 + len('SHA256SUMS.txt')] = 0x07
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'private.zip'
+            path.write_bytes(data)
+            errors = StringIO()
+            with patch.object(sys, 'argv', ['grid_layout', str(path)]), redirect_stderr(errors), \
+                    self.assertRaises(SystemExit) as error:
+                main()
+            self.assertEqual(error.exception.code, 2)
+            self.assertIn('无法核对本机资料', errors.getvalue())
+            self.assertNotIn(str(path), errors.getvalue())
 
     def test_gate_scan_is_opt_in_and_validates_frame_rotation(self):
         self.assertNotIn('同款门框', inspect(_pack(door_yaw=0)))

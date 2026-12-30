@@ -5,6 +5,7 @@ from math import ceil, floor, hypot, isfinite
 
 # (栅格横坐标、纵坐标、世界高度)。同一列上的街道和露台是不同节点。
 Node = tuple[int, int, float]
+Target = tuple[float, float, float]  # 格内连续坐标、世界高度
 Span = tuple[float, float, bool]  # 下界、上界、顶面是否可以提供支撑
 
 
@@ -16,7 +17,15 @@ class Body:
 
 
 def _number(value):
-    return type(value) in (float, int) and isfinite(value)
+    try:
+        return type(value) in (float, int) and isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _node(point):
+    return (isinstance(point, tuple) and len(point) == 3 and type(point[0]) is int
+            and type(point[1]) is int and _number(point[2]))
 
 
 class Patch:
@@ -39,17 +48,31 @@ class Patch:
         cells = range(-radius, radius+1)
         self._foot = [(x, y) for x in cells for y in cells
                       if hypot(max(0, abs(x)-.5), max(0, abs(y)-.5))*cell <= body.radius]
+        # 从中心向外检查，每列朝内的相邻列都已核实。
+        self._foot.sort(key=lambda p: abs(p[0])+abs(p[1]))
         self._cache = {}
 
     def _clear(self, x, y, z):
+        levels = {}
+        step, head = self.body.step, z+self.body.height
         for dx, dy in self._foot:
-            spans = self.columns.get((x+dx, y+dy), ())
-            # 边缘、缺失列和单薄栏杆均不能支撑整个角色。
-            margin = self.body.step * hypot(dx, dy)
-            if not any(flat and abs(z-hi) <= margin for _, hi, flat in spans):
+            top = None
+            for lo, hi, flat in self.columns.get((x+dx, y+dy), ()):
+                if lo > head:
+                    continue
+                # 非支撑物侵入身体时，即使很薄也不能拿跨阶余量抵消。
+                if hi > head or (not flat and hi > z):
+                    return False
+                if flat and (top is None or hi > top):
+                    top = hi
+            if top is None or abs(top-z) > step*hypot(dx, dy):
                 return False
-            if any(lo <= z+self.body.height and hi > z+margin for lo, hi, _ in spans):
+            # 大半径可以覆盖多级楼梯，但每一级都要有实际支撑，不能一次跨过总高差。
+            if dx and abs(top-levels[dx-(1 if dx > 0 else -1), dy]) > step:
                 return False
+            if dy and abs(top-levels[dx, dy-(1 if dy > 0 else -1)]) > step:
+                return False
+            levels[dx, dy] = top
         return True
 
     def surfaces(self, x: int, y: int) -> tuple[Node, ...]:
@@ -83,7 +106,9 @@ class Patch:
     def connect(self, starts: set[Node], goals: set[Node], *, max_nodes: int,
                 avoid: set[tuple[int, int]] | None = None) -> list[Node]:
         """在起点和终点的候选位置之间搜索，不因某个孤立近点放弃其他入口。"""
-        if type(max_nodes) is not int or max_nodes <= 0 or not goals:
+        # False 与 0 在集合中相等，须先排除未核实的坐标和层高。
+        if (type(max_nodes) is not int or max_nodes <= 0 or not goals
+                or not all(map(_node, starts)) or not all(map(_node, goals))):
             return []
         # 优先少经过待查区域，再比较长度。未知区域不增加支撑面，不能借此越过障碍。
         avoid = avoid or set()
@@ -109,17 +134,18 @@ class Patch:
                     heappush(queue, (total, other))
         return []
 
-    def visible(self, eye: Node, target: Node):
+    def visible(self, eye: Node, target: Target) -> bool:
         # 射线与每个经过的柱格求交。擦过格角时两侧也检查，不能漏掉细栏杆。
+        if not _node(eye) or not all(map(_number, target)):
+            return False
         x, y, z = eye
-        if (not all(type(t) is int for t in (*eye[:2], *target[:2]))
-                or not _number(z) or not _number(target[2])):
+        tx, ty, tz = target
+        dx, dy, dz = tx-x, ty-y, tz-z
+        if max(abs(dx), abs(dy)) > 80 or not _number(dz):
             return False
-        dx, dy, dz = (b-a for a, b in zip(eye, target))
-        if max(abs(dx), abs(dy)) > 80:
-            return False
-        for i in range(min(x, x+dx), max(x, x+dx)+1):
-            for j in range(min(y, y+dy), max(y, y+dy)+1):
+        # 格心两侧各半格，射线终点恰在边界时同时检查两列。
+        for i in range(ceil(min(x, tx)-.5), floor(max(x, tx)+.5)+1):
+            for j in range(ceil(min(y, ty)-.5), floor(max(y, ty)+.5)+1):
                 enter, leave = 0., 1.
                 if dx:
                     t = (i-x)/dx
@@ -137,16 +163,16 @@ class Patch:
                     return False
         return True
 
-    def viewpoints(self, target: Node, *, near: float, far: float, eye: float, above: float) -> set[Node]:
+    def viewpoints(self, target: Target, *, near: float, far: float, eye: float, above: float) -> set[Node]:
         """找出脚下有支撑、头部有净空、模型中视线无遮挡的观测点。实际可见性仍须复核。"""
         x, y, z = target
-        if (type(x) is not int or type(y) is not int or not all(_number(v) for v in (z, near, far, eye, above))
+        if (not all(_number(v) for v in (x, y, z, near, far, eye, above))
                 or not 0 < near <= far <= 40*self.cell or not 0 < eye < self.body.height or above <= 0):
             return set()
-        r = floor(far/self.cell)
+        r = far/self.cell
         result = set()
-        for i in range(x-r, x+r+1):
-            for j in range(y-r, y+r+1):
+        for i in range(ceil(x-r), floor(x+r)+1):
+            for j in range(ceil(y-r), floor(y+r)+1):
                 if not near <= hypot(x-i, y-j)*self.cell <= far:
                     continue
                 for p in self.surfaces(i, j):

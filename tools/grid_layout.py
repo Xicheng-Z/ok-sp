@@ -9,6 +9,7 @@ import io
 import json
 import math
 import sys
+import zlib
 from collections import Counter, defaultdict
 from dataclasses import asdict
 from hashlib import sha256
@@ -157,7 +158,8 @@ def main():
     args = parser.parse_args()
     try:
         summary = inspect(args.package, positions=args.positions, gates=args.gates)
-    except (OSError, BadZipFile, csv.Error, ValueError, TypeError, KeyError, AttributeError, RuntimeError, OverflowError):
+    except (OSError, BadZipFile, zlib.error, csv.Error, ValueError, TypeError, KeyError,
+            AttributeError, RuntimeError, OverflowError):
         parser.error('无法核对本机资料，请检查分包版本、格式和完整性')
     print(json.dumps(summary, ensure_ascii=False, indent=2, allow_nan=False))
 

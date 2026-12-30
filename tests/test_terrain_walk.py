@@ -49,6 +49,23 @@ class WalkTests(unittest.TestCase):
         grid[1, 0].append((12, 40, False))
         self.assertFalse(patch(grid).surfaces(0, 0))
 
+    def test_wide_body_detours_around_rail_or_abrupt_step(self):
+        for obstacle in ([(11, 19, False), deck(0)], [deck(0), deck(19)], [deck(19)], [deck(-19)]):
+            with self.subTest(obstacle=obstacle):
+                grid = flat()
+                grid[2, 0] = obstacle
+                area = Patch(grid, cell=10, body=Body(20, 60, 10))
+                self.assertFalse(area.surfaces(0, 0))
+                path = area.route((0, -3, 0), {(0, 3, 0)}, max_nodes=500)
+                self.assertTrue(path)
+                self.assertNotIn((0, 0, 0), path)
+
+    def test_wide_body_can_span_multiple_connected_stairs(self):
+        grid = {(x, y): [deck(5*x)] for x, y in flat()}
+        area = Patch(grid, cell=10, body=Body(20, 60, 6))
+        path = area.route((0, 0, 0), {(4, 0, 20)}, max_nodes=100)
+        self.assertEqual([p[2] for p in path], [0, 5, 10, 15, 20])
+
     def test_diagonal_does_not_cut_corner(self):
         grid = flat()
         grid.pop((2, -1))
@@ -66,6 +83,21 @@ class WalkTests(unittest.TestCase):
         self.assertIn((-5, 0, 0), points())
         grid.pop((-2, 0))
         self.assertNotIn((-5, 0, 0), points())
+
+    def test_missing_heights_and_flags_are_not_ground(self):
+        area = patch(flat())
+        for invalid in (None, False, float('nan')):
+            self.assertFalse(area.route((0, 0, invalid), {(1, 0, 0)}, max_nodes=20))
+            self.assertFalse(area.route((0, 0, 0), {(1, 0, invalid)}, max_nodes=20))
+        self.assertFalse(area.route((True, 0, 0), {(0, 0, 0)}, max_nodes=20))
+
+    def test_negative_fractional_target_and_cell_boundary(self):
+        grid = flat()
+        grid[-1, 0].append((4, 10, False))
+        area = patch(grid)
+        self.assertTrue(area.visible((2, 0, 7), (-.49, 0, 6)))
+        self.assertFalse(area.visible((2, 0, 7), (-.5, 0, 6)))
+        self.assertFalse(area.visible((2, 0, 7), (-.51, 0, 6)))
 
     def test_invalid_columns_not_used(self):
         for span in [(2, 1, True), (1, float('nan'), False), (1, 5, 1)]:
