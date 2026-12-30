@@ -82,7 +82,7 @@ class ClockTests(unittest.TestCase):
     def test_popup_read_is_exclusive_with_defence(self):
         from src.daily_flow import frame_gate
         read = frame_gate.read_frame
-        inputs = []
+        inputs, reads = [], []
 
         class Watch:
             live = False
@@ -105,14 +105,16 @@ class ClockTests(unittest.TestCase):
         def send(native, action, check, *, on_attempt):
             inputs.append((action, self.sim.now))
 
-        def popup(*args, **kwargs):
+        def popup(gate, task, *args, **kwargs):
             if inputs:
+                reads.append(watcher.live)
+                task.before_popup()     # mode_prompt.next_frame 点「取消」之前会叫它
                 inputs.append(('click', self.sim.now))
                 if watcher.live:
                     watcher.dispatch('dodge', lambda: None)
             else:
                 inputs.append(('first', self.sim.now))
-            return read(*args, **kwargs)
+            return read(gate, task, *args, **kwargs)
 
         with (patch.object(frame_gate, 'read_frame', popup),
               patch.object(combat, 'send_action', send),
@@ -120,6 +122,7 @@ class ClockTests(unittest.TestCase):
             self.fight('12A')
         self.assertIn('click', dict(inputs))
         self.assertNotIn('dodge', dict(inputs))
+        self.assertTrue(all(reads))     # 主循环等新画面的时候后台要能按，每圈一开始就让它停手等于永远按不出去
 
     def test_ambiguous_parry_with_dodge_cancels_pending_keys(self):
         scene = {**entries.SCENES['R'], **entries.DODGE, 'combat_parry_icon': RuntimeError('视觉目标存在多个匹配')}

@@ -181,6 +181,18 @@ class AnswerTests(unittest.TestCase):
         self.assertIn('简化模式', game.info['模式切换弹窗'])
         self.assertIsNone(game.driver.point)
 
+    def test_the_task_is_told_right_before_the_box_is_cancelled(self):
+        """后台也会按键的战斗要在点「取消」之前停手；没有弹窗时不叫它，不然每张画面都停一次。"""
+        game = Game()
+        told = []
+        game.task.before_popup = lambda: told.append(len(game.points))
+        game.play(5)
+        self.assertEqual((told, game.points), ([0], [CANCEL]))
+        game = Game(*[WORLD]*5)
+        game.task.before_popup = lambda: told.append('没有弹窗')
+        game.play(5)
+        self.assertEqual(told, [0])
+
     def test_one_picture_or_a_change_before_the_press_gets_no_click(self):
         other = ('提示', 519, 326), ('是否返回登录界面？', 960, 526), *BUTTONS
         moving = (*WORDS[:2], ('取消', 788, 710), BUTTONS[1])

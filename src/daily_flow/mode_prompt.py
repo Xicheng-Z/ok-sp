@@ -75,6 +75,8 @@ def next_frame(task, capture):
         check_key_runtime(task)
         if driver.point is not None and not _same(cancel_button(capture(), task), point):
             raise _Changed
+    if pause := getattr(task, 'before_popup', None):
+        pause()     # 后台也会按键的战斗先停手，点完弹窗、认过新画面再放开
     for _ in range(CLICKS):
         frame = capture()
         if not _same(cancel_button(frame, task), point):

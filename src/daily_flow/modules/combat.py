@@ -1127,14 +1127,15 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
     try:
         if sender is not None:
             sender.start(guard)
+        task.before_popup = lambda: defence and defence.park()      # 取画面时会顺手点掉「模式切换」弹窗，那一下后台不许按
         while True:
             guard()
             if sender is not None:
                 sender.check()
             attack_hold.check()
+            frame = read_frame(gate, task, native, guard, capture=capture, release=let_go)     # 等新画面时后台照样能按
             if defence is not None:
-                defence.park()  # 取帧也可能点击关闭模式弹层
-            frame = read_frame(gate, task, native, guard, capture=capture, release=let_go)
+                defence.park()
             if recovered != recoveries():  # 也包括在 QTE 持键期间等过重连
                 recognition_start = monotonic()
                 if player is not None:
@@ -1414,6 +1415,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
             task.sleep(.002 if state['page'] == 'combat' else .065)
     finally:
         had_error = exc_info()[0] is not None
+        task.before_popup = None
         if had_draw_boxes:
             features._draw_boxes_enabled = prev_draw_boxes
         else:
