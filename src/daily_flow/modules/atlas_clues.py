@@ -102,7 +102,7 @@ def _read(raw, grid):
     required = {'id', 'x', 'y', 'type_id', 'zone', 'status', 'layer', 'sources', 'hint'}
     if len(set(header)) != len(header) or not required.issubset(header):
         raise ClueError('点位表头缺失或重复。')
-    markers, anchors, seen = {}, [], set()
+    markers, anchors, seen, boxes = {}, [], set(), {}
     for row in reader:
         if None in row or None in row.values():
             raise ClueError('点位行不完整。')
@@ -113,10 +113,15 @@ def _read(raw, grid):
         sources = row['sources'].split(';')
         if len(sources) != len(set(sources)) or not set(sources) <= {'tracker', 'silverpalace.gg', 'wiki'}:
             raise ClueError('点位来源不符。')
-        if row['layer'] != 'surface' or row['status'] == 'removed_on_tracker':
+        if row['status'] == 'removed_on_tracker':
             continue
         kind = int(row['type_id'])
         uv = float(row['x']), float(row['y'])
+        # 地下和未核实的箱子只用于排除坐标冲突，不进入可见列表。
+        if kind in BOXES and grid.contains(*uv):
+            boxes['SP' + key] = uv
+        if row['layer'] != 'surface':
+            continue
         if not grid.contains(*uv):
             raise ClueError('点位超出地图范围。')
         if kind == 124:
@@ -128,7 +133,7 @@ def _read(raw, grid):
             code = codes[0] if len(codes) == 1 else ''
             marker = Marker('SP' + key, kind, ZONES.get(row['zone'], '未分类'), uv, code, _access(hint))
             markers[marker.key] = marker
-    return markers, anchors
+    return markers, anchors, boxes
 
 
 def _check_alignment(pack, anchors):
@@ -145,7 +150,7 @@ def _check_alignment(pack, anchors):
         matched.add(nearby[0])
 
 
-def _chest_hints(pack, items: dict[str, Marker]) -> dict[str, Marker]:
+def _chest_hints(pack, items: dict[str, Marker], boxes) -> dict[str, Marker]:
     try:
         table = atlas_points.table_path(pack.root, '99', 'p_worldcollectobjtable')
         raw = _verified_bytes(table, 1024 * 1024, COLLECT_SHA)
@@ -156,13 +161,11 @@ def _chest_hints(pack, items: dict[str, Marker]) -> dict[str, Marker]:
     rows = csv.DictReader(io.StringIO(raw.decode('utf-8-sig'), newline=''), strict=True)
     chests = [(row, (float(row['PosX']), float(row['PosY']))) for row in rows if row['CollectType'] == '1']
     matches, counts = {}, Counter()
-    for key, point in items.items():
-        if point.kind not in BOXES:
-            continue
-        world = pack.grid.map_to_world(*point.uv)
+    for key, uv in boxes.items():
+        world = pack.grid.map_to_world(*uv)
         nearby = [row for row, xy in chests if dist(world, xy) < MATCH_WORLD]
         counts.update(row['ID'] for row in nearby)
-        if len(nearby) == 1:
+        if key in items and len(nearby) == 1:
             matches[key] = nearby[0]
 
     result = items.copy()
@@ -183,9 +186,9 @@ def load(pack, ground, source):
     if source.name != 'markers_merged.csv' or pack.grid.size != (6144, 4096) or len(pack.grid.tiles) != 24:
         raise ClueError('需要地面地图及对应的 markers_merged.csv。')
     _verified_bytes(source.with_name('LICENSE'), 8192, LICENSE_SHA)
-    items, anchors = _read(_verified_bytes(source, 1024 * 1024, CSV_SHA), pack.grid)
+    items, anchors, boxes = _read(_verified_bytes(source, 1024 * 1024, CSV_SHA), pack.grid)
     _check_alignment(pack, anchors)
-    items = _chest_hints(pack, items)
+    items = _chest_hints(pack, items, boxes)
     digest = hashlib.sha256(CSV_SHA.encode('ascii'))
     digest.update(ground)
     digest.update(repr((pack.grid.center_world, pack.grid.center_px, pack.grid.units_per_px)).encode('ascii'))
