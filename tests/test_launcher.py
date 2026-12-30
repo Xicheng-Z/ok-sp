@@ -2,13 +2,286 @@ import sys
 import unittest
 from itertools import chain, repeat
 from types import ModuleType, SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import numpy as np
 
 from src import child_session_agent as agent
 from src import launcher
 from src.daily_flow.window_retry import INTERRUPTIONS, WindowTemporarilyBlocked, blocked
+
+
+class LauncherClickTests(unittest.TestCase):
+    point = (420, 320)
+
+    def setUp(self):
+        self.gui, self.api, self.proc, self.user32 = Mock(), Mock(), Mock(), Mock()
+        self.gui.IsIconic.return_value = False
+        self.gui.IsWindow.return_value = True
+        self.gui.GetForegroundWindow.return_value = 99
+        self.gui.GetCursorPos.return_value = self.point
+        self.gui.WindowFromPoint.return_value = 7
+        self.api.GetCurrentThreadId.return_value = 100
+        self.proc.GetWindowThreadProcessId.side_effect = lambda h: (200 if h == 99 else 300, h)
+        try:
+            from pywintypes import error
+        except ImportError:
+            error = OSError
+        self.error = error(0, "SetForegroundWindow", "No error message is available")
+        self.gui.SetForegroundWindow.side_effect = self.error
+        self.enterContext(patch.dict(sys.modules, win32api=self.api, win32gui=self.gui,
+                                     win32con=Mock(), win32process=self.proc))
+        self.enterContext(patch.object(agent, "ctypes", Mock(windll=Mock(user32=self.user32))))
+        self.enterContext(patch.object(agent, "_root_window", side_effect=int))
+        self.keys = self.enterContext(patch.object(agent, "_pressed_vks", return_value=set()))
+        self.enterContext(patch.object(agent.time, "sleep"))
+
+    def assert_no_mouse(self):
+        self.api.SetCursorPos.assert_not_called()
+        self.user32.mouse_event.assert_not_called()
+
+    def assert_no_activation(self):
+        self.gui.ShowWindow.assert_not_called()
+        self.gui.BringWindowToTop.assert_not_called()
+        self.gui.SetForegroundWindow.assert_not_called()
+        self.proc.AttachThreadInput.assert_not_called()
+        self.user32.keybd_event.assert_not_called()
+
+    def assert_refused(self, reason="launcher window is not in front", **kwargs):
+        with self.assertRaisesRegex(RuntimeError, reason):
+            agent._click_launcher_button(7, self.point, **kwargs)
+        self.assert_no_mouse()
+
+    def test_already_in_front_only_checks_keys_before_move_and_down(self):
+        self.gui.GetForegroundWindow.return_value = 7
+        self.keys.side_effect = [set(), set()]
+        agent._click_launcher_button(7, self.point)
+        self.assert_no_activation()
+        self.assertEqual(self.keys.call_count, 2)
+        self.assertEqual([c.args[0] for c in self.user32.mouse_event.call_args_list], [2, 4])
+
+    def test_desktop_never_activates_even_if_focus_lost_after_move(self):
+        before_down = Mock(return_value=True)
+        self.assert_refused(before_down=before_down)
+        before_down.assert_not_called()
+        self.gui.GetForegroundWindow.side_effect = [7, 99]
+        with self.assertRaisesRegex(RuntimeError, "launcher window is not in front"):
+            agent._click_launcher_button(7, self.point, before_down=before_down)
+        before_down.assert_called_once_with()
+        self.assert_no_activation()
+        self.user32.mouse_event.assert_not_called()
+
+    def test_manual_input_blocks_even_restore_and_raise(self):
+        self.gui.IsIconic.return_value = True
+        for key, reason in ((agent.F10_VK, "F10"), (0x57, "manual key/button"), (1, "manual key/button")):
+            with self.subTest(key=key):
+                self.keys.return_value = {key}
+                self.assert_refused(reason)
+                self.assert_no_activation()
+
+    def test_show_or_raise_failure_does_not_skip_direct_focus(self):
+        def focus(hwnd):
+            self.gui.GetForegroundWindow.return_value = hwnd
+
+        self.gui.SetForegroundWindow.side_effect = focus
+        for op in (self.gui.IsIconic, self.gui.ShowWindow, self.gui.BringWindowToTop):
+            with self.subTest(op=op):
+                self.gui.GetForegroundWindow.return_value = 99
+                op.reset_mock()
+                op.side_effect = self.error
+                with patch.dict(sys.modules, win32process=None):
+                    agent._click_launcher_button(7, self.point)
+                op.side_effect = None
+                op.assert_called()
+        self.assertEqual(self.gui.SetForegroundWindow.call_count, 3)
+        self.assertEqual(self.user32.mouse_event.call_count, 6)
+        self.user32.keybd_event.assert_not_called()
+
+    def test_attach_recovers_and_detaches_in_reverse_order(self):
+        def focus(hwnd):
+            if self.proc.AttachThreadInput.call_args_list != [call(100, 200, True), call(100, 300, True)]:
+                raise self.error
+            self.gui.GetForegroundWindow.return_value = hwnd
+
+        self.gui.SetForegroundWindow.side_effect = focus
+        agent._click_launcher_button(7, self.point)
+        self.assertEqual(self.proc.AttachThreadInput.call_args_list, [
+            call(100, 200, True), call(100, 300, True), call(100, 300, False), call(100, 200, False)])
+        self.user32.keybd_event.assert_not_called()
+        self.assertEqual(self.user32.mouse_event.call_count, 2)
+
+    def test_stale_foreground_handle_does_not_block_target_attach(self):
+        def thread(hwnd):
+            if hwnd == 99:
+                raise self.error
+            return 300, hwnd
+
+        self.proc.GetWindowThreadProcessId.side_effect = thread
+        # 即使 SetForegroundWindow 没抛错，也要以前台句柄为准。
+        self.gui.SetForegroundWindow.side_effect = None
+        self.assert_refused()
+        self.assertEqual(self.proc.AttachThreadInput.call_args_list, [call(100, 300, True), call(100, 300, False)])
+        self.user32.keybd_event.assert_not_called()
+
+    def test_failed_attach_does_not_skip_other_thread_or_detach_failed_side(self):
+        for failed, other in ((200, 300), (300, 200)):
+            with self.subTest(failed=failed):
+                attach = self.proc.AttachThreadInput
+                attach.reset_mock()
+                attach.side_effect = [self.error, None, None] if failed == 200 else [None, self.error, None]
+                self.assert_refused()
+                self.assertEqual(attach.call_args_list, [
+                    call(100, 200, True), call(100, 300, True), call(100, other, False)])
+                self.user32.keybd_event.assert_not_called()
+
+    def test_detach_error_still_releases_other_thread_and_stops(self):
+        attach = self.proc.AttachThreadInput
+        attach.side_effect = [None, None, self.error, None]
+        self.gui.GetForegroundWindow.side_effect = [99, 99, 7]
+        self.assert_refused()
+        self.assertEqual(attach.call_args_list, [
+            call(100, 200, True), call(100, 300, True), call(100, 300, False), call(100, 200, False)])
+        self.user32.keybd_event.assert_not_called()
+
+    def test_only_distinct_valid_threads_attached(self):
+        for current, fg, target, expected in (
+            (0, 200, 300, []), (100, 0, 300, [300]), (100, 200, 0, []),
+            (100, 200, 200, [200]), (100, 100, 300, [300]), (100, 100, 100, []),
+        ):
+            with self.subTest(tids=(current, fg, target)):
+                self.api.GetCurrentThreadId.return_value = current
+                self.proc.GetWindowThreadProcessId.side_effect = lambda h: (fg if h == 99 else target, h)
+                attach = self.proc.AttachThreadInput
+                attach.reset_mock()
+                self.assert_refused()
+                self.assertEqual(attach.call_args_list, [call(current, tid, flag)
+                                                         for tid in expected for flag in (True, False)])
+                self.user32.keybd_event.assert_not_called()
+
+    def test_missing_thread_api_or_foreground_query_error_is_not_null_foreground(self):
+        with patch.dict(sys.modules, win32process=None):
+            self.assert_refused()
+        for query in (0, 1, 2):
+            with self.subTest(query=query):
+                self.gui.GetForegroundWindow.side_effect = [99] * query + [self.error]
+                self.assert_refused()
+        self.user32.keybd_event.assert_not_called()
+
+    def test_invalid_target_prevents_alt(self):
+        self.gui.GetForegroundWindow.return_value = 0
+        self.proc.GetWindowThreadProcessId.side_effect = self.error
+        self.assert_refused()
+        self.proc.AttachThreadInput.assert_not_called()
+        self.user32.keybd_event.assert_not_called()
+
+    def test_window_closed_before_recovery_or_before_alt(self):
+        self.gui.GetForegroundWindow.return_value = 0
+        self.gui.IsWindow.side_effect = [False, True, False]
+        self.assert_refused()
+        self.assert_no_activation()
+        self.assert_refused()
+        self.user32.keybd_event.assert_not_called()
+
+    def test_foreground_changes_during_key_check_prevent_alt(self):
+        self.gui.GetForegroundWindow.return_value = 0
+
+        def check():
+            if self.proc.AttachThreadInput.call_count == 2:
+                self.gui.GetForegroundWindow.return_value = 99
+            return set()
+
+        self.keys.side_effect = check
+        self.assert_refused()
+        self.user32.keybd_event.assert_not_called()
+
+    def test_null_foreground_unlocks_with_one_alt_pair(self):
+        self.gui.GetForegroundWindow.return_value = 0
+
+        def focus(hwnd):
+            if self.user32.keybd_event.call_count != 2:
+                raise self.error
+            self.gui.GetForegroundWindow.return_value = hwnd
+
+        self.gui.SetForegroundWindow.side_effect = focus
+        agent._click_launcher_button(7, self.point)
+        self.assertEqual(self.user32.keybd_event.call_args_list, [call(0x12, 0, 0, 0), call(0x12, 0, 2, 0)])
+        self.assertEqual(self.user32.mouse_event.call_count, 2)
+
+    def test_alt_failure_or_denied_focus_always_pairs_keys_and_never_clicks(self):
+        self.gui.GetForegroundWindow.return_value = 0
+        for down, up in ((self.error, None), (None, self.error), (None, None)):
+            with self.subTest(down=down, up=up):
+                self.user32.keybd_event.reset_mock()
+                self.user32.keybd_event.side_effect = [down, up]
+                self.assert_refused()
+                self.assertEqual(self.user32.keybd_event.call_args_list, [call(0x12, 0, 0, 0), call(0x12, 0, 2, 0)])
+
+    def test_manual_input_during_recovery_stops_before_next_attempt(self):
+        self.gui.GetForegroundWindow.return_value = 0
+        for checks, key, expected_alt, expected_fg in (
+            (1, agent.F10_VK, 0, 0),
+            (2, agent.F10_VK, 0, 1),
+            (3, agent.F10_VK, 0, 1),
+            (4, agent.F10_VK, 0, 2),
+            (5, agent.F10_VK, 2, 2),
+            (5, agent.VK_MENU, 2, 2),
+        ):
+            with self.subTest(checks=checks, key=key):
+                self.gui.SetForegroundWindow.reset_mock()
+                self.proc.AttachThreadInput.reset_mock()
+                self.user32.keybd_event.reset_mock()
+                self.keys.side_effect = [set()] * checks + [{key}]
+                self.assert_refused("F10" if key == agent.F10_VK else "manual key/button")
+                self.assertEqual(self.user32.keybd_event.call_count, expected_alt)
+                self.assertEqual(self.gui.SetForegroundWindow.call_count, expected_fg)
+                if checks == 3:
+                    # 线程绑定后、activate 前发现手动输入，必须先解绑再停止。
+                    self.assertEqual(
+                        self.proc.AttachThreadInput.call_args_list,
+                        [call(100, 300, True), call(100, 300, False)],
+                    )
+
+    def test_cursor_win32_error_maps_cleanly_without_raw_error(self):
+        self.gui.GetForegroundWindow.return_value = 7
+        for op in (self.api.SetCursorPos, self.gui.GetCursorPos):
+            with self.subTest(op=op):
+                op.side_effect = self.error
+                with self.assertRaisesRegex(RuntimeError, "cursor did not land on launcher start button"):
+                    agent._click_launcher_button(7, self.point)
+                self.user32.mouse_event.assert_not_called()
+                op.side_effect = None
+        comtypes = Mock()
+        rect = SimpleNamespace(left=410, top=310, right=430, bottom=330)
+        entry = (7, "silverpalacelauncherglobal.exe", "白银之城", "")
+        self.api.SetCursorPos.side_effect = self.error
+        with (
+            patch.dict(sys.modules, {"comtypes": comtypes, "comtypes.client": comtypes.client}),
+            patch.object(agent, "_visible_launcher_entries", return_value=[entry]),
+            patch.object(agent, "_launcher_button_status", return_value=("Start Game", rect)),
+        ):
+            result = agent._launcher_control_on_sta(True, expected_edition="global", expected_hwnd=7)
+        self.assertFalse(result["ok"])
+        self.assertFalse(result["invoked"])
+        self.assertIn("鼠标未停在启动按钮上", result["reason"])
+        self.assertNotIn("SetForegroundWindow", result["reason"])
+        self.user32.mouse_event.assert_not_called()
+
+    def test_sta_reports_foreground_refusal_without_click_or_raw_error(self):
+        comtypes = Mock()
+        rect = SimpleNamespace(left=410, top=310, right=430, bottom=330)
+        entry = (7, "silverpalacelauncherglobal.exe", "白银之城", "")
+        with (
+            patch.dict(sys.modules, {"comtypes": comtypes, "comtypes.client": comtypes.client}),
+            patch.object(agent, "_visible_launcher_entries", return_value=[entry]),
+            patch.object(agent, "_launcher_button_status", return_value=("Start Game", rect)),
+        ):
+            result = agent._launcher_control_on_sta(True, expected_edition="global", expected_hwnd=7)
+        self.assertFalse(result["ok"])
+        self.assertFalse(result["invoked"])
+        self.assertIn("前台", result["reason"])
+        self.assertNotIn("SetForegroundWindow", result["reason"])
+        self.user32.keybd_event.assert_not_called()
+        self.assert_no_mouse()
 
 
 class LauncherTests(unittest.TestCase):

@@ -1439,6 +1439,53 @@ class DeskTests(unittest.TestCase):
             d.refresh()
         self.assertEqual(dict(self.daily.config), before)
 
+    def test_switching_cards_does_not_render_every_few_pixels(self):
+        """按双倍像素画切页快照，限制重复绘制次数，不用机器快慢判定。"""
+        from PySide6.QtGui import QPixmap
+        from src.look.shell import at_once
+
+        self.size_window(1200, 800)
+        stage = self.desk.stage
+        for name in ('日常', '辅助'):
+            with self.subTest(name=name):
+                self.desk.visit(name)
+                clock.settle()
+                view = self.desk.board or self.desk.shelf
+                stage.base(88)
+                stage.ground = QPixmap(stage.size() * 2)
+                stage.ground.setDevicePixelRatio(2)
+                stage.show()
+                try:
+                    with patch.object(view, 'render', wraps=view.render) as render:
+                        shot = at_once(stage.take(view))
+                    self.assertEqual(shot.size(), stage.ground.size())
+                    self.assertGreater(render.call_count, 1)
+                    self.assertLessEqual(render.call_count, 8)
+                finally:
+                    stage.stop()
+
+    def test_card_switch_shows_the_first_row_before_the_next_tick(self):
+        """松开按键时首行就能画，连续切页不会让过期的任务重画上一页。"""
+        from src.look.shell import at_once
+
+        desk, stage = self.desk, self.desk.stage
+        self.addCleanup(clock.settle)
+        for name in ('辅助', '日常', '辅助', '日常'):
+            desk.visit(name)
+            self.assertTrue(stage.isVisible(), name)
+            self.assertIsNotNone(stage.after, name)
+            self.assertGreater(stage.springs[0].x, .16)
+            self.assertLess(stage.springs[0].x, 1)
+            self.assertIn(stage.job, clock.jobs)
+            if name == '日常':
+                clock.toil(perf_counter() + 1)
+                expected = at_once(stage.take(desk.board))
+                self.assertEqual(stage.after.toImage(), expected.toImage())
+                clock.settle()
+        self.assertIs(desk.task, self.daily)
+        self.assertTrue(desk.board.isVisible())
+        self.assertTrue(stage.isHidden())
+
     def test_plan_row_is_not_covered_while_the_daily_page_comes_back(self):
         """切回「日常」时，过渡画面不能盖住「方案」那一排：盖住了只剩几个空框，过渡完字才突然冒出来。"""
         self.desk.visit('辅助')
