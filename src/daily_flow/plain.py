@@ -156,6 +156,11 @@ def _result(module, status, note='', verified=0, actions=0):
         clock = re.search(r'([0-9]{1,2}):([0-5][0-9])', note)
         return Say('none', f'还要等 {int(clock[1])}:{clock[2]}' if clock else '还没到时间')
     if status == 'partial':
+        if module == 'mail' and note.endswith('补按一次返回后仍停在主菜单'):
+            if note.startswith('没有可领的'):
+                return Say('look', '没有可领的，停在主菜单')
+            if note.startswith('邮件附件已领完'):
+                return Say('look', '已领完，停在主菜单')
         if module == 'roam' and (score := re.search(r'足迹 ([0-9]{1,2})，距 100', note)):
             points = int(score[1])
             return Say('look', f'领到 {points}，离 100 还差 {100 - points}')
