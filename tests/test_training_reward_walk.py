@@ -249,22 +249,24 @@ class RewardWalkTest(unittest.TestCase):
                     self.assertFalse(any(flashed[1:]))
 
     def test_prompt_must_still_be_present_before_f(self):
-        world = RewardWorld(0, 1920)
-        start = world.marker()
-        samples = chain([tr.Scene('reward_prompt')]*2, repeat(tr.Scene()))
-        held = []
+        """停稳后提示没了：还在战后的大世界就退一次，认不出画面就不动。两种都不按 F。"""
+        for gone, keys in ((tr.Scene(), ['w']), (tr.Scene('reward_world'), ['w', 's'])):
+            world = RewardWorld(0, 1920)
+            start = world.marker()
+            samples = chain([tr.Scene('reward_prompt')]*2, repeat(gone))
+            held = []
 
-        def marker():
-            if not world.calls:
-                return start
-            held.append(world.down)
-            return next(samples)
+            def marker():
+                if not world.calls:
+                    return start
+                held.append(world.down)
+                return next(samples)
 
-        with patch.object(world, 'marker', marker):
-            world.run()
-        self.assertEqual(held[:3], [True, False, False])
-        self.assertIn('没停在能领取的地方', world.reason)
-        self.assertEqual([k for k, _ in world.calls], ['w', 's'])     # 退一次还没有，就停下，不按 F
+            with self.subTest(gone=gone.page), patch.object(world, 'marker', marker):
+                world.run()
+                self.assertEqual(held[:3], [True, False, False])
+                self.assertIn('没停在能领取的地方', world.reason)
+                self.assertEqual([k for k, _ in world.calls], keys)
 
     def test_late_prompt_cannot_resume_after_timeout(self):
         for delay, reason in ((5, '未重获'), (60, '60 秒')):

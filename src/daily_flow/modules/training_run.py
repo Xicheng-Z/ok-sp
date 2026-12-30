@@ -614,11 +614,16 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None,
     if walking:
         # 按住键走的时候只等「开启历练」或「领取」。提示走过去只露面约 0.7 秒，而非 1080p 的窗口里，画面上没有的图标
         # 要换几种大小各找一遍，像平时那样全找一眼要零点三秒，会错过或停得太晚。入口的名字在起步前已经认过。
+        # 左上角按键不在了，就是换了画面。
+        on_foot = lambda: hit('hud_h',310,25,365,88,.84) or bright_key is not None and bright_key()
         if in_run:
-            return Scene('reward_prompt') if pressable() and hit('training_take', 1021,505,1223,630,.84) else Scene()
+            if pressable() and hit('training_take', 1021,505,1223,630,.84):
+                return Scene('reward_prompt')
+            corner = hit('hud_alt',1780,77,1895,135,.81) or hit('hud_esc',1780,77,1895,135,.81)
+            return Scene('reward_world') if corner and on_foot() else Scene()
         if hit('training_start', 1021,505,1223,630,.86):
             return Scene('open_prompt') if pressable() else Scene(detail=HALF_PROMPT[0])
-        return Scene('gate_walk') if hit('hud_h',310,25,365,88,.84) or bright_key and bright_key() else Scene()
+        return Scene('gate_walk') if on_foot() else Scene()
     if training_targets.indirect(hit):
         raise TargetUnavailable('没有副本直达按钮，未前往或追踪')
     if not in_run and (percent := loading_percent(frame, task)):
@@ -1316,11 +1321,22 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                            f'跨过={near.crossings}，对准转向={near.aims}/{NEAR_AIM_CAP}，进入近点={near.entries} 次，交回转向={near.handoffs} 次；未领奖')
 
     def settled(page, check, reason):
-        """松键后人还会往前滑将近一秒，停稳再看。走过头或贴得太近时提示会消失，往回退到看见为止，只退一次。"""
+        """松键后人还会往前滑将近一秒，停稳再看。走过头或贴得太近时提示会消失，往回退到看见为止，只退一次。
+
+        只有还看得出站在入口前或战后的大世界里才退。加载、战斗、菜单和认不出的画面都不按键，退到一半变了就马上松手。"""
+        def still_here(view):
+            return (view.page.startswith('reward_') if reward
+                    else view.page in ('gate_walk', 'world') or view.detail in (training_targets.NO_NAME, *HALF_PROMPT))
+
+        def back():
+            view = sample(reward, walking=True)
+            return view.page == page or not still_here(view)
+
         task.sleep(.8)
-        if sample(reward).page != page:
+        view = sample(reward)
+        if view.page != page and still_here(view):
             task.info_set('历练导航', '走过了一点，往回退到能按 F 的地方')
-            native.activity_keys(('s',), 1.2, check, release_when=lambda: sample(reward, walking=True).page == page)
+            native.activity_keys(('s',), 1.2, check, release_when=back)
         return wait({page}, 3, reason=reason)
 
     def approach_gate(view):

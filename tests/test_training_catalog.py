@@ -47,7 +47,8 @@ class CatalogTest(unittest.TestCase):
                 view = run.recognize(None, SimpleNamespace(ocr=read), hit, False, '实战锻炼', walking=True)
                 self.assertEqual((view.page, view.detail), (page, detail))
                 self.assertLessEqual(set(asked), {'training_start', 'training_interact', 'training_reward_f', 'hud_h'})
-        for seen, page in (({'training_interact', 'training_take'}, 'reward_prompt'), ({'training_take'}, 'unknown'), ({'hud_h'}, 'unknown')):
+        for seen, page in (({'training_interact', 'training_take'}, 'reward_prompt'), ({'training_take'}, 'unknown'),
+                           ({'hud_h', 'hud_alt'}, 'reward_world'), ({'hud_h'}, 'unknown'), ({'hud_alt'}, 'unknown')):
             with self.subTest(reward=seen):
                 view = run.recognize(None, SimpleNamespace(ocr=read), lambda name, *area: (1, 1) if name in seen else None,
                                      True, '实战锻炼', walking=True)

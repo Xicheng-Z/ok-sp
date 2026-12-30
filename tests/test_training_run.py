@@ -77,6 +77,40 @@ class TrainingRunTest(unittest.TestCase):
                 self.assertEqual(flags[:3+len(seen)+3], [False]*3 + [True]*len(seen) + [False] + [True]*2)
                 self.assertFalse(any(flags[3+len(seen)+3:]))
 
+    def test_never_steps_back_on_another_screen(self):
+        """提示没了，但画面已经是加载、战斗、菜单或认不出的：一下都不退，也不按 F。退到一半变了，马上松手。"""
+        gate, prompt = tr.Scene('gate_walk'), tr.Scene('open_prompt')
+        others = [tr.Scene('loading', detail='37%'), tr.Scene('battle'), tr.Scene('menu'), tr.Scene('list', (872, 458), 240),
+                  tr.Scene('difficulty', (210, 388), 240, 4), tr.Scene()]
+        for halfway in (False, True):
+            for other in others:
+                with self.subTest(other=other.page, halfway=halfway):
+                    now, keys, looks = [0.], [], []
+                    self.task.sleep = lambda n: now.__setitem__(0, now[0]+n)
+                    views = iter([gate]*3 + [prompt] + ([gate] if halfway else []))
+
+                    def sample(reward=False, *, walking=False):
+                        now[0] += .1
+                        return next(views, other)
+
+                    def press(buttons, duration, guard, release_when=None):
+                        keys.append(buttons[0])
+                        looks.append(release_when())
+                        self.assertTrue(looks[-1])      # 第一眼就该松手
+                    with patch.object(tr, 'monotonic', lambda: now[0]), self.assertRaises(RuntimeError):
+                        tr.execute(self.task, SimpleNamespace(activity_keys=press), Mock(), self.journal, sample, lambda: None)
+                    self.assertEqual(keys, ['w', 's'] if halfway else ['w'])
+
+    def test_never_steps_back_from_the_chest_on_another_screen(self):
+        for other in ('loading', 'battle', 'unknown', 'world'):
+            with self.subTest(other=other):
+                self.moves.clear()
+                self.other = tr.Scene(other)
+                with self.assertRaises(RuntimeError):
+                    self.play(self.first, 'elsewhere')
+                self.assertEqual(self.moves[-1], 'w')
+                self.assertFalse(self.journal.has_pending())
+
     def test_steps_back_to_the_chest_when_the_prompt_was_passed(self):
         """12-30 实机：走到宝箱旁看到「领取」就松手，人又滑了一点，提示没了，整场停下没领。"""
         receipt = tr.TrainingReceipt()
@@ -329,10 +363,10 @@ class TrainingRunTest(unittest.TestCase):
                 if self.clock() < shown:
                     return tr.Scene('world')
             page = state[0].page
-            if outcome == 'passed' and page == 'reward_prompt' and not passed.get('back'):
+            if outcome in ('passed', 'elsewhere') and page == 'reward_prompt' and not passed.get('back'):
                 passed['shown'] = passed.get('shown', 0)+1
                 if passed['shown'] > 2:     # 松手后又滑了一点，提示没了
-                    return tr.Scene('reward_world')
+                    return tr.Scene('reward_world') if outcome == 'passed' else self.other
             if outcome == 'cap_change' and page == 'single':
                 return tr.replace(state[0], energy_cap=240)
             seen[page] = seen.get(page, 0)+1
