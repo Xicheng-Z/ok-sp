@@ -698,15 +698,25 @@ class BuyTests(unittest.TestCase):
         """orders: 兑换窗口依次读到的内容。"""
         journal = Mock(begin=Mock(return_value='t'), assert_clear=Mock())
         run = gift.GiftRun(Mock(), Mock(), Mock(), SimpleNamespace(journal=journal, expired=lambda: False), rules.settings({}))
-        run.frame, run.click, shown = Mock(), Mock(), iter(orders)
+        run.frame, run.guard, shown = Mock(), Mock(), iter(orders)
+        run.pressed = Mock()
         clock = iter(range(10_000))
         latest = [None]
 
-        def click(name, point):
+        def click(action, point, guard):
+            run.native.point = None
+            guard()
+            run.native.point = point
+            guard()
+            name = action.removeprefix('gift_')
+            run.pressed(name, point)
             if name in ('good', 'more'):
                 latest[0] = next(shown, latest[0])
-        run.click.side_effect = click
-        with patch.object(ui, 'order', lambda *_: latest[0]), patch.object(ui, 'received', lambda *_: received), \
+        run.native.click_client.side_effect = click
+        def read_order(*_):
+            return next(latest[0]) if hasattr(latest[0], '__next__') else latest[0]
+
+        with patch.object(ui, 'order', read_order), patch.object(ui, 'received', lambda *_: received), \
                 patch.object(ui, 'coins', lambda *_: coins_after), patch.object(gift, 'monotonic', lambda: next(clock)/10):
             try:
                 return run.buy(self.GOOD, count, (1, 2), 50000), run, journal
@@ -714,7 +724,7 @@ class BuyTests(unittest.TestCase):
                 return error, run, journal
 
     def clicks(self, run):
-        return [call.args[0] for call in run.click.call_args_list]
+        return [call.args[0] for call in run.pressed.call_args_list]
 
     def test_bought_only_when_the_balance_drops_by_the_total(self):
         orders = [ui.Order('永生花束', 1, 10000, (3, 4)), ui.Order('永生花束', 2, 20000, (3, 4))]
@@ -722,6 +732,75 @@ class BuyTests(unittest.TestCase):
         self.assertEqual((left, run.spent, run.bought, run.actions), (30000, 20000, {'永生花束': 2}, 1))
         self.assertEqual(self.clicks(run), ['good', 'more', 'buy', 'blank'])
         journal.confirm.assert_called_once()
+
+    def test_three_reached_before_confirm_center_settles(self):
+        one = ui.Order('永生花束', 1, 10000, (1131, 766))
+        two = ui.Order('永生花束', 2, 20000, (1131, 766))
+        three = ui.Order('永生花束', 3, 30000, (1130, 766))
+        shifted = ui.Order('永生花束', 3, 30000, (1130, 764))
+        latest = ui.Order('永生花束', 3, 30000, (1140, 764))
+        left, run, _ = self.buy([one, two, iter([three, shifted, latest, latest, latest])], 20000, count=3)
+        self.assertEqual(left, 20000)
+        self.assertEqual(self.clicks(run), ['good', 'more', 'more', 'buy', 'blank'])
+        run.pressed.assert_any_call('buy', latest.confirm)
+        self.assertFalse(gift.same(three, two))
+        self.assertFalse(gift.same(three, ui.Order('永生花束', 3, 30000, (1140, 766))))
+
+    def test_late_plus_after_three_never_buys(self):
+        one, two, three, four = [ui.Order('永生花束', n, n*10000, (3, 4)) for n in range(1, 5)]
+        error, run, journal = self.buy([one, two, iter([three, three, four, three, three])], 20000, count=3)
+        self.assertEqual(self.clicks(run), ['good', 'more', 'more'])
+        self.assertRegex(str(error), '4 件.*40000')
+        journal.begin.assert_not_called()
+
+    def test_order_changes_during_final_check_or_hover(self):
+        one = ui.Order('永生花束', 1, 10000, (3, 4))
+        two = ui.Order('永生花束', 2, 20000, (3, 4))
+        for stable in (3, 4):
+            for changed, reason in [(None, '读清'), (one, '1 件.*10000'),
+                                    (ui.Order('永生花束', 2, 25000, (3, 4)), '2 件.*25000'),
+                                    (ui.Order('魔术扑克', 2, 20000, (3, 4)), '魔术扑克'),
+                                    (ui.Order('永生花束', 2, 20000, (30, 40)), '位置')]:
+                with self.subTest(stable=stable, changed=changed):
+                    error, run, journal = self.buy([one, iter([two]*stable + [changed])], 30000)
+                    self.assertEqual(self.clicks(run), ['good', 'more'])
+                    self.assertRegex(str(error), reason)
+                    journal.confirm.assert_not_called()
+
+    def test_target_read_after_timeout_needs_no_extra_click(self):
+        one = ui.Order('永生花束', 1, 10000, (3, 4))
+        two = ui.Order('永生花束', 2, 20000, (3, 4))
+        left, run, _ = self.buy([one, iter([one] * 19 + [two] * 6)], 30000)
+        self.assertEqual(left, 30000)
+        self.assertEqual(self.clicks(run), ['good', 'more', 'buy', 'blank'])
+
+    def test_plus_stops_on_unverified_or_unexpected_order(self):
+        one = ui.Order('永生花束', 1, 10000, (3, 4))
+        two = ui.Order('永生花束', 2, 20000, (3, 4))
+        for shown, reason in [(None, '读清'), (ui.Order('永生花束', 3, 30000, (3, 4)), '实际读到 3'),
+                              (ui.Order('永生花束', 2, 10000, (3, 4)), '总价'),
+                              (ui.Order('魔术扑克', 2, 20000, (3, 4)), '物品')]:
+            with self.subTest(reason=reason):
+                error, run, journal = self.buy([one, shown, two], 30000)
+                self.assertIn(reason, str(error))
+                self.assertEqual(self.clicks(run), ['good', 'more'])
+                journal.begin.assert_not_called()
+
+    def test_plus_rechecks_unchanged_count_and_limits_retries(self):
+        one = ui.Order('永生花束', 1, 10000, (3, 4))
+        two = ui.Order('永生花束', 2, 20000, (3, 4))
+        left, run, _ = self.buy([one, one, two], 30000)
+        self.assertEqual(left, 30000)
+        self.assertEqual(self.clicks(run), ['good', 'more', 'more', 'buy', 'blank'])
+        error, run, _ = self.buy([one], 30000)
+        self.assertIn('实际读到 1', str(error))
+        self.assertEqual(self.clicks(run), ['good'] + ['more'] * 3)
+
+    def test_balance_checked_before_opening_order(self):
+        error, run, journal = self.buy([], 50000, count=6)
+        self.assertIn('古董币不足', str(error))
+        run.pressed.assert_not_called()
+        journal.begin.assert_not_called()
 
     def test_wrong_window_never_reaches_confirm(self):
         first = ui.Order('永生花束', 1, 10000, (3, 4))
