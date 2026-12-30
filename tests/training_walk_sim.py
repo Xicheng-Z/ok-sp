@@ -70,7 +70,12 @@ class RewardWorld(World):
         if keys == ('f',):
             self.calls.append(('f', self.distance()))
             raise Handoff()
-        if keys == ('w',) and not release_when:
+        if keys == ('s',):
+            self.calls.append(('s', seconds))
+            until = self.t + seconds
+            while self.t < until and not release_when():
+                self.advance(.12)
+        elif keys == ('w',) and not release_when:
             self.calls.append(('w', seconds))
             self.down = True
             self.advance(seconds)

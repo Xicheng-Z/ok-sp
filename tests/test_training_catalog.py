@@ -29,6 +29,30 @@ class CatalogTest(unittest.TestCase):
                 self.assertEqual(read(target, hud=False), 'unknown')
         self.assertEqual(read('燃烧实验'), 'unknown')
 
+    def test_walking_only_looks_for_the_prompt(self):
+        """起步前已经认过入口。按着 W 走时不认字，也不找别的图标，一眼才够快；左上角按键不在了就停。"""
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from src.daily_flow.modules import training_run as run
+        read = Mock(side_effect=AssertionError('走着的时候不该认字'))
+        for seen, page, detail in (({'hud_h'}, 'gate_walk', ''), ((), 'unknown', ''),
+                                   ({'hud_h', 'training_start', 'training_interact'}, 'open_prompt', ''),
+                                   ({'hud_h', 'training_start'}, 'unknown', '看到了开启历练，没认出交互键')):
+            asked = []
+
+            def hit(name, *area):
+                asked.append(name)
+                return (1, 1) if name in seen else None
+            with self.subTest(seen=seen):
+                view = run.recognize(None, SimpleNamespace(ocr=read), hit, False, '实战锻炼', walking=True)
+                self.assertEqual((view.page, view.detail), (page, detail))
+                self.assertLessEqual(set(asked), {'training_start', 'training_interact', 'training_reward_f', 'hud_h'})
+        for seen, page in (({'training_interact', 'training_take'}, 'reward_prompt'), ({'training_take'}, 'unknown'), ({'hud_h'}, 'unknown')):
+            with self.subTest(reward=seen):
+                view = run.recognize(None, SimpleNamespace(ocr=read), lambda name, *area: (1, 1) if name in seen else None,
+                                     True, '实战锻炼', walking=True)
+                self.assertEqual(view.page, page)
+
     def setUp(self):
         self.seen = {'heading': (664,239), 'catalog_active': (270,508), 'potential': (351,518)}
 

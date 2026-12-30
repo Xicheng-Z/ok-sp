@@ -313,7 +313,7 @@ class EntranceTest(TestCase):
                 self.assertRaisesRegex(RuntimeError, '没看到开启历练') as stopped:
             run.execute(self.task, native, None, self.journal,
                         lambda _: run.Scene('gate_walk'), lambda: None)
-        self.assertEqual(actions, [(('w',), 18*.12)])
+        self.assertEqual(actions, [(('w',), 18*.12), (('s',), 1.2)])     # 走满了没看到提示，只往回退一次
         self.assertEqual(self.log['历练导航'], str(stopped.exception))
         self.assertIsNotNone(known_cause(str(stopped.exception)))
 

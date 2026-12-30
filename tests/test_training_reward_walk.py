@@ -1,6 +1,7 @@
 """历练战后从屏边走到 F。全程替身输入，F 只计意图。"""
 import copy
 import unittest
+from itertools import chain, repeat
 from types import SimpleNamespace as NS
 from unittest.mock import patch
 
@@ -250,7 +251,7 @@ class RewardWalkTest(unittest.TestCase):
     def test_prompt_must_still_be_present_before_f(self):
         world = RewardWorld(0, 1920)
         start = world.marker()
-        samples = iter([tr.Scene('reward_prompt')]*2 + [tr.Scene()])
+        samples = chain([tr.Scene('reward_prompt')]*2, repeat(tr.Scene()))
         held = []
 
         def marker():
@@ -261,9 +262,9 @@ class RewardWalkTest(unittest.TestCase):
 
         with patch.object(world, 'marker', marker):
             world.run()
-        self.assertEqual(held, [True, False, False])
-        self.assertIn('未发送', world.reason)
-        self.assertEqual([k for k, _ in world.calls], ['w'])
+        self.assertEqual(held[:3], [True, False, False])
+        self.assertIn('没停在能领取的地方', world.reason)
+        self.assertEqual([k for k, _ in world.calls], ['w', 's'])     # 退一次还没有，就停下，不按 F
 
     def test_late_prompt_cannot_resume_after_timeout(self):
         for delay, reason in ((5, '未重获'), (60, '60 秒')):
