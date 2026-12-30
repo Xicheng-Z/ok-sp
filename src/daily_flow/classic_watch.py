@@ -41,6 +41,7 @@ class DefenceWatch:
         self.detector = VisualFlashDetector(cooldown=0)
         self.keys = dict(parry=0, dodge=0)
         self.looks = 0
+        self.last = 0
         self.seconds = 0.
         self.live = Event()
 
@@ -70,6 +71,7 @@ class DefenceWatch:
             if self.source is None:
                 return
             self.started = perf_counter()
+            self.last = 0
             self.since = taken
             self.thread = Thread(target=self._run, name='ClassicDefence')
             self.thread.start()
@@ -112,9 +114,18 @@ class DefenceWatch:
                 and cap.hwnd_window is self.native.hwnd_window and cap.capture_hwnd == self.native.target
                 and foreground(self.native) and not combat._cursor_covered(self.native))
 
-    def process(self, stamp, sample):
+    def _unseen(self):
+        item = self.source.latest
+        if item and item[0] > self.last:
+            self.last = item[0]
+            return item
+
+    def _observe(self, stamp, sample):
         self.looks += 1
-        reading = self.detector.observe_region(sample, stamp)
+        return self.detector.observe_region(sample, stamp)
+
+    def process(self, stamp, sample):
+        reading = self._observe(stamp, sample)
         if reading.parry == reading.dodge or not self.live.wait(.05):
             return
         kind, other = ('parry', 'dodge') if reading.parry else ('dodge', 'parry')
@@ -150,8 +161,17 @@ class DefenceWatch:
             def before_press():
                 # 控制器已等完手动键。持键后的 check 仍只负责急停和接管。
                 state, taken = self.context
+                item = self._unseen()
+                if item:
+                    _, stamp, sample = item
+                    reading = self._observe(stamp, sample)
+                    other = opposite(kind)
+                    if stamp >= due-HOLD and getattr(reading, other):
+                        if not getattr(reading, kind) and self.allowed(other, state, perf_counter()):
+                            self.waiting = other, stamp+HOLD
+                        raise _SkipPress
                 now = perf_counter()
-                if state.get(opposite(kind)) or now-taken > .35 or now > due+LATE:
+                if self.sender.casting() or state.get(opposite(kind)) or now-taken > .35 or now > due+LATE:
                     raise _SkipPress
 
             self.sender.pause()
@@ -164,17 +184,16 @@ class DefenceWatch:
 
     def _run(self):
         source = self.source
-        last = 0
         try:
             while not source.closed and getattr(self.task, 'enabled', True):
                 pending = self.waiting
                 source.ready.wait(min(.04, max(.002, pending[1]-perf_counter())) if pending else .04)
                 source.ready.clear()
-                item = source.latest
                 if source.closed:
                     break
-                if item and item[0] > last:
-                    last, stamp, sample = item
+                item = self._unseen()
+                if item:
+                    _, stamp, sample = item
                     self.process(stamp, sample)
                 if self.waiting:
                     self.press()

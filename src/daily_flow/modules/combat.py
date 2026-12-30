@@ -1260,7 +1260,8 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                     return rules.gave_up
             action = decision.next_action(state, options, now)
             if (defence is not None and 'input_until' in state and action in OPTIONAL
-                    and (defence.duplicate(action, clock()) or defence.queue(action, captured_at))):
+                    and (defence.duplicate(action, clock())
+                         or defence.eligible(state, options) and defence.queue(action, captured_at))):
                 action = None
             if sender is not None and action != 'attack':
                 # 漏认和同布局恢复首帧只让旧计划走到时限。布局或倒计时模式变了，马上松键。

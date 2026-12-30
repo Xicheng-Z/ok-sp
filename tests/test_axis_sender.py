@@ -23,9 +23,11 @@ class ClockTests(unittest.TestCase):
         self.enterContext(patch.object(combat, '_cursor_covered', lambda _: False))
         self.enterContext(patch.object(combat, '_controller', self.controller))
 
-    def controller(self, native, guard, *, own_left):
+    def controller(self, native, guard, on_attempt=None, *, own_left=False):
         self.assertEqual(own_left, 'left' in self.sim.down)
         guard()
+        if on_attempt:
+            on_attempt()
         return lambda key: (self.sim, key)
 
     def begin(self, steps):
@@ -54,6 +56,35 @@ class ClockTests(unittest.TestCase):
         self.assertNotIsInstance(result, Exception, result)
         self.assertFalse(self.sim.down)
         return planned
+
+    def test_casting_survives_axis_advance(self):
+        self.begin('1 绝技, 普攻 2下 0.4秒')
+        self.frame(0, ultimate=True)
+        self.assertFalse(self.sender.casting())
+        self.frame(.2, ultimate=True)
+        self.assertIn((.2, 'down', 'q'), self.sim.events)
+        self.frame(.5, ultimate=False)
+        self.assertEqual(self.play.track.step.kind, 'attack')
+        self.sim.advance(.799)
+        self.assertTrue(self.sender.casting())
+        self.sim.advance(.8)
+        self.assertFalse(self.sender.casting())
+
+    def test_bridged_parry_stays_synchronous(self):
+        step = combat.Player.step
+
+        def read(player, *args):
+            state = step(player, *args)
+            return dict(state, proof_limit=.35, bridged=self.sim.now >= .12)
+
+        watcher = SimpleNamespace(sent={}, park=lambda: None, resume=lambda *_: None,
+                                  stop=lambda: None, finish=lambda: None,
+                                  duplicate=lambda *_: False, queue=lambda *_: True,
+                                  eligible=lambda state, options: not state['bridged'])
+        with (patch.object(combat.Player, 'step', read),
+              patch.object(combat.Player, 'defence_watch', return_value=watcher, create=True)):
+            self.fight('2A 2P')
+        self.assertIn((.12, 'down', 'right'), self.sim.events)
 
     def test_presses_of_the_background_watch_are_counted(self):
         """后台替主循环按下的化解、闪避也算进次数。只报主循环的，会写成「派发 0 次」。"""

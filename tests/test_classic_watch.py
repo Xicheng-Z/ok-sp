@@ -96,6 +96,32 @@ class WatchTest(unittest.TestCase):
         self.delay = 0
         self.dispatch.side_effect = dispatch
 
+    def test_opposite_during_manual_wait_keeps_sample_time(self):
+        self.simulated_watch()
+        self.w.queue('parry', self.now)
+        self.w.context = {'page': 'combat'}, 10.1
+        self.now = 10.3
+
+        def wait(kind, check, before_press):
+            self.now = 10.38
+            self.source.latest = 1, 10.36, None
+            self.w.detector.observe_region.return_value = Obj(parry=False, dodge=True)
+            before_press()
+            self.inputs.append((kind, self.now))
+
+        send = self.dispatch.side_effect
+        self.dispatch.side_effect = wait
+        self.w.press()
+        self.assertEqual(self.inputs, [])
+        self.dispatch.side_effect = send
+        self.w.resume({'page': 'combat'}, self.options, self.now)
+        self.now = 10.65
+        self.w.press()
+        self.assertEqual(self.inputs, [])
+        self.now = 10.66
+        self.w.press()
+        self.assertEqual(self.inputs, [('dodge', 10.66)])
+
     def test_manual_release_after_either_deadline(self):
         self.simulated_watch()
         for age, delay in ((.3, .06), (.01, .16)):

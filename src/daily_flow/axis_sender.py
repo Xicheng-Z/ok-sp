@@ -61,6 +61,7 @@ class Sender:
         self.before, self.lost = offline(), 0.
         self.closed = False
         self.defending = False
+        self.q_down = None
         self.released = None
         self.attacks = self.presses = 0
 
@@ -92,8 +93,7 @@ class Sender:
 
     def casting(self):
         """刚按下绝技。这时补一下防御会把它打断；放出来以后本来就打不着人。"""
-        step, at = self.play.track.step, self.play.pressed
-        return bool(step and step.kind == 'ultimate' and at is not None and self.now()-at < .6)
+        return self.q_down is not None and self.now() < self.q_down + .6
 
     def defended(self):
         with self.wake:
@@ -237,6 +237,8 @@ class Sender:
             self.keys[key] = device, code
         try:
             device.press(code)
+            if key == 'q':
+                self.q_down = self.now()
             self.presses += 1
             self.attacks += int(key == 'left')
         finally:
