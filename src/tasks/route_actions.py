@@ -208,6 +208,7 @@ def remove_local_json(key):
             backup = path.with_name(f'已删除-{key}.bak')
             if backup.exists():
                 raise ValueError('已有同名备份，未删除')
+            lib.keep_numbers()
             path.rename(backup)
             return
     raise ValueError('本地路线已变化，请刷新')

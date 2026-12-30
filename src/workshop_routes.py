@@ -30,8 +30,40 @@ def title(data):
     return f"{data['material']} · 第{data['line_number']}号线"
 
 
+KEPT = '旧路线编号.json'
+
+
+def _kept_numbers():
+    """删路线之前记下的旧编号：{第几格: [文件摘要, 编号]}。"""
+    try:
+        found = json.loads((routes.ROOT/KEPT).read_text(encoding='utf-8'))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def _raw(slot):
+    return (routes.folder(slot)/'轨迹.json').read_bytes()
+
+
+def keep_numbers():
+    """没写编号的旧录制，编号靠排在前面有几条来数。删掉一条之前先记下现在各是几号，剩下的就不会串成另一条。原文件不改。"""
+    kept = {str(slot): [sha256(raw).hexdigest(), data['line_number']] for slot, data in local(with_slot=True)
+            if 'line_number' not in json.loads(raw := _raw(slot))}
+    if kept:
+        atomic_write_bytes(routes.ROOT/KEPT, json.dumps(kept, ensure_ascii=False).encode('utf-8'))
+
+
+def _kept(slot, kept):
+    try:
+        digest, number = kept[str(slot)]
+        return number if type(number) is int and digest == sha256(_raw(slot)).hexdigest() else None
+    except (KeyError, TypeError, ValueError, OSError):
+        return None
+
+
 def local(*, with_slot=False):
-    counts = {}
+    counts, kept = {}, _kept_numbers()
     for slot in range(1,100):
         if not (routes.folder(slot)/'轨迹.json').is_file():
             continue
@@ -40,7 +72,7 @@ def local(*, with_slot=False):
             name = data.get('material')
             if not isinstance(name,str) or not name or not data.get('destination'):
                 continue
-            number = data.setdefault('line_number', counts.get(name,0)+1)
+            number = data.setdefault('line_number', _kept(slot, kept) or counts.get(name,0)+1)
             if type(number) is not int or not 1 <= number <= 99999:
                 continue
             counts[name] = max(counts.get(name,0),number)

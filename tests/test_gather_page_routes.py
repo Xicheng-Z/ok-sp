@@ -1,4 +1,5 @@
 """路线页调用方回归。用原任务，替换窗口和移动，不连接游戏。"""
+import json
 from contextlib import nullcontext
 from copy import deepcopy
 from pathlib import Path
@@ -156,6 +157,44 @@ class Page(TestCase):
         with patch.object(gather.GatherRun, 'run', return_value='走完') as play:
             t.run_checked()
             play.assert_called_once()
+
+    def test_deleting_a_json_route_keeps_the_rest_runnable_after_a_restart(self):
+        """删掉一条工坊格式的录制，跑图顺序里也要去掉它。留着的话「全部」会把剩下的几条一起当成失效，一条都不跑。"""
+        from src.tasks.WorkshopRouteTask import ORDER
+        data = dict(destination='福荣区 · 1', duration_ms=1000, points=[[0, 0]])
+        saved = {'甲': data, '乙': data}
+        library.library.side_effect = lambda: [(key, '本地', dict(d)) for key, d in saved.items()]
+        shop = type('WorkshopRouteTask', (), {'enabled': False})()
+        shop.config = {ORDER: ['甲', '乙']}
+        shop.selected_route_keys = lambda: list(shop.config[ORDER])
+        self.executor.onetime_tasks.append(shop)
+        self.task.config[ui.JSON_ROUTES] = ['甲', '乙']
+        with patch.object(ui.page, 'remove_local_json', side_effect=saved.pop):
+            self.task.delete_route('json:甲')
+        self.assertEqual((shop.config[ORDER], self.task.config[ui.JSON_ROUTES]), (['乙'], ['乙']))
+        again = ui.GatherTask(self.executor, None)
+        again.config, again.route_file = dict(self.task.config), self.task.route_file
+        with patch.object(again, '_launch') as launch:
+            again.run_checked(shop)
+        self.assertEqual(launch.call_args.args[0].keys, ('json:乙',))
+
+    def test_deleting_an_old_recording_does_not_renumber_the_others(self):
+        """没写编号的旧录制按排在前面几条来编号。删掉第一条以后，后面几条还得是原来那几条，原文件也不改。"""
+        self.enterContext(patch.object(library.routes, 'ROOT', self.root))
+        self.enterContext(patch.object(library, 'checked', lambda data: data))
+        files = []
+        for slot in (1, 2, 3):
+            path = library.routes.folder(slot)/'轨迹.json'
+            path.parent.mkdir()
+            path.write_text(json.dumps({'version': 1, 'origin': {}, 'checks': [], 'points': [[0, 0], [0, slot], [0, 4]],
+                                        'material': '白砂', 'destination': '福荣区 · 1'}), encoding='utf-8')
+            files.append((path, path.read_bytes()))
+        keys = [library.identity(data) for data in library.local()]
+        for gone in (0, 1):
+            ui.page.remove_local_json(keys[gone])
+            self.assertEqual([library.identity(data) for data in library.local()], keys[gone+1:])
+        self.assertEqual(files[2][0].read_bytes(), files[2][1])
+        self.assertEqual(library.next_number('白砂'), 4)
 
     def test_mixed_batch_and_one_shot(self):
         t = self.task
