@@ -196,6 +196,9 @@ class Catalog:
     """手动进度仅用于浏览，既不读取也不写入游戏任务的待核验记录。"""
     def __init__(self, items, path):
         self.items = items
+        boxes = [p for p in items.values() if p.kind in BOXES]
+        self.box_count = len(boxes)
+        self.matched_boxes = sum(p.unlock_field is not None and p.world_z is not None for p in boxes)
         self.path = path
         self.arrived, self.completed = self._load()
 

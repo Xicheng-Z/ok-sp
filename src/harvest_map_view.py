@@ -523,9 +523,16 @@ class ClueMap(QDialog):
         self.refresh()
 
     def refresh(self, *_args, prefer=None):
+        from src.daily_flow.modules.atlas_clues import WITH_CONDITION
+
         kind = self.kind.currentText() if self.kind.currentIndex() else ''
         self.matches = self.catalog.search(self.search.text(), kind, self.unfinished.isChecked(), self.owner.pose)
-        self.count.setText(f'{len(self.matches)} 个地面点位  ·  区域名为参考译名')
+        if kind == WITH_CONDITION:
+            covered, total = self.catalog.matched_boxes, self.catalog.box_count
+            self.count.setText(f'匹配 {len(self.matches)} 个  ·  全图条件资料覆盖 {covered}/{total} 箱'
+                               if covered else '暂无可核对的宝箱条件资料')
+        else:
+            self.count.setText(f'{len(self.matches)} 个地面点位  ·  区域名为参考译名')
         self.results.clear()
         index = 0
         for i, p in enumerate(self.matches):
