@@ -189,6 +189,17 @@ def check_launch_install(saved, actual, *, exact=False):
             raise RuntimeError('游戏窗口与启动前的安装目录不符，已取消启动。请确认客户端后重新连接。')
 
 
+def _epic_install(game_path):
+    if not game_path:
+        return False
+    parts = {p.casefold() for p in Path(game_path).parts}
+    if EPIC_ROOT in parts or EPIC_GAME_DIR in parts:
+        return True
+    folder = _game_folder(game_path)
+    return bool(folder and (folder.name.casefold() == EPIC_GAME_DIR
+                            or EPIC_ROOT in {p.casefold() for p in folder.parts}))
+
+
 def _epic_launcher(path):
     if path.name.casefold() == GLOBAL_EXE:
         return (path.parent.parent.name.casefold() == 'epic'
@@ -1126,10 +1137,10 @@ class LauncherPlay:
         return self._trusted_exe(window.exe, window.stamp)
 
     def _ensure_registered_launcher(self):
-        """已打开启动器跳过 request_start 时，也在首次复用前解析并核验注册表绑定。"""
+        """已打开 Epic 启动器跳过 request_start 时，也在首次复用前解析并核验注册表绑定。"""
         if self.registered_launcher is not None:
             return 'ok', self.registered_launcher
-        if not self.game_path:
+        if not self.game_path or not _epic_install(self.game_path):
             return 'none', None
         if not self._registered_checked:
             self._registered_checked = True

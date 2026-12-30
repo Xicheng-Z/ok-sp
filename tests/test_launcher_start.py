@@ -483,6 +483,13 @@ class RegisteredLauncherTest(LauncherCase):
         self.assertEqual(self.opened, [])
         self.assertEqual(self.approved, [])
 
+    def test_unrelated_global_registry_does_not_block_open_cn_launcher_for_custom_dir(self):
+        self.register(GLOBAL_EXE)
+        self.show(own_label(), NATIVE_EXE)
+        self.assert_started()
+        self.assertEqual(self.opened, [])
+        self.lookup.assert_not_called()
+
     def test_epic_protocol_unavailable_classifies_as_not_submitted(self):
         epic_launcher = self.world.exe(EPIC_EXE)
         self.entries['用户', game_start.EPIC_UNINSTALL_KEY, 64 | 1] = epic_launcher.parent.parent
