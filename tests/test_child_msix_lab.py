@@ -16,8 +16,8 @@ class GuardTests(unittest.TestCase):
 
     def test_disconnect_is_not_logoff(self):
         import win32ts
-        with (patch.object(self.lab.win_api, 'current_session_id', return_value=1),
-              patch.object(self.lab.win_api, 'child_session_id', return_value=None) as child,
+        with (patch('ok.child_session.win_api.current_session_id', return_value=1),
+              patch('ok.child_session.win_api.child_session_id', return_value=None) as child,
               patch.object(win32ts, 'WTSGetActiveConsoleSessionId', return_value=1),
               patch.object(win32ts, 'WTSEnumerateSessions') as sessions):
             sessions.return_value = [dict(SessionId=9, State=4)]
@@ -33,8 +33,8 @@ class GuardTests(unittest.TestCase):
         target = dict(original, State=[0,4])
         saved = dict(identity='sample', original=dict(values=original), applied=dict(values=target,stamp=22))
         with (patch.object(self.lab,'identity',return_value='sample'),
-              patch.object(self.lab.winreg,'OpenKey'),patch.object(self.lab.winreg,'SetValueEx') as write,
-              patch.object(self.lab.protocol,'read_json',return_value=saved),
+              patch('winreg.OpenKey'),patch('winreg.SetValueEx') as write,
+              patch('ok.child_session.protocol.read_json',return_value=saved),
               patch.object(self.lab,'read') as read):
             for values, stamp in [(target,23), (dict(target,Note=[1,4]),22), (dict(target,State=[1,4]),22)]:
                 read.return_value = dict(values=values, stamp=stamp)

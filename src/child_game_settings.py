@@ -4,7 +4,6 @@ from pathlib import Path
 import re
 import tempfile
 
-from ok.child_session import protocol
 from src import child_msix_lab as guard
 from src.resolution import CHILD_DESKTOPS, CHILD_SIZES
 
@@ -53,6 +52,7 @@ def save_before(root, game, settings, session):
 
 
 def mark(root, probe):
+    from ok.child_session import protocol
     pending = root/'game-size.json'
     if not pending.exists():
         return
@@ -92,6 +92,7 @@ def merged(record, data):
 
 
 def restore(root):
+    from ok.child_session import protocol
     pending = root/'game-size.json'
     if not pending.exists():
         return

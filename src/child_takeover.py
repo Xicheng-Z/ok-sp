@@ -7,10 +7,8 @@ import subprocess
 import sys
 import time
 import uuid
-import winreg
 from xml.etree import ElementTree as ET
 
-from ok.child_session import host, protocol, win_api
 from src import child_msix_lab as guard, child_startup_isolation as isolation
 from src import child_startup_preview as inventory
 from src.child_startup_plan import eligible, load_plan
@@ -27,6 +25,7 @@ def selected():
 
 
 def link(row):
+    from ok.child_session import host
     name = row[1]
     if Path(name).name != name or ':' in name or not name.lower().endswith('.lnk'):
         raise ValueError('非法快捷方式路径')
@@ -62,6 +61,7 @@ def package(family):
 
 
 def key(entry, write=False):
+    import winreg
     path = RUN
     if entry['row'][0] == 'MSIX':
         family, task = entry['family'], entry['task']
@@ -101,6 +101,7 @@ def task_identity(xml):
 
 
 def run_value(k, name):
+    import winreg
     try:
         return list(winreg.QueryValueEx(k,name))
     except FileNotFoundError:
@@ -108,6 +109,7 @@ def run_value(k, name):
 
 
 def prepare(rows):
+    import winreg
     if not rows or not all(eligible(r) for r in rows):
         raise ValueError('无效启动项')
     packages = list(isolation.package_records()) if any(r[0]=='MSIX' for r in rows) else []
@@ -158,6 +160,7 @@ def backup(entries):
 
 
 def read_backup():
+    from ok.child_session import protocol
     import win32crypt
     saved = protocol.read_json(journal_path())
     if not saved or saved.get('version')!=1:
@@ -174,6 +177,7 @@ def held(index):
 
 
 def transition(e, i, restore=False):
+    import winreg
     row = e['row']
     kind, name, _ = row
     if kind == '启动文件夹':
@@ -310,6 +314,7 @@ def restore_all():
 
 
 def supervise(parent, token):
+    from ok.child_session import protocol, win_api
     import msvcrt
     import win32api
     import win32event
@@ -374,6 +379,7 @@ def launch(parent, token):
 
 
 def archive_conflicts():
+    from ok.child_session import protocol
     import msvcrt
     with (ROOT/'worker.lock').open('a+b') as lock:
         msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
@@ -399,6 +405,7 @@ def recover():
 
 
 def wait_for_ready(process, token, tab):
+    from ok.child_session import protocol
     timeout = time.monotonic()+35
 
     def done():

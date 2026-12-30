@@ -6,9 +6,6 @@ import re
 import subprocess
 import sys
 import time
-import winreg
-
-from ok.child_session import protocol, win_api
 
 PREFIX = r'Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData'
 FAMILY = re.compile(r'OkSpLab\.Probe\.C([0-9a-f]{32})_[a-z0-9]{13}')
@@ -37,6 +34,7 @@ def identity(family):
 
 
 def read(key):
+    import winreg
     count, stamp = winreg.QueryInfoKey(key)[1:]
     values = {name: [value, kind] for name, value, kind in
               (winreg.EnumValue(key, i) for i in range(count))}
@@ -46,6 +44,7 @@ def read(key):
 
 
 def save(path, data):
+    from ok.child_session import protocol
     protocol.write_json(path, data)
     if protocol.read_json(path) != data:
         raise OSError('journal readback failed')
@@ -91,6 +90,7 @@ def move_shortcut(root, expected, restore=False):
 
 def fixture_rows(root):
     # Only inert Run and task records under the disposable package root.
+    from ok.child_session import protocol
     path = root/'SampleEntries.json'
     if not path.exists():
         return None
@@ -104,6 +104,8 @@ def fixture_rows(root):
 
 
 def change(family, journal, restore=False, shortcut=False):
+    import winreg
+    from ok.child_session import protocol
     info = identity(family)
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, PREFIX + '\\' + family + r'\Sample',
                         0, winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as key:
@@ -155,6 +157,8 @@ def change(family, journal, restore=False, shortcut=False):
 
 
 def verify_disabled(family, journal, shortcut):
+    import winreg
+    from ok.child_session import protocol
     record = protocol.read_json(journal)
     if not record or record['identity'] != identity(family):
         return False
@@ -170,6 +174,7 @@ def verify_disabled(family, journal, shortcut):
 
 
 def finish(family, journal):
+    from ok.child_session import protocol
     record = protocol.read_json(journal)
     results = {}
     if not isinstance(record, dict) or record.get('identity', {}).get('family') != family:
@@ -201,6 +206,7 @@ def finish(family, journal):
 
 
 def idle():
+    from ok.child_session import win_api
     import win32ts
     console = win_api.current_session_id()
     return (console == win32ts.WTSGetActiveConsoleSessionId() and console > 0
@@ -210,6 +216,7 @@ def idle():
 
 
 def supervise(family, parent, recovery, shortcut=False):
+    from ok.child_session import win_api
     import msvcrt
     import win32api
     import win32event
@@ -291,6 +298,7 @@ if __name__ == '__main__':
     supervise(sys.argv[1], int(sys.argv[2]), bool(int(sys.argv[3])), bool(int(sys.argv[4])))
 
 def pending():
+    from ok.child_session import protocol
     base = Path(os.environ['LOCALAPPDATA'])
     for journal in base.glob('oksp-pair-*/msix-journal.json'):
         record = protocol.read_json(journal)

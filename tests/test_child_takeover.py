@@ -59,11 +59,11 @@ class LiveTakeover(unittest.TestCase):
         original={'values':{'State':[2,4]},'stamp':10}
         applied={'values':{'State':[0,4]},'stamp':11}
         item=dict(row=['MSIX','App / Id','app.exe'],original=original,applied=applied)
-        with patch.object(t,'key'),patch.object(t.guard,'read',return_value=dict(applied,stamp=12)),patch.object(t.winreg,'SetValueEx') as write:
+        with patch.object(t,'key'),patch.object(t.guard,'read',return_value=dict(applied,stamp=12)),patch('winreg.SetValueEx') as write:
             with self.assertRaises(ValueError):
                 t.transition(item,0,True)
             write.assert_not_called()
         enabled = {'values': {'State': [2, 4], 'UserEnabledStartupOnce': [1, 4]}, 'stamp': 13}
-        with patch.object(t,'key'),patch.object(t.guard,'read',return_value=enabled),patch.object(t.winreg,'SetValueEx') as write:
+        with patch.object(t,'key'),patch.object(t.guard,'read',return_value=enabled),patch('winreg.SetValueEx') as write:
             t.transition(item,0,True)
             write.assert_not_called()
