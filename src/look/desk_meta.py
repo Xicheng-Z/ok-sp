@@ -58,6 +58,10 @@ def fighting():
             combat.LOCK_ONCE, '大招 Q', '技能 E', hotel_support.AUTO, hotel_support.ORDER, '一二号位都力竭时停止']
 
 
+FIGHT = {'左键长按普攻': '普攻', '右键格挡': '格挡', 'Shift 闪避': '闪避', '红圈 F 追击': '红圈追击',
+         '开场按一次中键锁敌': '开场锁敌', '大招 Q': '大招 Q', '技能 E': '技能 E'}
+
+
 def fight_text(task, keys):
     names = {'左键长按普攻': '普攻', '右键格挡': '格挡', 'Shift 闪避': '闪避', '红圈 F 追击': '追击',
              '开场按一次中键锁敌': '锁敌', '大招 Q': '大招', '技能 E': '技能', '自动放支援技': '支援技',
@@ -254,7 +258,7 @@ def daily_items(task):
     from src.daily_flow.modules import weekly_review_runner
     weekly_keys = (cp.WEEK_MODE_KEY, *cp.WEEK_COUNT_KEYS.values(),
                    weekly_review_runner.STAGE_KEY, weekly_review_runner.ASSEMBLE_KEY)
-    training_keys = (cp.GOAL, cp.TRAIN_MODE_KEY, cp.EDIT_TRAIN_PLAN_KEY, cp.RATE_KEY, run.ALLOW,
+    training_keys = (cp.GOAL, cp.TRAIN_MODE_KEY, cp.EDIT_TRAIN_PLAN_KEY, cp.TRAIN_PREVIEW_KEY, cp.RATE_KEY, run.ALLOW,
                      energy_refill.LIMIT, reward_budget.ENABLED, run.BUDGET, run.RESERVE, *fight)
     return [
         ('每日领取', [

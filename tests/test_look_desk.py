@@ -2,6 +2,7 @@
 import ctypes
 import os
 from tempfile import TemporaryDirectory
+from time import perf_counter
 from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
@@ -93,7 +94,7 @@ class DeskTests(unittest.TestCase):
         from ok.ui.qt.tasks.tasks_page import TasksPage
         from ok.util.config import Config
         from src.look import controls, glass, melt, motion
-        from src.tasks.AssistTask import StoryAssist
+        from src.tasks.AssistTask import CombatAssist
         from src.tasks.DailyUnifiedTask import DailyUnifiedTask
         from src.tasks.HotelTask import HotelTask
         from src.tasks.TrainingTask import TrainingTask
@@ -110,7 +111,7 @@ class DeskTests(unittest.TestCase):
         for key, value in dict(executor=executor, task_manager=None, app=SimpleNamespace(tr=lambda s: s),
                                config={'gui_title': 'ok-sp助手'}, device_manager=MagicMock()).items():
             self.enterContext(patch.object(og, key, value, create=True))
-        tasks = [kind(executor=executor, app=None) for kind in (DailyUnifiedTask, TrainingTask, HotelTask, StoryAssist)]
+        tasks = [kind(executor=executor, app=None) for kind in (DailyUnifiedTask, TrainingTask, HotelTask, CombatAssist)]
         executor.onetime_tasks, executor.trigger_tasks = tasks[:3], tasks[3:]
         if self._testMethodName in ('test_single_run_stop_settings', 'test_every_settings_page_has_a_way_back'):
             from src.tasks.GatherTask import GatherTask
@@ -1200,6 +1201,7 @@ class DeskTests(unittest.TestCase):
             body = self.desk.cards.body
             field = body.fields[0]
             self.assertEqual(field.control.accessibleName(), '花多少精力')
+            self.assertIn(cp.TRAIN_PREVIEW_KEY, [f.key for f in body.fields])
             field.control.picked.emit(field.choices.index(mode))
             self.assertIs(self.daily.config[cp.ALLOW], True)
             self.assertEqual(self.daily.config[cp.TRAIN_MODE_KEY], mode)
@@ -1437,6 +1439,23 @@ class DeskTests(unittest.TestCase):
             d.refresh()
         self.assertEqual(dict(self.daily.config), before)
 
+    def test_plan_row_is_not_covered_while_the_daily_page_comes_back(self):
+        """切回「日常」时，过渡画面不能盖住「方案」那一排：盖住了只剩几个空框，过渡完字才突然冒出来。"""
+        self.desk.visit('辅助')
+        clock.settle()
+        self.desk.visit('日常')
+        stage, frames = self.desk.stage, 0
+        self.assertFalse(stage.isHidden())
+        while not stage.isHidden() and frames < 200:       # 从头到尾每一帧都看，中途再盖一次也不行
+            order = self.desk.right.children()
+            for widget in (self.desk.plan_row, self.desk.clear_button):
+                self.assertTrue(widget.isHidden() or order.index(widget) > order.index(stage), frames)
+            clock.toil(perf_counter() + 1)
+            clock.step(.016)
+            frames += 1
+        self.assertTrue(stage.isHidden() and not self.desk.plan_row.isHidden())
+        self.assertGreater(frames, 5)
+
     def test_every_settings_page_has_a_way_back(self):
         """命令行或热键直接打开某一项时，不是从哪一格点进来的，右上角也有返回，回到一键日常。"""
         # 生成采集页时会在长列表中间主动推一帧。手拨时钟没有创建 Qt 定时器。
@@ -1498,9 +1517,9 @@ class DeskTests(unittest.TestCase):
         clock.settle()
 
     def helpers(self):
-        from src.tasks.AssistTask import AxisTask, CombatAssist, TravelAssist
+        from src.tasks.AssistTask import AxisTask, CombatAssist, StoryAssist, TravelAssist
         executor = self.daily.executor
-        for kind in (AxisTask, CombatAssist, TravelAssist):
+        for kind in (AxisTask, CombatAssist, StoryAssist, TravelAssist):
             task = kind(executor=executor, app=None)
             task.load_config()
             task._enabled = False
@@ -1513,6 +1532,22 @@ class DeskTests(unittest.TestCase):
         self.desk.visit('辅助')
         clock.settle()
         return {type(t.task).__name__: t for t in self.desk.shelf.tiles}
+
+    def test_helpers_that_fit_on_one_row_have_no_page_of_their_own(self):
+        """自动剧情只有一个模式，快速传送只有开关，都在「辅助」那一行里。点它不再往里进一层，别处要打开它也停在这一页。"""
+        tiles = self.helpers()
+        for name in ('StoryAssist', 'TravelAssist'):
+            with self.subTest(task=name):
+                tile = tiles[name]
+                tile.click(tile.rect().center())
+                self.page.detail.show_task(tile.task, True)
+                clock.settle()
+                self.assertIsNone(self.desk.task)
+                self.assertTrue(self.desk.shelf.isVisible())
+        fight = tiles['CombatAssist']
+        fight.click(fight.rect().center())
+        clock.settle()
+        self.assertIs(self.desk.task, fight.task)
 
     def test_helpers_switch(self):
         rows = self.helpers()

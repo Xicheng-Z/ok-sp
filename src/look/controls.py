@@ -437,7 +437,7 @@ class Pill(Cast, QAbstractButton):
             return max(self.least, ceil(19 + mark + (9 if mark else 0) + w + 24))
         if self.kind == 'glass':
             return ceil((11 + mark + 5 if mark else 15) + w + 15)
-        return ceil(12 + (mark + 6 if mark else 0) + w + 12)
+        return ceil(12 + mark + (6 if mark and text else 0) + w + 12)
 
     def _fit(self):
         """大小跟着字走；放它的那一层另外给了大小时照给的来。"""
@@ -543,7 +543,8 @@ class Pill(Cast, QAbstractButton):
         if self.kind == 'round':
             x = rect.center().x()
         else:
-            mark = size + dict(go=9, stop=9, glass=5, back=9, soft=6)[self.kind] if self.symbol else 0
+            gap = dict(go=9, stop=9, glass=5, back=9, soft=6)[self.kind] if text else 0
+            mark = size + gap if self.symbol else 0
             left, tail = (rect.width() - w - mark) / 2, self.symbol == 'next'    # 「下一步」的箭头放在字后面
             x = rect.width() - left - size / 2 if tail else left + size / 2
             p.setFont(font(px, weight))
