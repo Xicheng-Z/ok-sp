@@ -12,16 +12,39 @@ from src.daily_flow.reconnect import monotonic
 from src.tasks.CombatTask import TIMEOUT, CombatTask
 
 
+def area_of(road):
+    at = herd_routes.where(road['地名'])
+    areas = {name: xy for name, xy in herd_routes.PLACES.items() if name.endswith('区')}
+    return min(areas, key=lambda name: dist(at, areas[name])) if at else '未知区'
+
+
+class VisibleRoutes(herd_routes.Routes):
+    """只筛随包的路。沿用原有培养目标顺序和每轮上限。"""
+
+    def __init__(self, path, hidden):
+        super().__init__(path)
+        self.hidden = hidden
+
+    def every(self, kind=None):
+        return [r for r in super().every(kind) if r in self.saved or area_of(r) not in self.hidden]
+
+
 class HerdTask(page.RouteActions, CombatTask):
     route_file = DEFAULT_PENDING_PATH.with_name(herd_routes.FILE)
 
+    def hidden_areas(self):
+        return set(self.route_option('隐藏').split())
+
+    def hide_area(self, area=None):
+        self._idle_routes()
+        hidden = self.hidden_areas() | {area} if area else set()
+        self.set_route_option('隐藏', ' '.join(sorted(hidden)))
+
     def route_rows(self):
-        routes = herd_routes.Routes(self.route_file)
-        areas = {name: xy for name, xy in herd_routes.PLACES.items() if name.endswith('区')}
+        routes = VisibleRoutes(self.route_file, self.hidden_areas())
         rows = []
         for road in routes.every():
-            at = herd_routes.where(road['地名'])
-            area = min(areas, key=lambda name: dist(at, areas[name])) if at else '未知区'
+            area = area_of(road)
             source = page.OWN if road in routes.saved else page.BUILTIN
             kind = road['怪物']
             rows.append(page.Row(page.identity(road), f'{kind} · {area}', area, source, road, kind))
@@ -81,6 +104,8 @@ class HerdTask(page.RouteActions, CombatTask):
             raise RuntimeError('自动刷怪物材料只能在前台运行，不支持子会话')
         with PlayerInput() as person:
             run = herd.HerdRun(self, native, lease, journal, street_hunt.settings({}), person=person)
+            if hidden := self.hidden_areas():
+                run.routes = VisibleRoutes(journal.path.with_name(herd_routes.FILE), hidden)
             if self._request:
                 run.record_once = self._request.record
                 if not run.record_once:

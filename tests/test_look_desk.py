@@ -1467,27 +1467,29 @@ class DeskTests(unittest.TestCase):
         d.visit('路线')
         clock.settle()
         b = d.shelf
-        self.assertEqual([t.task for t in b.tiles], self.routes)
-        tile = next(t for t in b.tiles if t.task is gather)
-        key = tile.rect().center()
-        key.setX(tile.rect().right() - 34)
+        hunt, pickup, record = b.tiles
+        self.assertEqual([t.task for t in b.tiles], [self.routes[1], gather, None])
+        self.assertFalse(pickup.switch.isEnabled())
+        self.assertTrue(pickup.bar.isHidden())
+        self.assertEqual(pickup.say.text, '还没有路，先在下面录一条')
         with patch.object(base, 'start_task') as start, patch.object(base, 'stop_task') as stop:
-            self.click(b, key)
-            start.assert_called_once_with(gather, d)
-            gather._enabled, gather._paused = True, False
+            hunt.switch.click()
+            start.assert_called_once_with(hunt.task, d)
+            hunt.task._enabled, hunt.task._paused = True, False
             d.refresh()
             clock.settle()
-            self.assertEqual([t.task for t in b.tiles if t.now.x and t.live], [gather])
-            self.click(b, key)
-            stop.assert_called_once_with(gather)
-            gather._enabled = False
+            self.assertEqual(hunt.switch.accessibleName(), '停止')
+            self.assertFalse(record.switch.isEnabled() or hunt.bar.isEnabled())
+            hunt.switch.click()
+            stop.assert_called_once_with(hunt.task)
+            hunt.task._enabled = False
             d.refresh()
+            self.click(b, pickup.rect().center())
             clock.settle()
-            self.assertFalse(tile.live or tile.now.x)
-            self.click(b, tile.rect().center())
+            self.assertIs(d.sheet.task, gather)
+            d.sheet.all.clicked.emit()
             clock.settle()
             self.assertIs(d.task, gather)
-            self.assertIsNotNone(d.cards, (d.job, len(clock.jobs)))
             self.assertIs(d.cards.body.task, gather)
             self.assertEqual((start.call_count, stop.call_count), (1, 1))
 

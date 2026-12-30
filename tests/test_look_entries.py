@@ -42,9 +42,10 @@ class EntryTests(unittest.TestCase):
         self.page.refresh_tasks()
         self.desk.visit('路线')
         shelf = self.desk.shelf
-        self.assertEqual([t.task for t in shelf.tiles], [*routes, None, plugin])
+        self.assertEqual([t.task for t in shelf.tiles], [routes[1], routes[0], None, plugin])
         tile = shelf.tiles[-1]
-        self.assertEqual(shelf.heads[tile.group], '其他')
+        self.assertIn(tile, shelf.others)
+        self.assertIs(shelf.shop, routes[2])
         with patch.object(self.desk, 'play') as play:
             tile.click(tile.rect().topRight())
             play.assert_called_once_with(plugin)
@@ -123,7 +124,7 @@ class EntryTests(unittest.TestCase):
         self.assertIs(shelf.focus, shelf.tiles[0])
         return shelf
 
-    def test_routes_and_editor_by_keyboard(self):
+    def test_routes_without_editor_by_keyboard(self):
         from PySide6.QtCore import Qt
         route, = self.load([registry.manual('HerdTask').entry])
         self.daily.executor.onetime_tasks.append(route)
@@ -132,10 +133,10 @@ class EntryTests(unittest.TestCase):
         self.key(shelf, Qt.Key_Right)
         with patch.object(self.desk, 'open_page') as opened:
             self.key(shelf, Qt.Key_Space)
-            opened.assert_called_once_with('路线编辑')
+            opened.assert_not_called()
         self.key(shelf, Qt.Key_Left)
         self.key(shelf, Qt.Key_Return)
-        self.assertIs(self.desk.task, route)
+        self.assertIs(self.desk.sheet.task, route)
 
     def test_helpers_by_keyboard(self):
         from PySide6.QtCore import Qt

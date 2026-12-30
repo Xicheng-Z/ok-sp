@@ -76,6 +76,15 @@ class RouteActions:
             raise ValueError('路线名称文件损坏，已保留原文件') from error
         return path, names
 
+    def route_option(self, key, default=''):
+        return self._names()[1].get('@'+key, default)
+
+    def set_route_option(self, key, value):
+        path, names = self._names()
+        if names.get('@'+key) != value:
+            names['@'+key] = value
+            atomic_write_json(path, names)
+
     def _labels(self, rows):
         _, names = self._names()
         for row in rows:
@@ -98,7 +107,11 @@ class RouteActions:
     def rename_route(self, key, name):
         self._own(key)
         name = name.strip()
-        if not name or not name.isprintable() or any(c in name for c in '<>'):
+        if not name:
+            raise ValueError('路线名不能为空')
+        if any(r.key != key and r.name == name for r in self.route_rows()):
+            raise ValueError('已经有同名路线了')
+        if not name.isprintable() or any(c in name for c in '<>'):
             raise ValueError('请填写单行路线名称')
         path, names = self._names()
         names[key] = name
@@ -132,6 +145,7 @@ class RouteActions:
                 communicate.task.disconnect(clear_cancelled)
 
         # 原生启动可能等待游戏、取消或失败。只有进入 run 才算消费了这次选择。
+        self._saved = False
         self._request = request
         communicate.task.connect(clear_cancelled)
         try:
@@ -143,8 +157,12 @@ class RouteActions:
         request = self._request
         recording = request.record if request else self.config.get(switch) is True
         self._saved = False
+        self.route_error = ''
         try:
             return run()
+        except Exception as error:
+            self.route_error = str(error)
+            raise
         finally:
             self._request = None
             if recording:

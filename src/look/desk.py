@@ -1073,6 +1073,7 @@ class Desk(QWidget):
         self.sub.put(SAY[name], animate=animate, start=.6)
         for widget in (self.go, self.hold, self.power, self.schedule, self.dots, self.back):
             widget.hide()
+        self.dots.setVisible(name == '路线')
         self.shelf = PAGES[name](self, name, self.right)
         self.arrange()
 
@@ -1092,6 +1093,8 @@ class Desk(QWidget):
 
     def open_menu(self):
         """「…」：不常用的几样，从按钮里长出来。"""
+        if self.shelf and self.shelf.name == '路线':
+            return self.shelf.more()
         rows = [('使用说明', self.explain)] if getattr(self.task, 'instructions', None) else []
         if self.daily and self.came is None and not base.task_active(self.task):
             rows += [('恢复预览', self.open_resume_preview), ('时间上限和报告', self.open_limits)]
@@ -1174,6 +1177,7 @@ class Desk(QWidget):
         # 单独的重案回顾借用一键日常的执行和收尾，没有日常那张清单，按普通任务显示自己的设置。
         self.daily = bool(getattr(task, 'manual_daily', False)) and not getattr(task, 'weekly_only', False)
         self.words = ['全部', '已选', '本次进度'] if self.daily else ['设置', '本次进度']
+        self.dots.setEnabled(True)
         self.dots.show()
         # 不是从哪一格点进来的（命令行或别处直接打开这一项），也要退得回去
         if not self.daily and (home := self.origin or self.daily_task and '一键日常'):
