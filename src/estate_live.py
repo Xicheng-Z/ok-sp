@@ -430,6 +430,8 @@ def window_ready():
 
 # 异步请求比任务租约和 WGC 包装对象活得更久，按窗口和进程实例追踪。
 _pending_positions = {}
+# 清理超时后，即使新驱动或另一输入模式先观察到落位，也不能丢掉普通窗口的原位。
+_late_homes = {}
 
 
 @dataclass
@@ -610,13 +612,15 @@ class LiveInput(PynputInteraction):
             self.on_destroy()
             raise
 
-    def _wait_pending_position(self):
+    def _wait_pending_position(self, *, retiring=None):
         dest = _pending_positions.get(self._position_key)
         if dest is None:
             return
         deadline = time.perf_counter() + .15
         while win32gui.GetWindowRect(self.target) != dest:
             if time.perf_counter() >= deadline:
+                if retiring is not None and retiring.placed == dest and not retiring.users:
+                    _late_homes[self._position_key] = retiring
                 raise hard_stop('WindowPos 移窗请求尚未完成，请检查游戏窗口后重试。')
             time.sleep(.005)
         self.check_window(self.hwnd_window)
@@ -635,7 +639,7 @@ class LiveInput(PynputInteraction):
     def _settle_window(self, *, start=False, home=None):
         with self._position_lock:
             self.hwnd_window._oksp_placed = None
-            self._wait_pending_position()
+            self._wait_pending_position(retiring=home)
             from ok import og
             if (not host_input_ready(getattr(og, 'device_manager', None))
                     or self.capture.hwnd_window is not self.hwnd_window
@@ -655,6 +659,17 @@ class LiveInput(PynputInteraction):
             l, t, r, b = bounds
             rect = win32gui.GetWindowRect(hwnd)
             x, y, right, bottom = rect
+            if start and (late := _late_homes.get(self._position_key)) is not None:
+                # 只接回同一进程、同一显示器上确已落位的临时窗口。用户之后拖到的位置优先。
+                if late.identity != self.identity or late.bounds != bounds or late.placed != rect:
+                    _late_homes.pop(self._position_key, None)
+                else:
+                    if late.background and win32gui.GetForegroundWindow() == hwnd:
+                        raise hard_stop('WindowPos 游戏回到前台，停止后台输入。')
+                    if late.users or any(item[0] != hwnd for item in self.hwnd_window.hwnds):
+                        raise hard_stop('WindowPos 窗口已被移动或更换，停止移窗。')
+                    self.hwnd_window._oksp_placed = (hwnd, rect)
+                    return _late_homes.pop(self._position_key)
             if start and l <= x and t <= y and right <= r and bottom <= b:
                 home = _WindowHome(self.identity, bounds, rect, win32gui.GetForegroundWindow() != hwnd)
                 # 已经完全遮住的单屏普通窗口，移窗时也保持遮挡。部分遮挡保留原有点位检查。

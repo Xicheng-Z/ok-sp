@@ -346,6 +346,7 @@ class BackgroundLiveInputTests(unittest.TestCase):
 
     def window_fixture(self, *, follow=False):
         self.enterContext(patch.object(estate_live, "_pending_positions", {}))
+        self.enterContext(patch.object(estate_live, "_late_homes", {}))
         from ok.device.interaction_methods.post_message import PostMessageInteraction
         native, _, identity, capture = self._make_bg_input(window_pos=True)
         self.assertIsInstance(native._post, PostMessageInteraction)
@@ -620,6 +621,90 @@ class BackgroundLiveInputTests(unittest.TestCase):
             native.on_destroy()
         self.assertIn(native._position_key, estate_live._pending_positions)
         self.assertEqual(estate_live.win32gui.SetWindowPos.call_count, 1)
+
+    def late_ordinary_move(self, point=(960, 450)):
+        native = self.ordinary_window()
+        native.begin_window_pos()
+        move = estate_live.win32gui.SetWindowPos
+        place, move.side_effect = move.side_effect, None
+        with patch.object(estate_live, '_check_f10'), self.assertRaisesRegex(RuntimeError, '窗口未对齐'):
+            native.click_client('activity_city', point, MagicMock())
+        queued = move.call_args.args
+        with self.assertRaisesRegex(RuntimeError, '移窗请求尚未完成'):
+            native.on_destroy()
+        self.assertFalse(self.moves)
+        self.assertFalse(any(a[1] == 513 for a, _ in self.sent))
+        move.side_effect = place
+        place(*queued)
+        self.assertNotEqual(self.rect, self.origin)
+        return native
+
+    def test_late_ordinary_move_returns_to_original_across_new_capture(self):
+        native = self.late_ordinary_move()
+        driver = self._make_bg_input(window_pos=True)[0]
+        self.assertIsNot(driver.hwnd_window, native.hwnd_window)
+        self.assertNotIn(driver._position_key, estate_live._pending_positions)
+        driver.begin_window_pos()
+        self.assertEqual(driver._window_home.rect, self.origin)
+        self.assertEqual(driver._window_home.placed, self.rect)
+        driver.on_destroy()
+        self.assertEqual(self.rect, self.origin)
+        self.assertEqual(len(self.moves), 2)
+        self.assertIsNone(driver.hwnd_window._oksp_home)
+
+    def test_late_ordinary_move_with_same_capture_keeps_offscreen_destination(self):
+        from copy import copy
+        native = self.late_ordinary_move((960, 600))
+        self.assertLess(self.rect[1], 0)
+        driver = copy(native)
+        driver.begin_window_pos()
+        self.assertEqual(driver._window_home.rect, self.origin)
+        self.assertEqual(driver._window_home.placed, self.rect)
+        self.assertEqual(len(self.moves), 1)
+        driver.on_destroy()
+        self.assertEqual(self.rect, self.origin)
+        self.assertEqual(len(self.moves), 2)
+
+    def test_late_ordinary_move_keeps_subsequent_manual_drag(self):
+        native = self.late_ordinary_move()
+        driver = self._make_bg_input(window_pos=True)[0]
+        self.assertNotIn(native._position_key, estate_live._pending_positions)
+        self.rect = dragged = (-2300, 60, -360, 1180)
+        driver.begin_window_pos()
+        self.assertEqual(driver._window_home.rect, dragged)
+        driver.on_destroy()
+        self.assertEqual(self.rect, dragged)
+        self.assertEqual(len(self.moves), 1)
+        self.assertNotIn(driver._position_key, estate_live._late_homes)
+
+    def test_late_ordinary_move_survives_foreground_check_and_driver_replacement(self):
+        native = self.late_ordinary_move()
+        other = self._make_bg_input(fg_hwnd=100, background=False)[0]
+        other.on_destroy()
+        self.assertNotIn(native._position_key, estate_live._pending_positions)
+        self.assertIn(native._position_key, estate_live._late_homes)
+        driver = self._make_bg_input(window_pos=True)[0]
+        with patch.object(estate_live.win32gui, 'GetForegroundWindow', return_value=100):
+            with self.assertRaisesRegex(RuntimeError, '游戏回到前台'):
+                driver.begin_window_pos()
+        self.assertEqual(len(self.moves), 1)
+        replacement = self._make_bg_input(window_pos=True)[0]
+        replacement.begin_window_pos()
+        replacement.on_destroy()
+        self.assertEqual(self.rect, self.origin)
+        self.assertNotIn(native._position_key, estate_live._late_homes)
+
+    def test_late_ordinary_move_rejects_mismatched_home_and_retains_new_position(self):
+        from dataclasses import replace
+        native = self.late_ordinary_move()
+        landed = self.rect
+        entry = estate_live._late_homes[native._position_key]
+        entry.identity = replace(entry.identity, started=2.)
+        native.begin_window_pos()
+        self.assertIsNot(native._window_home, entry)
+        native.on_destroy()
+        self.assertEqual(self.rect, landed)
+        self.assertNotIn(native._position_key, estate_live._late_homes)
 
     def test_window_pos_centers_on_start_click_and_error_release(self):
         from src.daily_flow.window_lease import acquire_window_lease
