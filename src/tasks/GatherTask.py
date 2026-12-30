@@ -261,11 +261,9 @@ class GatherTask(page.RouteActions, CombatTask):
             page.remove_local_json(row.aliases[0])
             gone = set(row.aliases) - {k for r in self.route_rows() for k in r.aliases}     # 工坊装的同一条还在，就仍可用
             self.config[JSON_ROUTES] = [k for k in self.config[JSON_ROUTES] if k not in gone]
-            from src.tasks.WorkshopRouteTask import ORDER
             for task in getattr(self.executor, 'onetime_tasks', None) or ():
-                if type(task).__name__ == 'WorkshopRouteTask' and task.config and task.config.get(ORDER):
-                    # 「全部」和跑图都按这份顺序走，留着已删的会让其余几条一起不能跑
-                    task.config[ORDER] = [k for k in task.config[ORDER] if k not in gone]
+                if type(task).__name__ == 'WorkshopRouteTask':
+                    task.forget(gone)
 
     def _batch(self, native, lease, journal, files):
         from src.daily_flow.modules import harvest_run, harvest_materials

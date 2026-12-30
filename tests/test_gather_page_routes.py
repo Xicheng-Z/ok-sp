@@ -160,11 +160,11 @@ class Page(TestCase):
 
     def test_deleting_a_json_route_keeps_the_rest_runnable_after_a_restart(self):
         """删掉一条工坊格式的录制，跑图顺序里也要去掉它。留着的话「全部」会把剩下的几条一起当成失效，一条都不跑。"""
-        from src.tasks.WorkshopRouteTask import ORDER
+        from src.tasks.WorkshopRouteTask import ORDER, WorkshopRouteTask
         data = dict(destination='福荣区 · 1', duration_ms=1000, points=[[0, 0]])
         saved = {'甲': data, '乙': data}
         library.library.side_effect = lambda: [(key, '本地', dict(d)) for key, d in saved.items()]
-        shop = type('WorkshopRouteTask', (), {'enabled': False})()
+        shop = type('WorkshopRouteTask', (), {'enabled': False, 'forget': WorkshopRouteTask.forget})()
         shop.config = {ORDER: ['甲', '乙']}
         shop.selected_route_keys = lambda: list(shop.config[ORDER])
         self.executor.onetime_tasks.append(shop)
