@@ -387,3 +387,11 @@ def _start(task, background, data, gateway, lease, region, limit, resume):
                 if patrol.progress is None:
                     return str(error)
                 return patrol.summary(str(error))
+            except RuntimeError:
+                # 上站统计可能仍是“已记录本站”。异常时只用本轮内存状态，不重新读可能已失效的存档。
+                target = patrol.leg.stop.stop_id if patrol.leg else '选站'
+                count = len(patrol.progress.confirmed_this_run) if patrol.progress is not None else 0
+                message = f'探索中断 · {target} · 本轮确认开箱 {count}'
+                task.info_set('探索统计', message)
+                task.info_set('结果', message)
+                raise

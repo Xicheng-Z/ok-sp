@@ -134,6 +134,21 @@ class PatrolTests(TestCase):
         self.assertIn('本轮确认开箱 2', self.task.info['结果'])
         self.assertEqual(self.events, ['d', 'f-a', 'd', 'f-b'])
 
+    def test_failed_second_walk_replaces_previous_summary_and_propagates_error(self):
+        def move(*args, **kwargs):
+            if self.x == 88:
+                raise RuntimeError('连续两步未接近路标，可能受阻')
+            return self.move(*args, **kwargs)
+
+        self.native.run = move
+        with self.assertRaisesRegex(RuntimeError, '可能受阻'):
+            self.start()
+        info = dict(call.args for call in self.task.info_set.call_args_list)
+        self.assertIn('探索中断 · b', info['结果'])
+        self.assertIn('本轮确认开箱 1', info['结果'])
+        self.assertEqual(info['结果'], info['探索统计'])
+        self.assertEqual(self.events, ['d', 'f-a'])
+
     def test_no_route_or_read_only_session_never_binds_input(self):
         with patch.object(run, 'task_input') as driver, patch.object(run, 'load_routes', side_effect=ValueError('缺资料')):
             self.assertIn('缺资料', self.start())
