@@ -1,4 +1,4 @@
-"""一键日常做完以后，接着跑勾上的单独任务。
+"""按一键日常的顺序运行勾选的单独任务。
 
 每个任务照它自己的设置、检查和停手条件跑，和单独点「运行」一样。这里只管三件事：先后、上一个做完退回大世界、
 还能不能往下做。按 F10、动了键鼠、窗口没有恢复、有结果不明的操作，或者没能退回大世界，后面的都不再做。
@@ -15,7 +15,7 @@ TASKS = {'咖啡工坊': 'CoffeeTask', '速清空闲行程': 'CoffeeIdleTask', '
          '自动刷狼人': 'StreetHuntTask', '希尔伯特旅馆': 'HotelTask', '自动悬赏': 'BountyTask'}
 IDS = {key: module for module, key in daily_order.EXTRAS.items()}
 STOPPED = '前面停下了，没有执行。'
-DESCRIPTIONS = {key: '日常做完后接着跑，用它自己的设置。' for key in TASKS}
+DESCRIPTIONS = {key: '按日常清单中的顺序运行，用它自己的设置。' for key in TASKS}
 STATUS = {Kind.VERIFIED: ModuleStatus.COMPLETED, Kind.FINISHED: ModuleStatus.COMPLETED,
           Kind.PARTIAL: ModuleStatus.PARTIAL, Kind.NOT_RUN: ModuleStatus.SKIPPED_NO_WORK,
           Kind.SUBMITTED: ModuleStatus.UNCERTAIN, Kind.UNCLEAR: ModuleStatus.UNCERTAIN}
@@ -24,6 +24,24 @@ STATUS = {Kind.VERIFIED: ModuleStatus.COMPLETED, Kind.FINISHED: ModuleStatus.COM
 def chosen(config):
     """勾上的，按排好的先后。"""
     return [key for key in daily_order.arranged(config) if key in TASKS and config.get(key) is True]
+
+
+class Schedule:
+    """按实际启用的日常项分段，相邻的单独任务共用一次回大世界。末尾沿用原来的收尾流程。"""
+    def __init__(self, keys: list[str]):
+        self.tail = keys
+
+    def split(self, enabled, config) -> dict[str, list[str]]:
+        """整轮通过预检后调用一次，返回各模块前的任务，剩余的留在 tail。"""
+        anchors = {daily_order.MODULES.get(m.module_id): m.module_id for m in enabled}
+        before, batch = {}, []
+        for key in daily_order.arranged(config):
+            if key in self.tail:
+                batch.append(key)
+            elif key in anchors and batch:
+                before[anchors[key]], batch = batch, []
+        self.tail = batch
+        return before
 
 
 def task_of(daily, key):
@@ -86,26 +104,35 @@ def stopped(report, locks=()):
                        for module in report.modules))
 
 
-def run(daily, report, keys, *, on_progress=None):
-    """依次跑 keys，结果接在 report 后面。都做完而且回到了大世界才返回 True。"""
+def run(daily, report, keys, *, on_progress=None, active_locks=None, expired=None):
+    """依次跑 keys。插在日常中途时沿用当前的待核记录与截止时间，返回能否交还给日常。"""
     cb = on_progress if callable(on_progress) else getattr(daily, '_checkpoint_progress', None)
     def _notify(stage, exc=None):
         if callable(cb):
             cb(report, stage, exc)
     # 只接手开跑前就有、到现在仍未核清的记录。补领和足迹补满沿用原来的停手条件。
-    locks = {k: r for k, r in (report.initial_locks or {}).items() if r.file_name in report.locks}
+    between = active_locks is not None
+    locks = active_locks if between else {
+        k: r for k, r in (report.initial_locks or {}).items() if r.file_name in report.locks}
     first, halt, quiet = report.overall_status, STOPPED if stopped(report, locks) else '', True
     journal = getattr(daily, 'checkpoint_journal', None) if report.initial_locks is not None else None
 
     def changed():
         return journal is not None and (journal.has_pending() or journal.orchestration_locks() != locks)
 
+    def timeout():
+        return expired is not None and expired()
+
     def back(when):
         try:
             go_home(daily, quiet and not locks)
+            if between and found is not None:
+                found.returned_home = True
             return ''
         except RuntimeError as error:
             report.returned_home = report.returned_menu = False
+            if between and found is not None:
+                found.returned_home = False
             if locks and str(error) == UNCLAIMED:
                 report.lock_note += '。' + UNCLAIMED
             return f'{when}没有回到大世界：{error}'
@@ -113,6 +140,8 @@ def run(daily, report, keys, *, on_progress=None):
     found = None
     for key in keys:
         daily.check_runtime()
+        if not halt and timeout():
+            halt = '超过总超时，未执行。'
         if not halt and changed():
             report.pending, first, halt = True, 'uncertain', STOPPED
         if not halt and locks:
@@ -122,12 +151,15 @@ def run(daily, report, keys, *, on_progress=None):
                 record = lock_for(locks, scope) or locks.get(CLAIM_LOCKS.get(IDS[key]))
             if record:
                 note = f'{record.title.removesuffix("记录")}有一笔没核清'
-                report.modules.append(result(key, ModuleStatus.PENDING, note))
+                status = ModuleStatus.SKIPPED_PENDING if between else ModuleStatus.PENDING
+                report.modules.append(result(key, status, note))
                 continue
         if not halt:
             daily_order.begin(daily, IDS[key])
             daily.info_set('当前模块', key)
             halt = back('开始前')
+            if not halt and timeout():
+                halt = '超过总超时，未执行。'
         if halt:
             report.modules.append(result(key, ModuleStatus.PENDING, halt))
             halt = STOPPED
@@ -144,7 +176,7 @@ def run(daily, report, keys, *, on_progress=None):
             halt = STOPPED
     if not halt and changed():
         report.pending, first, halt = True, 'uncertain', STOPPED
-    if not halt and found:
+    if not halt and found and not timeout():
         halt = back('做完后')
         if not halt:
             report.returned_home, report.returned_menu = True, False
@@ -152,6 +184,9 @@ def run(daily, report, keys, *, on_progress=None):
             found.note += f'；{halt}'       # 它自己的结果留着
             if found.status in (ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_NO_WORK):
                 found.status = ModuleStatus.PARTIAL
+    if between:
+        # 只被旧记录跳过不影响无关模块。整轮状态由日常编排器汇总。
+        return not halt
     mine = {module.status for module in report.modules if module.module_id in daily_order.EXTRAS}
     report.notes[:] = [note for note in report.notes if note != '没有启用任何模块，未执行。']
     if first == 'no_work':      # 日常一项没勾，只跑这几个

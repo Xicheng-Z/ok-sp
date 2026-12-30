@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 from tools import prepare_release as release
+from tools import test_images
 
 REPO = 'Xicheng-Z/ok-sp'
 OWNER = REPO.split('/')[0]
@@ -52,6 +53,7 @@ def check_files(version, head, base):
             '主线或版本分支已变化，请在 GitHub 同步版本分支、检查后重新批准')
     # 只用主线的脚本重算版本文件。PR 内容通过 Git 读取，不在有写权限的任务中运行。
     release.prepare(version, Path.cwd(), write=True)
+    test_images.stage(Path.cwd())
     diff = subprocess.run(['git', 'diff', '--quiet', head, '--', '.', ':!CHANGELOG.md'])
     require(diff.returncode == 0, '版本分支与主线重算的版本文件不符，请检查是否混入其他改动')
     previous = git('show', base + ':CHANGELOG.md')

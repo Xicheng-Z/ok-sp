@@ -810,6 +810,116 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
         self.addCleanup(next_run.close)
         self.assertTrue(next_run.try_begin())
 
+    def _mixed_daily(self, first, second, *, hotel_first=False, task=None):
+        from src.daily_flow.actions import acquire_window_lease
+        from tests.test_daily_extras import Extra, IDLE, HOTEL
+        self.enterContext(patch.object(daily_order, 'shown', True))
+        if task is None:
+            task = self._checkpoint_task()
+        keys = [HOTEL, '邮件', IDLE, '城市地产'] if hotel_first else [IDLE, '邮件', HOTEL, '城市地产']
+        task.config.update(dict.fromkeys(keys, True))
+        daily_order.save(task.config, keys + [key for key in daily_order.DEFAULT if key not in keys])
+        calls = []
+
+        def normal(name, label):
+            def run(_task, lease, _gateway):
+                lease.assert_valid()
+                calls.append(label)
+                return _ok_result(name, label)
+            return _ScriptModule(name, label, label, 10, run)
+
+        def separate(end):
+            def run(child):
+                with acquire_window_lease():
+                    extras.notify_started(child)
+                    child.outcome = end() if callable(end) else end
+            return run
+
+        def start(lease, _gateway, locks, can_return):
+            lease.assert_valid()
+            calls.append(('start_daily', set(locks), can_return()))
+
+        modules = daily_order.apply([normal('estate', '城市地产'), normal('mail', '邮件')], task.config)
+        task.executor.onetime_tasks = [Extra(keys[0], calls, separate(first)), Extra(keys[2], calls, separate(second))]
+        self.enterContext(patch.object(task, 'start_daily', start))
+        self.enterContext(patch.object(task, 'build_modules', return_value=modules))
+        shown = self.enterContext(patch.object(task, 'show_results'))
+        task.run()
+        return calls, shown.call_args.args[0]
+
+    def test_first_and_middle_extras_follow_the_saved_order_with_their_own_lease(self):
+        from tests.test_daily_extras import IDLE, HOTEL, ending
+        calls, report = self._mixed_daily(ending(Kind.FINISHED), ending(Kind.FINISHED))
+        self.assertEqual(calls, [IDLE, '邮件', HOTEL, '城市地产'])
+        self.assertEqual([m.module_id for m in report.modules], ['extra_idle', 'mail', 'extra_hotel', 'estate'])
+        self.assertEqual(report.overall_status, 'completed')
+
+    def test_unconfirmed_middle_extra_stops_next_module_and_keeps_order_in_checkpoint(self):
+        from tests.test_daily_extras import IDLE, HOTEL, ending
+        calls, report = self._mixed_daily(ending(Kind.FINISHED), ending(Kind.UNCLEAR, pending=True))
+        self.assertEqual(calls, [IDLE, '邮件', HOTEL])
+        self.assertTrue(report.round_stopped)
+        self.assertEqual(report.modules[-1].status, ModuleStatus.PENDING)
+        saved = CheckpointStore(self.tmp / 'daily-resume.json').load()
+        self.assertEqual(saved.order, ('extra_idle', 'mail', 'extra_hotel', 'estate'))
+
+    def test_f10_in_first_hotel_stops_daily_and_next_extra(self):
+        from tests.test_daily_extras import HOTEL, ending
+
+        def stop():
+            hard_stop('F10')
+            return ending(Kind.TAKEOVER)
+
+        calls, report = self._mixed_daily(stop, ending(Kind.FINISHED), hotel_first=True)
+        self.assertEqual(calls, [HOTEL])
+        self.assertTrue(report.round_stopped)
+        self.assertEqual([m.status for m in report.modules[1:]], [ModuleStatus.PENDING] * 3)
+
+    def test_unknown_coffee_cost_skips_only_idle_in_mixed_order(self):
+        from tests.test_daily_extras import HOTEL, ending
+        from tests.test_pending_records import coffee_record
+        coffee = self._journal().coffee_reward()
+        coffee.path.write_text(json.dumps(dict(coffee_record(), expected_effect='行程')), encoding='utf8')
+        calls, report = self._mixed_daily(ending(Kind.FINISHED), ending(Kind.FINISHED))
+        self.assertEqual(calls, [('start_daily', {'coffee'}, True), '邮件', HOTEL, '城市地产'])
+        self.assertTrue(report.pending)
+        self.assertFalse(report.round_stopped)
+        self.assertEqual(report.modules[0].status, ModuleStatus.SKIPPED_PENDING)
+
+    def test_previous_cost_stays_reserved_through_mixed_order_and_single_run(self):
+        from src.daily_flow.daily_plans import Plans
+        from tests.test_daily_extras import HOTEL, IDLE, ending
+        task = self._checkpoint_task()
+        coffee = self._journal().coffee_reward()
+        coffee.begin(ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim', '空闲行程 260 → 240', mutating=True))
+        original = coffee.path.read_bytes()
+        balances = []
+
+        def check_budget():
+            trips = task.shared_budget.idle_trip
+            balances.append((trips.spent, trips.remaining))
+            return ending(Kind.FINISHED)
+
+        calls, report = self._mixed_daily(check_budget, check_budget, task=task)
+        self.assertEqual(calls, [IDLE, '邮件', HOTEL, '城市地产'])
+        self.assertEqual(balances, [(0, 20), (0, 20)])
+        self.assertFalse(report.pending)
+        self.assertFalse(coffee.path.exists())
+        self.assertIn(original, [p.read_bytes() for p in (self.tmp / 'pending-archive').glob('*.json')])
+
+        checkpoint = self.tmp / 'daily-resume.json'
+        saved = checkpoint.read_bytes()
+        calls.clear()
+        restore = Plans(task).borrow_selection('邮件')
+        try:
+            task.run()
+        finally:
+            restore()
+        self.assertEqual(calls, [('start_daily', set(), True), '邮件'])
+        self.assertEqual(task.shared_budget.idle_trip.remaining, 20)
+        self.assertEqual(checkpoint.read_bytes(), saved)
+        self.assertEqual([k for k in daily_order.arranged(task.config) if task.config[k]], [IDLE, '邮件', HOTEL, '城市地产'])
+
     def test_first_extra_interrupted_after_charge_preserves_budget_but_busy_preserves_file(self):
         from ok.task.exceptions import FinishedException
         from src.tasks import ActivityTask

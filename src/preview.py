@@ -190,7 +190,7 @@ class Preview(QObject):
                 self.pending_watch.page = page
             self._add_axis_page(window)
             self._add_gacha_page(window)
-            self._add_route_editor_page(window)
+            # 恢复离线编辑器时重新调用 self._add_route_editor_page(window)，再给路线菜单加入口。
             if getattr(window, 'plugin_tab', None) is not None:
                 from src.workshop_page import add_workshop
                 add_workshop(window)

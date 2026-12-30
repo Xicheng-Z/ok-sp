@@ -224,6 +224,47 @@ class StepTest(TestCase):
                 self.follow(START)
         self.assertFalse(self.events)
 
+    def foreground(self):
+        self.front = self.native.target
+        self.native.is_background = False
+        self.native._no_steal_focus = True
+        self.native._post = None
+
+    def test_foreground_requires_explicit_selection_and_no_reclaim(self):
+        self.foreground()
+        with self.assertRaisesRegex(RuntimeError, '绑定'):
+            self.follow(START)
+        self.native._no_steal_focus = False
+        with self.assertRaisesRegex(RuntimeError, '绑定'):
+            self.follow(START, foreground=True)
+        self.foreground()
+        self.front = 222
+        with self.assertRaisesRegex(RuntimeError, '焦点'):
+            self.follow(START, foreground=True)
+        self.assertFalse(self.events)
+
+    def test_foreground_runs_only_bound_direction_and_releases(self):
+        self.foreground()
+        reached = self.follow(START, (108, 100, 0), foreground=True)
+        self.assertEqual((reached.steps, self.events), (1, ['+d', '-d']))
+        self.assertFalse(self.held)
+
+    def test_foreground_focus_loss_during_chord(self):
+        self.foreground()
+        self.interrupt = lambda: setattr(self, 'front', 222)
+        with self.assertRaisesRegex(RuntimeError, '焦点'):
+            self.follow(START, path=route((100, 100), (108, 92)), foreground=True)
+        self.assertEqual(self.events, ['+w', '+d', '-d', '-w'])
+        self.assertFalse(self.held)
+
+    def test_foreground_mode_switch_stops_without_more_frames(self):
+        self.foreground()
+        self.interrupt = lambda: setattr(self.native, 'is_background', True)
+        with self.assertRaisesRegex(RuntimeError, '绑定'):
+            self.follow(START, foreground=True)
+        self.assertEqual(self.events, ['+d', '-d'])
+        self.assertFalse(self.held)
+
     def test_sender_retarget_during_step_releases_and_stops(self):
         self.interrupt = lambda: setattr(self.native._post, 'hwnd', 777)
         with self.assertRaisesRegex(RuntimeError, '绑定'):

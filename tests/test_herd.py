@@ -509,6 +509,30 @@ class Round(unittest.TestCase):
     def walked(self):
         return [where for name, where in (item for item in self.log if type(item) is tuple and len(item) == 2) if name == '走路']
 
+    def test_only_second_road_ignores_first_marker_and_saved_limits(self):
+        self.task.config.update({herd.MATERIAL: '女仆', herd.LIMIT: 5, herd.RECORD: True})
+        saved = self.task.config.copy()
+        self.run.only = [self.run.routes.saved[1]]
+        self.run.run()
+        self.assertEqual(self.walked(), [200])
+        self.assertEqual(self.task.config, saved)
+        self.assertEqual(self.log.count(('herd_row', (1523, 730))), 1)
+
+    def test_only_roads_can_cross_monster_kinds(self):
+        self.task.config[herd.LIMIT] = 1
+        self.run.only = [self.run.routes.saved[1], self.run.routes.saved[2]]
+        self.run.run()
+        self.assertEqual(self.walked(), [200, 0])
+        self.assertEqual(self.task.config[herd.LIMIT], 1)
+
+    def test_only_road_missing_from_training_goals(self):
+        self.goals.pop()
+        self.run.only = [self.run.routes.saved[1]]
+        result = self.run.run()
+        self.assertIn('先在游戏里把这种怪加进培养目标', result)
+        self.assertNotIn('没有要打的怪物', result)
+        self.assertFalse(self.walked())
+
     def test_every_recorded_place_is_visited_once(self):
         self.task.config[herd.LIMIT] = 5
         result = self.run.run()
@@ -557,6 +581,18 @@ class Round(unittest.TestCase):
         self.run.fight_area = lambda drops: (3, {'盎司': 180})
         with patch.object(goal, 'choose', side_effect=[street.Ambushed(), None]):
             self.assertEqual(self.run.run(), '打了 1 处 3 只，掉落 盎司 180')
+
+    def test_ambush_before_selected_road_keeps_the_route_and_drops(self):
+        self.run.only = [self.run.routes.saved[1]]
+        visit = self.run.visit
+        def ambush(*args):
+            self.run.visit = visit
+            raise street.Ambushed()
+        self.run.visit = ambush
+        with patch.object(self.run, 'fight_area', return_value=(3, {'盎司': 180})):
+            result = self.run.run()
+        self.assertEqual(self.walked(), [200])
+        self.assertIn('盎司 360', result)
 
     def test_failed_ambush_before_first_road_is_reported(self):
         self.step = 'goal'

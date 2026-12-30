@@ -7,7 +7,6 @@ from . import strategy as strat
 from . import planner
 from . import rollout as mc
 import math, random
-from functools import lru_cache
 
 N, K, FLOOR, MARGIN, Z = 256, 10, .5, .02, 2.0
 
@@ -53,18 +52,7 @@ def choose(cards, st, need):
     if len(actions) < 2:
         return ref
 
-    @lru_cache(None)
-    def state(last, pairs, fives):
-        ks = [dict(k) for k in s['knowers']]
-        for k in ks:
-            if k['name'] in ('双射之冠', '饱和集'):
-                k['red'] = k.get('red', 0) + (8 * pairs if k['name'] == '双射之冠' else 4 * fives)
-        return dict(s, knowers=ks, last_play=last)
-
-    @lru_cache(16384)
-    def score(combo, last, d, pairs, fives):
-        b = adv.evaluate(combo, state(last, pairs, fives), discards=d)
-        return b['分数'], tuple(b['计分牌']), mc.gain(b)
+    score = mc.scorer(s)
 
     def rollout(action, deck):                       # same follow-up policy as rollout.search
         kind, idx, b = action

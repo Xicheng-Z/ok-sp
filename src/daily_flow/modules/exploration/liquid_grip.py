@@ -29,21 +29,18 @@ _READY = ('抓取', '观察', '跳跃')
 _HELD = ('拉近/推远', '投掷', '放下')
 
 
-def read(frame, ocr):
-    """只认整套提示。另一组有残留、提示冲突或文字不全时均返回未知。"""
-    if (not isinstance(frame, np.ndarray) or frame.shape != (1080, 1920, 3)
-            or frame.dtype != np.uint8):
-        return None
-    crops = [
-        frame[403:442, 87:254], frame[448:480, 89:461], frame[481:513, 89:123],
-        frame[536:568, 114:227], frame[765:802, 1746:1850], frame[812:842, 1746:1850],
+def _control_regions(frame):
+    return [
+        frame[765:802, 1746:1850], frame[812:842, 1746:1850],
         frame[888:923, 1733:1822], frame[938:969, 1748:1850], frame[980:1011, 1799:1850],
         frame[1021:1053, 1799:1850],
     ]
-    raw = ocr.ocr(crops, det=False)
+
+
+def _read_words(raw, count):
     if not isinstance(raw, (list, tuple)) or not raw or not isinstance(raw[0], (list, tuple)):
         return None
-    if len(raw[0]) != len(crops):
+    if len(raw[0]) != count:
         return None
     words = []
     for row in raw[0]:
@@ -54,14 +51,34 @@ def read(frame, ocr):
                 or not 0 <= score <= 1 or not isfinite(score)):
             return None
         words.append(word.strip() if score >= .90 else '')
-    if tuple(words[:4]) != _TASK:
+    return words
+
+
+def _held_controls(words, rows):
+    return tuple(words[3:]) == _HELD and not any(w in r[0] for r in rows[:3] for w in _READY)
+
+
+def read(frame, ocr):
+    """只认整套提示。另一组有残留、提示冲突或文字不全时均返回未知。"""
+    if (not isinstance(frame, np.ndarray) or frame.shape != (1080, 1920, 3)
+            or frame.dtype != np.uint8):
         return None
-    ready, held = tuple(words[4:7]), tuple(words[7:])
+    crops = [
+        frame[403:442, 87:254], frame[448:480, 89:461], frame[481:513, 89:123],
+        frame[536:568, 114:227],
+        *_control_regions(frame),
+    ]
+    raw = ocr.ocr(crops, det=False)
+    words = _read_words(raw, len(crops))
+    if words is None or tuple(words[:4]) != _TASK:
+        return None
+    ready = tuple(words[4:7])
     if ready == _READY and not any(w in r[0] for r in raw[0][7:] for w in _HELD):
         return Grip.READY
-    if held == _HELD and not any(w in r[0] for r in raw[0][4:7] for w in _READY):
+    if _held_controls(words[4:], raw[0][4:]):
         return Grip.HELD
     return None
+
 
 def _background(native):
     if (getattr(native, 'is_background', False) is not True or getattr(native, 'is_child_session', False)

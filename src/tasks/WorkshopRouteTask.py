@@ -230,6 +230,14 @@ class WorkshopRouteTask(BaseSPTask):
         self._describe(catalog)
         communicate.task.emit(self)
 
+    def forget(self, gone):
+        """删掉的路线也从跑图顺序里去掉。「全部」和跑图都按这份顺序走，留着会让其余几条一起不能跑。"""
+        if self.config and gone.intersection(self.selected_route_keys()):
+            from ok.core.events import communicate
+            self.config[ORDER] = [k for k in self.config[ORDER] if k not in gone]
+            self._describe(downloaded())
+            communicate.task.emit(self)
+
     def choose_community_route(self, material, key):
         """工坊明确选用时只安排这一条，保存选择不会启动任务。"""
         _idle(self)

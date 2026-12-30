@@ -1,27 +1,32 @@
-"""「路线」「辅助」两页。路线是一页小卡片，点右边的键只做这一件；辅助一样占一行，常用的选项直接摆在外面。"""
-from PySide6.QtCore import QRectF, Qt
+"""「路线」「辅助」两页。一件事占一行，常用的选项直接摆在外面。"""
+from datetime import datetime
+import re
+from time import monotonic
+from types import SimpleNamespace
+
+from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtGui import QPainter
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QWidget, QLineEdit
+
+from ok.ui.qt.kit import Dialog
 
 from ok.ui.qt.tasks import tasks_page as base
 from src import axis_local, task_registry as registry
 from src.daily_flow import axis
-from src.look.controls import LEFT, Chips, Segments, Toggle, blend, font, gradient, short, solid, symbol, tone, wide
-from src.look.board import SPACE_X, Board, More, Sliding, Tile, summary
+from src.look.controls import LEFT, Chips, Menu, Pill, Segments, Toggle, blend, font, gradient, short, solid, symbol, tone, wide
+from src.look.board import Board, More, Sliding, Tile, summary
 from src.look.desk_meta import common, spec, symbol_of
 from src.look.desk_meta import short as brief
 from src.look.motion import OUT, POP, SLIDE, Spring, cut
-from src.look.today import Today, columns, sizes
-from src.task_registry import DAILY, LIVE
+from src.look.today import Today
+from src.task_registry import LIVE
 
 SINGLE, ASSIST = '路线', '辅助'
-SAY = {SINGLE: '采集、刷怪物材料、跑图都在这里。点右边的箭头就开始，点卡片改设置', ASSIST: '滑开就在帮忙，关掉就不管。点卡片改更多设置'}
+SAY = {SINGLE: '选好去哪里，点「开始」它就替你跑。点卡片改更多设置', ASSIST: '滑开就在帮忙，关掉就不管。点卡片改更多设置'}
 # 摆在外面的字要短。没写在这里的开关不摆出来，仍在它自己的设置页里
 TICKS = {'左键长按普攻': '普攻', '右键格挡': '格挡', 'Shift 闪避': '闪避'}
 CHOICES = {'只提醒，我自己打': '只提醒我', '程序打': '替我打'}
 FOLLOW = {'AxisTask': '打轴'}      # 有自己一整页的那几样
-TRIAL = '试验'
-DOORS = {'路线编辑': ('路线编辑', 'pen', '离线画路线，现在还不能拿来跑')}     # 不是任务的页，放在「路线」最下面
 
 
 def name_of(task):
@@ -87,30 +92,23 @@ class Shelf(Board):
     def __init__(self, desk, name, parent):
         Sliding.__init__(self, desk, None, parent)
         self.name, self.only, self.heads, self.tops = name, False, [], []
-        for title, items in registry.grouped(desk.page.onetime_tasks, desk.page.trigger_tasks):
-            if name == SINGLE:
-                items = [(t, flag) for t, flag in items if type(t).__name__ in
-                         ('GatherTask', 'HerdTask', 'WorkshopRouteTask')]
-            if items and title != DAILY and (title == LIVE) == (name == ASSIST):
-                self.heads.append(title)
-                self.tiles += [self.make(task, len(self.heads) - 1) for task, _ in items]
-        if name == SINGLE or len(self.heads) == 1:
-            self.heads[:1] = ['']       # 只有一组，或者大标题已经说明白了，第一组就不写名字
-        doors = [page for page in DOORS if name == SINGLE and page in desk.window().dock.pages]
-        if doors:
-            self.heads.append(TRIAL)
-            self.tiles += [Door(self, page, len(self.heads) - 1) for page in doors]
-        if name == SINGLE and (others := list(other_tasks(desk, self.tiles))):
-            self.heads.append('其他')
-            self.tiles += [self.make(task, len(self.heads) - 1) for task in others]
+        self.populate(desk)
         self.place(True)
         self.refresh()
+
+    def populate(self, desk):
+        for title, items in registry.grouped(desk.page.onetime_tasks, desk.page.trigger_tasks):
+            if title == LIVE and items:
+                self.heads.append(title)
+                self.tiles += [self.make(task, len(self.heads) - 1) for task, _ in items]
+        if len(self.heads) == 1:
+            self.heads[0] = ''
 
     def walk(self):
         return self.tiles
 
     def columns(self):
-        return columns(self) if self.name == SINGLE else (1, self.width())
+        return 1, self.width()
 
     def focusInEvent(self, event):
         super().focusInEvent(event)
@@ -216,57 +214,6 @@ class Single(Tile):
         symbol(p, 'stop' if self.now.to else 'play', blend(tone('text_secondary'), tone('on_go'), k), 14, spot.center().x(), middle, d)
 
 
-class Door(Single):
-    """点开是另一页，不是任务。"""
-
-    def __init__(self, owner, page, group):
-        self.page, self.now = page, Spring(0, POP, .002)
-        name, icon, text = DOORS[page]
-        Tile.__init__(self, owner, page, name, icon, text, group=group, on=False)
-
-    def click(self, _):
-        self.owner.desk.open_page(self.page)
-
-    def show_now(self):
-        pass
-
-    def face(self, p, rect, d, count=0., turn=0., arrow=1.):
-        middle = rect.center().y()
-        box = QRectF(rect.left() + 16, middle - 23, 46, 46)
-        paint_head(p, box, 16, self, 15.5, rect.right() - 60 - box.right(), d)
-        symbol(p, 'next', blend(tone('text_secondary'), tone('text'), cut(self.light.x)), 16, rect.right() - 32, middle, d)
-
-
-class Singles(Shelf):
-    tall, gap = 82, 11
-
-    def make(self, task, group):
-        return Single(self, task, group)
-
-    @property
-    def step(self):
-        return self.tall + self.gap
-
-    def place(self, still=False):
-        n, wide_ = columns(self)
-        rows = [-(-sum(t.group == g for t in self.tiles) // n) for g in range(len(self.heads))]
-        self.tall, _, self.gap = sizes(self.height(), lambda tall, _, gap: 2 * self.TOP - 14 - gap
-                                       + sum(self.head(g) + 6 + r * (tall + gap) for g, r in enumerate(rows)))
-        y, self.tops = float(self.TOP) - (6 if self.head(0) else 0), []
-        for group, count in enumerate(rows):
-            self.tops.append(y)
-            y += self.head(group)
-            for i, tile in enumerate(t for t in self.tiles if t.group == group):
-                tile.w, tile.high = wide_, self.tall
-                self.put(tile, self.LEFT + i % n * (wide_ + SPACE_X), y + i // n * self.step, still)
-            y += count * self.step + 6
-        self.end(y - 6 - self.gap, still)
-
-    def refresh(self):
-        for tile in self.tiles:
-            tile.show_now()
-
-
 def few(task, key):
     """两三格就放得下的选项，做成滑块；放不下的是空的。"""
     words = [CHOICES.get(o, str(o)) for o in spec(task, key).get('options') or ()]
@@ -353,7 +300,7 @@ class Helper(Tile):
         """把真的控件放到这一行里，跟着滚。"""
         rect, low = self.rect(), self.owner.low
         middle = self.middle(rect)
-        x, y = (rect.left() + 94, rect.top() + 80) if low else (rect.left() + self.owner.left, middle - 20)
+        x, y = (rect.left() + 94, rect.top() + self.owner.option_top) if low else (rect.left() + self.owner.left, middle - 20)
         for control in self.options:
             control.move(round(x), round(y))
             x += control.width() + 10
@@ -387,7 +334,7 @@ class Veil(QWidget):
 
 
 class Helpers(Shelf):
-    low, left, veils = False, 0, ()
+    low, left, veils, option_top = False, 0, (), 80
 
     def __init__(self, desk, name, parent):
         super().__init__(desk, name, parent)
@@ -400,7 +347,7 @@ class Helpers(Shelf):
     def showEvent(self, event):
         super().showEvent(event)
         for tile in self.tiles:
-            if tile.link:       # 从打轴页回来，用的那套可能换了
+            if getattr(tile, "link", None):       # 从打轴页回来，用的那套可能换了
                 tile.show_axis()
         self.place(True)
 
@@ -435,6 +382,478 @@ class Helpers(Shelf):
                 tile.on.aim(float(on), (.50, 1.) if on else (.30, 1.))
             for read in tile.reads:
                 read()
+
+
+class RoadBar(Segments):
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space, Qt.Key_Menu):
+            self.row.manage()
+        else:
+            super().keyPressEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton and self._hit(event.position().x()) == self.current:
+            self.row.manage()
+        else:
+            super().mousePressEvent(event)
+
+
+class Road(Helper):
+    link = None
+    flat = True     # 小窗里不再放「全部设置」，少用的几项在右上角「…」里
+
+    def __init__(self, owner, task, name, icon, kind):
+        Tile.__init__(self, owner, kind, name, icon, '', task=task, on=False)
+        self.options = []
+        self.bar = RoadBar([], 0, 40, None, owner)
+        self.bar.row = self
+        self.anchor = QWidget(self.bar)
+        self.anchor.hide()
+        self.anchor.row = self
+        self.bar.setAccessibleName(name)
+        self.bar.picked.connect(self.pick)
+        self.switch = Pill('go' if kind == 'hunt' else 'back', '开始录' if kind == 'record' else '开始',
+                           'pen' if kind == 'record' else 'play', owner, least=132)
+        self.switch.row = self
+        self.switch.clicked.connect(self.act)
+        self.rows, self.choices, self.selected = [], {}, ''
+        self.least = 440
+        self.areas = {}
+        self.error = ''
+        if kind == 'hunt':
+            from src.daily_flow.modules.combat import ATTACK, OPTIONAL
+            self.keys = ('打几处就停', ATTACK, *OPTIONAL.values())
+        elif kind == 'gather':
+            self.keys = ('轮数',)
+
+    def wanted(self):
+        return self.keys
+
+    def question(self, sheet):
+        if self.key == 'gather':
+            action = More(sheet.rows, '按材料找路', 'pin', 14)
+            action.setFixedHeight(44)
+            action.clicked.connect(self.materials)
+            return action
+
+    def materials(self):
+        from src.tasks.GatherTask import MATERIAL, MODE, AUTO
+        self.owner.desk.close_sheet(True)
+        names = self.task.config_type[MATERIAL]['options'][1:]
+        if not names:
+            return self.task.setup_map()
+
+        def run(name):
+            if self.owner.active():
+                return
+            self.task.config[MODE] = AUTO
+            self.task.config[MATERIAL] = name
+            base.start_task(self.task, self.owner.desk)
+            self.owner.refresh()
+        self.owner.menu(self.switch, [(f'开始采集{name}', lambda n=name: run(n)) for name in names])
+
+    def click(self, _):
+        if self.task and not self.owner.active():
+            self.owner.desk.open_sheet(self.owner, self, 0)
+            sheet = self.owner.desk.sheet
+            if sheet:
+                for field in sheet.fields:
+                    if field.key == '轮数':
+                        field.name = '跑几圈'
+
+    def reload(self):
+        self.error = ''
+        try:
+            self.load()
+        except (ValueError, RuntimeError, OSError) as exc:
+            self.rows, self.choices = [], {}
+            self.error = str(exc)
+            self.say.put(self.error)
+
+    def load(self):
+        if self.key == 'record':
+            self.choices = {k: '打怪的路' if k == 'hunt' else '采集的路' for k in self.owner.runs}
+            self.preferences = next(iter(self.owner.runs.values())).task
+            choice = self.preferences.route_option('录制类型')
+            self.selected = choice if choice in self.choices else next(iter(self.choices))
+            self.text = '你走一遍，以后它自己走'
+        else:
+            hunt = self.key == 'hunt'
+            self.rows = self.task.route_rows() if hunt else self.task.route_rows(self.owner.shop)
+            areas = {}
+            self.choices = {}
+            for r in self.rows:
+                if hunt and r.source == '自带的':
+                    areas.setdefault(r.area, []).append(r.key)
+                else:
+                    label = r.name
+                    number = 1
+                    while label in self.choices.values():
+                        number += 1
+                        label = f'{r.name} {number}'
+                    self.choices[r.key] = label
+            self.areas = areas
+            for area in sorted(areas, key=lambda a: -len(areas[a])):
+                self.choices[area] = self.task.route_option('区名'+area, area)
+            self.selected = self.task.route_option('选中')
+            if self.selected not in self.choices:
+                self.selected = ''
+            first = self.task.route_option('最近')
+            if first in self.choices:
+                self.choices = {first: self.choices[first], **self.choices}
+            count = sum(map(len, areas.values()))
+            self.text = ('照培养目标去打' + (f'，自带 {count} 处狼人' if count else '') if hunt else
+                         '沿路走过去，材料自己捡起来' if self.rows else '还没有路，先在下面录一条')
+            if self.rows:
+                result = self.task.route_option('上次')
+                if result:
+                    self.text = result.replace(datetime.now().strftime('%Y-%m-%d'), '今天')
+        self.say.put(self.text, animate=False)
+
+    def fit_bar(self, room):
+        labels = self.choices
+        if self.key != 'record' and labels:
+            labels = {'': '全部', **labels}
+        self.options = [self.bar] if labels else []
+        self.bar.setVisible(bool(labels))
+        if not labels:
+            return
+        keys = list(labels)
+        cell = min(max(wide(v, 14, 600) for v in labels.values()) + 26, (room - 8) / 3, 150)
+        n = max(3, int((room - 8) / cell))
+        if len(keys) > n:
+            keys = keys[:n - 1]
+            if self.selected not in keys:
+                keys[-1] = self.selected
+            keys.append(None)
+            labels[None] = '更多'
+        words = [short(labels[k], 14, 600, cell - 14) for k in keys]
+        width = round(cell * len(keys) + 8)
+        self.visible = keys
+        if self.bar.fixed != width or self.bar.options != words:
+            self.bar.fixed = width
+            self.bar.options = []
+            self.bar.set_options(words)
+            self.bar.w.jump(width)
+        if self.bar.current != keys.index(self.selected):
+            self.bar.set_current(keys.index(self.selected), False)
+
+    def pick(self, i):
+        key = self.visible[i]
+        if key is None:
+            self.bar.set_current(self.visible.index(self.selected))
+            self.owner.menu(self.bar, [(v, lambda k=k: self.manage() if k == self.selected else self.choose(k))
+                                       for k, v in self.choices.items()])
+        else:
+            self.owner.attempt(self, lambda: self.choose(key))
+
+    def choose(self, key, recent=False):
+        if self.owner.active():
+            return
+        if self.key == 'record':
+            self.preferences.set_route_option('录制类型', key)
+        else:
+            self.task.set_route_option('选中', key)
+            if recent:
+                self.task.set_route_option('最近', key)
+                self.task.pending_route_choice = None
+                self.reload()
+        self.selected = key
+        self.owner.place(True)
+
+    def manage(self):
+        key = self.selected
+        if not key or not self.task:
+            return
+        if key not in self.areas and not any(r.key == key and r.source == '自己录的' for r in self.rows):
+            return
+        left, right = self.bar.edges[self.bar.current:self.bar.current+2]
+        self.anchor.setGeometry(round(left), 0, round(right-left), self.bar.height())
+        self.owner.menu(self.anchor, [('改名', lambda: self.change(key, False)),
+                                      ('删除', lambda: self.change(key, True))])
+
+    def change(self, key, delete):
+        built_in = key in self.areas
+        if delete and built_in:
+            self.task.hide_area(key)
+            self.choose('')
+            return self.owner.reload()
+        title = '删除「' + self.choices[key] + '」' if delete else '路线改名'
+        dialog = Dialog(self.owner, title, '删了要重新录' if delete else '',
+                        ok_text='删除' if delete else '保存', cancel_text='取消', width=360)
+        if not delete:
+            field = QLineEdit(self.choices[key])
+            field.setAccessibleName('路线名字')
+            dialog.body.addWidget(field)
+
+        def apply():
+            if delete:
+                self.task.delete_route(key)
+                self.choose('')
+            else:
+                name = field.text().strip()
+                if not name:
+                    raise ValueError('路线名不能为空')
+                if not name.isprintable() or any(c in name for c in '<>'):
+                    raise ValueError('请填写单行路线名称')
+                if any(k != key and n == name for k, n in self.choices.items()) or name in ('全部', '更多'):
+                    raise ValueError('已经有同名路线了')
+                if built_in:
+                    self.task.set_route_option('区名'+key, name)
+                else:
+                    self.task.rename_route(key, name)
+            self.owner.reload()
+        dialog.accepted.connect(lambda: self.owner.attempt(self, apply))
+        dialog.accepted.connect(dialog.deleteLater)
+        dialog.rejected.connect(dialog.deleteLater)
+        dialog.open()
+        if not delete:
+            field.selectAll()
+            field.setFocus()
+
+    def act(self):
+        self.owner.attempt(self, self.start)
+
+    def start(self):
+        owner, desk = self.owner, self.owner.desk
+        active = owner.active()
+        if active:
+            if active is self:
+                base.stop_task(owner.recording() or self.task)
+        elif self.key == 'record':
+            task = owner.runs[self.selected].task
+            if self.selected == 'hunt':
+                owner.record(task)
+            else:
+                owner.menu(self.switch, [(name, lambda k=k: owner.record(task, k))
+                                         for k, name in task.record_starts().items()])
+        elif self.selected:
+            self.task.run_only(self.areas.get(self.selected, self.selected), desk)
+        elif self.key == 'gather':
+            self.task.run_checked(owner.shop, desk)
+        else:
+            from src.daily_flow.modules.herd import RECORD
+            if self.task.config.get(RECORD):
+                self.task.config[RECORD] = False
+            base.start_task(self.task, desk)
+        owner.refresh()
+
+
+class Singles(Helpers):
+    option_top = 72
+
+    def populate(self, desk):
+        tasks = {type(t).__name__: t for t in desk.page.onetime_tasks}
+        self.shop = tasks.get('WorkshopRouteTask')
+        self.runs = {}
+        for key, cls, name, icon in [('gather', 'GatherTask', '采集材料', 'pin'),
+                                     ('hunt', 'HerdTask', '刷怪物材料', None)]:
+            if cls in tasks:
+                task = tasks[cls]
+                self.runs[key] = Road(self, task, name, icon or symbol_of(task), key)
+        self.tiles = list(reversed(self.runs.values()))
+        self.rec = None
+        if self.tiles:
+            self.rec = Road(self, None, '录一条新路', 'pen', 'record')
+            self.tiles.append(self.rec)
+        self.roads = self.tiles.copy()
+        self.count = Spring(0, POP, .002)  # 小窗的背景会调用 Board.scene
+        self.previous = None
+        for tile in self.roads:
+            tile.reload()
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.refresh)
+        self.timer.setInterval(500)
+        self.others = [Single(self, t, 1) for t in other_tasks(desk, self.tiles) if t is not self.shop]
+        self.tiles.extend(self.others)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.refresh()
+
+    def place(self, still=False):
+        room = min(max(self.width() - self.LEFT - 14, 420), 1240)
+        self.low = room < 850
+        for tile in self.roads:
+            tile.fit_bar(room - (120 if self.low else 550))
+        self.left = min(.46 * room, room - 176 - max((t.needs() for t in self.roads), default=0))
+        y = float(self.TOP)
+        for tile in self.tiles:
+            tile.w = room
+            tile.high = (120 if self.low and tile.options else 110) if tile in self.roads else 82
+            self.put(tile, self.LEFT, y, still)
+            y += tile.high + 12
+        self.step = 132 if self.low else 122
+        self.end(y - 12, still)
+        self.slid()
+
+    def slid(self):
+        for tile in self.roads:
+            tile.lay()
+        for veil in self.veils:
+            veil.cover()
+
+    def reload(self):
+        for tile in self.runs.values():
+            tile.reload()
+        self.place(True)
+        self.refresh()
+
+    def attempt(self, tile, fn):
+        try:
+            fn()
+        except (ValueError, RuntimeError, OSError) as exc:
+            tile.say.put(str(exc))
+            tile.switch.setToolTip(str(exc))
+            self.place(True)
+
+    def menu(self, anchor, rows):
+        if not rows:
+            return
+        desk = self.desk
+        desk.menu = Menu(anchor, [label for label, _ in rows], -1,
+                         lambda i: self.attempt(getattr(anchor, 'row', self.rec), rows[i][1]))
+        desk.menu.popup()
+
+    def more(self):
+        rows = []
+        if self.shop:
+            rows.append(('工坊路线', self.library))
+        rows.append(('使用说明', self.help))
+        if 'hunt' in self.runs:
+            rows.append(('更多刷怪设置', lambda: self.desk.page.select_task(self.runs['hunt'].task)))
+        if 'gather' in self.runs:
+            rows.append(('更多采集设置', lambda: self.desk.page.select_task(self.runs['gather'].task)))
+        if self.shop:
+            rows.append(('跑图顺序', lambda: self.desk.page.select_task(self.shop)))
+        if 'hunt' in self.runs:
+            rows.append(('找回自带的路', self.restore))
+        self.menu(self.desk.dots, rows)
+
+    def library(self):
+        from src.workshop_route_dialog import route_dialog
+        dialog = route_dialog(self.window(), task=self.shop)
+        dialog.exec()
+        if self.desk.shelf is self:
+            self.reload()
+
+    def help(self):
+        from src.look.popups import Help
+        desk = self.desk
+        if desk.note is None:
+            desk.note = Help(desk)
+        desk.note.tell(SimpleNamespace(name='路线', instructions=(
+            '刷怪前先开简化模式，在历练里设好培养目标。「全部」按目标依次去打。\n'
+            '采集选「全部」会按勾选顺序跑。点采集卡片可按材料找路。\n'
+            '录路时等落地提示再走，走完点「结束」或按 F10。打怪的路走到怪跟前，开打也会保存。\n'
+            '再点一次选中的路可以改名或删除。自带的路可以从「…」找回。')))
+        desk.note.toggle(desk.dots, above=False)
+
+    def restore(self):
+        self.runs['hunt'].task.hide_area()
+        self.reload()
+
+    def select_download(self, key):
+        tile = self.runs.get('gather')
+        if tile:
+            tile.reload()
+            for r in tile.rows:
+                if key in r.aliases:
+                    tile.choose(r.key, True)
+                    self.refresh()
+                    return True
+        return False
+
+    def record(self, task, *start):
+        task.route_session = (monotonic(), {r.key for r in task.route_rows()})
+        task.route_error = ''
+        try:
+            task.record_one(*start, self.desk)
+        except Exception:
+            task.route_session = None
+            raise
+        self.refresh()
+
+    def recording(self):
+        return next((t.task for t in self.runs.values() if getattr(t.task, 'route_session', None)), None)
+
+    def active(self):
+        if self.recording():
+            return self.rec
+        return next((t for t in self.runs.values() if base.task_active(t.task) or t.task.running), None)
+
+    def saved(self, tile, before):
+        task = tile.task
+        tile.reload()
+        added = [r for r in tile.rows if r.key not in before]
+        if task._saved and len(added) == 1:
+            row = added[0]
+            # 别的路线可能已经启动。只在空闲时选中，切走再回来也保留这次选择。
+            task.pending_route_choice = row.key
+            self.rec.text = '录好了：' + tile.choices[row.key]
+        else:
+            self.rec.text = (tile.error or task.route_error or task.info.get('结果')
+                             or '没录成，请等落地提示后走一段再结束')
+        self.rec.say.put(self.rec.text)
+        self.rec.switch.setToolTip(self.rec.text)
+        self.place(True)
+
+    def refresh(self):
+        task = self.recording()
+        if task:
+            began, before = task.route_session
+            tile = next(t for t in self.runs.values() if t.task is task)
+            if not (base.task_active(task) or task.running or task._request):
+                task.route_session = None
+                self.attempt(self.rec, lambda: self.saved(tile, before))
+                task = None
+            else:
+                self.rec.selected = tile.key
+                self.rec.bar.set_current(list(self.rec.choices).index(tile.key), False)
+                elapsed = int(monotonic() - began)
+                self.rec.switch.set(f'结束  {elapsed//60}:{elapsed%60:02}', 'stop', 'stop')
+                progress = task.info.get('刷怪进度' if tile.key == 'hunt' else '采集进度', '')
+                if progress and '按 F10' not in str(progress):
+                    self.rec.say.put(str(progress))
+                else:
+                    self.rec.say.put('正在录，走完点「结束」，或按 F10')
+        active = self.active()
+        if self.previous and self.previous is not active and self.previous is not self.rec:
+            self.attempt(self.previous, lambda: self.result(self.previous))
+        self.previous = active
+        if not active:
+            for tile in self.runs.values():
+                key = getattr(tile.task, 'pending_route_choice', None)
+                if key and key in tile.choices:
+                    self.attempt(self.rec, lambda: tile.choose(key, True))
+        if self.timer.isActive() != bool(active):
+            self.timer.start() if active else self.timer.stop()
+        if self.desk.shelf is self:
+            self.desk.dots.setEnabled(not active)
+        for t in self.roads:
+            t.live = active is t
+            t.bar.setEnabled(not active)
+            t.switch.setEnabled(t.live or (not active and not t.error and (t.key != 'gather' or bool(t.rows))))
+            if t is self.rec:
+                if not task:
+                    t.switch.set('开始录', 'pen', 'back')
+            elif t.live:
+                t.switch.set('停止', 'stop', 'stop')
+                t.say.put('正在跑，点「停止」或按 F10')
+            else:
+                t.switch.set('开始', 'play', 'go' if t.key == 'hunt' else 'back')
+        for t in self.others:
+            t.show_now()
+
+    def result(self, tile):
+        tile.say.put(tile.text)
+        info = tile.task.info
+        result = info.get('本轮收获') or info.get('结果')
+        if result:
+            match = re.search(r'打了 \d+ 处|走完 \d+ 条路线', str(result))
+            text = match.group() if match else str(result).splitlines()[0][:48]
+            tile.task.set_route_option('上次', datetime.now().strftime('%Y-%m-%d %H:%M ') + text)
+            tile.reload()
 
 
 PAGES = {SINGLE: Singles, ASSIST: Helpers}

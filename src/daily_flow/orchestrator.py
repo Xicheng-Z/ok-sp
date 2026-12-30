@@ -18,7 +18,7 @@ from src.daily_flow.contracts import (
     ModuleResult,
     ModuleStatus,
 )
-from src.daily_flow import daily_order
+from src.daily_flow import daily_order, extras
 from src.daily_flow.journal import ActionJournal, PendingOperationError, classify_block, list_pending_records, lock_for
 from src.daily_flow.journal_parse import BLOCKER, DAILY, LEGACY_ESTATE
 from src.daily_flow.report import DailyReport
@@ -50,7 +50,7 @@ class DailyOrchestrator:
     def __init__(self, task: Any, modules: Iterable[DailyModule], actions: ActionGateway, *,
                  config: dict | None = None, lease_manager: WindowLeaseManager | None = None,
                  clock=monotonic, propagate_exceptions: tuple[type[BaseException], ...] = (),
-                 on_progress=None, new_round=None):
+                 on_progress=None, new_round=None, extra_schedule: extras.Schedule | None = None):
         self.task = task
         self.modules = sorted(modules, key=lambda module: module.order)
         self.actions = actions
@@ -60,6 +60,7 @@ class DailyOrchestrator:
         self.propagate_exceptions = propagate_exceptions
         self.on_progress = on_progress
         self.new_round = new_round
+        self.extra_schedule = extra_schedule
 
     def _kind(self, key) -> str | None:
         """与 ok-script core/config_schema.resolve_config_type 一致：只写 options 的配置同样是下拉。
@@ -351,7 +352,12 @@ class DailyOrchestrator:
                     report.locked(locks.values())
                     return report.finish('uncertain')
                 return report.finish('no_work')
-            _notify('acquired')
+            before = self.extra_schedule.split(enabled, self.config) if self.extra_schedule else {}
+            if enabled[0].module_id in before:
+                # 首项由单独任务在自身取得窗口并通过检查后激活断点。
+                INTERRUPTIONS.clear()
+            else:
+                _notify('acquired')
             # 整轮只在这里算一次截止时间；窗口恢复后重进同一步骤沿用它，不重新计时。
             deadline = self.clock() + timeout if timeout > 0 else None
             self.actions.deadline = deadline
@@ -362,12 +368,36 @@ class DailyOrchestrator:
             handed = ''  # 上一项留下的共用页面，只交给紧接着的这一项
             for index, module in enumerate(enabled):
                 check_task_runtime(self.task)
+                batch = before.get(module.module_id)
+                if batch and stopped:
+                    report.modules.extend(extras.result(key, ModuleStatus.PENDING, extras.STOPPED) for key in batch)
+                elif batch:
+                    # 单独任务和退回大世界都要自己取得窗口，不能带着日常的租约进入。
+                    lease.release()
+                    lease = None
+                    handed = ''
+                    onward = extras.run(self.task, report, batch, active_locks=locks, expired=self.actions.expired)
+                    timed_out = self.actions.expired()
+                    stopped = not onward or timed_out or INTERRUPTIONS.hard_stop is not None
+                    if timed_out:
+                        report.notes.append(f'超过总超时，未开始「{module.title}」。')
+                    if not stopped:
+                        check_task_runtime(self.task)
+                        try:
+                            lease = self.lease_manager.acquire()
+                        except LeaseBusy as error:
+                            report.notes.append(str(error))
+                            stopped = True
+                        else:
+                            if index == 0:
+                                _notify('acquired')
                 if stopped:
                     report.modules.append(self._result(
                         module, ModuleStatus.PENDING, '前序步骤停止，未执行。'))
                     continue
                 start = getattr(self.task, 'start_daily', None)
-                if (index == 0 and callable(start) and not self.actions.expired()
+                # 首批全被旧记录跳过时没有退页，仍需从当前页面启动日常。
+                if (index == 0 and report.returned_home is None and callable(start) and not self.actions.expired()
                         and self._evidence(module) in AUTO_EVIDENCE):
                     INTERRUPTIONS.clear()
                     try:
@@ -444,19 +474,21 @@ class DailyOrchestrator:
                 if hasattr(self.task, 'info_set'):
                     self.task.info_set('当前模块', module.title)
                 daily_order.begin(self.task, module)
-                following = next((m for m in enabled[index+1:] if not locked(m)), None)
+                following = next((m for m in enabled[index+1:] if m.module_id in before or not locked(m)), None)
                 # 菜单型模块不必把“结束”定义成大世界：最后一项也可以停在已确认的
                 # 主菜单，下一次一键日常直接从同一菜单继续。只有后续模块确实
                 # 支持菜单入口时才把交接意图传给它；不支持的项目仍各自回主界面。
                 keep_menu = (getattr(module, 'supports_menu', False) is True
                              and (following is None or (
-                                 getattr(following, 'supports_menu', False) is True
+                                 following.module_id not in before
+                                 and getattr(following, 'supports_menu', False) is True
                                  and self._evidence(following) in AUTO_EVIDENCE)))
                 # 两项挨着、在同一个页面里做时，前一项做完留在那里，后一项用新画面确认后接着做。
                 # 中间隔着别的项目，或后一项被锁定、不能执行时，照常各自回大世界。
                 neighbour = enabled[index+1] if index + 1 < len(enabled) else None
                 shared = getattr(module, 'shared_page', '')
-                keep_page = bool(shared and neighbour is not None and not locked(neighbour)
+                keep_page = bool(shared and neighbour is not None and neighbour.module_id not in before
+                                 and not locked(neighbour)
                                  and getattr(neighbour, 'shared_page', '') == shared
                                  and self._evidence(neighbour) in AUTO_EVIDENCE)
                 options = {name: value for name, value in (
@@ -624,4 +656,5 @@ class DailyOrchestrator:
             raise
         finally:
             self.actions.journal = root
-            lease.release()
+            if lease is not None:
+                lease.release()

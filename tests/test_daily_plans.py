@@ -24,7 +24,7 @@ class PlanTests(TestCase):
         self.file = self.folder / 'DailyUnifiedTask.json'
         self.config = Config(settings(), **roam_topup.DEFAULTS)
         self.config.config_file = self.file
-        self.config[order.KEY] = order.grouped(reversed(order.DEFAULT))
+        self.config[order.KEY] = [*reversed(order.DAILY), *reversed(order.EXTRAS.values())]
         self.task = SimpleNamespace(config=self.config)
 
     def reopen(self):
@@ -83,6 +83,29 @@ class PlanTests(TestCase):
             plans.switch(name)
             self.assertEqual(presets.capture(self.config), expected)
 
+    def test_mixed_order_survives_single_run_plan_switch_and_restart(self):
+        self.enterContext(patch.object(order, 'shown', True))
+        plans = Plans(self.task)
+        plans.add('周末')
+        wanted = ['速清空闲行程', '城市地产', '希尔伯特旅馆', '邮件']
+        self.config['自动悬赏'] = False
+        self.config['速清空闲行程'] = self.config['希尔伯特旅馆'] = True
+        self.config[order.KEY] = [*wanted, *(k for k in order.DEFAULT if k not in wanted)]
+        plans.touched()
+        saved = self.file.read_bytes()
+        restore = plans.borrow_selection('邮件')
+        self.assertEqual([k for k in order.arranged(self.config) if self.config[k]], ['邮件'])
+        self.assertEqual(self.file.read_bytes(), saved)
+        self.config[BUDGET] = 60
+        restore()
+        self.assertEqual([k for k in order.arranged(self.config) if self.config[k]], wanted)
+        plans.switch(BASE)
+        self.assertEqual(self.config[BUDGET], 180)
+        self.reopen().switch('周末')
+        self.assertEqual(self.config[BUDGET], 60)
+        self.assertEqual([k for k in self.config[order.KEY] if self.config[k]], wanted)
+        self.assertEqual(presets.selected(presets.capture(self.config)), wanted)
+
     def test_clear_and_restart(self):
         plans = Plans(self.task)
         initial = dict(self.config)
@@ -99,6 +122,97 @@ class PlanTests(TestCase):
         plans = self.reopen()
         self.assertFalse(plans.cleared)
         self.assertEqual(self.config, initial)
+
+    def test_single_selection_returns_only_checkmarks_even_after_restart(self):
+        from src.daily_flow import extras
+        from tests.test_daily_order import run, steps
+        plans = Plans(self.task)
+        before = dict(self.config)
+        saved = self.file.read_bytes()
+        active = plans.active
+        entries = json.loads(plans.path.read_bytes())['plans']
+        restore = plans.borrow_selection('邮件')
+        self.assertEqual([k for k in order.DEFAULT if self.config[k]], ['邮件'])
+        self.assertEqual(self.file.read_bytes(), saved)
+        self.assertEqual(plans.active, active)
+        self.assertEqual(json.loads(plans.path.read_bytes())['plans'], entries)
+        self.config[BUDGET] = before[BUDGET] + 30
+        restore()
+        self.assertEqual(self.config, {**before, BUDGET: before[BUDGET] + 30})
+        before = dict(self.config)
+        plans.borrow_selection('成就奖励')
+        log = []
+        task = SimpleNamespace(config={**self.config, '自动执行授权': True})
+        run(task, steps(log))
+        self.assertEqual([module for module, _ in log], ['achievement'])
+        self.assertFalse(extras.chosen(task.config))
+        self.assertFalse(self.reopen().cleared)
+        self.assertEqual(self.config, before)
+
+    def test_restart_after_cleared_single_without_writing_config(self):
+        plans = Plans(self.task)
+        before = dict(self.config)
+        plans.clear()
+        cleared = self.file.read_bytes()
+        plans.borrow_selection('邮件')
+        self.assertEqual(self.file.read_bytes(), cleared)
+        self.reopen()
+        self.assertEqual(self.config, before)
+        self.reopen().switch(BASE)
+        self.assertEqual(self.config, before)
+
+    def test_single_keeps_edited_budget_when_switching_plans(self):
+        plans = Plans(self.task)
+        plans.add('平时')
+        before = dict(self.config)
+        restore = plans.borrow_selection('邮件')
+        self.config[BUDGET] = 60
+        restore()
+        plans.switch(BASE)
+        self.assertEqual(self.config[BUDGET], before[BUDGET])
+        plans.switch('平时')
+        self.assertEqual(self.config, {**before, BUDGET: 60})
+
+    def test_single_restore_retries_both_writes_without_losing_edits(self):
+        plans = Plans(self.task)
+        for target in (plans.path, self.file):
+            with self.subTest(target=target.name):
+                before = dict(self.config)
+                restore = plans.borrow_selection('邮件')
+                self.config[BUDGET] -= 30
+                expected = {**before, BUDGET: before[BUDGET] - 30}
+                write = presets.write_json
+
+                def fail(path, *args):
+                    if path == target:
+                        raise OSError('临时无法写入')
+                    write(path, *args)
+
+                with patch.object(presets, 'write_json', fail), self.assertRaises((OSError, ValueError)):
+                    restore()
+                self.assertTrue(json.loads(plans.path.read_bytes())['temporary'])
+                restore()
+                self.assertFalse(self.task._single_daily_card)
+                self.assertFalse(json.loads(plans.path.read_bytes())['temporary'])
+                self.assertEqual(json.loads(self.file.read_bytes()), expected)
+                plans.switch(BASE)
+                self.assertEqual(self.config, expected)
+
+    def test_interrupted_return_does_not_restore_stale_budget(self):
+        restore = Plans(self.task).borrow_selection('邮件')
+        self.config[BUDGET] += 30
+        budget = self.config[BUDGET]
+        write = presets.write_json
+
+        def interrupt(path, *args):
+            if path == self.file:
+                raise KeyboardInterrupt
+            write(path, *args)
+
+        with patch.object(presets, 'write_json', interrupt), self.assertRaises(KeyboardInterrupt):
+            restore()
+        self.reopen()
+        self.assertEqual(self.config[BUDGET], budget)
 
     def test_interrupt(self):
         plans = Plans(self.task)

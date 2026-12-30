@@ -265,7 +265,6 @@ class ContinueTests(unittest.TestCase):
     def test_a_possible_cost_still_counts_against_the_same_days_limit(self):
         """授权 40，上一轮可能已经花了 20。同一天重新运行、换成同资源的另一项，只剩 20；隔天按新的一轮算。"""
         from datetime import datetime, timedelta, timezone
-        from src.daily_flow import checkpoint_identity
         from src.daily_flow.reward_budget import SharedBudget
         noon = datetime(2026, 12, 29, 4, tzinfo=timezone.utc)      # 北京时间中午
         self.task.config.update({'跨任务共享预算': True, '共享精力上限': 60, '共享空闲行程上限': 40})
@@ -328,7 +327,10 @@ class ContinueTests(unittest.TestCase):
         copy, = self.archives()
         result = copy.with_name(copy.stem + '.result.json')
         meta = json.loads(result.read_text(encoding='utf-8'))
-        changed = lambda **new: json.dumps({**meta, **new}, ensure_ascii=False).encode('utf-8')
+
+        def changed(**new):
+            return json.dumps({**meta, **new}, ensure_ascii=False).encode('utf-8')
+
         # 原件和结果成对核对：缺一份、写坏了、状态或类别不认识，都算不准，锁住这一种额度；不花精力，精力不受影响
         for what, path, raw in (('结果没了', result, None), ('原件没了', copy, None), ('结果写坏', result, b'{'),
                                 ('状态不认识', result, changed(status='好了')), ('没有状态', result, changed(status=None)),

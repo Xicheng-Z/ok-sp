@@ -1,4 +1,4 @@
-"""沿一段已核实的探索轨迹短步跟随（#190）。只向已绑定的后台驱动请求方向键。
+"""沿一段已核实的探索轨迹短步跟随（#190）。默认只向已绑定的后台驱动请求方向键。
 
 地图像素、角度沿用 route 和 locate。半径、时长和反馈容差是合成测试初值。
 每步先交还全部方向键再取帧，定位慢或失锁期间不按键。到达不表示已交互。
@@ -78,17 +78,19 @@ def _foreground():
     return win32gui.GetForegroundWindow()
 
 
-def walk_segment(task, native, lease, route, segment_id, tracker, inspect, *, ready, timeout=45., max_steps=80):
+def walk_segment(task, native, lease, route, segment_id, tracker, inspect, *,
+                 ready, timeout=45., max_steps=80, foreground: bool = False) -> Arrival:
     """跟随显式选中的已核实路段。须在原任务持有的窗口租约内调用。
 
     inspect(frame) 对归一化新帧返回 StepView。tracker 为 #188 Tracker，须已完成镜头标定。
     ready() 须为非阻塞检查，仅在本段可通行、授权有效、无人接管、没有待核验操作时返回 True。
+    foreground=True 仅供明确选择前台、禁止拉焦点的宿主驱动。模式全程固定，禁止降级。
     每次持键前和持键中都复核。返回 Arrival 或停下抛出异常，不补发、不自动切换路线。
     """
     # 子会话没有宿主 WGC 和后台消息绑定。先拒绝，不能触碰该驱动的窗口或取帧接口。
     if getattr(native, 'is_child_session', False):
         raise RuntimeError('探索短步只支持宿主后台窗口，不支持子会话')
-    if (type(max_steps) is not int or not 1 <= max_steps <= 200
+    if (type(foreground) is not bool or type(max_steps) is not int or not 1 <= max_steps <= 200
             or type(timeout) not in (int, float) or not 0 < timeout <= 120):
         raise ValueError('探索步数或时间上限无效')
     deadline = monotonic() + timeout
@@ -103,19 +105,27 @@ def walk_segment(task, native, lease, route, segment_id, tracker, inspect, *, re
     target_seen = False
     last_frame = None
 
+    def bound():
+        if foreground:
+            return (native.is_background is False and getattr(native, '_no_steal_focus', False) is True
+                    and post is None and native._post is None)
+        return (native.is_background is True and post is not None
+                and native._post is post and post.hwnd == hwnd)
+
     def guard():
         lease.assert_valid()
         check_key_runtime(task)
-        native.check()
-        if (getattr(native, 'is_child_session', False) or native.is_background is not True
-                or post is None or native._post is not post or task.executor is not executor
+        if (getattr(native, 'is_child_session', False) or not bound() or task.executor is not executor
                 or executor.method is not capture or native.capture is not capture
                 or capture.hwnd_window is not window or native.hwnd_window is not window
-                or native.target != hwnd or window.hwnd != hwnd or post.hwnd != hwnd
+                or native.target != hwnd or window.hwnd != hwnd
                 or any(item[0] != hwnd for item in window.hwnds)):
+            if foreground:
+                raise RuntimeError('探索需要原前台窗口和输入绑定')
             raise RuntimeError('探索需要原后台窗口和输入绑定')
-        if not front or front == native.target or _foreground() != front or ready() is not True:
+        if not front or (front == hwnd) != foreground or _foreground() != front or ready() is not True:
             raise RuntimeError('窗口焦点变化、接管或路段条件未核实，已停止探索')
+        native.check()
         if monotonic() >= deadline:
             raise RuntimeError('探索路段超时，已停止')
 
