@@ -13,6 +13,19 @@ class Advice(unittest.TestCase):
     def setUp(self):
         self.levels = {c.slug: 20 for c in CHARACTERS}
 
+    def test_ui_entry_and_algorithm_import_without_qt(self):
+        import subprocess
+        import sys
+        from pathlib import Path
+        probe = (
+            "import sys\n"
+            "sys.modules['PySide6'] = None\n"
+            "from src.party_advice_ui import show_advice, create_advice_dialog\n"
+            "from src.daily_flow.party_advice import recommend\n"
+            "assert all(map(callable, (show_advice, create_advice_dialog, recommend)))"
+        )
+        subprocess.run([sys.executable, '-B', '-c', probe], check=True, cwd=Path(__file__).resolve().parents[1])
+
     def test_level_and_style(self):
         self.levels['cinderella'] = 41
         single, = recommend(self.levels)
@@ -72,7 +85,7 @@ class Interface(unittest.TestCase):
     def test_read_only_button_and_refresh(self):
         os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
         from PySide6.QtWidgets import QApplication
-        from src.party_advice_ui import AdviceDialog
+        from src.party_advice_ui import create_advice_dialog
         from src.daily_flow.modules.hotel_roster import parse_lineup_spec
         from src.look.desk_meta import groups
         from tests.test_task_settings import make
@@ -86,7 +99,7 @@ class Interface(unittest.TestCase):
         with patch('src.party_advice_ui.show_advice') as show:
             task.config_type['配队推荐']['buttons'][0]['callback']()
             show.assert_called_once_with()
-        view = AdviceDialog()
+        view = create_advice_dialog()
         self.addCleanup(view.close)
         self.assertTrue(all(not entry.text() and entry.isReadOnly() for entry in view.lines))
         for level in view.levels.values():
