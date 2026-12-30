@@ -47,7 +47,7 @@ class _ActivityTask(stop_outcome.StopReport, BaseSPTask):
     def run(self):
         journal = ActionJournal()
         with acquire_window_lease() as lease:
-            self.note_start(journal)
+            self.note_start(journal, lease)
             if self.will_claim:
                 journal = journal.for_module(self.mode)
             journal.assert_clear()

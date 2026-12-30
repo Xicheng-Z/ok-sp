@@ -562,6 +562,8 @@ class DailyUnifiedTask(BaseSPTask):
             nonlocal last_report
             last_report = rep
             if stage == 'acquired':
+                if self.shared_budget is not None:
+                    self.shared_budget.check_records(journal)
                 _started()
                 return
             if self.shared_budget is not None:
@@ -577,8 +579,6 @@ class DailyUnifiedTask(BaseSPTask):
             self._daily_simple_confirmed = False
             journal = ActionJournal()
             journal.auto_file = not weekly_only
-            if self.shared_budget is not None:
-                self.shared_budget.check_records(journal)
             gateway = ActionGateway(self, journal)
             self.clear_results()
             modules = self.build_modules()
@@ -601,7 +601,7 @@ class DailyUnifiedTask(BaseSPTask):
             orchestrator = DailyOrchestrator(
                 self, modules, gateway, config=config,
                 propagate_exceptions=(FinishedException, TaskDisabledException),
-                on_progress=_on_progress)
+                on_progress=_on_progress, new_round=True)
             report = orchestrator.run()
             last_report = report
             orders = {module.module_id: getattr(module, 'order', 0) for module in modules}
@@ -690,7 +690,7 @@ class DailyUnifiedTask(BaseSPTask):
         module = DailyTraining(target)
         with daily_order.aside(daily):
             run = DailyOrchestrator(daily, [module], ActionGateway(daily, self.checkpoint_journal),
-                                    config=settings, propagate_exceptions=(FinishedException, TaskDisabledException)).run()
+                                    config=settings, new_round=False, propagate_exceptions=(FinishedException, TaskDisabledException)).run()
         report.notes += run.notes
         for module_id in run.unconfirmed_modules:
             report.mark_unconfirmed(module_id)
@@ -723,7 +723,7 @@ class DailyUnifiedTask(BaseSPTask):
         # 补领沿用这轮的日常记录与留档模式，不能另开一套规则。
         journal = getattr(self, 'checkpoint_journal', None) or ActionJournal()
         with daily_order.aside(self):
-            again = DailyOrchestrator(self, modules, ActionGateway(self, journal), config=config,
+            again = DailyOrchestrator(self, modules, ActionGateway(self, journal), config=config, new_round=False,
                                       propagate_exceptions=(FinishedException, TaskDisabledException)).run()
         fine = ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_NO_WORK
         earlier = {module.module_id for module in report.modules if module.status in fine}

@@ -1,4 +1,5 @@
 """活动共享的单笔领取预算检查；每个玩法仍自行核验页面和费用。"""
+from datetime import datetime, timezone
 from time import monotonic
 
 
@@ -70,6 +71,10 @@ class ResourceBudget:
             return self._shortfall(cost, balance)
         self.last_block = reason
         return reason
+
+    def set_aside(self, cost):
+        """上一轮没看清的那一笔可能已经花掉，先从本轮上限里扣掉。不算核验消耗。"""
+        self._limit = max(0, self._limit - cost)
 
     def _shortfall(self, cost, balance):
         reason = ''
@@ -197,6 +202,13 @@ CONFIG_TYPE = {ENABLED: {'sub_configs': {True: list(MAXIMUM)}},
 DESCRIPTION = '上限为 0 时不消费，仍需各任务授权。预留按最新余额核对。'
 
 
+def _same_day(when):
+    """和现在是不是同一个游戏日；分不清的（凌晨 4 点那一小时）算是。"""
+    from src.daily_flow.checkpoint_identity import local_cycle
+    days = local_cycle(when), local_cycle(datetime.now(timezone.utc))
+    return not all(days) or days[0] == days[1]
+
+
 class SharedBudget:
     """一键日常一轮内的两本账。属性供 daily_resume.BudgetSnapshot 读取。"""
     enabled = True
@@ -244,6 +256,27 @@ class SharedBudget:
     @property
     def idle_trip_remaining(self):
         return self.idle_trip.remaining
+
+    def carry(self, journal):
+        """今天早些时候收起来、还没核对的也接着留着：连着重新开始几次，剩余额度都一样，不会退回原来的上限。"""
+        records, unsure = journal.filed_today(_same_day)
+        notes = [f'今天收起来的{record.title}还没核对，' + self.set_aside(record) for record in records]
+        for name, account in {self._account(kind) for kind in unsure}:
+            account.set_aside(account.remaining)
+            notes.append(f'今天收起来的记录有一份缺了结果或对不上，算不准可能花了多少{name}，这一轮不再花共享的{name}额度。')
+        return notes
+
+    def _account(self, kind):
+        from src.daily_flow.journal import affects
+        return ('精力', self.energy) if affects(kind, 'training') else ('空闲行程', self.idle_trip)
+
+    def set_aside(self, record):
+        """同一个游戏日里重新运行，上一轮可能花掉的点数仍占着这次的上限。隔天的不扣。返回要写进结果的一句话。"""
+        if not record.cost or not _same_day(datetime.fromisoformat(record.created_at)):
+            return ''
+        name, account = self._account(record.kind)
+        account.set_aside(record.cost)
+        return f'{name}共享上限先扣掉这 {record.cost} 点，这一轮还能用 {account.remaining} 点。'
 
     def check_records(self, journal):
         # ActionJournal 已按资源关联同类模块，包含此前中断遗留的待核记录。
