@@ -6,7 +6,7 @@ from html import escape
 
 from src import axis_cells, axis_local, axis_share
 from src.axis_cells import GAP, TILE
-from src.daily_flow import axis as data, axis_advice, axis_record
+from src.daily_flow import axis as data, axis_advice, axis_edit, axis_record
 from src.daily_flow.axis import EMPTY, KINDS, Axis, AxisError, make
 
 TITLE = '打轴'
@@ -178,7 +178,7 @@ def build_page(store=None, parent=None):
                 painter = QPainter(self)
                 painter.setRenderHint(QPainter.RenderHint.Antialiasing)
                 painter.setPen(QPen(theme.color('accent' if self.active else 'border_strong'), 1.4, Qt.PenStyle.DashLine))
-                box = QRectF(1, 1, min(self.width()-2, 300), TILE-4)
+                box = QRectF(self.edge+3, 3, min(self.width()-2*self.edge-6, 300), TILE-6)
                 painter.drawRoundedRect(box, 10, 10)
                 painter.setPen(theme.color('text_secondary'))
                 painter.drawText(box, int(Qt.AlignmentFlag.AlignCenter),
@@ -189,7 +189,7 @@ def build_page(store=None, parent=None):
             axis_cells.link(painter, self.cell((i or len(self.steps))-1), self.cell(i), i, faint)
 
         def draw(self, painter, i, step):
-            axis_cells.draw(painter, self.cell(i), step, self.slot(i), self.team, wrong=i == self.problem,
+            axis_cells.draw(painter, self.cell(i), axis_edit.display(step), self.slot(i), self.team, wrong=i == self.problem,
                             selected=i == self.selected and self.active, hover=i == self.hover and i != self.selected)
 
 
@@ -235,7 +235,7 @@ def build_page(store=None, parent=None):
             self.help_text = Label('拖动格子换位置，点两格之间连起来，紧跟上一步按。问号表示没亮就跳过，黄点是备注。\n'
                                    '普攻次数选「自动」沿用游戏模式，填数字就按次数连点。时间可写两位小数，加减每次 0.05 秒。\n'
                                    '防御后默认从头打这一串普攻。填「第几下起算数」，点够了就接着打。\n'
-                                   '处决等红圈，奇袭技等满环，程序打按普通切人处理。按住普攻后只能切人、用奇袭技或等待，段末前要松开。\n'
+                                   '处决等红圈，奇袭技等满环，程序打在满环前接着普攻。按住普攻后只能切人、用奇袭技或等待，段末前要松开。\n'
                                    '经典模式松手出重击，化解和轴外的闪避要自己按。简化模式按住会连招。', 'secondary', word_wrap=True)
             self.help_text.hide()
             self.help_button.clicked.connect(lambda: self.help_text.setVisible(self.help_text.isHidden()))
@@ -655,14 +655,14 @@ def build_page(store=None, parent=None):
                 self._loading = True
                 self.detail_name.setText('选中：' + (data.describe(step, found.team) if step.switches else info.name))
                 for widget in (self.seconds_label, self.seconds):
-                    widget.setVisible(bool(info.longest))
+                    widget.setVisible(bool(info.longest) and not step.staged)
                 for widget in (self.taps_label, self.taps, self.counts_label, self.counts):
                     widget.setVisible(step.kind == 'attack')
                 self.taps.setValue(step.taps)
                 self.counts.setValue(step.counts)
                 for widget in (self.optional_label, self.optional):
                     widget.setVisible(info.lit)
-                if info.longest:
+                if info.longest and not step.staged:
                     self.seconds.setRange(.01, info.longest)
                     self.seconds.setValue(step.seconds)
                 if self.note.text() != step.note:

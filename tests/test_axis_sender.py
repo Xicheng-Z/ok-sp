@@ -55,6 +55,14 @@ class ClockTests(unittest.TestCase):
         self.assertFalse(self.sim.down)
         return planned
 
+    def test_combat_finish_notifies_sender(self):
+        with patch.object(combat, 'send_action') as send, \
+                patch.object(combat.Decision, 'next_action', side_effect=['attack', 'finish', None, None]), \
+                patch.object(Scheduled, 'defended', autospec=True) as defended:
+            self.fight('4A')
+        self.assertEqual(send.call_args.args[1], 'finish')
+        defended.assert_called_once_with(self.sender, 'finish')
+
     def test_ambiguous_parry_with_dodge_cancels_pending_keys(self):
         scene = {**entries.SCENES['R'], **entries.DODGE, 'combat_parry_icon': RuntimeError('视觉目标存在多个匹配')}
         self.fight('2A 5x', scene)
@@ -114,7 +122,7 @@ class ClockTests(unittest.TestCase):
     def test_hold_across_switches_and_retry_without_following_a_failed_switch(self):
         self.begin('1 普攻 0.1秒, 按住普攻\n2 奇袭\n3 等待 0.17秒, 松开普攻, 等待 1秒')
         for t, slot in [(0, 1), (.21, 1), (.36, 1), (.51, 2), (.7, 2), (.91, 3), (1.12, 3)]:
-            self.frame(t, slot)
+            self.frame(t, slot, full=True)
         self.assertEqual(self.sim.events, [
             (0, 'down', 'left'), (.05, 'up', 'left'), (.1, 'down', 'left'),
             (.1, 'down', '2'), (.15, 'up', '2'), (.36, 'down', '2'), (.41, 'up', '2'),

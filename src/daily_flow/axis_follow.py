@@ -28,6 +28,7 @@ class Follow:
         self.axis, self.track = axis, track or Track(axis)
         self.has_finish = any(step.kind == 'finish' for step in axis.steps)
         self.switched = -1e9   # 上一次切人是什么时候按的
+        self.pending_burst = None
         self.opener = None     # 开打时在场的人
         self.hits = 0
         self.lit = {}          # 'skill' / 'ultimate' -> (时刻, True 亮 / False 暗 / None 不确定)
@@ -50,7 +51,7 @@ class Follow:
         """程序让开，改为跟着玩家走。used：这一步的键程序刚按出去，算做过了。"""
         self.fresh()
         self.hits = play.hits
-        if used or self.step.taps and self.hits >= self.step.taps:  # 次数已打满，只差时间没到，也算做完
+        if used or self.step.taps and not self.step.staged and self.hits >= self.step.taps:  # 次数已打满，只差时间没到，也算做完
             self._done(now)
         elif self.step.kind in RUNNING:
             self.began = now-play.spent
@@ -61,7 +62,7 @@ class Follow:
             self._catch_up(now)
         if self.step is None:
             return 0.
-        if self.step.taps:
+        if self.step.taps and not self.step.staged:
             return self.hits*self.step.seconds/self.step.taps
         return now-self.began if self.began is not None and self.step.kind in RUNNING else 0.
 
@@ -89,6 +90,8 @@ class Follow:
             self._done(now)     # 松早了一点。已经松开，不再等他松第二次
 
     def _done(self, now):
+        if self.step.kind == 'ultimate':
+            self.pending_burst = self.track.who(self.track.n)
         if self.step.switches:
             self.lit.clear()  # 刚才看到的是上一个人的图标
         self._go(self.track.n+1, now)
@@ -118,6 +121,7 @@ class Follow:
         if key in DEFENCE and key != step.key:
             if self.paused is None and (step.kind in COMBO or step.kind == 'wait'):
                 self.paused = now
+                self.defence = 'parry' if key == 'rmb' else 'dodge'
             return
         kind = {'e': 'skill', 'q': 'ultimate'}.get(key)
         # 玩家切上来的这个人技能还没亮，按了没用，不用记
@@ -133,7 +137,7 @@ class Follow:
             else:
                 if self.slip is not None and self.slip.missed is None:
                     self.slip = None  # 按对了，刚才的错就不用再标红
-                if step.seconds:
+                if step.seconds or step.staged:
                     self.began = now if self.began is None else self.began
                 else:
                     self.switched = now if step.switches else self.switched
@@ -183,7 +187,8 @@ class Follow:
         if self.paused is not None:
             if not self.held.isdisjoint(DEFENCE):
                 return
-            to = self.track.restart(self.hits)
+            spent = 0. if self.began is None else self.paused-self.began
+            to = self.track.restart(self.hits, self.defence, spent, now)
             if to is not None:
                 self._go(to, now)
             elif self.began is not None:
@@ -196,7 +201,9 @@ class Follow:
             return
         if key == 'lmb' and held and step.kind == 'attack':
             self.hits += 1
-            if self.hits == step.taps:
+            if step.staged:
+                self.tick(now)
+            elif self.hits == step.taps:
                 self._done(now)
             return
         if key == 'lmb' and step.kind == 'release':
@@ -229,6 +236,9 @@ class Follow:
         """一帧战斗画面：谁在场、技能和绝技亮没亮（True / False / None 不确定）、圆盘满没满。"""
         if self.step is None:
             return
+        if self.pending_burst:
+            self.track.ultimate(now, self.pending_burst)
+            self.pending_burst = None
         if slot != self.slot:
             self.slot, self.wrong = slot, None
             self.dark_since.clear()  # 换了人，图标也换了
@@ -295,7 +305,16 @@ class Follow:
     def tick(self, now):
         """按时间走的步骤到点就往前。返回当前这步完成的比例。"""
         step = self.step
-        if self.paused is not None or self.began is None or not step.seconds:
+        if self.paused is not None or self.began is None:
+            return 0.
+        if step.staged:
+            count, last, duration = self.track.stages(self.track.n, self.began)
+            elapsed = now-self.began
+            if self.hits >= count and elapsed+1e-7 >= last:
+                self._done(now)
+                return 0.
+            return min(1., elapsed/duration)
+        if not step.seconds:
             return 0.
         if step.taps:
             return self.hits/step.taps

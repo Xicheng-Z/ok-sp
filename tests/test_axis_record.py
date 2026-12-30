@@ -41,11 +41,11 @@ def rotation():
 def long_recordings():
     random = Random(615)
     turn = [(key, .08) for slot in '2341' for key in
-            (slot, 'e', 'lmb', 'lmb', 'q', 'lmb', 'shift', 'lmb', 'e', 'lmb', 'lmb', 'shift', 'f', 'lmb', 'lmb')]
+            (slot, 'e', 'lmb', 'lmb', 'q', 'lmb', 'lmb', 'lmb', 'e', 'lmb', 'lmb', 'e', 'f', 'lmb', 'lmb')]
     for name, presses in (
             ('同键', [('lmb', .4)]*400),
             ('交替', [('e' if i%2 else 'lmb', random.choice((.3, .45, .8))) for i in range(400)]),
-            ('随机', [(random.choice(('lmb', 'e', 'q', 'shift', 'f')), .08) for _ in range(400)]),
+            ('随机', [(random.choice(('lmb', 'e', 'q', 'f')), .08) for _ in range(400)]),
             ('六轮多四十格', turn*6+turn[:40])):
         keys, pictures, slot = [], [], 1
         for i, (key, duration) in enumerate(presses):
@@ -147,11 +147,12 @@ class RecordTests(unittest.TestCase):
         self.assertTrue(order.steps[2].joined)
         self.assertFalse(any(s.optional for s in order.steps))
 
-    def test_defence_count_and_planned_shift(self):
-        keys = [(0, 'rmb', .05), (.4, 'shift', .05), (1., 'shift', .05)]
-        raw = record(keys, [(0, Seen(1)), (.4, Seen(1), True), (.8, Seen(1))], 1.2)
-        self.assertEqual(steps(raw.order()), [('switch', 1), ('dodge', 0)])
-        self.assertEqual(raw.omitted, 2)
+    def test_defence_is_never_a_planned_step(self):
+        """要挡、要躲的时候每次都不一样：有没有提示都不排进轴里，只记数。"""
+        keys = [(0, 'rmb', .05), (.4, 'shift', .05), (.8, 'e', .05), (1., 'shift', .05)]
+        raw = record(keys, [(0, Seen(1)), (.4, Seen(1), True), (.8, Seen(1, True))], 1.2)
+        self.assertEqual([kind for kind, _ in steps(raw.order()) if kind != 'wait'], ['switch', 'skill'])
+        self.assertEqual((raw.omitted, raw.reasons['闪避'], raw.reasons['化解']), (3, 2, 1))
 
     def test_same_key_lit_again_is_not_lost(self):
         keys = [(0, 'e', .05), (.6, 'e', .05)]
@@ -330,8 +331,8 @@ class RecordTests(unittest.TestCase):
                 super().__init__(play)
                 self.clock.timer(.07, setattr, (self.clock, 'now', .105)).start()
 
-        keys = [(i*.025, 'lmb', .01) for i in range(4)]+[(.1, 'shift', .05)]
-        raw = record(keys, [(t, Seen(1)) for t in (0, .071, .2)], .35)
+        keys = [(i*.025, 'lmb', .01) for i in range(4)]+[(.1, '2', .05)]
+        raw = record(keys, [(t, Seen(1 if t < .1 else 2)) for t in (0, .071, .2)], .35)
         with patch.object(axis_record, 'Replay', LateReplay):
             order = raw.order()
         self.assertEqual([s.taps for s in order.loop if s.taps], [4])
@@ -347,7 +348,7 @@ class RecordTests(unittest.TestCase):
             order = raw.order()
             self.assertEqual(steps(order), [('switch', 1), ('ultimate', 0)])
             self.assertEqual((raw.total, raw.omitted), (9, 8))
-            self.assertEqual(raw.reasons, dict.fromkeys(('还没看到战斗', '提示闪避', '化解', '切人未确认',
+            self.assertEqual(raw.reasons, dict.fromkeys(('还没看到战斗', '闪避', '化解', '切人未确认',
                                                         '技能没亮', '重复按绝技', '战斗已结束', '游戏不在前台'), 1))
         raw.keys.clear()
         self.assertIsNone(raw.order())
@@ -422,7 +423,7 @@ class RecordTests(unittest.TestCase):
         for simple in (False, True):
             events = self.replay(order, raw.pictures, 2.65, simple)
             self.assertEqual([(t, k) for t, op, k in events if op == 'down'],
-                             [(t, 'left' if k == 'lmb' else k) for t, k, _ in keys])
+                             [(t, 'left' if k == 'lmb' else k) for t, k, _ in keys if k != 'shift'])     # 闪避不排，前后的时间不变
 
 
 if __name__ == '__main__':

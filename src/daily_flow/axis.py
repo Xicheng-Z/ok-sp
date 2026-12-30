@@ -15,6 +15,7 @@ from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
 
+from src.daily_flow import axis_moves as moves
 from src.daily_flow.char_catalog import is_huginn, resolve_character
 
 FOLDER = Path(__file__).resolve().parents[2]/'configs'/'axes'
@@ -71,6 +72,10 @@ class Step:
     note: str = ''
     taps: int = 0       # 普攻次数。没写就沿用游戏模式的打法
     counts: int = 0     # 从这一串的第几下起算数。没写就要打完
+
+    @property
+    def staged(self):
+        return self.kind == 'attack' and bool(self.taps) and self.seconds == 0
 
     @property
     def switches(self):
@@ -175,6 +180,8 @@ def how(step, team=(), *, holding=False):
     """照着做的一句话，先说按什么：「按 3 · 换库拉蒂」「按住 E 1.8 秒 · 技能长按」。"""
     info, time = KINDS[step.kind], f' {number(step.seconds)} 秒' if step.seconds else ''
     if step.kind == 'attack':
+        if step.staged:
+            return f'普攻 {step.taps} 下' + (f'（第 {step.counts} 下起算数）' if step.counts else '')
         words = f'点左键 {step.taps} 下 · 普攻{time}' if step.taps else f'连点左键{time} · 普攻'
         counts = f'（第 {step.counts} 下起算数）' if step.counts else ''
         return words+counts
@@ -230,7 +237,7 @@ def check(axis):
                 counts = step.counts
             if counts and (i == len(steps) or steps[i].kind not in COMBO) and not automatic and counts > taps:
                 found.append(f'「{title}」第 {i} 步：起算的次数不能超过这一串的普攻次数')
-            if step.taps and (step.kind != 'attack' or not 1 <= step.taps <= step.seconds*100+1e-6):
+            if step.taps and (step.kind != 'attack' or not 1 <= step.taps <= (9000 if step.staged else step.seconds*100+1e-6)):
                 found.append(f'「{title}」第 {i} 步：只有普攻能写次数，每下至少留 0.01 秒')
             if step.kind == 'release':
                 if not holding:
@@ -242,12 +249,12 @@ def check(axis):
                 holding = True
             if step.switches and not (0 < step.slot <= len(axis.team) and axis.team[step.slot-1] != EMPTY):
                 found.append(f'「{title}」第 {i} 步：队伍里没有 {step.slot} 号位')
-            elif info.longest and not 0 < step.seconds <= info.longest:
+            elif info.longest and not step.staged and not 0 < step.seconds <= info.longest:
                 found.append(f'「{title}」第 {i} 步：{info.name}的时间要在 0 到 {info.longest:g} 秒之间')
         if holding:
             found.append(f'「{title}」结束前要加上「松开普攻」')
     changes = len({s.slot for s in axis.loop if s.switches}) > 1 and any(s.kind == 'hold' for s in axis.loop)
-    if axis.loop and not changes and not any(s.seconds or KINDS[s.kind].lit and not s.optional for s in axis.loop):
+    if axis.loop and not changes and not any(s.seconds or s.staged or KINDS[s.kind].lit and not s.optional for s in axis.loop):
         found.append('循环里至少要有一步普攻、等待，或必须放出来的技能')
     return found
 
@@ -326,9 +333,9 @@ def parse(text, *, draft=False):
                 continue
             info = KINDS[kind]
             taps = int(found['taps'] or 0)
-            if taps and (kind != 'attack' or not found['sec']):
-                problems.append(f'第 {n} 行：只有普攻能写次数，还要写秒数')
-            seconds = float(found['sec']) if found['sec'] and info.seconds else info.seconds
+            if taps and (kind != 'attack' or found['sec'] and not float(found['sec'])):
+                problems.append(f'第 {n} 行：只有普攻能写次数，写了秒数就要大于零')
+            seconds = float(found['sec']) if found['sec'] and info.seconds else (0 if taps else info.seconds)
             if seconds != round(seconds, 2):
                 problems.append(f'第 {n} 行：秒数最多写两位小数')
             steps.append(Step(kind, 0, seconds, info.lit and bool(found['skip'] or found['late']),
@@ -374,6 +381,9 @@ class Track:
 
     def __init__(self, axis):
         self.axis, self.n = axis, 0
+        self.counter = 0  # 格挡后的实际起手段下标，短串也从反击段起手
+        self.offset = 0  # 当前格跳过的段数，格挡反击可能从格子中间起手
+        self.burst_until = {}
         self.before = 0  # 这一串前面几格已经打完的普攻次数
 
     step = property(lambda self: self.axis.at(self.n))
@@ -387,14 +397,46 @@ class Track:
         step = self.axis.at(n)
         return step is not None and step.kind in COMBO
 
+    def who(self, n):
+        return official(self.axis.team[self.axis.slot(n)-1])
+
+    def ultimate(self, now, who=None):
+        who = who or self.who(self.n)
+        if who in moves.DURATION:
+            self.burst_until[who] = now + moves.DURATION[who]
+
+    def lengths(self, n, now):
+        who = self.who(n)
+        if now < self.burst_until.get(who, 0):
+            return moves.BURST[who]
+        return moves.NORMAL.get(who, moves.DEFAULT)
+
+    def stages(self, n, now):
+        """返回这格还要打几段、最后一段的开始和结束时刻（相对起手）。"""
+        lengths = self.lengths(n, now)
+        skip = self.offset if n == self.n else 0
+        count = self.axis.at(n).taps - skip
+        while n and self.axis.at(n-1).staged:
+            n -= 1
+            skip += self.axis.at(n).taps
+        skip = max(skip, self.counter) if n <= self.n else skip
+        cycles, tail = divmod(count, len(lengths))
+        end = cycles*sum(lengths) + sum(lengths[(skip+i) % len(lengths)] for i in range(tail))
+        return count, round(end-lengths[(skip+count-1) % len(lengths)], 6), round(end, 6)
+
     def go(self, to, hits):
+        self.offset = self.counter = 0
+        if isinstance(to, tuple):
+            self.n, self.offset, self.counter = to
+            self.before = 0
+            return
         if to == self.n+1 and self._combo(self.n) and self._combo(to):
-            self.before += hits
+            self.before += self.step.taps if self.step.staged else hits
         elif to != self.n:  # 同一格重新蓄力，保留前面打完的次数
             self.before = 0
         self.n = to
 
-    def restart(self, hits):
+    def restart(self, hits, action='dodge', spent=0., now=0.):
         """防御后从哪格重打。返回 None 时接着原进度打。"""
         if not self._combo(self.n):
             return
@@ -403,6 +445,27 @@ class Track:
             first -= 1
         while self._combo(last+1):
             last += 1
+        if self.axis.at(first).staged:
+            end = first
+            while end <= last and self.axis.at(end).staged:
+                end += 1
+            if self.n < end or self.n == end and self.step.kind == 'charge':
+                counts = max(self.axis.at(i).counts for i in range(first, end))
+                prior = sum(self.axis.at(i).taps for i in range(first, self.n)) + self.offset
+                lengths = self.lengths(first, now-spent)
+                start = max(prior, self.counter)
+                needed = max(1, counts-start)
+                if counts and (self.before >= counts or self.n < end and needed <= self.step.taps-self.offset
+                               and spent+1e-7 >= sum(lengths[(start+i) % len(lengths)] for i in range(needed))):
+                    return last+1
+                who = self.who(first)
+                counter = 0 if now < self.burst_until.get(who, 0) else moves.RESTART.get(who, {}).get(action, 1)-1
+                total = sum(self.axis.at(i).taps for i in range(first, end))
+                skip = min(counter, total-1)
+                while skip >= self.axis.at(first).taps:
+                    skip -= self.axis.at(first).taps
+                    first += 1
+                return first, skip, counter
         if self.n == last and self.step.taps and hits >= self.step.taps:
             return
         counts = max(self.axis.at(i).counts for i in range(first, last+1))

@@ -259,11 +259,14 @@ class PageTests(SettingsCase):
         from src import axis_page
         from src.look import pages
         store = axis_page.data.Store(Path(self.enterContext(TemporaryDirectory())) / '轴')
-        store.save(axis_page.data.parse('队伍: 灰姑娘, 汀思黎\n1 技能'))
+        store.save(axis_page.data.parse('队伍: 灰姑娘, 汀思黎, 考狄莱, 库拉蒂\n1 技能'))
         toast = self.enterContext(patch('ok.ui.qt.kit.show_toast'))
         page = self.show(axis_page.build_page(store))
         pages.added(SimpleNamespace(_pages={'打轴': page}))
-        for kind, slot in (('ambush', 2), ('finish', 0)):
+        self.assertEqual([(s.kind, s.slot) for s in page.palette_tiles.steps],
+                         [('switch', n) for n in range(1, 5)] +
+                         [(kind, 0) for kind in ('skill', 'ultimate', 'finish', 'attack', 'wait')])
+        for kind, slot in (('switch', 2), ('finish', 0)):
             page.palette_tiles.picked.emit(page.palette_tiles.steps.index(axis_page.make(kind, slot)))
             self.step(1)
             self.assertEqual(page.step().kind, kind)
@@ -299,35 +302,38 @@ class PageTests(SettingsCase):
         page = self.show(axis_page.build_page(store))
         pages.added(SimpleNamespace(_pages={'打轴': page}))
         page.new_button.click()
-        self.assertTrue(self.fading())
         self.step(1)
         board = page.boards['loop']
-        page.add(axis_page.make('skill'))
-        self.assertTrue(self.folds())
+        n = board.columns()
+        self.assertGreater(n, 2)
+        page.section = 'loop'
+        page.change(loop=tuple(axis_page.make('wait') for _ in range(n-1)) +
+                         (axis_page.make('attack'), axis_page.make('skill')))
         self.step(1)
-        page.add(axis_page.make('attack'))
-        self.step(1)
-        page.left_button.click()
-        self.assertEqual(board.steps[0].kind, 'attack')
-        self.step(.08)
+        board.selected = 0
+        page.add(axis_page.make('finish'))
         glide = board.cell.__self__
-        x = glide.spots[0][0].x
-        self.assertTrue(board.cell(0).left() < x < board.cell(1).left())
-        self.assertEqual(board.at(board.cell(0).center()), 0)
-        page.right_button.click()
-        self.assertEqual(glide.spots[1][0].x, x)
-        self.assertEqual(glide.spots[1][0].to, board.cell(1).left())
-        self.step(1)
+
+        def moving(index, wrapped):
+            x, y, size = glide.spots[wrapped]
+            self.assertEqual((x.x, y.x), (board.cell(wrapped).x(), board.cell(wrapped).y()))
+            self.assertTrue(size.x < size.to == 1)
+            self.step(.06)
+            self.assertTrue(board.cell(1).left() < glide.spots[index][0].x < board.cell(2).left())
+            self.assertEqual(board.at(board.cell(index).center()), index)
+            self.step(1)
+
+        self.assertEqual(board.steps[n].kind, 'attack')
+        moving(2, n)
         page.drop_button.click()
-        self.assertEqual(len(board.steps), 1)
-        self.assertIn(board, [f.widget for f in self.fading()])
-        page.add(axis_page.make('attack'))
+        self.assertEqual(board.steps[n-1].kind, 'attack')
+        moving(1, n-1)
+        board.selected = 0
         self.rollback()
         self.assertFalse({'cell', 'paintEvent'} & vars(board).keys())
         self.assertFalse({'refresh', 'show_axis', 'pick', 'add', 'drop'} & vars(page).keys())
         page.drop_button.click()
-        self.assertEqual(len(board.steps), 1)
-        self.assertFalse(self.folds())
+        self.assertEqual(len(board.steps), n)
 
     def test_workshop_signals_filter_sort_and_turn_pages_once(self):
         from ok.ui.qt.shell.lazy_page import LazyPage

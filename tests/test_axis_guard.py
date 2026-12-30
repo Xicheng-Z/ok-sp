@@ -207,3 +207,88 @@ class GuardTests(unittest.TestCase):
         follow.press('shift', .1)
         follow.release('shift', .3)
         self.assertAlmostEqual(follow.tick(.6), .5)
+
+    def run_stages(self, steps='普攻 4下', *, burst=False, breaks=(), simple=False):
+        self.begin('1 '+('绝技, ' if burst else '')+steps+'\n2 等待 1秒')
+        start = 0.
+        if burst:
+            for t in (0., .1, .2):
+                self.frame(t, ultimate=True)
+            start = 3.  # 演出结束后第一张战斗画面
+        for action, delay in breaks:
+            for i in range(round(delay*10)):
+                self.frame(start+i/10, simple=simple)
+            self.clock.advance(start+delay)
+            self.sender.pause()
+            self.sender.defended(action)
+            start += delay+.2
+        for i in range(65):
+            self.frame(start+i/10, simple=simple)
+            switches = [e for e in self.sender.events if e.down and e.key == '2']
+            if switches:
+                return round(switches[0].at-start, 3), [round(t-start, 3) for t in self.downs() if t >= start-1e-7]
+        self.fail('没切人')
+
+    def test_stages_and_burst(self):
+        for burst, last, duration in ((False, 22, 3.), (True, 29, 4.4)):
+            self.assertEqual(self.run_stages(burst=burst), (duration, [i/10 for i in range(last+1)]))
+            self.assertEqual(self.run_stages(burst=burst, simple=True), (duration, [0.]))
+        self.assertEqual(self.run_stages('普攻 6下')[0], 4.6)
+        self.assertEqual(self.run_stages('普攻 4下 1.6秒'), (1.6, [0., .4, .8, 1.2]))
+
+    def test_stage_recovery(self):
+        for action in ('parry', 'dodge', 'finish'):
+            for burst in (False, True):
+                expected = 4.4 if burst else 1.7 if action == 'parry' else 3.
+                self.assertEqual(self.run_stages(burst=burst, breaks=[(action, 1.4)])[0], expected)
+        self.assertEqual(self.run_stages(breaks=[('parry', .2)])[0], 1.7)
+        self.assertEqual(self.run_stages(breaks=[('parry', .2), ('dodge', .3)])[0], 3.)
+        self.assertEqual(self.run_stages('普攻 2下, 普攻 2下, 蓄力 1秒', breaks=[('parry', 1.4)])[0], 2.7)
+        self.assertEqual(self.run_stages('普攻 2下, 普攻 2下, 蓄力 1秒', breaks=[('finish', 1.4)])[0], 4.)
+
+    def test_finished_stage_required_before_skip(self):
+        steps = '普攻 2下 第1下起算数, 普攻 2下, 蓄力 1秒'
+        self.assertEqual(self.run_stages(steps, breaks=[('dodge', .4)])[0], 4.)
+        self.assertEqual(self.run_stages(steps, breaks=[('finish', .5)]), (0., []))
+
+    def test_ambush_waits_for_full_or_timeout(self):
+        for full, expected in ((True, 2.), (False, 12.)):
+            self.begin('1\n2 奇袭技, 等待 1秒')
+            for i in range(round(expected*10)+1):
+                self.frame(i/10, full=full and i >= 20)
+            self.assertGreater(len(self.downs()), 5)
+            self.assertEqual([e.at for e in self.sender.events if e.down and e.key == '2'], [expected])
+            self.assertEqual(bool(self.sender.play.notes), not full)
+
+    def test_follow_stages_need_both_clicks_and_time(self):
+        for key, duration in (('rmb', .8), ('shift', 2.1)):
+            follow = Follow(axis.parse(TEAM+'1 普攻 4下, 等待 1秒'))
+            follow.look(1, 0.)
+            for i in range(10):
+                follow.press('lmb', i/20)
+                follow.release('lmb', i/20+.02)
+            self.assertAlmostEqual(follow.tick(1.2), .4)
+            self.assertTrue(follow.step.staged)
+            follow.press(key, 1.4)
+            follow.release(key, 1.6)
+            follow.press('lmb', 2.)
+            follow.release('lmb', 2.01)
+            follow.tick(5.)
+            self.assertTrue(follow.step.staged)
+            for i in range(1, 4):
+                follow.press('lmb', 5.+i/10)
+                follow.release('lmb', 5.01+i/10)
+                if key == 'rmb':
+                    break
+            self.assertEqual(follow.step.kind, 'wait')
+            follow = Follow(axis.parse(TEAM+'1 普攻 4下, 等待 1秒'))
+            follow.look(1, 0.)
+            follow.press(key, .1)
+            follow.release(key, .2)
+            for i in range(10):
+                follow.press('lmb', 1.+i/20)
+                follow.release('lmb', 1.02+i/20)
+            follow.tick(1.+duration-.01)
+            self.assertTrue(follow.step.staged)
+            follow.tick(1.+duration)
+            self.assertEqual(follow.step.kind, 'wait')

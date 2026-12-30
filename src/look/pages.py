@@ -7,7 +7,7 @@ from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QLabel, QScrollArea
 
 from src.look.controls import solid, tone
-from src.look.melt import END, Melt, melt, seen, unfold
+from src.look.melt import END, melt, seen, unfold
 from src.look.motion import PAGE, POP, SLIDE, Spring, clock, cut
 from src.look.settings import Mark
 from src.look.shell import SMOOTH, restore, watch
@@ -153,6 +153,11 @@ def records(page, place):
 
 # ---- 打轴 ----
 
+def dress_axis(page, win):
+    from src.look import axis
+    axis.dress(page, win, [Glide(board) for board in page.boards.values()])
+
+
 class Glide:
     """一段轴的格子：加一步、删一步、换位置时，各自滑到新的位置，新加的从小长出来。
     只有画的时候用滑到一半的位置，点的是哪一格仍按排好的算，拖着走不会来回跳。"""
@@ -208,64 +213,13 @@ class Glide:
                 spot = spots[i] = [Spring(to.x(), PAGE, .05), Spring(to.y(), PAGE, .05), Spring(.6, POP, .002)]
                 for spring in spot:
                     spring.heard = [self.board.update]
+            if not fresh and live and old and abs(spot[1].to - to.y()) > 1:
+                # 挤到上一行或下一行时在新位置重新长出来，不横穿整排
+                for spring, start in zip(spot, (to.x(), to.y(), .6)):
+                    spring.jump(start)
             for spring, end in zip(spot, (to.x(), to.y(), 1.)):
                 spring.aim(end) if live and (not old or to.y() < high) else spring.jump(end)  # 新起的一行由展开的动画带出来
         self.spots = spots
-
-
-def axis(page):
-    """换一套轴整块淡过去；选中一步，下面那一行设置展开；格子多到换行，下面的让开。"""
-    from src.axis_page import GAP, TILE
-    head, tools, area = page.names.parentWidget(), page.detail.parentWidget(), page.editor
-    while not isinstance(area, QScrollArea):
-        area = area.parentWidget()
-    glides = [Glide(board) for board in page.boards.values()]
-
-    def lines(card):
-        """卡片里从上到下的每一行，最后加一条底边。格子那一块按行拆开。"""
-        top, out, layout = card.mapTo(area.widget(), QPoint()).y(), [], card.layout()
-        for i in range(layout.count()):
-            item = layout.itemAt(i)
-            if item.isEmpty() or item.geometry().height() <= 0:
-                continue
-            box, high = item.geometry(), item.geometry().height()
-            key = (i, page.detail_name.text()) if item.widget() is page.detail else i
-            tall = TILE + GAP if item.widget() in page.boards.values() else high
-            for k in range(max(1, round(high / tall))):
-                out.append(((id(card), key, k), top + box.y() + k * tall, top + box.y() + min(high, (k + 1) * tall)))
-        return [*out, ((id(card), END), out[-1][2], out[-1][2])]
-
-    def parts():
-        cards = [head, page.people[0].parentWidget(), *(board.parentWidget() for board in page.boards.values()), tools]
-        return [line for card in cards for line in lines(card)]
-
-    def refreshed(change):
-        change()
-        for glide in glides:
-            glide.follow()
-
-    def another(change):
-        for glide in glides:
-            glide.steps, glide.spots = (), []
-        melt([area], change)
-
-    def edit(change):
-        unfold(area, parts, change)
-
-    def remove(change):
-        board = page.boards[page.section]
-        if board.selected == len(board.steps) - 1 and board.steps and seen(board):
-            before = board.grab()
-            edit(change)
-            Melt(board, before)
-        else:
-            edit(change)
-
-    wrap(page, 'refresh', refreshed)
-    wrap(page, 'show_axis', another)
-    wrap(page, 'pick', edit)
-    wrap(page, 'add', edit)
-    wrap(page, 'drop', remove, page.drop_button.clicked)
 
 
 def wrap(page, name, change, *signals):
@@ -333,7 +287,7 @@ def built(lazy):
     if type(page).__name__ == 'Workshop' and page.gallery and 'rebuild' not in vars(page):
         workshop(page)
     elif lazy.objectName() == 'ok_sp_axis' and 'refresh' not in vars(page):
-        axis(page)
+        dress_axis(page, lazy.window())
     elif lazy.objectName() == ROUTE and 'way_back' not in vars(page):
         route(page)
 
@@ -341,7 +295,7 @@ def built(lazy):
 def added(win):
     for page in win._pages.values():
         if page.objectName() == 'ok_sp_axis' and hasattr(page, 'boards') and 'refresh' not in vars(page):
-            axis(page)      # 第一次点开才搭的，搭好时走 built
+            dress_axis(page, win)      # 第一次点开才搭的，搭好时走 built
 
 
 def patches():

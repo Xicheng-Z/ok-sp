@@ -36,7 +36,7 @@ class Fight(Sim):
     simple = True
     f10 = again = None  # 第几秒按住 F10 一下；第几秒重新开始，不写就一直停着
 
-    def __init__(self, text, *player, seconds=9., stays=()):
+    def __init__(self, text, *player, seconds=9., stays=(), full=False):
         super().__init__()
         self.now, self.end, self.stays = 100., 100+seconds, stays
         self.script = deque(sorted((100+at+extra, i, key, not extra) for i, (key, at, held) in enumerate(player)
@@ -47,6 +47,7 @@ class Fight(Sim):
         self.log, self.times, self.yields = [], [], 0
         self.task, self.device = make(assist.AxisTask), SimpleNamespace(press=self.press, release=self.release)
         self.task.config[module.WHO] = module.PROGRAM
+        self.full = full
         self.run(axis.parse(text))
 
     # 游戏 --------------------------------------------------------------
@@ -183,7 +184,7 @@ class Fight(Sim):
                     (module.axis_overlay, 'show', lambda _: None), (module.axis_overlay, 'hide', lambda: None),
                     (axis_keys, 'threading', MagicMock()), (axis_keys.Watch, '_read', staticmethod(self.held)),
                     (player_input.PlayerInput, '__enter__', enter), (player_input.PlayerInput, '__exit__', leave),
-                    (team_wheel, 'active', self.shown), (team_wheel, 'charged', lambda _: False),
+                    (team_wheel, 'active', self.shown), (team_wheel, 'charged', lambda _: self.full),
                     (team_wheel, 'mismatch', lambda *_: '')):
                 stack.enter_context(patch(f'{target}.{name}', value) if isinstance(target, str) else
                                     patch.object(target, name, value))
@@ -563,9 +564,9 @@ class TakeOverTests(unittest.TestCase):
         text = '队伍: 灰姑娘, 汀思黎\n1 处决\n2 奇袭, 普攻 5秒'
         self.assertEqual(axis_keys.KEYS['f'], 0x46)
         with patch.object(module.finisher, 'find', lambda _: (10, 20)):
-            self.check(text, wants=['程序f@1', '程序2@1'], seconds=3)
+            self.check(text, wants=['程序f@1', '程序2@1'], full=True, seconds=3)
         with patch.object(module.finisher, 'find', lambda _: None):
-            self.check(text, ('f', 1., .08), wants=['玩家f@1', '程序2@1'], seconds=4)
+            self.check(text, ('f', 1., .08), wants=['玩家f@1', '程序2@1'], full=True, seconds=4)
 
     def test_first_switch_counts_and_the_program_does_not_switch_back(self):
         self.check(TWO, ('2', 3., .08), wants=['程序e@1', '玩家2@1', '程序e@2', '程序1@2'])
