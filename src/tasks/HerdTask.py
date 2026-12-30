@@ -1,5 +1,9 @@
 """从角色培养页单独启动，沿用街道任务的前台和接管检查。"""
+from math import dist
+
 from src import task_settings
+from src.daily_flow.journal import DEFAULT_PENDING_PATH
+from src.tasks import route_actions as page
 from src.daily_flow import minimap_lock, stop_outcome
 from src.daily_flow.modules import combat, herd, herd_goal, herd_routes, street_hunt
 from src.daily_flow.modules.herd import RoundOver
@@ -8,7 +12,32 @@ from src.daily_flow.reconnect import monotonic
 from src.tasks.CombatTask import TIMEOUT, CombatTask
 
 
-class HerdTask(CombatTask):
+class HerdTask(page.RouteActions, CombatTask):
+    route_file = DEFAULT_PENDING_PATH.with_name(herd_routes.FILE)
+
+    def route_rows(self):
+        routes = herd_routes.Routes(self.route_file)
+        areas = {name: xy for name, xy in herd_routes.PLACES.items() if name.endswith('区')}
+        rows = []
+        for road in routes.every():
+            at = herd_routes.where(road['地名'])
+            area = min(areas, key=lambda name: dist(at, areas[name])) if at else '未知区'
+            source = page.OWN if road in routes.saved else page.BUILTIN
+            kind = road['怪物']
+            rows.append(page.Row(page.identity(road), f'{kind} · {area}', area, source, road, kind))
+        return self._labels(rows)
+
+    def _remove(self, row):
+        routes = herd_routes.Routes(self.route_file)
+        routes.saved.remove(row.data)
+        routes.save(routes.saved, routes.skipped)
+
+    def record_one(self, parent=None):
+        self._launch(page.Request(record=True), parent)
+
+    def run(self):
+        return self._run_request(super().run, herd.RECORD, herd.PROGRESS)
+
     evidence = ((herd.COUNT, '本轮收获'), (herd.PROGRESS, '最后进度'), *CombatTask.evidence)
     deadline = None
 
@@ -52,6 +81,10 @@ class HerdTask(CombatTask):
             raise RuntimeError('自动刷怪物材料只能在前台运行，不支持子会话')
         with PlayerInput() as person:
             run = herd.HerdRun(self, native, lease, journal, street_hunt.settings({}), person=person)
+            if self._request:
+                run.record_once = self._request.record
+                if not run.record_once:
+                    run.only = [r.data for r in page.resolve(self.route_rows(), self._request.keys)]
             self.deadline = monotonic()+self.config[TIMEOUT]
             try:
                 minimap_lock.prepare(run, change_mode=False)
@@ -62,4 +95,5 @@ class HerdTask(CombatTask):
                 self.info_set(herd.COUNT, result)
                 return result
             finally:
+                self._saved = run.recorded
                 self.deadline = None

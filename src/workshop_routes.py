@@ -30,7 +30,7 @@ def title(data):
     return f"{data['material']} · 第{data['line_number']}号线"
 
 
-def local():
+def local(*, with_slot=False):
     counts = {}
     for slot in range(1,100):
         if not (routes.folder(slot)/'轨迹.json').is_file():
@@ -44,7 +44,7 @@ def local():
             if type(number) is not int or not 1 <= number <= 99999:
                 continue
             counts[name] = max(counts.get(name,0),number)
-            yield data
+            yield (slot, data) if with_slot else data
         except (OSError,ValueError,RuntimeError,TypeError,KeyError,AttributeError,RecursionError):
             continue
 

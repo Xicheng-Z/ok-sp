@@ -1,10 +1,12 @@
 """自动采集的前台入口。"""
+from collections import Counter
 from pathlib import Path
 
 from src import task_settings
 from src.daily_flow import minimap_lock, stop_outcome
 from src.daily_flow.modules import combat, gather, gather_routes, street_hunt
 from src.daily_flow.player_input import PlayerInput
+from src.tasks import route_actions as page
 from src.tasks.CombatTask import TIMEOUT, CombatTask
 
 from contextlib import ExitStack, contextmanager
@@ -183,7 +185,105 @@ def replay_routes(task, native, lease, session, selected_routes, wait_for_start)
         task.note(f'{name} 已走完，共 {len(route["points"])} 点。未核验拾取数量')
 
 
-class GatherTask(CombatTask):
+class GatherTask(page.RouteActions, CombatTask):
+    def record_starts(self):
+        counts, starts = Counter(), {}
+        for key, spot in gather_routes.SPOT.items():
+            counts[spot.area] += 1
+            starts[page.identity(key)] = f'{spot.area} {counts[spot.area]}'
+        return starts
+
+    def record_one(self, start, parent=None):
+        spot = next((k for k in gather_routes.SPOT if page.identity(k) == start), None)
+        if not spot:
+            raise ValueError('请先选择采集起点')
+        self._launch(page.Request(record=True, start=spot), parent)
+
+    def _selection(self, workshop):
+        patrol = list(self.config.get(gather.ROADS) or ())
+        order = workshop.selected_route_keys() if workshop else []
+        return patrol, list(dict.fromkeys([*order, *self.config.get(JSON_ROUTES, [])]))
+
+    def route_rows(self, workshop=None):
+        files = gather_routes.Routes(self.route_file)
+        rows = []
+        for name, data in files.all.items():
+            area = gather_routes.SPOT[data['巡逻点']].area
+            source = page.OWN if name in files.saved else page.BUILTIN
+            rows.append(page.Row(page.identity([name, data]), '', area, source, data, patrol=name))
+        rows.extend(page.json_rows())
+        counts = Counter()
+        chosen, order = self._selection(workshop)
+        ranks = {}
+        for row in rows:
+            counts[row.area] += 1
+            row.name = f'{row.area} {counts[row.area]}'
+            if row.patrol in chosen:
+                ranks[row.key] = chosen.index(row.patrol)
+            elif not row.patrol:
+                positions = [order.index(k) for k in row.aliases if k in order]
+                if positions:
+                    ranks[row.key] = len(chosen)+min(positions)
+            row.checked = row.key in ranks
+        rows.sort(key=lambda r: ranks.get(r.key, len(chosen)+len(order)))
+        return self._labels(rows)
+
+    def run_checked(self, workshop=None, parent=None, *, order=None):
+        rows = self.route_rows(workshop)
+        patrol, json_keys = self._selection(workshop)
+        if (set(patrol) - {r.patrol for r in rows if r.patrol}
+                or set(json_keys) - {k for r in rows for k in r.aliases}):
+            raise ValueError('勾选的路线已变化或不可用，请刷新后重新选择')
+        keys = tuple(r.key for r in rows if r.checked)
+        if order is not None:
+            order = tuple(order)
+            if len(order) != len(keys) or set(order) != set(keys):
+                raise ValueError('顺序必须包含全部勾选的路线，且每条只出现一次')
+            keys = order
+        if not keys:
+            raise ValueError('请先勾选采集路线')
+        rounds = self.config.get(gather.ROUNDS, 1)
+        if type(rounds) is not int or rounds < 1:
+            raise ValueError('采集轮数要填正整数')
+        self._launch(page.Request(keys, rounds), parent)
+
+    def _remove(self, row):
+        if row.patrol:
+            files = gather_routes.Routes(self.route_file)
+            if files.saved.get(row.patrol) != row.data:
+                raise ValueError('路线已变化，请刷新')
+            del files.saved[row.patrol]
+            files.last.pop(row.patrol, None)
+            files.save()
+            self.config[gather.ROADS] = [k for k in self.config[gather.ROADS] if k != row.patrol]
+            self.show_routes()
+        else:
+            page.remove_local_json(row.aliases[0])
+            self.config[JSON_ROUTES] = [k for k in self.config[JSON_ROUTES] if k not in row.aliases]
+
+    def _batch(self, native, lease, journal, files):
+        from src.daily_flow.modules import harvest_run, harvest_materials
+        rows = page.resolve(self.route_rows(), self._request.keys)
+        session = None
+        if any(not row.patrol for row in rows):
+            harvest_materials.require_catalog(map_only=True)
+            session = harvest_run.Run(self, native, lease)
+        count = 0
+        for _ in range(self._request.rounds):
+            for row in rows:
+                self.note(row.name)
+                if row.patrol:
+                    result = self._patrol(native, lease, journal, files, row)
+                    if result.startswith('采集有路段未走完'):
+                        return result
+                else:
+                    route_guard(self, native, lease)
+                    session.prepare_minimap()
+                    replay_routes(self, native, lease, session, [row.data], self._start)
+                count += 1
+        return f'走完 {count} 条路线，未核验全部拾取数量'
+
+
     evidence = ((gather.PROGRESS, '最后进度'), *CombatTask.evidence)
 
     def __init__(self, *args, **kwargs):
@@ -409,27 +509,43 @@ class GatherTask(CombatTask):
         if getattr(native, 'is_child_session', False):
             raise RuntimeError('自动采集只能在前台运行，不支持子会话')
         routes = gather_routes.Routes(self.route_file)
+        if self._request and not self._request.record:
+            return self._batch(native, lease, journal, routes)
+        return self._patrol(native, lease, journal, routes)
+
+    def _patrol(self, native, lease, journal, routes, row=None):
         with PlayerInput() as person:
             run = gather.GatherRun(self, native, lease, journal, street_hunt.settings({}), person=person)
-            run.check_settings(routes)
+            if row:
+                run.record_start, run.rounds = None, 1
+                run.chosen, run.route_label = [(row.patrol, row.data)], row.name
+            elif self._request:
+                run.record_start = gather_routes.SPOT[self._request.start]
+            else:
+                run.check_settings(routes)
             minimap_lock.prepare(run, change_mode=False)
             from src import harvest_overlay
             target = getattr(native, 'target', None)
             if target:
                 run.hide_display = harvest_overlay.hide
-                run.patrol_display = lambda ground, route, spot: harvest_overlay.PatrolMap(target, ground, route, spot)
+                run.patrol_display = lambda ground, route, spot: harvest_overlay.PatrolMap(
+                    target, ground, route, row.name if row else spot.area)
             try:
                 return run.run(routes)
             finally:
                 harvest_overlay.hide()
-                self.show_routes()
+                if name := getattr(run, 'saved_name', None):
+                    self._saved = True
+                    self.config[gather.ROADS] = [*self.config.get(gather.ROADS, []), name]
+                if not row:
+                    self.show_routes()
 
     def note(self, text):
         self.info_set('采集进度', text)
         self.log_info(text)
 
     def run(self):
-        mode = self.config[MODE]
+        mode = PATROL if self._request else self.config[MODE]
         if mode not in OPTIONS:
             raise ValueError('采集操作方式无效')
         playback = {}
@@ -455,10 +571,14 @@ class GatherTask(CombatTask):
                 raise
             if mode != PRESET and not generic and material not in names:
                 raise ValueError('请先选择采集材料')
-        with route_input(self, patrol=mode == PATROL) as (native, lease):
-            if mode == PATROL:
-                return super().run()
+        if mode == PATROL:
+            return self._run_request(self._run_patrol, gather.RECORD, gather.PROGRESS)
+        with route_input(self) as (native, lease):
             self._run(mode, native, lease, **playback)
+
+    def _run_patrol(self):
+        with route_input(self, patrol=True):
+            return super().run()
 
     def _run(self, mode, native, lease, *, line_data=None, line_names=(), recording=None):
         from src import harvest_overlay, workshop_routes

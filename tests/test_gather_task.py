@@ -597,6 +597,30 @@ class EntryTests(TestCase):
         with patch.object(lib,'catalog',return_value=({d['material']},{d['destination']})):
             self.assertEqual(lib.read(routes.folder(1)/'轨迹.json')['events'],d['events'])
 
+    def test_route_page_keeps_both_old_keys_for_one_manual_recording(self):
+        from src import workshop_routes as lib
+        from src.daily_flow.modules import atlas_points, atlas_icons
+        t = self.task
+        t.route_file = routes.ROOT/'gather-routes.json'
+        data = self.record_manual('金枝槲寄生')
+        file = routes.folder(1)/'轨迹.json'
+        original = file.read_bytes()
+        ports = {data['destination']: dict(x=123., y=456.)}
+        with (patch.object(lib, 'catalog', return_value=({data['material']}, set(ports))),
+              patch.object(atlas_points, 'selectable', return_value=ports),
+              patch.object(atlas_icons, 'has_template', return_value=True)):
+            local = next(lib.library())[0]
+            portable = lib.shared.portable(data)
+            lib.save_shared(portable)
+            order = SimpleNamespace(selected_route_keys=lambda: [lib.identity(portable)])
+            row, = t.route_rows(order)
+            self.assertTrue(row.checked)
+            t.config[ui.JSON_ROUTES] = [local]
+            same, = t.route_rows()
+            self.assertTrue(same.checked)
+            self.assertEqual(same.key, row.key)
+            self.assertEqual(file.read_bytes(), original)
+
     def test_manual_route_is_available_locally_as_portable_data_and_deduplicates_download(self):
         from src import workshop_routes as lib
         from src.tasks import WorkshopRouteTask as run

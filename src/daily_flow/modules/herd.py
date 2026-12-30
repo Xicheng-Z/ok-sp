@@ -64,6 +64,9 @@ class HerdRun(GatherRun):
     marked_at = float('-inf')
     map_image = road = None
     recording = False
+    only = None
+    record_once = False
+    recorded = False
     already_near = BountyRun.already_near
 
     def __init__(self, *args, person):
@@ -104,12 +107,15 @@ class HerdRun(GatherRun):
             if any(s['怪物'] == kind and herd_routes.same(s['地名'], names) for s in self.routes.skipped):
                 return None
             return {'怪物': kind, '地名': names} if names and not road else None
+        if self.only is not None and road not in self.only:
+            return None
         return road if road not in self.over else None
 
     def left(self, kind):
         """还要去的几处和它们在城里的位置。"""
         return [(road, at) for road in self.routes.every(kind)
-                if road not in self.over and (at := herd_routes.where(road['地名']))]
+                if (self.only is None or road in self.only) and road not in self.over
+                and (at := herd_routes.where(road['地名']))]
 
     def next_road(self, kind, here, hidden):
         """还要去的里，离地图正中最近的一处。走不到过一次的最后再去。"""
@@ -181,6 +187,7 @@ class HerdRun(GatherRun):
         points = herd_routes.filled(points)
         self.routes.add({**self.road, '地名': [*names.values()], '落点': self.landing, '日期': now(), '录制秒数': seconds,
                          '轨迹': clean(points), '原始轨迹': points})
+        self.recorded = True
         return f'录好了，去这处{self.road["怪物"]}聚集区的路 {seconds:.0f} 秒'
 
     def forward(self, seconds, halt):
@@ -432,7 +439,8 @@ class HerdRun(GatherRun):
 
     def check_walkers(self):
         """先保留已核实的掉落，换点前连续核对两帧。"""
-        if self.task.config.get(STOP_EXHAUSTED) is not True or self.areas >= self.task.config[LIMIT]:
+        limit = len(self.only) if self.only else self.task.config[LIMIT]
+        if self.task.config.get(STOP_EXHAUSTED) is not True or self.areas >= limit:
             return
 
         def read_pair(frame):
@@ -489,16 +497,26 @@ class HerdRun(GatherRun):
     def run(self):
         task = self.task
         task.info_set('当前模块', self.NAME)
-        wanted, limit = task.config[MATERIAL].strip(), task.config[LIMIT]
+        if self.only is None:
+            wanted, limit = task.config[MATERIAL].strip(), task.config[LIMIT]
+        else:
+            available = self.routes.every()
+            if not self.only or any(road not in available for road in self.only):
+                raise ValueError('所选路线已变化，请刷新后重新选择')
+            wanted, limit = self.only[0]['怪物'], len(self.only)
         if not wanted or type(limit) is not int or limit < 1:
             raise RuntimeError('请填培养目标里的怪物名，打几处就停要填正整数')
-        self.recording = task.config.get(RECORD) is True
+        self.recording = self.only is None and (self.record_once or task.config.get(RECORD) is True)
         if not self.recording and not self.routes.known(wanted if wanted != herd_goal.AUTO else None):
             raise RuntimeError('还没有去聚集区的路，先打开「录一条去聚集区的路」自己走一遍')
         people.load()
         skipped, failures = set(), 0
         self.wary = not self.recording      # 刚说找不到、正要去下一处时，怪也会扑上来
         while self.areas < limit and failures < SKIP_LIMIT:
+            if self.only is not None:
+                wanted = next((r['怪物'] for r in self.only if r not in self.over and r['怪物'] not in skipped), None)
+                if not wanted:
+                    break
             self.road = None
             try:
                 result = self.visit(wanted, skipped)
@@ -508,6 +526,10 @@ class HerdRun(GatherRun):
                 except RuntimeError as error:
                     result = self.recover_visit(error, self.road and self.road['怪物'])
             if result is None:
+                if self.only is not None:
+                    message = f'先在游戏里把这种怪加进培养目标（{wanted}）'
+                    self.say(message)
+                    return message
                 if self.recording and self.routes.reset_skips(skipped):
                     return '能录的聚集区都已录过或跳过，已清空跳过名单，再运行可重录跳过的地方'
                 if not (self.areas or failures or skipped or self.over or self.unknown):
