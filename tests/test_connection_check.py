@@ -425,8 +425,10 @@ class ReadOnlyTest(unittest.TestCase):
                    'ok': SimpleNamespace(util=ok_util), 'ok.util': ok_util, 'ok.util.win32_window': spy.win32_window,
                    'src.estate_live': spy.estate_live}
         # 真实进程号可能恰为 5556，混用会把其他窗口也当成助手自身。
-        with patch.dict(sys.modules, modules), patch.object(os, 'getpid', return_value=OWN):
+        spy.os.getpid.return_value = OWN
+        with patch.dict(sys.modules, modules), patch.object(cc, 'os', spy.os):
             report, body, brief = cc.run_check()
+        spy.os.getpid.assert_called()
         self.assertEqual(report.failures, ())
         names = {name.split('.')[-1] for name, _, _ in spy.mock_calls if name}
         self.assertTrue(names, spy.mock_calls)
