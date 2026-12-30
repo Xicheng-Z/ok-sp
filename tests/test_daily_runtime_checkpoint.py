@@ -834,8 +834,13 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
                     child.outcome = end() if callable(end) else end
             return run
 
+        def start(lease, _gateway, locks, can_return):
+            lease.assert_valid()
+            calls.append(('start_daily', set(locks), can_return()))
+
         modules = daily_order.apply([normal('estate', '城市地产'), normal('mail', '邮件')], task.config)
         task.executor.onetime_tasks = [Extra(keys[0], calls, separate(first)), Extra(keys[2], calls, separate(second))]
+        self.enterContext(patch.object(task, 'start_daily', start))
         self.enterContext(patch.object(task, 'build_modules', return_value=modules))
         shown = self.enterContext(patch.object(task, 'show_results'))
         task.run()
@@ -875,7 +880,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
         coffee = self._journal().coffee_reward()
         coffee.path.write_text(json.dumps(coffee_record()), encoding='utf8')
         calls, report = self._mixed_daily(ending(Kind.FINISHED), ending(Kind.FINISHED))
-        self.assertEqual(calls, ['邮件', HOTEL, '城市地产'])
+        self.assertEqual(calls, [('start_daily', {'coffee'}, True), '邮件', HOTEL, '城市地产'])
         self.assertTrue(report.pending)
         self.assertFalse(report.round_stopped)
         self.assertEqual(report.modules[0].status, ModuleStatus.SKIPPED_PENDING)

@@ -372,7 +372,8 @@ class DailyOrchestrator:
                         module, ModuleStatus.PENDING, '前序步骤停止，未执行。'))
                     continue
                 start = getattr(self.task, 'start_daily', None)
-                if (index == 0 and not batch and callable(start) and not self.actions.expired()
+                # 首批全被旧记录跳过时没有退页，仍需从当前页面启动日常。
+                if (index == 0 and report.returned_home is None and callable(start) and not self.actions.expired()
                         and self._evidence(module) in AUTO_EVIDENCE):
                     INTERRUPTIONS.clear()
                     try:
