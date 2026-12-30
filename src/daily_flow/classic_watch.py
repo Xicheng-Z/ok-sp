@@ -21,6 +21,14 @@ def foreground(native):
     return 0 <= x < native.size[0] and 0 <= y < native.size[1]
 
 
+class _SkipPress(Exception):
+    """等玩家松键时错过了预警，只取消本次输入。"""
+
+
+def opposite(kind):
+    return 'dodge' if kind == 'parry' else 'parry'
+
+
 class DefenceWatch:
     """主循环换画面前先 park，认完再 resume。只有两者之间，后台才可以按键。"""
 
@@ -66,6 +74,8 @@ class DefenceWatch:
             self.thread = Thread(target=self._run, name='ClassicDefence')
             self.thread.start()
         with self.lock:
+            if self.waiting and state.get(opposite(self.waiting[0])):
+                self.waiting = None
             self.context = state, taken
             self.live.set()
 
@@ -73,8 +83,9 @@ class DefenceWatch:
         """主循环看到的星也交给这里按。没有在看就返回 False，由主循环自己按。"""
         if self.source is None or self.source.closed:
             return False
-        if self.waiting is None:
-            self.waiting = kind, stamp+HOLD
+        with self.lock:
+            if self.waiting is None or self.waiting[0] != kind:
+                self.waiting = kind, stamp+HOLD
         return True
 
     def duplicate(self, action, now):
@@ -95,7 +106,7 @@ class DefenceWatch:
     def ready(self, kind, state, taken):
         """画面旧了、窗口被挡、玩家正在自己防御都是平常事：这一下不按就行，不算任务出错。"""
         cap, now = self.task.executor.method, perf_counter()
-        return (self.allowed(kind, state, now) and now-taken <= .35
+        return (not state.get(opposite(kind)) and self.allowed(kind, state, now) and now-taken <= .35
                 and not self.sender.defending and not self.sender.casting()
                 and self.source.cap is cap and self.source.size == self.native.size
                 and cap.hwnd_window is self.native.hwnd_window and cap.capture_hwnd == self.native.target
@@ -111,26 +122,43 @@ class DefenceWatch:
             if self.context is None:
                 return
             state, now = self.context[0], perf_counter()
-            if (self.allowed(kind, state, now) and not state.get(other)
-                    and self.since <= stamp <= now and now-stamp <= .09 and self.waiting is None):
+            if not (self.since <= stamp <= now and now-stamp <= .09):
+                return
+            if self.waiting and self.waiting[0] == other and stamp >= self.waiting[1]-HOLD:
+                self.waiting = None
+            if self.waiting is None and not state.get(other) and self.allowed(kind, state, now):
                 self.waiting = kind, stamp+HOLD
 
     def press(self):
         """到时候了才按。等的这一会儿换了场面、玩家自己按过或窗口没了，就不按。"""
-        kind, due = self.waiting
-        if perf_counter() < due:
-            return
-        if perf_counter() > due+LATE:
-            self.waiting = None
-            return
         with self.lock:
+            if not self.waiting:
+                return
+            kind, due = self.waiting
+            now = perf_counter()
+            if now < due:
+                return
+            if now > due+LATE:
+                self.waiting = None
+                return
             if self.context is None or not self.live.is_set():
                 return      # 主线程正在换画面，下一圈再看
             self.waiting = None
             if not self.ready(kind, *self.context):
                 return
+
+            def before_press():
+                # 控制器已等完手动键。持键后的 check 仍只负责急停和接管。
+                state, taken = self.context
+                now = perf_counter()
+                if state.get(opposite(kind)) or now-taken > .35 or now > due+LATE:
+                    raise _SkipPress
+
             self.sender.pause()
-            self.dispatch(kind, self.check)
+            try:
+                self.dispatch(kind, self.check, before_press)
+            except _SkipPress:
+                return
             self.sent[kind] = perf_counter()
             self.keys[kind] += 1
 
@@ -139,15 +167,17 @@ class DefenceWatch:
         last = 0
         try:
             while not source.closed and getattr(self.task, 'enabled', True):
-                source.ready.wait(min(.04, max(.002, self.waiting[1]-perf_counter())) if self.waiting else .04)
+                pending = self.waiting
+                source.ready.wait(min(.04, max(.002, pending[1]-perf_counter())) if pending else .04)
                 source.ready.clear()
+                item = source.latest
+                if source.closed:
+                    break
+                if item and item[0] > last:
+                    last, stamp, sample = item
+                    self.process(stamp, sample)
                 if self.waiting:
                     self.press()
-                item = source.latest
-                if source.closed or not item or item[0] <= last:
-                    continue
-                last, stamp, sample = item
-                self.process(stamp, sample)
         except Exception as error:
             if not source.closed:
                 self.error = error

@@ -1081,11 +1081,17 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
     defence = None
     captured_at = None
 
-    def defend(kind, check):
+    def defend(kind, check, before_press=None):
         """后台看到预警、主循环还没轮到时，由它来按这一下。只在主循环歇着时按，两边不会同时改次数。"""
         nonlocal parries, dodges
         journal.assert_clear()
-        send_action(native, kind, check, on_attempt=lambda: decision.attempted(kind, monotonic()))
+
+        def attempted():
+            if before_press:
+                before_press()
+            decision.attempted(kind, monotonic())
+
+        send_action(native, kind, check, on_attempt=attempted)
         sender.defended()
         if kind == 'parry':
             parries += 1
@@ -1126,9 +1132,9 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
             if sender is not None:
                 sender.check()
             attack_hold.check()
-            frame = read_frame(gate, task, native, guard, capture=capture, release=let_go)
             if defence is not None:
-                defence.park()
+                defence.park()  # 取帧也可能点击关闭模式弹层
+            frame = read_frame(gate, task, native, guard, capture=capture, release=let_go)
             if recovered != recoveries():  # 也包括在 QTE 持键期间等过重连
                 recognition_start = monotonic()
                 if player is not None:

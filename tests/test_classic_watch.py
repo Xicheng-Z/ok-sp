@@ -78,6 +78,60 @@ class WatchTest(unittest.TestCase):
             self.assertIsNone(self.w.waiting)
             self.w.source = None
 
+    def simulated_watch(self):
+        self.now = 10.
+        self.enterContext(patch.object(watch, 'perf_counter', lambda: self.now))
+        self.enterContext(patch.object(watch, 'HOLD', .3))
+        self.w.source, self.w.since = self.source, self.now
+        self.addCleanup(setattr, self.w, 'source', None)
+        self.w.resume({'page': 'combat'}, self.options, self.now)
+        self.inputs = []
+
+        def dispatch(kind, check, before_press=lambda: None):
+            check()
+            self.now += self.delay
+            before_press()
+            self.inputs.append((kind, self.now))
+
+        self.delay = 0
+        self.dispatch.side_effect = dispatch
+
+    def test_manual_release_after_either_deadline(self):
+        self.simulated_watch()
+        for age, delay in ((.3, .06), (.01, .16)):
+            self.w.queue('parry', self.now)
+            self.now += .3
+            self.w.context = {'page': 'combat'}, self.now-age
+            self.delay = delay
+            self.w.press()
+            self.assertEqual(self.inputs, [])
+            self.assertFalse(self.w.sent)
+
+    def test_new_opposite_replaces_pending_at_its_own_due_time(self):
+        self.simulated_watch()
+        self.w.process(self.now, None)
+        self.now = 10.1
+        self.w.detector.observe_region.return_value = Obj(parry=False, dodge=True)
+        self.w.process(self.now, None)
+        self.now = 10.3
+        self.w.press()
+        self.assertEqual(self.inputs, [])
+        self.w.resume({'page': 'combat'}, self.options, self.now)
+        self.now = 10.4
+        self.w.press()
+        self.assertEqual(self.inputs, [('dodge', 10.4)])
+
+    def test_main_opposite_even_if_new_action_is_disabled(self):
+        self.simulated_watch()
+        self.w.queue('parry', self.now)
+        self.now += .3
+        self.w.park()
+        self.options[combat.OPTIONAL['dodge']] = False
+        self.w.resume(dict(page='combat', dodge=True), self.options, self.now)
+        if self.w.waiting:
+            self.w.press()
+        self.assertEqual(self.inputs, [])
+
     def test_a_fresh_ultimate_is_not_interrupted(self):
         self.start()
         self.sender.casting.return_value = True
@@ -93,8 +147,10 @@ class WatchTest(unittest.TestCase):
         with patch.object(watch, 'HOLD', 9.):
             stamp = time.perf_counter()
             self.assertTrue(self.w.queue('parry', stamp))
-            self.assertTrue(self.w.queue('dodge', stamp+.1))
+            self.assertTrue(self.w.queue('parry', stamp+.05))
             self.assertEqual(self.w.waiting, ('parry', stamp+9.))
+            self.assertTrue(self.w.queue('dodge', stamp+.1))
+            self.assertEqual(self.w.waiting, ('dodge', stamp+.1+9.))
         self.w.stop()
         self.assertIsNone(self.w.waiting)
 
@@ -145,7 +201,7 @@ class WatchTest(unittest.TestCase):
                 self.hit()                      # 只是这一下不按，不能把整场停掉
         self.dispatch.assert_not_called()
         self.front.return_value, self.cover.return_value = True, False
-        self.dispatch.side_effect = lambda kind, check: check()
+        self.dispatch.side_effect = lambda kind, check, before_press: check()
         for reason in ('F10', 'manual takeover', 'paused', 'lease expired'):
             with self.subTest(reason=reason), self.assertRaisesRegex(RuntimeError, reason):
                 self.guard.side_effect = RuntimeError(reason)
@@ -163,7 +219,7 @@ class WatchTest(unittest.TestCase):
         from src.daily_flow.key_runtime import check_key_runtime
         self.start()
         self.task._f10_run = self.task.start_time = object()
-        self.dispatch.side_effect = lambda kind, check: check()
+        self.dispatch.side_effect = lambda kind, check, before_press: check()
         self.guard.side_effect = lambda: check_key_runtime(self.task)
         with self.assertRaisesRegex(Exception, 'F10'):
             self.hit()
@@ -208,7 +264,7 @@ class WatchTest(unittest.TestCase):
     def test_error_stops(self):
         self.start()
         self.guard.side_effect = RuntimeError('F10')
-        self.dispatch.side_effect = lambda kind, check: check()
+        self.dispatch.side_effect = lambda kind, check, before_press: check()
         self.source.latest = 1, time.perf_counter(), None
         self.source.ready.set()
         self.w.thread.join(.2)
@@ -220,7 +276,8 @@ class WatchTest(unittest.TestCase):
     def test_a_slow_frame_during_the_press_does_not_end_the_fight(self):
         self.start()
 
-        def slow(kind, check):
+        def slow(kind, check, before_press):
+            before_press()
             self.w.context = self.w.context[0], time.perf_counter()-.5
             check()
 

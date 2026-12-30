@@ -79,6 +79,48 @@ class ClockTests(unittest.TestCase):
         self.assertIn('右键派发 1 次', shown['格挡统计'])
         self.assertIn('Shift 派发 2 次', shown['闪避统计'])
 
+    def test_popup_read_is_exclusive_with_defence(self):
+        from src.daily_flow import frame_gate
+        read = frame_gate.read_frame
+        inputs = []
+
+        class Watch:
+            live = False
+            sent = {}
+
+            def resume(self, *_):
+                self.live = True
+
+            def park(self):
+                self.live = False
+
+            stop = finish = park
+
+        watcher = Watch()
+
+        def create(player, task, native, sender, dispatch, guard):
+            watcher.dispatch = dispatch
+            return watcher
+
+        def send(native, action, check, *, on_attempt):
+            inputs.append((action, self.sim.now))
+
+        def popup(*args, **kwargs):
+            if inputs:
+                inputs.append(('click', self.sim.now))
+                if watcher.live:
+                    watcher.dispatch('dodge', lambda: None)
+            else:
+                inputs.append(('first', self.sim.now))
+            return read(*args, **kwargs)
+
+        with (patch.object(frame_gate, 'read_frame', popup),
+              patch.object(combat, 'send_action', send),
+              patch.object(combat.Player, 'defence_watch', create, create=True)):
+            self.fight('12A')
+        self.assertIn('click', dict(inputs))
+        self.assertNotIn('dodge', dict(inputs))
+
     def test_ambiguous_parry_with_dodge_cancels_pending_keys(self):
         scene = {**entries.SCENES['R'], **entries.DODGE, 'combat_parry_icon': RuntimeError('视觉目标存在多个匹配')}
         self.fight('2A 5x', scene)
