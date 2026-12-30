@@ -441,6 +441,53 @@ class _WindowHome:
     background: bool
     placed: tuple | None = None
     users: int = 0
+    covered_work: tuple | None = None
+
+
+def _opaque_frame(hwnd):
+    # GetWindowRect 含不可见的缩放边框，不能据此判定能否遮住游戏。
+    import ctypes
+    from ctypes import wintypes
+    if not win32gui.IsWindowVisible(hwnd) or win32gui.IsIconic(hwnd):
+        return None
+    flags = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
+    if flags & win32con.WS_EX_TRANSPARENT:
+        return None
+    if flags & win32con.WS_EX_LAYERED:
+        try:
+            _, alpha, mode = win32gui.GetLayeredWindowAttributes(hwnd)
+        except pywintypes.error:
+            return None
+        if alpha != 255 or mode != win32con.LWA_ALPHA:
+            return None
+    attr = ctypes.windll.dwmapi.DwmGetWindowAttribute
+    hidden, rect = wintypes.DWORD(), wintypes.RECT()
+    # DWMWA_CLOAKED 和 DWMWA_EXTENDED_FRAME_BOUNDS。
+    if attr(wintypes.HWND(hwnd), 14, ctypes.byref(hidden), ctypes.sizeof(hidden)) or hidden.value:
+        return None
+    if attr(wintypes.HWND(hwnd), 9, ctypes.byref(rect), ctypes.sizeof(rect)):
+        return None
+    return rect.left, rect.top, rect.right, rect.bottom
+
+
+def _covered_pair(hwnd, work, origin, target):
+    # 只查游戏上方的同一扇遮挡窗。移出工作区的部分无需遮挡。
+    x, y, right, bottom = work
+    boxes = [(max(x, l), max(y, t), min(right, r), min(bottom, b)) for l, t, r, b in (origin, target)]
+    other = hwnd
+    try:
+        for _ in range(128):
+            other = win32gui.GetWindow(other, win32con.GW_HWNDPREV)
+            if not other or other == hwnd:
+                return False
+            frame = _opaque_frame(other)
+            if frame:
+                l, t, r, b = frame
+                if all(l <= x0 < x1 <= r and t <= y0 < y1 <= b for x0, y0, x1, y1 in boxes):
+                    return True
+    except (pywintypes.error, OSError):
+        return False
+    return False
 
 
 def _position_lock(window):
@@ -601,12 +648,19 @@ class LiveInput(PynputInteraction):
                     raise hard_stop('WindowPos 需要非最大化的窗口模式。')
                 return
             monitor = win32api.MonitorFromWindow(hwnd, win32con.MONITOR_DEFAULTTONEAREST)
-            bounds = win32api.GetMonitorInfo(monitor)['Monitor']
+            screen = win32api.GetMonitorInfo(monitor)
+            bounds = screen['Monitor']
             l, t, r, b = bounds
             rect = win32gui.GetWindowRect(hwnd)
             x, y, right, bottom = rect
             if start and l <= x and t <= y and right <= r and bottom <= b:
-                return _WindowHome(self.identity, bounds, rect, win32gui.GetForegroundWindow() != hwnd)
+                home = _WindowHome(self.identity, bounds, rect, win32gui.GetForegroundWindow() != hwnd)
+                # 已经完全遮住的单屏普通窗口，移窗时也保持遮挡。部分遮挡保留原有点位检查。
+                work = screen.get('Work')
+                if (home.background and work and win32api.GetSystemMetrics(win32con.SM_CMONITORS) == 1
+                        and _covered_pair(hwnd, work, rect, rect)):
+                    home.covered_work = work
+                return home
             if home is not None:
                 if (home.placed is None or rect != home.placed or home.bounds != bounds
                         or self.identity != home.identity or (home.background and win32gui.GetForegroundWindow() == hwnd)
@@ -1023,6 +1077,22 @@ class LiveInput(PynputInteraction):
             x, y = win32gui.ClientToScreen(hwnd, client)
             monitor = win32api.MonitorFromWindow(hwnd, win32con.MONITOR_DEFAULTTONULL)
 
+            def check_cover(dest, *points):
+                if home is None or not home.background:
+                    return
+                work = home.covered_work
+                if work is not None and (win32api.GetSystemMetrics(win32con.SM_CMONITORS) != 1
+                                         or win32api.GetMonitorInfo(monitor)['Work'] != work
+                                         or not _covered_pair(hwnd, work, home.rect, dest)):
+                    raise hard_stop('WindowPos 游戏原位或移窗位置失去遮挡，停止输入。')
+                for pos in set(points):
+                    cover = win32gui.WindowFromPoint(pos)
+                    if (not cover or cover == hwnd
+                            or win32process.GetWindowThreadProcessId(cover)[1] == self.identity.pid):
+                        raise hard_stop('WindowPos 请将鼠标留在遮挡游戏的其他窗口上，停止点击。')
+                if win32gui.GetForegroundWindow() != foreground:
+                    raise hard_stop('WindowPos 前台窗口变化，停止移窗。')
+
             def align(*, checked=False, hover=False):
                 nonlocal placed
                 if not checked:
@@ -1035,6 +1105,8 @@ class LiveInput(PynputInteraction):
                 if (not monitor or win32api.MonitorFromPoint((px, py), 0) != monitor
                         or win32api.MonitorFromRect(dest, 0) != monitor):
                     raise hard_stop('WindowPos 需要鼠标和游戏位于同一显示器，停止移窗。')
+                if dest != placed or hover:
+                    check_cover(dest, (px, py))
                 if win32gui.GetWindowRect(hwnd) != placed:
                     raise hard_stop('WindowPos 窗口已被移动，停止移窗。')
                 if dest != placed:
@@ -1096,11 +1168,7 @@ class LiveInput(PynputInteraction):
                         if drift > 3:
                             raise hard_stop('WindowPos 鼠标与目标偏差过大，停止点击。')
                         if home is not None and home.background:
-                            for pos in {(px, py), win32gui.ClientToScreen(hwnd, client)}:
-                                cover = win32gui.WindowFromPoint(pos)
-                                if (not cover or cover == hwnd
-                                        or win32process.GetWindowThreadProcessId(cover)[1] == self.identity.pid):
-                                    raise hard_stop('WindowPos 请将鼠标留在遮挡游戏的其他窗口上，停止点击。')
+                            check_cover(placed, (px, py), win32gui.ClientToScreen(hwnd, client))
                     except Exception as error:
                         if message == win32con.WM_LBUTTONDOWN:
                             raise

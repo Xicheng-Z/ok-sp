@@ -485,6 +485,64 @@ class BackgroundLiveInputTests(unittest.TestCase):
                 self.assertEqual([a[:2] for a, _ in self.sent if a[1] in (513, 514)], expected)
                 self.assertEqual(self.rect, self.origin)
 
+    def test_window_cover_ignores_transparency_and_color_key(self):
+        gui, con = estate_live.win32gui, estate_live.win32con
+        with (patch.object(gui, 'IsWindowVisible', return_value=True),
+              patch.object(gui, 'IsIconic', return_value=False),
+              patch.object(gui, 'GetWindowLong', return_value=con.WS_EX_LAYERED) as style,
+              patch.object(gui, 'GetLayeredWindowAttributes') as layer):
+            for attrs in ((0, 254, con.LWA_ALPHA), (0, 255, con.LWA_ALPHA | con.LWA_COLORKEY)):
+                layer.return_value = attrs
+                self.assertIsNone(estate_live._opaque_frame(90))
+            style.return_value = con.WS_EX_TRANSPARENT
+            self.assertIsNone(estate_live._opaque_frame(90))
+
+    def test_window_cover_requires_one_visible_frame_above_both_placements(self):
+        work = (-2560, 0, 0, 1400)
+        origin, target = (-2400, 80, -460, 1200), (-1800, 500, 140, 1620)
+        with (patch.object(estate_live.win32gui, 'GetWindow') as above,
+              patch.object(estate_live, '_opaque_frame') as frame):
+            above.side_effect = lambda hwnd, _: {100: 90, 90: 80, 80: 0}[hwnd]
+            frame.side_effect = {90: origin, 80: target}.get
+            self.assertFalse(estate_live._covered_pair(100, work, origin, target))
+            frame.side_effect = {90: None, 80: work}.get
+            self.assertTrue(estate_live._covered_pair(100, work, origin, target))
+            frame.side_effect = {90: None, 80: (-2560, 0, -1, 1400)}.get
+            self.assertFalse(estate_live._covered_pair(100, work, origin, target))
+
+    def test_ordinary_window_keeps_full_cover_until_up(self):
+        for lost in ('before_move', 'before_down', 'before_up', 'never'):
+            with self.subTest(lost=lost):
+                native = self.ordinary_window()
+                work = (-2560, 0, 0, 1400)
+                estate_live.win32api.GetMonitorInfo.return_value['Work'] = work
+
+                def covered(hwnd, area, origin, dest):
+                    self.assertEqual((hwnd, area, origin), (100, work, self.origin))
+                    if dest == origin or lost == 'never':
+                        return True
+                    if lost == 'before_move':
+                        return False
+                    if lost == 'before_down':
+                        return not self.moves
+                    return not any(a[1] == 513 for a, _ in self.sent)
+
+                with (patch.object(estate_live.win32api, 'GetSystemMetrics', return_value=1),
+                      patch.object(estate_live, '_covered_pair', side_effect=covered)):
+                    native.begin_window_pos()
+                    self.assertEqual(native._window_home.covered_work, work)
+                    if lost == 'never':
+                        native.click_client('activity_city', (450, 600), MagicMock())
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, '失去遮挡'):
+                            native.click_client('activity_city', (450, 600), MagicMock())
+                    native.on_destroy()
+                if lost == 'before_move':
+                    self.assertFalse(self.moves)
+                expected = [(100, 513), (100, 514)] if lost in ('before_up', 'never') else []
+                self.assertEqual([a[:2] for a, _ in self.sent if a[1] in (513, 514)], expected)
+                self.assertEqual(self.rect, self.origin)
+
     def test_ordinary_window_preserves_position_without_own_move(self):
         native = self.ordinary_window()
         native.begin_window_pos()

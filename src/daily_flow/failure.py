@@ -291,6 +291,7 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     (r'后台光标偏离目标，停止点击', _S, None, '请保持鼠标静止或开启鼠标保护'),
     (r'WindowPos 前台窗口变化，停止移窗', _F, None, ''),
     (r'WindowPos 游戏回到前台，停止后台输入', _F, None, '保持游戏展开并将其他应用留在前台'),
+    (r'WindowPos 游戏原位或移窗位置失去遮挡，停止输入', _S, None, '请用同屏最大化的其他窗口遮挡游戏，再启动任务'),
     (r'WindowPos 请将鼠标留在遮挡游戏的其他窗口上，停止点击', _S, None, '把鼠标停在遮挡游戏的其他窗口上再启动'),
     (r'WindowPos (?:窗口已被移动或更换，停止移窗|截图目标已切换，未移动窗口)', _S, None, RECONNECT),
     (r'WindowPos (?:移窗请求尚未完成，请检查游戏窗口后重试|无法归位，请检查游戏是否为普通窗口模式|需要非最大化的窗口模式|需要鼠标和游戏位于同一显示器，停止移窗'

@@ -64,7 +64,8 @@ def describe_interactions(window):
             title, description, key, label, tip = mode
             row.set_text(title, description + ('\n' + tip if show else ''))
             if name == 后台WindowPos.__name__:
-                row.setToolTip('请用普通窗口模式，勿全屏、最大化或最小化。任务前后窗口会居中。\n'
+                row.setToolTip('请用普通窗口模式，勿全屏、最大化或最小化。让整个游戏窗口留在同一显示器内。\n'
+                               '请把鼠标停在同屏遮挡游戏的其他窗口上。任务结束时尝试归位，手动拖动后不拉回。\n'
                                '为减少移窗干扰，按 Win + Tab 新建桌面 2，将游戏窗口拖到桌面 2，\n'
                                '再切回桌面 1 正常操作。')
             row.updateGeometry()
