@@ -162,6 +162,76 @@ def after_items(task):
     return out
 
 
+def adopt_training(daily, training, touched=None):
+    """把旧独立入口的场数转成清单预算。原来的精力上限不放大，预留取两边较多的；
+    不同倍率、重复副本或旧清单冲突时不覆盖。"""
+    from src.daily_flow import consumption_plan as cp
+    from src.daily_flow.modules import training_options, training_queue as queue, training_run as run
+    old, config = training.config, daily.config
+    items = queue.read(old)
+    if items:
+        visits = [(item.target, item.rounds) for item in items]
+    elif old.get(run.RUNS, 1) == 1:
+        return
+    else:
+        visits = [(training_options.selected(old), old[run.RUNS])]
+    rate = old.get(run.RATE)
+    unit = {run.SINGLE: 30, run.DOUBLE: 60}.get(rate)
+    if not unit or any(type(n) is not int or not 1 <= n <= queue.MAX_ROUNDS for _, n in visits):
+        raise ValueError('旧历练倍率或场数无效，已保留原设置')
+    budget, reserve, kept = (old.get(run.BUDGET, 0), old.get(run.RESERVE, 0), config.get(run.RESERVE, 0))
+    if type(budget) is not int or any(type(n) is not int or not 0 <= n <= run.RESERVE_MAX for n in (reserve, kept)):
+        raise ValueError('旧历练的预算或预留无效，已保留原设置')
+    # 旧入口按顺序打，打到预算用完为止；预算是 0 时只许打一场
+    left, visits, planned = budget or (unit if sum(n for _, n in visits) == 1 else 0), [], visits
+    for target, n in planned:
+        n = min(n, left // unit)
+        left -= n * unit
+        if n:
+            visits.append((target, n))
+    if not visits:
+        raise ValueError('旧历练的精力预算不够打一场，已保留原设置')
+    if len(planned) > 1 and visits != planned:
+        # 旧队列里前面的副本打不了时，省下的预算会留给后面的；拆成各打几场就没有这一层了
+        raise ValueError('旧历练队列的预算不够打完每个副本，已保留原设置')
+    entries = tuple((target, unit * n) for target, n in visits)
+    reason = cp.validate_training_count_entries(entries, rate)
+    if reason:
+        raise ValueError('已保留旧历练队列：' + reason)
+    present = cp.training_count_entries_from_config(config)
+    if present is None or present and present != entries:
+        raise ValueError('已有不同的副本清单，旧历练队列也已保留')
+    # 已在使用的日常不能因为迁移而改变副本或提高消费额度。
+    if config.get(cp.AUTO) or config.get(cp.ALLOW) or config.get(cp.TRAIN_MODE_KEY) == cp.MODE_LEGACY:
+        raise ValueError('日常已有历练设置，旧历练队列已保留')
+    patch = {cp.TRAIN_COUNT_PLAN_KEY: cp.training_count_to_config(entries), cp.RATE_KEY: rate,
+             cp.GOAL: False, cp.TRAIN_MODE_KEY: cp.MODE_COUNT}
+    if reserve > kept:
+        patch[run.RESERVE] = reserve
+    plan = cp.training_plan({**config, **patch, cp.AUTO: True})
+    if not plan.ok or list(plan.allocations) != visits:
+        raise ValueError('无法按原场数转换，旧历练队列已保留')
+    for key, value in patch.items():
+        config[key] = value
+    if any(config.get(k) != v for k, v in patch.items()):
+        raise ValueError('未能保存副本清单，旧历练队列已保留')
+    # OK 写入失败时只记日志。实际读回清单后才允许移除旧值。
+    if getattr(config, 'config_file', None):
+        from pathlib import Path
+        from src.daily_flow import daily_presets
+        try:
+            daily_presets.check_current_file(Path(config.config_file), {k: v for k, v in config.items() if k != ADVANCED})
+        except (OSError, ValueError) as error:
+            raise ValueError('副本清单未能核实，旧历练队列已保留') from error
+    if touched:
+        touched()
+    if items:
+        old[queue.ENABLE] = False
+        old[queue.QUEUE] = []
+    old[run.RUNS] = 1
+    return True
+
+
 def daily_items(task):
     """一键日常的清单：(组, [(开关键, 名字, 图标, 一行小结, 小窗里的几样, 全部设置, 设置在哪个任务上)])。
 
@@ -191,18 +261,18 @@ def daily_items(task):
             ('城市地产', '城市地产', 'home', '收取地产收益', (), ()),
             (estate_assist.ENABLED, '地产协助', 'pin', '到期领取，再次协助', (), ()),
             ('邮件', '邮件', 'mail', '领取全部附件', (), ()),
-            ('声望奖励', '声望奖励', 'star', '领取已达到的等级奖励', (), ()),
+            ('声望奖励', '声望奖励', 'medal', '领取已达到的等级奖励', (), ()),
             ('成就奖励', '成就奖励', 'trophy', '一键领取成就奖励', (), ()),
             ('城中漫游/足迹', '足迹', 'foot', '领取足迹奖励',
              (roam_topup.ENABLED_KEY,), (roam_topup.ENABLED_KEY,)),
-            ('侦探行令', '侦探行令', 'star', '领取行令奖励', (), ()),
+            ('侦探行令', '侦探行令', 'search', '领取行令奖励', (), ()),
             (gift.ENABLED, '每日送礼', 'gift', giving, (gift.PEOPLE, gift.EACH, gift.BUY),
              (gift.PEOPLE, gift.EACH, gift.BUY, gift.ANY, gift.ONLY, gift.SKIP))]),
         ('消耗精力', [
             (auto, '自动历练', 'sword', training, (cp.GOAL, cp.TRAIN_MODE_KEY, run.ALLOW), training_keys),
-            ('自动重案回顾', '重案回顾', 'star', extended.weekly_summary,
+            ('自动重案回顾', '重案回顾', 'case', extended.weekly_summary,
              (cp.WEEK_MODE_KEY, *cp.WEEK_COUNT_KEYS.values()), weekly_keys)]),
-        *([('日常做完接着跑', after)] if (after := after_items(task)) else []),
+        *([('其他玩法', after)] if (after := after_items(task)) else []),
         ('更多设置', [(None, '运行', 'clock', minutes, *[tuple(
             k for k in getattr(task, 'advanced_keys', ()) if short(k) in ('总超时', '保存执行报告', '跨任务共享预算'))] * 2)])]
 

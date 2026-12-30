@@ -218,7 +218,7 @@ class TrainingRunTest(unittest.TestCase):
 
     def play(self, start, outcome=None, *, initial='single', energy=240, policy=None, receipt=None,
              direct_only=True, guard=lambda: None, measure_turn=None, result_sample=None,
-             auto_rate=False, prepare=None, charge_limits=None):
+             auto_rate=False, prepare=None, charge_limits=None, payout_sample=None):
         state, passed = [start], {}
         regen = {'regen': 1, 'regen_big': 3, 'drop': -1}.get(outcome, 0)
         def one():
@@ -367,6 +367,8 @@ class TrainingRunTest(unittest.TestCase):
                 passed['shown'] = passed.get('shown', 0)+1
                 if passed['shown'] > 2:     # 松手后又滑了一点，提示没了
                     return tr.Scene('reward_world') if outcome == 'passed' else self.other
+            if page in ('single', 'double') and payout_sample:
+                return payout_sample(page)
             if outcome == 'cap_change' and page == 'single':
                 return tr.replace(state[0], energy_cap=240)
             seen[page] = seen.get(page, 0)+1
@@ -1085,6 +1087,60 @@ class TrainingRunTest(unittest.TestCase):
         self.assertEqual(inspect('x30获取奖励').page, 'unknown')
         frame[472:617, 1309:1320] = 0
         self.assertEqual(inspect('x30获取奖励').page, 'unknown')
+
+    def test_payout_text_template_misses_keep_price_and_selection_guards(self):
+        import numpy as np
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        frame[746:780, 1028:1070] = 220
+        self.task.ocr = Mock()
+        self.first = tr.replace(self.first, energy_cap=240)
+        texts = {(1040,711): '领取奖励', (513,337): '可消耗精力领取对应奖励，请确认是否领取',
+                 (689,451): '消耗', (689,585): '消耗',
+                 (761,451): 'x30获取奖励', (763,585): 'x60获取2倍奖励'}
+
+        def read(task, image, box):
+            x, y, r, b = box
+            return [SimpleNamespace(text=texts[x,y], x=(x+r)/3840, y=(y+b)/2160)]
+
+        def payout(page):
+            selected = 477 if page == 'single' else 611
+            frame[472:617, 1309:1320] = 0
+            frame[selected-5:selected+6, 1309:1320] = 200
+
+            def hit(name, x, y, r, b, threshold):
+                radio = 'selected' if (y+b)//2 == selected else 'clear1'
+                if name in ('training_payout', 'training_'+radio):
+                    return (x+r)//2, (y+b)//2
+
+            return tr.recognize(frame, self.task, hit, in_run=True)
+
+        with patch.object(tr, '_read', side_effect=read), patch.object(tr, '_balance', return_value=(240,240)) as balance:
+            receipt = tr.TrainingReceipt()
+            self.play(self.first, receipt=receipt, payout_sample=payout)
+            self.assertTrue(receipt.verified and receipt.exited)
+            self.assertEqual(self.moves.count('training_single'), 1)
+            self.assertEqual(self.moves.count('training_confirm'), 1)
+            self.assertFalse(self.journal.has_pending())
+            for key, wrong in (((1040,711), '放弃奖励'), ((513,337), '是否领取'),
+                               ((689,451), '返还'), ((761,451), 'x300获取奖励')):
+                with self.subTest(key=key), patch.dict(texts, {key: wrong}):
+                    self.assertEqual(payout('single').page, 'unknown')
+            with patch.dict(texts, {(763,585): 'x90获取2倍奖励'}):
+                self.assertIsNone(payout('single').alternate)
+                self.assertIn('双倍', payout('double').detail)
+                self.moves.clear()
+                with self.assertRaisesRegex(RuntimeError, '未确认双倍消耗60精力'):
+                    self.play(self.first, payout_sample=payout)
+                self.assertTrue({'training_single', 'training_double', 'training_confirm'}.isdisjoint(self.moves))
+                self.assertFalse(self.journal.has_pending())
+            balance.return_value = (None, None)
+            self.moves.clear()
+            clock = [0.]
+            self.task.sleep = lambda dt: clock.__setitem__(0, clock[0]+dt)
+            with patch.object(tr, 'monotonic', side_effect=lambda: clock[0]), self.assertRaisesRegex(RuntimeError, '右上角精力'):
+                self.play(self.first, payout_sample=payout)
+            self.assertNotIn('training_single', self.moves)
+            self.assertNotIn('training_confirm', self.moves)
 
     def test_double_requires_positive_badge(self):
         clock = [0.]

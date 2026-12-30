@@ -2,7 +2,8 @@
 from src import daily_timer as timer
 
 
-def show_settings(parent):
+def show_settings(parent, heard=None):
+    """heard 收到每次核对后的结果，题头上的「定时开始」跟着换字。"""
     from PySide6.QtCore import QTime, QTimer, Qt
     from PySide6.QtWidgets import QHBoxLayout, QTimeEdit
     from ok.ui.qt.kit import Button, Dialog, Label, Switch
@@ -22,19 +23,48 @@ def show_settings(parent):
     line.addStretch()
     line.addWidget(clock)
     dialog.body.addLayout(line)
+    task = getattr(parent, 'task', None)
+    plans = getattr(parent, 'plans', None) or getattr(task, '_daily_plans', None)
+    if plans is None and task is not None and getattr(task, 'manual_daily', False):
+        from src.daily_flow.daily_plans import Plans
+        try:
+            plans = Plans(task)
+        except ValueError as error:
+            dialog.body.addWidget(Label(str(error), 'secondary', word_wrap=True))
+    if plans is not None:
+        from PySide6.QtWidgets import QComboBox
+        choice = QComboBox()
+        choice.setAccessibleName('跑哪一套')
+        choice.addItems(list(plans.names))
+        choice.setCurrentText(plans.timer)
+        row = QHBoxLayout()
+        row.addWidget(Label('跑哪一套', 'strong'))
+        row.addWidget(choice, 1)
+        dialog.body.addLayout(row)
+
+        def choose(name):
+            try:
+                plans.set_timer(name)
+            except ValueError as error:
+                choice.setCurrentText(plans.timer)
+                status.setText(str(error))
+
+        choice.textActivated.connect(choose)
     status = Label('', 'strong', word_wrap=True)
     dialog.body.addWidget(status)
     fix = Button('重新设置', size='small')
     fix.hide()
     dialog.body.addWidget(fix)
     for text in ('电脑要开机，当前 Windows 用户要保持登录。', '锁屏时无法操作游戏。', '请先手动登录一次游戏。',
-                 '沿用当前日常设置。有人操作、正在战斗或任务占用时跳过。', timer.last_message()):
+                 '照选中的方案跑。有人操作、正在战斗或任务占用时跳过。', timer.last_message()):
         if text:
             dialog.body.addWidget(Label(text, 'secondary', word_wrap=True))
 
     delay = QTimer(dialog, interval=800, singleShot=True)
 
     def display(state):
+        if heard:
+            heard(state)
         status.setText(state.text)
         switch.setChecked(bool(state.at))
         switch.setEnabled(not state.error)

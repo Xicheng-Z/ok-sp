@@ -525,6 +525,11 @@ def build_page(
             self.refresh_file_list()
             self.refresh()
             self._update_responsive_layout()
+            try:        # 和别的页面用同一套控件样式
+                from ok.ui.qt.kit import theme
+                theme.install(self)
+            except ImportError:
+                pass
 
         def _update_responsive_layout(self):
             narrow = self.width() > 0 and self.width() < 840

@@ -88,7 +88,7 @@ assert [g[0] for g in desk_meta.groups(daily)] == ['其他']
 after = desk_meta.after_items(daily)
 assert len(after) == 1 and after[0][0] == '咖啡工坊' and after[0][2] == 'cup'
 items = desk_meta.daily_items(daily)
-assert [group for group, _ in items] == ['每日领取', '消耗精力', '日常做完接着跑', '更多设置']
+assert [group for group, _ in items] == ['每日领取', '消耗精力', '其他玩法', '更多设置']
 print('OK')
 '''
 

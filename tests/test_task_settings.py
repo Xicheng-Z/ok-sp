@@ -779,8 +779,15 @@ class OffscreenFormTests(unittest.TestCase):
 
         self.enterContext(patch.object(timer, 'run_request', send))
         self.enterContext(patch.object(timer, 'last_message', return_value=''))
+        plans = self.enterContext(patch('src.daily_flow.daily_plans.Plans')).return_value
+        plans.names, plans.timer = ('日常', '周末'), '日常'
         buttons[0].click()
         dialog = form.findChild(Dialog)
+        from PySide6.QtWidgets import QComboBox
+        choice = dialog.findChild(QComboBox)
+        self.assertEqual(choice.currentText(), '日常')
+        choice.textActivated.emit('周末')
+        plans.set_timer.assert_called_once_with('周末')
         switch, clock = dialog.findChild(Switch), dialog.findChild(QTimeEdit)
         self.assertFalse(switch.isChecked())
         clock.setTime(QTime(7, 20))
@@ -802,6 +809,8 @@ class OffscreenFormTests(unittest.TestCase):
         from src import daily_timer as timer
         from src.daily_timer_ui import show_settings
         _, form = self.form('DailyUnifiedTask')
+        plans = self.enterContext(patch('src.daily_flow.daily_plans.Plans')).return_value
+        plans.names, plans.timer = ('日常',), '日常'
         replies = iter((timer.State(timer.TIMEOUT, error=True), timer.State('目录已移动', '06:00', repair=True),
                         timer.State('已登记', '06:00')))
         with patch.object(timer, 'run_request', side_effect=lambda d, a, t, done: done(next(replies))) as send, \

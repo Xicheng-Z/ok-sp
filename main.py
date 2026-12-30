@@ -227,8 +227,9 @@ def main(close=None):
         app = create_app(config, close)
         if timed:
             problem = daily_timer_start.closed_reason(app)
-            daily_timer_start.record(problem)
             if problem:
+                daily_timer_start.record(problem)
+            if problem or not daily_timer_start.request_start(app, cold=True):
                 app.quit()
                 return
         app.start()

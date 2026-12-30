@@ -159,6 +159,8 @@ class PopupTests(unittest.TestCase):
             self.assertIn('转视角请用前台键鼠', row.description_label.text())
         self.assertIn('请勿全屏', window_pos.description_label.text())
         self.assertIn('频繁移动', window_pos.description_label.text())
+        self.assertIn('同屏遮挡', window_pos.toolTip())
+        self.assertIn('尝试归位', window_pos.toolTip())
         self.assertIn('Win + Tab', window_pos.toolTip())
         self.assertIn('桌面 2', window_pos.toolTip())
         self.assertEqual(first.title_label.text(), '前台键鼠')
