@@ -55,12 +55,13 @@ def symbol_of(task):
 def fighting():
     from src.daily_flow.modules import combat, hotel_fight, hotel_support
     return [combat.ATTACK, combat.OPTIONAL['parry'], combat.OPTIONAL['dodge'], hotel_fight.DODGE, combat.FINISH,
-            combat.LOCK_ONCE, '大招 Q', '技能 E', hotel_support.AUTO, hotel_support.ORDER]
+            combat.LOCK_ONCE, '大招 Q', '技能 E', hotel_support.AUTO, hotel_support.ORDER, '一二号位都力竭时停止']
 
 
 def fight_text(task, keys):
     names = {'左键长按普攻': '普攻', '右键格挡': '格挡', 'Shift 闪避': '闪避', '红圈 F 追击': '追击',
-             '开场按一次中键锁敌': '锁敌', '大招 Q': '大招', '技能 E': '技能', '自动放支援技': '支援技'}
+             '开场按一次中键锁敌': '锁敌', '大招 Q': '大招', '技能 E': '技能', '自动放支援技': '支援技',
+             '一二号位都力竭时停止': '双力竭停手'}
     return '、'.join(names.get(short(k), short(k)) for k in keys if task.config.get(k) is True) or '全部关闭'
 
 
@@ -92,7 +93,7 @@ MORE = {
                       lambda t, k: f'最多打 {t.config[k[0]]} 场' if t.config[k[0]] > 1 else '只打 1 场')],
     registry.manual('HotelTask'): [('领奖', 'gift', ('刷取次数', '领取旅馆免费奖励', '自动领取宝箱奖励', '领奖倍率', '四层速刷'),
                    lambda t, k: f'刷 {t.config[k[0]]} 次 · {"领宝箱" if t.config[k[2]] else "不领宝箱"}'),
-                  ('选人和选卡', 'cards', ('旅馆目标阵容', '选人后自动登记', '旅馆智能选卡',
+                  ('选人和选卡', 'cards', ('旅馆目标阵容', '配队推荐', '选人后自动登记', '旅馆智能选卡',
                                     '自动刷新三选一', '伤害类型偏向', '优先牌名'), None)],
     registry.manual('VineTask'): [('出牌', 'cards', ('红藤出牌策略', '使用秘密线索升级牌型', '自动更换商品', 'E_s 自动出售知情者换卡'),
                   lambda t, k: str(t.config[k[0]])),

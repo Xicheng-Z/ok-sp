@@ -17,6 +17,11 @@ from src.daily_flow.reward_budget import shared_resource
 CFG_RUN_COUNT = '刷取次数'
 
 
+def _recommend():
+    from src.party_advice_ui import show_advice
+    show_advice()
+
+
 class HotelTask(CombatTask):
     needs_camera = True
 
@@ -41,6 +46,9 @@ class HotelTask(CombatTask):
         self.config_type[hotel_support.ORDER] = {'type': 'drop_down', 'options': list(hotel_support.ORDERS)}
         hotel_difficulty.configure(self)
         hotel_roster.configure(self)
+        self.config_type['配队推荐'] = {
+            'type': 'button', 'buttons': [{'text': '按等级推荐', 'callback': _recommend}],
+        }
         hotel_policy.configure(self)
         self.default_config[CFG_RUN_COUNT] = 1
         self.default_config[CFG_FREE] = True
@@ -73,12 +81,13 @@ class HotelTask(CombatTask):
                    hotel_roster.CFG_LEAD, hotel_policy.MODE],
             [CFG_RUN_COUNT, CFG_PERKS, CFG_FREE, hotel_special.CFG_CLAIM_REWARD, hotel_special.CFG_REWARD_MULT,
              hotel_special.CFG_FOUR_FLOOR,
-             hotel_roster.CFG_LINEUP,
+             hotel_roster.CFG_LINEUP, '配队推荐',
              hotel_roster.CFG_AUTO_REGISTER, hotel_strategy.CFG_SMART_CARDS, hotel_strategy.CFG_AUTO_REFRESH, hotel_policy.TRACK,
              hotel_policy.WISHLIST, combat.ATTACK, combat.LOCK_ONCE, combat.OPTIONAL['parry'],
              hotel_fight.DODGE, '大招 Q', '技能 E', hotel_support.AUTO, hotel_support.ORDER, battle_mode.restore_option(self), TIMEOUT],
             descriptions={
                 **combat.DESCRIPTIONS,
+                '配队推荐': '按等级、用途和核心推荐阵容，不改设置。',
                 hotel_roster.CFG_AUTO_ROSTER: '默认关闭。开启后按主 C 配队，跟随队伍时保留已有队伍。',
                 hotel_policy.MODE: '伤害先输出与联动，平衡成型后补辅助保命，保守优先防御保命。',
                 CFG_PERKS: '打完攒的会员印章自动加点，不花别的货币',

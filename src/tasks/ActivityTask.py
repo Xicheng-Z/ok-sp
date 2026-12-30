@@ -4,7 +4,7 @@ from ok.ui.qt.kit import icon
 
 from src import task_settings
 from src.daily_flow import extras, stop_outcome
-from src.daily_flow.actions import acquire_window_lease
+from src.daily_flow.actions import acquire_window_lease, task_input
 from src.daily_flow.activities import run_activity
 from src.daily_flow.failure import COFFEE_RECORD, coffee_result
 from src.daily_flow.journal import ActionJournal, classify_block
@@ -51,8 +51,7 @@ class _ActivityTask(stop_outcome.StopReport, BaseSPTask):
             if self.will_claim:
                 journal = journal.for_module(self.mode)
             journal.assert_clear()
-            native = self.executor.interaction.foreground_input()
-            try:
+            with task_input(self) as native:
                 extras.notify_started(self)
                 if getattr(native, 'window_pos', False) is True:
                     method = '鼠标增量跟随（松开后重放）' if getattr(native, 'track_motion', False) is True else '仅移窗'
@@ -63,15 +62,6 @@ class _ActivityTask(stop_outcome.StopReport, BaseSPTask):
                 status = run_activity(self, native, lease, journal, self.mode,
                                       self.player, self.templates)
                 self.show_outcome(status)
-            finally:
-                destroy = getattr(native, 'on_destroy', None)
-                try:
-                    if callable(destroy):
-                        destroy()
-                finally:
-                    monitors = native.hwnd_window.visible_monitors
-                    if native in monitors:
-                        monitors.remove(native)
 
 
 class CoffeeTask(_ActivityTask):

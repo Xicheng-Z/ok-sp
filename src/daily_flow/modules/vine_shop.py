@@ -15,12 +15,17 @@ from src.daily_flow.modules.vine_wait import shop_frames
 from src.daily_flow.modules.vine_shop_goods import (
     REFRESH_TEXT, SLOTS, TITLE, Offer, buy_button, join_refresh_words, parse_buy_price,
     shop_page, shop_ready as _shop, stock,
-    _category, buy_price,
+    _PRIMITIVE_TYPES, _callable_id, _category, buy_price, _frame_cache, _is_exact_type,
+    _letters, _region, _typed, _vision,
     full_notice as _full_notice, owned_count as _owned_count, read_offers as _extra_offers,
 )
 from src.daily_flow.ocr import read_region_words as _read
 from src.daily_flow.vine_engine.market import LAGER
 from src.daily_flow.window_retry import WindowTemporarilyBlocked
+from contextvars import ContextVar
+from functools import wraps
+import sys
+from weakref import ref
 
 OPTION = '使用秘密线索升级牌型'
 REFRESH_OPTION = '自动更换商品'
@@ -38,8 +43,314 @@ EMPTY = Line('暂无道具', ('shop_empty', (639, 343), (116, 107, 3)), (102, 11
              (640, 430, 760, 476), (694, 451), 0, .70, ())
 
 
+_MISS = object()
+_tx_scope = ContextVar('vine_shop_tx_scope', default=None)
+
+
+class _Scope:
+    """同一采样器、交易或独立调用的共享失效域，覆盖 copy_context() 复制出的上下文。"""
+    __slots__ = ('active', 'caches')
+
+    def __init__(self):
+        self.active = True
+        self.caches = []
+
+    def register(self, cache):
+        if not self.active:
+            cache.close()
+            return False
+        self.caches.append(cache)
+        return True
+
+    def clear(self):
+        caches = list(self.caches)
+        self.caches.clear()
+        for cache in caches:
+            cache.close()
+
+    def close(self):
+        self.active = False
+        self.clear()
+
+
+def _clear_cache():
+    current = _frame_cache.get()
+    scopes = () if current is None else current.scopes
+    if current is not None:
+        current.close()
+    _frame_cache.set(None)
+    tx = _tx_scope.get()
+    if tx is not None:
+        tx.clear()
+    for scope in scopes:
+        if scope is not tx:
+            scope.clear()
+
+
+def _cacheable(value, np_mod):
+    kind = type(value)
+    if _is_exact_type(kind, _PRIMITIVE_TYPES):
+        return True
+    if np_mod is not None and _is_exact_type(kind, (
+            np_mod.bool_, np_mod.int8, np_mod.int16, np_mod.int32, np_mod.int64,
+            np_mod.uint8, np_mod.uint16, np_mod.uint32, np_mod.uint64,
+            np_mod.float16, np_mod.float32, np_mod.float64)):
+        return True
+    if kind is tuple:
+        return all(_cacheable(item, np_mod) for item in value)
+    return False
+
+
+class _FrameCache:
+    """一次取帧的原始读数。即使复用画布，也要核对每一块实际读到的像素。"""
+    def __init__(self, frame, parent=None, scopes=()):
+        self.frame = frame
+        self.parent = parent
+        self.scopes = tuple(dict.fromkeys(s for s in scopes if s is not None))
+        self.entries = {}
+        self.closed = False
+        np = sys.modules.get('numpy')
+        self.np = np if isinstance(frame, getattr(np, 'ndarray', ())) else None
+
+    def close(self):
+        parent = self.parent
+        self.parent = None
+        if not self.closed:
+            self.closed = True
+            self.frame = None
+        self.entries.clear()
+        if parent is not None:
+            parent.close()
+
+    def lookup(self, box, key, compute, anchors=()):
+        if self.closed or _frame_cache.get() is not self:
+            return compute()
+        pixels = meta = None
+        if self.np is not None:
+            if (self.frame.ndim != 3 or self.frame.shape[2] < 3
+                    or len(box) != 4 or not all(type(i) is int for i in box)):
+                return compute()
+            x, y, r, b = box
+            h, w = self.frame.shape[:2]
+            if not (0 <= x < r <= w and 0 <= y < b <= h):
+                return compute()
+            meta = self.frame.shape, self.frame.dtype
+            pixels = self.frame[y:b, x:r]
+        try:
+            entry = self.entries.get(key, _MISS)
+        except TypeError:  # 不可哈希的识别器或查询参数
+            return compute()
+        if entry is not _MISS:
+            saved_anchors, saved_meta, saved, value = entry
+            if (len(saved_anchors) == len(anchors)
+                    and all(a is b for a, b in zip(saved_anchors, anchors))
+                    and (pixels is None or (saved_meta == meta and self.np.array_equal(saved, pixels)))):
+                return value
+        saved = None if pixels is None else pixels.copy()
+        value = compute()
+        if self.closed or _frame_cache.get() is not self or not _cacheable(value, self.np):
+            return value
+        if pixels is not None:
+            if (self.frame.shape != meta[0] or self.frame.dtype != meta[1]
+                    or not self.np.array_equal(saved, self.frame[y:b, x:r])):
+                return value
+        try:
+            self.entries[key] = anchors, meta, saved, value
+        except TypeError:
+            return value
+        if self.closed or _frame_cache.get() is not self:
+            self.entries.clear()
+        return value
+
+
+class _CachedHit:
+    def __init__(self, cache, hit):
+        self.cache = ref(cache)  # 调用方保留 hit 也不能延长整份缓存的寿命
+        self.raw = hit
+
+    def __call__(self, name, *args, **kwargs):
+        cache = self.cache()
+        if cache is None or cache.closed or cache is not _frame_cache.get():
+            return self.raw(name, *args, **kwargs)
+        if not all(type(k) is str for k in kwargs):
+            return self.raw(name, *args, **kwargs)
+        box = args[:4]
+        if len(box) < 4:
+            box += tuple(kwargs.get(k) for k in ('x', 'y', 'r', 'b')[len(box):])
+        raw_id, raw_anchors = _callable_id(self.raw)
+        try:
+            key = ('hit', raw_id, _typed(name), _typed(args),
+                   tuple((k, _typed(v)) for k, v in sorted(kwargs.items())))
+        except TypeError:
+            return self.raw(name, *args, **kwargs)
+        return cache.lookup(box, key, lambda: self.raw(name, *args, **kwargs), raw_anchors)
+
+
+def _cached_hit(cache, hit):
+    if hit is None or not callable(hit):
+        return hit
+    if isinstance(hit, _CachedHit):
+        if hit.cache() is cache:
+            return hit
+        hit = hit.raw
+    return _CachedHit(cache, hit)
+
+
+def _one_frame(inspect):
+    """独立调用只在函数内复用，交易中沿用本次采样。"""
+    @wraps(inspect)
+    def run(frame, task, hit, **kwargs):
+        if frame is None:
+            return inspect(frame, task, hit, **kwargs)
+        previous = _frame_cache.get()
+        if previous is not None and not previous.closed and frame is previous.frame:
+            return inspect(frame, task, _cached_hit(previous, hit), **kwargs)
+        outer_active = previous is not None and not previous.closed
+        tx = _tx_scope.get()
+        own_scope = None
+        tx_token = None
+        if not outer_active and (tx is None or not tx.active):
+            own_scope = _Scope()
+            tx_token = _tx_scope.set(own_scope)
+            scopes = (own_scope,)
+        else:
+            scopes = tuple(dict.fromkeys(
+                s for s in ((tx if tx is not None and tx.active else None),
+                            *(previous.scopes if outer_active else ()))
+                if s is not None
+            ))
+            if (tx is None or not tx.active) and scopes:
+                tx_token = _tx_scope.set(scopes[0])
+        local = _FrameCache(frame, parent=previous if outer_active else None, scopes=scopes)
+        for scope in scopes:
+            scope.register(local)
+        _frame_cache.set(local)
+        try:
+            return inspect(frame, task, _cached_hit(local, hit), **kwargs)
+        finally:
+            same = not local.closed and _frame_cache.get() is local
+            if own_scope is not None:
+                local.parent = None
+                own_scope.close()
+                _tx_scope.reset(tx_token)
+                _frame_cache.set(None)
+            else:
+                if tx_token is not None:
+                    _tx_scope.reset(tx_token)
+                if same:
+                    local.parent = None
+                    local.close()
+                    _frame_cache.set(previous if outer_active and not previous.closed else None)
+                else:
+                    local.close()
+                    cur_tx = _tx_scope.get()
+                    if not outer_active and not (cur_tx is not None and cur_tx.active):
+                        _clear_cache()
+    return run
+
+
+class _ShopRead:
+    def __init__(self, read):
+        self.read = read
+        self.scope = _Scope()
+
+    def __call__(self):
+        self.scope.clear()
+        _clear_cache()
+        try:
+            frame, hit = self.read()
+        except BaseException:
+            self.scope.clear()
+            _clear_cache()
+            raise
+        self.scope.clear()
+        _clear_cache()
+        if frame is None:
+            return frame, hit
+        tx = _tx_scope.get()
+        scopes = (self.scope, tx) if tx is not None else (self.scope,)
+        cache = _FrameCache(frame, scopes=scopes)
+        self.scope.register(cache)
+        if tx is not None and not tx.register(cache):
+            self.scope.clear()
+            _frame_cache.set(None)
+            return frame, hit
+        _frame_cache.set(cache)
+        return frame, _cached_hit(cache, hit)
+
+
+def _click_client(native, key, point, guard, extra_scopes=()):
+    scopes = list(dict.fromkeys(s for s in extra_scopes if s is not None))
+
+    def collect():
+        cur = _frame_cache.get()
+        if cur is not None:
+            for scope in cur.scopes:
+                if scope not in scopes:
+                    scopes.append(scope)
+
+    def clear_all():
+        collect()
+        _clear_cache()
+        for scope in scopes:
+            scope.clear()
+
+    def wrapped_guard():
+        try:
+            return guard()
+        finally:
+            clear_all()
+
+    clear_all()
+    try:
+        return native.click_client(key, point, wrapped_guard)
+    finally:
+        clear_all()
+
+
+class _SaleNative:
+    """把出售流程里的每次点击变成缓存失效边界，不改动原生驱动其他属性。"""
+    def __init__(self, native, extra_scopes=()):
+        object.__setattr__(self, '_native', native)
+        object.__setattr__(self, '_extra_scopes', list(dict.fromkeys(s for s in extra_scopes if s is not None)))
+
+    def __getattr__(self, name):
+        return getattr(self._native, name)
+
+    def __setattr__(self, name, value):
+        if name in ('_native', '_extra_scopes'):
+            object.__setattr__(self, name, value)
+        else:
+            setattr(self._native, name, value)
+
+    def click_client(self, key, point, guard):
+        cur = _frame_cache.get()
+        if cur is not None:
+            for scope in cur.scopes:
+                if scope not in self._extra_scopes:
+                    self._extra_scopes.append(scope)
+        return _click_client(self._native, key, point, guard, self._extra_scopes)
+
+
+def _with_samples(transaction):
+    @wraps(transaction)
+    def run(task, native, lease, journal, read, guard, *args, **kwargs):
+        if not isinstance(read, _ShopRead):
+            read = _ShopRead(read)
+        active = _Scope()
+        token = _tx_scope.set(active)
+        try:
+            return transaction(task, native, lease, journal, read, guard, *args, **kwargs)
+        finally:
+            active.close()
+            read.scope.clear()
+            _tx_scope.reset(token)
+            _clear_cache()
+    return run
+
+
 def _clues(frame, task):
-    words = _read(frame, task, 331, 39, 410, 94)
+    words = _region(_read, frame, task, 331, 39, 410, 94)
     if len(words) == 1 and re.fullmatch('[0-9]{1,3}', words[0]):
         return int(words[0])
 
@@ -51,6 +362,7 @@ def _lit(frame, point):
     return (frame[y-15:y+15, x-28:x+28, :3].min(axis=2) > 165).sum() >= 40
 
 
+@_one_frame
 def _all_offers(frame, task, hit, *, include_full=False):
     if frame is None or frame.shape[:2] != (1080, 1920) or not _shop(frame, hit, task):
         return ()
@@ -69,9 +381,9 @@ def _all_offers(frame, task, hit, *, include_full=False):
             if not (price and buy and abs(buy[0]-894-x) <= 5 and abs(buy[1]-475-y) <= 5
                     and abs(price[1]-buy[1]) <= 3 and 66 <= buy[0]-price[0] <= 76):
                 continue
-            if parse_buy_price(_read(frame, task, 821+x, 460+y, 937+x, 496+y)) != COST:
+            if parse_buy_price(_region(_read, frame, task, 821+x, 460+y, 937+x, 496+y)) != COST:
                 continue
-            label = _read(frame, task, 589+x, 285+y, 945+x, 376+y)
+            label = _region(_read, frame, task, 589+x, 285+y, 945+x, 376+y)
             if label != (name, f'提升{kind}等级,+{base}传闻+{multiplier}可信度'):
                 continue
             offers.append(Offer(kind, (base, multiplier), clues, (x, y), buy,
@@ -98,7 +410,7 @@ def _offer(frame, task, hit, blocked=(), strategy=None):
 
 
 def _banner(frame, task, offer):
-    words = _read(frame, task, 785, 236, 1148, 338)
+    words = _region(_read, frame, task, 785, 236, 1148, 338)
     if len(words) != 3:
         return None
     title = re.fullmatch(r'(.+?)([1-9][0-9]?)级', words[0])
@@ -145,12 +457,13 @@ def _empty(frame, hit, x, y):
     if hit('vine_shop_empty', 592+x, 300+y, 808+x, 491+y, threshold=.78):
         return True
     left, top, right, bottom = EMPTY.region
-    return lettering_confirmed(frame, replace(EMPTY, region=(left+x, top+y, right+x, bottom+y),
-                                              centre=(EMPTY.centre[0]+x, EMPTY.centre[1]+y)))
+    line = replace(EMPTY, region=(left+x, top+y, right+x, bottom+y),
+                   centre=(EMPTY.centre[0]+x, EMPTY.centre[1]+y))
+    return _letters(lettering_confirmed, frame, line)
 
 
 def _confirmation(frame, task):
-    centre = ''.join(_read(frame, task, 660, 366, 1260, 750))
+    centre = ''.join(_region(_read, frame, task, 660, 366, 1260, 750))
     return re.search('是否|确认|确定|取消|空闲行程|古董币', centre)
 
 
@@ -158,7 +471,7 @@ def _extra_prompt(frame, task):
     if _confirmation(frame, task):
         return True
     # 左侧知情者的出售弹层可能没有遮住货架标题。
-    return any(word in ('出售', '卖出') for word in _read(frame, task, 470, 218, 558, 615))
+    return any(word in ('出售', '卖出') for word in _region(_read, frame, task, 470, 218, 558, 615))
 
 
 def _shelf(frame, task, hit, remaining=None):
@@ -190,7 +503,7 @@ def _read_shelf(frame, task, hit, remaining):
                 marks[x, y] = category, price
         elif not buy:
             return None
-        label = _read(frame, task, 590+x, 286+y, 793+x, 329+y)
+        label = _region(_read, frame, task, 590+x, 286+y, 793+x, 329+y)
         names.append(label[0] if len(label) == 1 and re.fullmatch(r'[\u4e00-\u9fff]{2,9}', label[0]) else None)
     return tuple(names), marks
 
@@ -224,25 +537,33 @@ class Refresh:
     held: tuple[int, int] | None
 
 
-def _refresh_view(frame, task, hit):
+def _ledger_score(frame):
     import cv2
+    icon = template_image('shop_ledger', (298, 40), (47, 41, 3))
+    if icon is None:
+        return None
+    icon = cv2.resize(icon, (34, 39), interpolation=cv2.INTER_AREA)
+    area = frame[946:990, 576:616, :3]
+    return cv2.matchTemplate(area, icon, cv2.TM_CCOEFF_NORMED).max()
+
+
+@_one_frame
+def _refresh_view(frame, task, hit):
     if frame is None or frame.shape[:2] != (1080, 1920) or not _shop(frame, hit, task):
         return None
     point = hit('vine_refresh', 612, 902, 866, 1020, threshold=.80)
     if not point or abs(point[0]-747) > 6 or abs(point[1]-968) > 5 or not _lit(frame, point):
         return None
     # 更换按钮里的小红本比余额旁的小一号。两处都得是秘密线索。
-    icon = template_image('shop_ledger', (298, 40), (47, 41, 3))
-    if icon is None:
-        return None
-    icon = cv2.resize(icon, (34, 39), interpolation=cv2.INTER_AREA)
-    area = frame[946:990, 576:616, :3]
-    score = cv2.matchTemplate(area, icon, cv2.TM_CCOEFF_NORMED).max()
-    if not score >= .88:
+    score_id, score_anchors = _callable_id(_ledger_score)
+    tpl_id, tpl_anchors = _callable_id(template_image)
+    score = _vision(frame, (576, 946, 616, 990), ('ledger', score_id, tpl_id),
+                    lambda: _ledger_score(frame), (*score_anchors, *tpl_anchors))
+    if score is None or not score >= .88:
         return None
     clues = _clues(frame, task)
     # 整段读到按钮文字，不能只截第一位数字。两段文字的识别顺序或竖线拆框会变。
-    text = join_refresh_words(_read(frame, task, *REFRESH_TEXT))
+    text = join_refresh_words(_region(_read, frame, task, *REFRESH_TEXT))
     # 鼠标移上去按钮会变亮，标价旁边的竖线也会读出来。
     price = re.fullmatch(r'([1-9])[|｜]?更换', text)
     if clues is None or not price or clues < int(price[1]):
@@ -305,8 +626,9 @@ def _refresh(task, native, journal, sample, check, view):
             if not token:
                 raise RuntimeError('无法记录更换商品，未提交')
 
+    extra_scopes = (getattr(sample, 'scope', None),)
     try:
-        native.click_client('vine_refresh', view.point, input_guard)
+        _click_client(native, 'vine_refresh', view.point, input_guard, extra_scopes)
         if not token:
             raise RuntimeError('无法记录更换商品，未提交')
         clicked = vine_wait.monotonic()
@@ -341,8 +663,11 @@ def _refresh(task, native, journal, sample, check, view):
         if token:
             journal.mark_uncertain(token, '更换商品待核验：'+type(error).__name__)
         raise
+    finally:
+        _clear_cache()
 
 
+@_with_samples
 def _buy_one(task, native, lease, journal, read, guard, offer, refusal_baseline,
              full_baseline=False, levels=None, held=None):
     """每笔独立记账。成交、明确拒购和没点上分开返回。"""
@@ -379,10 +704,12 @@ def _buy_one(task, native, lease, journal, read, guard, offer, refusal_baseline,
         check()
         if task.config.get(OPTION) is not True:
             raise RuntimeError('已关闭秘密线索升级')
+        _clear_cache()
 
+    extra_scopes = (read.scope,) if isinstance(read, _ShopRead) else ()
     try:
         input_guard()
-        native.click_client('vine_upgrade', offer.point, input_guard)
+        _click_client(native, 'vine_upgrade', offer.point, input_guard, extra_scopes)
         clicked = vine_wait.monotonic()
         moved = _leave_button(task, native, input_guard)
         old = None
@@ -485,6 +812,7 @@ def _buy_one(task, native, lease, journal, read, guard, offer, refusal_baseline,
         raise VineShopUncertain('红藤升级结果不明，已停止并保留记录，不重试') from error
 
 
+@_with_samples
 def handle_shop(task, native, lease, journal, read, guard, *, strategy=None, levels=None, on_verified=lambda: None):
     """用本次入店线索连续购买，逐笔确认后累积分值，满级商品本店不再提交。每笔核验后调用 on_verified。"""
     updated = {}
@@ -504,6 +832,8 @@ def handle_shop(task, native, lease, journal, read, guard, *, strategy=None, lev
         frame, hit = read()
         check()
         return frame, hit
+    if isinstance(read, _ShopRead):
+        sample.scope = read.scope
 
     def buy(frame, offer, baseline, *, replacement=False):
         held = stock(frame, task, 'white') if offer.category == 'upgrade' else None
@@ -595,11 +925,16 @@ def handle_shop(task, native, lease, journal, read, guard, *, strategy=None, lev
                     if expected_balance is not None and wanted.clues != expected_balance:
                         return updated
                     tried_sale = True
-                    balance=execute_sale(task,native,lease,journal,read,guard,offer=wanted,index=index,
-                                         held=strategy.knowers,all_offers=_all_offers,
-                                         shop=lambda frame, hit: _shop(frame, hit, task) and not _confirmation(frame, task),
-                                         clues=_clues,refund=refund,
-                                         strategy=strategy,plan_policy=plan_policy)
+                    _clear_cache()
+                    try:
+                        sale_scopes = (read.scope,) if isinstance(read, _ShopRead) else ()
+                        balance=execute_sale(task,native if native is None else _SaleNative(native, sale_scopes),lease,journal,read,guard,offer=wanted,index=index,
+                                             held=strategy.knowers,all_offers=_all_offers,
+                                             shop=lambda frame, hit: _shop(frame, hit, task) and not _confirmation(frame, task),
+                                             clues=_clues,refund=refund,
+                                             strategy=strategy,plan_policy=plan_policy)
+                    finally:
+                        _clear_cache()
                     if balance is not None:
                         strategy.knowers.pop(index)
                         strategy.sold = True

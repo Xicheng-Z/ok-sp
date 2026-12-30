@@ -39,7 +39,7 @@ from src.daily_flow.modules.hotel_wait import (
     TAKEN_OVER,
 )
 from src.daily_flow.modules.hotel_walk import ARRIVED, GATE, GONE, ChestSearch, DoorWalker, walk_through, walk_to
-from src.daily_flow.ocr import keep, norm, read_region_words as _read
+from src.daily_flow.ocr import keep, read_region_words as _read
 from src.daily_flow.template_match import Feature, unique_hit
 from src.daily_flow.window_retry import wait_until_ready
 
@@ -73,8 +73,6 @@ PLAYER_KEYS = 1, 2, 4, 16, 17, 18, 27, 32, 49, 50, 51, 65, 68, 69, 70, 81, 83, 8
 POPUPS = frozenset(page[0] for page in (hotel_special.BONUS_CONTINUE, hotel_special.BLANK_CONTINUE,
                                         hotel_special.CATALYST_REFORGE))
 _BOSS_TITLE = re.compile(r'击败[\u4e00-\u9fffA-Za-z0-9·・\-]{2,16}')
-_CARD_CJK = re.compile(r'[\u4e00-\u9fff]')
-_CARD_NOISE = '·•・‧.,:;-_ 【】「」[]()'
 
 
 class _ChangedBeforeClick(Exception):
@@ -281,37 +279,9 @@ def run_hotel(task, native, lease, journal, receipt=None):
     refresh_journal = None
 
     def _exact_card_names(frame, kind):
-        from src.daily_flow.modules.hotel_catalog import exact_item
         titles = (hotel_special.souvenir_names(frame, task) if kind == '纪念品'
                   else hotel_cards.card_names(frame, task, kind))
-        if not titles or len(titles) != 3:
-            return None
-        resolved = tuple(exact_item(kind, n) for n in titles)
-        if any(item is None for item in resolved):
-            return None
-        canonical = tuple(item.name for item in resolved)
-        return canonical if len(set(canonical)) == 3 else None
-
-    def _raw_card_names(frame, kind):
-        titles = hotel_cards.card_names(frame, task, kind)
-        if not titles or len(titles) != 3:
-            return None
-        names = []
-        for raw_title in titles:
-            if not isinstance(raw_title, str):
-                return None
-            item = hotel_cards.exact_item(kind, raw_title)
-            if item is not None:
-                names.append(item.name)
-                continue
-            cleaned = norm(raw_title).strip(_CARD_NOISE)
-            if len(_CARD_CJK.findall(cleaned)) < 2:
-                return None
-            names.append(cleaned)
-        return tuple(names) if len(set(names)) == 3 else None
-
-    def _buff_group_names(frame, kind):
-        return hotel_cards.group_names(frame, task, kind) or _raw_card_names(frame, kind)
+        return hotel_cards.exact_names(kind, titles)
 
     def _is_exact_group(kind, names):
         return bool(names) and all(hotel_cards.exact_item(kind, name) is not None for name in names)
@@ -997,6 +967,11 @@ def run_hotel(task, native, lease, journal, receipt=None):
 
     def stop_reason(frame, raw, tier, cards=None):
         if cards:
+            if tutorial := hotel_special.tutorial_stop(frame, task, cards=True):
+                modal = hotel_special.stop_reason(frame, task)
+                if modal == hotel_special.MODALS['住宿激励'] and claim_pending():
+                    modal = None
+                return modal if modal in hotel_special.MODALS.values() else tutorial
             return hotel_special.SOUVENIR_STOP if cards == '纪念品' else None
         if raw is not None and expected is not None and tier not in (None, expected):
             # 同房已核实 IV 时，贴门或背景图标干扰下 OCR 易漏掉细竖线 I 把 IV 误读成 V。
@@ -1015,7 +990,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
         if action and action[0].startswith('选择') and action[0][2:] in hotel_cards.BUFF_KINDS:
             kind = action[0][2:]
             if '确认' + kind in run.sent:
-                names = _buff_group_names(frame, kind)
+                _, names = hotel_cards.buff_group(frame, task, kind)
         # 房间已授权且错误难度已由 stop_reason 拦截，移动动作不因难度文字在 None/已授权间闪烁丢帧。
         moving = action in (NEXT_DOOR, SUPPLY) or bool(action and isinstance(action[1], str)
                                                        and action[1].startswith(('checkout_', 'reward_')))
@@ -1741,8 +1716,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
             arranging = label.startswith(hotel_entry.NO_TEAM)
             renewing = label == '续订客房'
             roster_submitting = label == '选人登记入住'
-            exact_names = hotel_cards.group_names(current, task, buff_kind) if buff_kind else None
-            group_names = exact_names or (_raw_card_names(current, buff_kind) if buff_kind else None)
+            exact_names, group_names = hotel_cards.buff_group(current, task, buff_kind)
             if (buff_kind and label.startswith('确认') and run.pending_names and group_names
                     and run.pending_names != group_names
                     and (exact_names is not None and _is_exact_group(buff_kind, run.pending_names)

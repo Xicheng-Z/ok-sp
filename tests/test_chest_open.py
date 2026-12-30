@@ -797,7 +797,8 @@ class NotWiredTests(unittest.TestCase):
 
     def test_nothing_in_the_app_refers_to_the_module(self):
         self.assertIn('pc_cycle.py', self.mentions('roam_paging'))  # 对照：同样的查找能发现已接入的模块
-        self.assertEqual(self.mentions('chest_open'), {'chest_view.py'})
+        self.assertEqual(self.mentions('chest_open'), {'chest_view.py', 'chest_progress.py'})
+        self.assertEqual(self.mentions('chest_progress'), set())
 
 
 if __name__ == '__main__':

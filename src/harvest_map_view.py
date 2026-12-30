@@ -1,12 +1,14 @@
 """助手内的只读材料地图。浏览与定位均不发送游戏输入。"""
+import csv
 from math import dist
 from threading import Event, Thread
 from time import sleep, monotonic
 from src import harvest_overlay
-from PySide6.QtCore import Qt, QPointF, QRectF, QTimer
+from PySide6.QtCore import Qt, QPointF, QRectF, QTimer, QSignalBlocker
 from PySide6.QtGui import QImage, QPainter, QPen, QColor, QPolygonF
 from PySide6.QtWidgets import (QDialog, QApplication, QVBoxLayout, QHBoxLayout, QLabel,
-                               QPushButton, QListWidget, QListWidgetItem, QWidget, QMessageBox)
+                               QPushButton, QListWidget, QListWidgetItem, QWidget, QMessageBox,
+                               QFileDialog, QLineEdit, QComboBox, QCheckBox)
 from src.daily_flow.modules import harvest_run as h
 
 
@@ -45,19 +47,7 @@ class Canvas(QWidget):
         p.setBrush(QColor(43,215,186,22))
         p.drawEllipse(center,radius,radius)
         harvest_overlay.paint_trail(p,self.xy,m.track)
-        for key,point in m.ports:
-            at = self.xy(point)
-            size = 9 if key==m.selected else 6
-            p.setBrush(QColor('#67b9ff'))
-            p.setPen(QPen(QColor('#10243e'),2))
-            p.drawPolygon(QPolygonF([at+QPointF(a*size,b*size) for a,b in [(0,-1),(1,0),(0,1),(-1,0)]]))
-        for point in m.points:
-            at = self.xy(point)
-            near = dist(point,m.focus)*m.unit <= m.reach
-            p.setPen(QPen(QColor('#4d3514'),1.6))
-            p.setBrush(QColor('#ffce60' if near else '#bda575'))
-            r = 5 if near else 3
-            p.drawEllipse(at,r,r)
+        self.paint_points(p)
         if m.pose:
             p.save()
             p.translate(self.xy(m.pose))
@@ -74,6 +64,22 @@ class Canvas(QWidget):
         p.fillRect(12,hgt-36,p.fontMetrics().horizontalAdvance(text)+18,26,QColor(10,24,34,225))
         p.drawText(21,hgt-18,text)
         p.end()
+
+    def paint_points(self, p):
+        m = self.owner
+        for key,point in m.ports:
+            at = self.xy(point)
+            size = 9 if key==m.selected else 6
+            p.setBrush(QColor('#67b9ff'))
+            p.setPen(QPen(QColor('#10243e'),2))
+            p.drawPolygon(QPolygonF([at+QPointF(a*size,b*size) for a,b in [(0,-1),(1,0),(0,1),(-1,0)]]))
+        for point in m.points:
+            at = self.xy(point)
+            near = dist(point,m.focus)*m.unit <= m.reach
+            p.setPen(QPen(QColor('#4d3514'),1.6))
+            p.setBrush(QColor('#ffce60' if near else '#bda575'))
+            r = 5 if near else 3
+            p.drawEllipse(at,r,r)
 
     def wheelEvent(self,event):
         m=self.owner
@@ -132,7 +138,7 @@ class MaterialMap(QDialog):
         QListWidget::item:selected{background:#1d494d;color:#85f4de}
         QListWidget::item:hover{background:#223a49}
         """)
-        data=h.pack.load_pack(h.atlas_points.ROOT)
+        self.map_pack = data = h.pack.load_pack(h.atlas_points.ROOT)
         self.unit=data.grid.units_per_px/100
         g=self.ground=h.pack.load_ground(data)
         self.image=QImage(g.data,g.shape[1],g.shape[0],g.strides[0],QImage.Format_Grayscale8)
@@ -153,6 +159,9 @@ class MaterialMap(QDialog):
         self.status.setStyleSheet('color:#9fb8c6')
         self.status.setMinimumWidth(156)
         row.addWidget(self.status)
+        clues = QPushButton('机关与宝箱')
+        clues.clicked.connect(self.open_clues)
+        row.addWidget(clues)
         self.locate=QPushButton('定位到我')
         self.locate.clicked.connect(self.refresh)
         row.addWidget(self.locate)
@@ -191,7 +200,7 @@ class MaterialMap(QDialog):
         tip=QLabel('录制必须从传送点开始。点击开始后，请亲手打开游戏地图并点击快速移动。落地站定，看到「录制中」再走。走完站定后按住 F7 约半秒保存，F10 停止。')
         tip.setWordWrap(True)
         tip.setStyleSheet('background:#1a3541;color:#bfe7ec;border-radius:6px;padding:10px;font-size:13px')
-        self.details=(self.sidebar,legend,tip,self.title)
+        self.details=(self.sidebar,legend,tip,self.title,clues)
         outer.addWidget(tip)
         self.live_timer=QTimer(self)
         self.live_timer.timeout.connect(self.live)
@@ -202,6 +211,23 @@ class MaterialMap(QDialog):
         self.job=Thread(target=self.observe,daemon=True)
         self.job.start()
         self.locate.setText('跟随人物')
+
+    def open_clues(self):
+        from src.daily_flow.modules import atlas_clues
+        source, _ = QFileDialog.getOpenFileName(
+            self, '选择本机点位文件（同目录需有 LICENSE）', '', '点位文件 (markers_merged.csv)')
+        if not source:
+            return
+        try:
+            catalog = atlas_clues.load(self.map_pack, self.ground.data, source)
+        except atlas_clues.ClueError as exc:
+            QMessageBox.warning(self, '点位不可用', str(exc))
+            return
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError, csv.Error):
+            QMessageBox.warning(self, '点位不可用', '请核对地图版本、地标、点位文件和同目录 LICENSE。'
+                                '如已有个人标记，请检查文件完整性。')
+            return
+        ClueMap(self, catalog).open()
 
     def fill_ports(self):
         self.list.clear()
@@ -390,6 +416,178 @@ class MaterialMap(QDialog):
         else:
             self.caption=self.material+' · '+('实时定位' if self.pose else '请保持大世界小地图可见')
         self.canvas.update()
+
+
+class ClueCanvas(Canvas):
+    """沿用地图投影、拖动缩放和人物绘制。仅改变点位样式与点选目标。"""
+
+    def paint_points(self, painter):
+        m = self.owner
+        for point in m.matches:
+            pos = self.xy(point.uv)
+            selected = m.current == point
+            color = '#89a0a7' if point.key in m.catalog.completed else '#ffd164'
+            painter.setBrush(QColor('#63ecd3' if selected else color))
+            painter.setPen(QPen(QColor('#062833'), 2 if selected else 1))
+            radius = 8 if selected else 4
+            painter.drawEllipse(pos, radius, radius)
+
+    def mouseReleaseEvent(self, event):
+        if self.drag is None:
+            return
+        self.drag = None
+        if (event.position()-self.press).manhattanLength() >= 5:
+            return
+        choices = [((self.xy(p.uv)-event.position()).manhattanLength(), i)
+                   for i, p in enumerate(self.owner.matches)]
+        distance, index = min(choices, default=(float('inf'), -1))
+        if distance < 14:
+            if self.owner.results.currentRow() == index:
+                self.owner.select(index)
+            else:
+                self.owner.results.setCurrentRow(index)
+
+
+class ClueMap(QDialog):
+    """浏览窗口只使用采集地图的图像及现有定位，不创建取帧线程。"""
+    def __init__(self, owner, catalog):
+        from src.daily_flow.modules.atlas_clues import NEARBY
+        super().__init__(owner)
+        self.setWindowTitle('OK-SP · 机关与宝箱')
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        self.resize(1020, 670)
+        self.owner, self.catalog = owner, catalog
+        self.image, self.unit = owner.image, owner.unit
+        self.center, self.zoom = owner.center, owner.zoom
+        self.focus, self.reach = (-10000, -10000), NEARBY*self.unit
+        self.follow, self.pose, self.track = False, owner.pose, owner.track
+        self.caption = '虚线圈内为平面邻近点，可能分属不同楼层'
+        self.matches, self.current = [], None
+        self.setStyleSheet(owner.styleSheet() + """
+            QLineEdit,QComboBox {background:#213746; color:#edf6fa; border:1px solid #486273;
+                                 border-radius:5px; padding:7px; font:14px 'Microsoft YaHei'}
+            QCheckBox {color:#edf6fa; font:14px 'Microsoft YaHei'}
+            QComboBox QAbstractItemView {color:#edf6fa; background:#213746}
+        """)
+        outer = QVBoxLayout(self)
+        top = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText('搜编号、区域、机关、楼层或四位线索')
+        self.kind = QComboBox()
+        self.kind.addItems(['全部类型', '有四位线索', *sorted({p.name for p in catalog.items.values()})])
+        self.unfinished = QCheckBox('隐藏已完成')
+        self.nearest = QPushButton('按距我远近排序')
+        top.addWidget(self.search, 1)
+        for widget in (self.kind, self.unfinished, self.nearest):
+            top.addWidget(widget)
+        outer.addLayout(top)
+        body = QHBoxLayout()
+        self.canvas = ClueCanvas(self)
+        body.addWidget(self.canvas, 1)
+        rail = QVBoxLayout()
+        self.count, self.results = QLabel(), QListWidget()
+        self.results.setFixedWidth(326)
+        rail.addWidget(self.count)
+        rail.addWidget(self.results, 1)
+        self.description = QLabel()
+        self.description.setFixedWidth(326)
+        self.description.setWordWrap(True)
+        self.description.setTextFormat(Qt.PlainText)
+        self.description.setStyleSheet('color:#ffe09b; padding:6px')
+        self.distance = QLabel()
+        self.links = QComboBox()
+        self.links.setFixedWidth(326)
+        for widget in (self.description, self.distance, self.links, QLabel('本机手动标记')):
+            rail.addWidget(widget)
+        flags = QHBoxLayout()
+        self.arrived = QCheckBox('已到达')
+        self.finished_flag = QCheckBox('已解谜')
+        flags.addWidget(self.arrived)
+        flags.addWidget(self.finished_flag)
+        rail.addLayout(flags)
+        body.addLayout(rail)
+        outer.addLayout(body, 1)
+        outer.addWidget(QLabel('青色为选中点，金色为未完成，灰色为已完成。点选只定位地图，不会移动角色或输入答案。'))
+        self.results.currentRowChanged.connect(self.select)
+        self.search.textChanged.connect(self.refresh)
+        self.kind.currentIndexChanged.connect(self.refresh)
+        self.unfinished.clicked.connect(self.refresh)
+        self.nearest.clicked.connect(self.refresh)
+        self.links.activated.connect(self.related)
+        self.arrived.clicked.connect(self.mark)
+        self.finished_flag.clicked.connect(self.mark)
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.tick)
+        self.timer.start(250)
+        self.refresh()
+
+    def refresh(self, *_args, prefer=None):
+        kind = self.kind.currentText() if self.kind.currentIndex() else ''
+        self.matches = self.catalog.search(self.search.text(), kind, self.unfinished.isChecked(), self.owner.pose)
+        self.count.setText(f'{len(self.matches)} 个地面点位  ·  区域名为参考译名')
+        self.results.clear()
+        index = 0
+        for i, p in enumerate(self.matches):
+            flag = '✓ ' if p.key in self.catalog.completed else '• ' if p.key in self.catalog.arrived else ''
+            self.results.addItem(f'{flag}{p.name}  ·  {p.zone}  ·  {p.key}')
+            if p.key == prefer:
+                index = i
+        self.results.setCurrentRow(index if self.matches else -1)
+        if not self.matches:
+            self.select(-1)
+
+    def select(self, index):
+        self.current = p = self.matches[index] if 0 <= index < len(self.matches) else None
+        self.links.clear()
+        self.links.addItem('查看邻近点（关联待核对）')
+        self.arrived.setChecked(bool(p and p.key in self.catalog.arrived))
+        self.finished_flag.setChecked(bool(p and p.key in self.catalog.completed))
+        self.arrived.setEnabled(bool(p))
+        self.finished_flag.setEnabled(bool(p))
+        self.finished_flag.setText(p.completion if p else '已解谜')
+        if p:
+            self.center = self.focus = p.uv
+            self.zoom = max(1., self.zoom)
+            text = f'{p.name}  ·  {p.key}  ·  {p.access}\n{p.hint}'
+            if p.kind == 5:
+                text += '\n四位线索  ' + (p.code + '（请现场确认）' if p.code else '未确定')
+            self.description.setText(text)
+            for near in self.catalog.related(p):
+                self.links.addItem(f'{near.name}  ·  {near.key}  ·  {near.access}', near.key)
+        else:
+            self.focus = (-10000, -10000)
+            self.description.setText('没有匹配点位')
+        self.links.setEnabled(self.links.count() > 1)
+        self.tick()
+
+    def tick(self):
+        self.pose, self.track = self.owner.pose, self.owner.track
+        self.nearest.setEnabled(self.pose is not None)
+        if self.pose and self.current:
+            metres = dist(self.pose[:2], self.current.uv)*self.unit
+            self.distance.setText(f'距当前定位约 {metres:.1f} 米（平面估算）')
+        else:
+            self.distance.setText('定位不可用，仍可浏览' if not self.pose else '等待选择点位')
+        self.canvas.update()
+
+    def related(self, index):
+        key = self.links.itemData(index)
+        if key:
+            self.unfinished.setChecked(False)
+            with QSignalBlocker(self.kind), QSignalBlocker(self.search):
+                self.kind.setCurrentIndex(0)
+                self.search.clear()
+            self.refresh(prefer=key)
+
+    def mark(self):
+        if not self.current:
+            return
+        key = self.current.key
+        try:
+            self.catalog.mark(key, self.arrived.isChecked(), self.finished_flag.isChecked())
+        except (OSError, ValueError):
+            QMessageBox.warning(self, '标记未保存', '本机记录有变化或无法写入。原记录已保留，请重新打开核对。')
+        self.refresh(prefer=key)
 
 
 def open_map(task, material, reach, automatic=False):

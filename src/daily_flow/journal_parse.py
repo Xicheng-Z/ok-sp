@@ -63,9 +63,15 @@ def record_kind(record):
         return COFFEE
     module, action = record['module_id'], record['action_id']
     page, target = record['expected_page'], record['target_key']
+    if (module == 'exploration' and page == 'prism_ready' and target == 'left'
+            and action.startswith('grip-') and action[5:]):
+        return module
     if module in _CLAIMS and re.fullmatch(module + r'-[1-9]\d{0,4}', action) and (page, target) in _CLAIMS[module]:
         return module
     if (action, page, target) in _OPERATIONS.get(module, ()):
+        return module
+    if (module == 'exploration' and page == 'lockbox' and target in ('w', 's', 'a', 'd')
+            and action.startswith('dial-') and action[5:]):
         return module
     if module == 'exploration' and action.startswith('open-') and action[5:] and page == 'world' and target.strip():
         return module

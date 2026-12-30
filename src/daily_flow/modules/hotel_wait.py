@@ -63,7 +63,8 @@ class PauseWait:
         if menu:
             self.menu = True  # 接着漏读、透出房号时也不能马上再按 Esc
         cover = hotel_special.pause_cover(frame, task)
-        if hotel_special.stop_reason(frame, task):
+        reason = hotel_special.stop_reason(frame, task)
+        if reason and reason != hotel_special.TUTORIAL_STOP:
             return '其他弹窗', None
         blank = hotel_special.blank_overlay_action(frame, task)
         if menu:

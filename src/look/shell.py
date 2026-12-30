@@ -8,6 +8,7 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap, QRegion
 from PySide6.QtWidgets import QAbstractButton, QAbstractScrollArea, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from ok.ui.qt.kit import theme
+from src import wgc_compat
 from src.config import child_selected
 from src.look import glass, popups, style
 from src.look.controls import (CENTER, VEIL, Drawn, Ink, Menu, behind, blend, draw_switch, font, frosted,
@@ -776,7 +777,8 @@ def remember_error(bar, error):
     """只保留已知原因。换窗、刷新设备或重新启动后作废。"""
     from ok import og
     bar.connection_error = None
-    for part, reason in (('游戏权限高于助手', '请以管理员运行助手'), ('多个游戏窗口', '请只留一个游戏窗口'),
+    for part, reason in (('需要 Windows 10 2004', wgc_compat.TOO_OLD_LABEL), ('系统太旧', wgc_compat.TOO_OLD_LABEL),
+                         ('游戏权限高于助手', '请以管理员运行助手'), ('多个游戏窗口', '请只留一个游戏窗口'),
                          ('未取得画面', '截不到画面，请刷新'), ('截图失败', '截不到画面，请刷新'),
                          ('未找到游戏窗口', '没找到游戏窗口'), ('另一个助手', '请只开一个助手'),
                          ('启动器', '请检查启动器'), ('启动入口', '请检查启动器')):
@@ -810,15 +812,20 @@ def connection(bar, manager, device, executor):
         if info.get('exists') and manager.capture_method:
             return '游戏已连接', f"{info.get('width')}×{info.get('height')}" if info.get('width') else ''
         return '请检查子会话', ''
+    too_old = bool(wgc_compat.too_old_reason())
     if hwnd and window.exists:
-        if not window.pos_valid:
-            return '请还原游戏窗口', ''
         capture = manager.capture_method
-        if (device and device.get('connected') and capture and capture.hwnd_window is window
+        if (window.pos_valid and device and device.get('connected') and capture and capture.hwnd_window is window
                 and getattr(capture, 'capture_hwnd', 0) in (0, hwnd) and capture.connected()):
             return '游戏已连接', str(device.get('resolution') or '').replace('x', '×')
+        if too_old:
+            return wgc_compat.TOO_OLD_LABEL, ''
+        if not window.pos_valid:
+            return '请还原游戏窗口', ''
         if manager.handler.executing == manager.do_refresh:
             return '正在连接', ''
+    if too_old:
+        return wgc_compat.TOO_OLD_LABEL, ''
     # OK 先结束控制器的等待，启用的启动任务等过首帧才接着报告进度。
     if not executor.paused and any(t.enable_after_start and t.enabled for t in executor.onetime_tasks):
         return '正在连接', ''
@@ -841,7 +848,10 @@ def show_connection(pill, result, now):
     pill.resolution_label.setVisible(bool(size))
     pill.setToolTip({'截不到画面，请刷新': '请还原游戏窗口，点这里打开连接面板，再点刷新。',
                      '请以管理员运行助手': '游戏权限高于助手。请退出助手后以管理员身份运行。',
-                     '没找到游戏窗口': '请打开游戏并保持窗口可见。若游戏已打开，请用连接自检检查窗口和权限。'}.get(name, ''))
+                     '没找到游戏窗口': '请打开游戏并保持窗口可见。若游戏已打开，请用连接自检检查窗口和权限。',
+                     wgc_compat.TOO_OLD_LABEL: (
+                         wgc_compat.too_old_reason() or f'需要 Windows 10 2004（{wgc_compat.MIN_BUILD}）或更新的版本'
+                     )}.get(name, ''))
     return pill.pending != pill.shown or name == '正在连接'
 
 

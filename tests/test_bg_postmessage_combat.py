@@ -330,6 +330,21 @@ class BackgroundLiveInputTests(unittest.TestCase):
                 capture.hwnd_window.visible_monitors.append(post)
         return native, post, identity, capture
 
+    def test_daily_prepare_failure_releases_both_input_monitors(self):
+        from src.tasks import DailyUnifiedTask as daily
+
+        native, _, _, capture = self._make_bg_input()
+        monitors = capture.hwnd_window.visible_monitors
+        other = object()
+        monitors.append(other)
+        task = MagicMock()
+        task.executor.interaction.foreground_input.return_value = native
+        with (patch.object(daily.battle_mode, 'available', return_value=True),
+              patch.object(daily.battle_mode, 'ensure_simple', side_effect=RuntimeError('切换失败')),
+              self.assertRaisesRegex(RuntimeError, '切换失败')):
+            daily.DailyUnifiedTask.prepare_daily(task, MagicMock(), SimpleNamespace(assert_clear=MagicMock()))
+        self.assertEqual(monitors, [other])
+
     def test_background_hover_reset_only_posts_move_and_still_refuses_turn(self):
         native, _, _, _ = self._make_bg_input(sync_cursor=True)
         guard = MagicMock()

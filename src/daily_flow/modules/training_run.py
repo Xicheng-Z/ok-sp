@@ -539,6 +539,55 @@ def _same_view(before, after):
         and max(abs(a-b) for a,b in zip(before.point,after.point)) <= 4)
 
 
+def _double_badge_visible(frame, task, features=None) -> bool:
+    if frame is None or getattr(frame, 'ndim', 0) != 3 or frame.shape[:2] != (1080, 1920):
+        return False
+    import cv2
+    # 覆盖双排 (y=410..492)、单排 (y=494..576) 及少掉落居中排布 (x=360..1560)。
+    band = frame[380:590, 360:1560, :3]
+    fs = features or getattr(getattr(task, 'executor', None), 'feature_set', None)
+    if fs is not None and fs.feature_exists('sp_auto_training_double'):
+        tmpl = fs.feature_dict['sp_auto_training_double'].mat
+        if tmpl is not None and tmpl.shape[0] >= 28 and tmpl.shape[1] >= 48:
+            # 模板底部 y>=28 混入了实战锻炼某道具的金角；只裁纯橙色「双倍」角标区在整行居中搜索。
+            badge = tmpl[7:28, 5:48, :3]
+            scores = cv2.matchTemplate(band, badge, cv2.TM_CCOEFF_NORMED)
+            _, top, _, at = cv2.minMaxLoc(scores)
+            if top >= .78:
+                patch = band[at[1]:at[1]+badge.shape[0], at[0]:at[0]+badge.shape[1]]
+                b, g, r = patch[:, :, 0].astype(int), patch[:, :, 1].astype(int), patch[:, :, 2].astype(int)
+                if ((r > 165) & (g > 55) & (g < 175) & (b < 85)).mean() >= .22:
+                    return True
+    if callable(getattr(task, 'ocr', None)):
+        b, g, r = band[:, :, 0].astype(int), band[:, :, 1].astype(int), band[:, :, 2].astype(int)
+        orange = ((r > 165) & (g > 55) & (g < 175) & (b < 85)).astype('uint8')
+        if int(orange.sum()) >= 150:
+            count, _, stats, _ = cv2.connectedComponentsWithStats(orange, connectivity=8)
+            candidates = sorted(
+                (
+                    (int(stats[i, cv2.CC_STAT_LEFT]), int(stats[i, cv2.CC_STAT_TOP]),
+                     int(stats[i, cv2.CC_STAT_WIDTH]), int(stats[i, cv2.CC_STAT_HEIGHT]),
+                     int(stats[i, cv2.CC_STAT_AREA]))
+                    for i in range(1, count)
+                    if stats[i, cv2.CC_STAT_WIDTH] >= 20 and stats[i, cv2.CC_STAT_HEIGHT] >= 10
+                    and stats[i, cv2.CC_STAT_AREA] >= 120
+                ),
+                key=lambda item: item[0],
+            )[:3]
+            for x, y, w, h, _area in candidates:
+                try:
+                    words = read_region_words(
+                        frame, task,
+                        max(360, 360 + x - 8), max(380, 380 + y - 6),
+                        min(1560, 360 + x + w + 8), min(590, 380 + y + h + 6),
+                    )
+                except (RuntimeError, AttributeError):
+                    continue
+                if '双倍' in ''.join(words):
+                    return True
+    return False
+
+
 def _retry_cta(frame, task):
     # 已由调用方确认「历练成功／获得／退出历练」；OCR只扫右侧按钮和其费用行。
     if frame[978:1005, 1092:1133, :3].mean() < 140:
@@ -554,7 +603,7 @@ def _retry_cta(frame, task):
 
 
 def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None, marker_evidence=None, near_hint=None, glow=None, bright_key=None, plain_key=None,
-              shape=None, landing=False, prefer_result=False):
+              shape=None, landing=False, prefer_result=False, features=None):
     if training_targets.indirect(hit):
         raise TargetUnavailable('没有副本直达按钮，未前往或追踪')
     if not in_run and (percent := loading_percent(frame, task)):
@@ -600,8 +649,9 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None,
             one_row = mark('double', 575,494,687,576,.84)
             if two_rows and one_row:
                 return unknown
+            double_badge = bool(two_rows or one_row) or _double_badge_visible(frame, task, features)
             retry_point, label_cost = _retry_cta(frame, task) if in_run and frame is not None else (None, None)
-            return Scene('result', leave, double_badge=bool(two_rows or one_row),
+            return Scene('result', leave, double_badge=double_badge,
                          retry_point=retry_point, retry_label_cost=label_cost)
         return unknown
 
@@ -1904,7 +1954,8 @@ def open_session(task, native, lease, *, target, settings, navigable=False, auto
         view = recognize(frame, task, hit, reward, target, edge_hit=edge_hit if reward else None,
                          marker_evidence=evidence, near_hint=near_hint, glow=glow if reward else None,
                          shape=shape if reward else None,
-                         bright_key=bright_key, plain_key=plain_key, landing=landing, prefer_result=prefer_result)
+                         bright_key=bright_key, plain_key=plain_key, landing=landing, prefer_result=prefer_result,
+                         features=features)
         if (reward and view.page in ('reward_walk','reward_adjacent') and view.reward_marker is not None
                 and not view.reward_recovered and not view.reward_loops):
             near_hint = view.reward_marker

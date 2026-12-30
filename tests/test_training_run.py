@@ -861,6 +861,47 @@ class TrainingRunTest(unittest.TestCase):
         self.assertTrue(self.journal.has_pending())
         self.assertNotIn('training_result', self.moves)
 
+    def test_centered_double_badge_detected_by_template_ocr_and_rejected_on_single(self):
+        import numpy as np
+        tmpl = np.full((40, 56, 3), (40, 110, 220), dtype=np.uint8)
+        tmpl[10:24, 10:22] = (240, 240, 240)
+        tmpl[10:24, 30:42] = (240, 240, 240)
+        tmpl[28:, :] = (50, 200, 230)  # 底部金边装饰不参与匹配
+        features = SimpleNamespace(
+            feature_exists=lambda name: name == 'sp_auto_training_double',
+            feature_dict={'sp_auto_training_double': SimpleNamespace(mat=tmpl)},
+        )
+
+        # 1) 居中纯橙色模板命中（x=890..933，落在旧 ROI 575..687 之外）
+        frame_tmpl = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        frame_tmpl[470:491, 890:933] = tmpl[7:28, 5:48]
+        def hit_result(name, x, y, r, b, threshold):
+            if name in ('training_done', 'training_got', 'training_exit'):
+                return (708, 988) if name == 'training_exit' else (960, 242)
+            return None
+        centered = tr.recognize(frame_tmpl, self.task, hit_result, features=features)
+        self.assertEqual(centered, tr.Scene('result', (708, 988), double_badge=True))
+
+        # 2) 模板缺失时，居中橙色连通域 OCR 识别出「双倍」
+        frame_ocr = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        frame_ocr[480:504, 900:950] = (40, 110, 220)
+        ocr_task = SimpleNamespace(ocr=lambda **kw: [SimpleNamespace(name='双倍')])
+        no_feat = SimpleNamespace(feature_exists=lambda name: False, feature_dict={})
+        self.assertTrue(tr.recognize(frame_ocr, ocr_task, hit_result, features=no_feat).double_badge)
+
+        # 3) 无橙色角标的灰/金边物品不会误报为双倍
+        frame_plain = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        frame_plain[480:510, 900:950] = (120, 210, 230)
+        plain_task = SimpleNamespace(ocr=lambda **kw: [SimpleNamespace(name='物品')])
+        self.assertFalse(tr.recognize(frame_plain, plain_task, hit_result, features=features).double_badge)
+
+        # 4) 单倍提交后出现居中双倍角标，仍必须拦截
+        self.task.config[tr.RATE] = tr.SINGLE
+        with self.assertRaisesRegex(RuntimeError, '双倍标记'):
+            self.play(self.first, result_sample=lambda view: centered)
+        self.assertTrue(self.journal.has_pending())
+        self.assertNotIn('training_result', self.moves)
+
     def test_settlement_720_needs_three_local_words_and_uses_exit_position(self):
         import numpy as np
         from src import resolution

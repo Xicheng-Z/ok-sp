@@ -248,6 +248,9 @@ class StartHarness(unittest.TestCase):
             sys.modules.pop(name, None)
         self.windows = importlib.import_module('src.windows')
         self.live = importlib.import_module('src.estate_live')
+        # 测试进程的真实 PID 也可能是模拟游戏的 7 或 8。
+        host_os = SimpleNamespace(path=self.live.os.path, getpid=lambda: 1)
+        self.enterContext(patch.object(self.live, 'os', host_os))
         capture = stubs['ok.device.capture_methods.windows_graphics'].WindowsGraphicsCaptureMethod(self.window)
         self.manager = SimpleNamespace(config={}, hwnd_window=self.window, capture_method=capture, do_refresh=Mock())
         self.og.device_manager = self.manager

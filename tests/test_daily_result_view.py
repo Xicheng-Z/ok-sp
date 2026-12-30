@@ -168,6 +168,18 @@ class PreviousPendingTests(unittest.TestCase):
         self.assertEqual(dict(result_rows(self.blocked(broken)))['上轮操作待核验'],
                          '存在未核验的操作记录，请人工核对：记录文件 daily-pending.json · 记录无法读取，原样保留')
 
+    def test_spaced_windows_paths_preserve_record_filename(self):
+        pending = ('存在未核验的日常操作记录，禁止新的自动输入；请先人工核对（'
+                   r'待核文件=D:\Program Files\ok-sp\configs\daily-pending.json（非日志，清空日志无效）；'
+                   '操作=estate:income）。')
+        self.assertEqual(dict(result_rows(self.blocked(pending)))['上轮操作待核验'],
+                         '存在未核验的操作记录，请人工核对：操作 estate:income · 记录文件 daily-pending.json')
+        blocked = ('存在未核验的归档异常保护记录，请人工核对：'
+                   r'记录文件 C:\My Games\ok-sp\configs\daily-pending-blocked-1.json '
+                   '（未核对的记录在 pending-archive 中）')
+        self.assertEqual(dict(result_rows(self.blocked(blocked)))['上轮操作待核验'],
+                         '存在未核验的操作记录，请人工核对：记录文件 daily-pending-blocked-1.json')
+
     def test_a_module_that_acted_is_never_treated_as_blocked(self):
         report = self.blocked()
         report.modules[0].actions = report.action_count = 1

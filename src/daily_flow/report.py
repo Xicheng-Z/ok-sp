@@ -38,7 +38,9 @@ RESULT_COUNTS = '结果统计'
 _REASON_LIMIT = 80
 _OPERATION = re.compile(r'操作=([A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+)')
 _TIME = re.compile(r'时间=(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:[+-]\d{2}:\d{2}|Z)?)')
-_RECORD = re.compile(r'(?:待核文件=|记录文件 )(\S+?)(?:（|\s|$)')
+_RECORD = re.compile(
+    r'(?:待核文件=|记录文件 )([^\r\n（；·]+?)(?=\s+(?:操作=|时间=|无法读取|格式异常|（|·)|（|；|·|\s*$)'
+)
 _FILE_NAME = re.compile(r'[A-Za-z0-9_.-]+')
 PENDING_ROW = '上轮操作待核验'
 
@@ -65,7 +67,7 @@ def _safe_parts(text: str) -> list[str]:
     if created:
         parts.append('时间 ' + created.group(1))
     if record:
-        name = re.split(r'[\\/]', record.group(1))[-1]
+        name = re.split(r'[\\/]', record.group(1).strip())[-1]
         if _FILE_NAME.fullmatch(name):
             parts.append('记录文件 ' + name)
     return parts

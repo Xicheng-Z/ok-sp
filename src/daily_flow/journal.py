@@ -568,6 +568,8 @@ def _check_text(kind: str, operation: str) -> str:
         return _ACTION_CHECK[operation]
     if kind in (LEGACY_ESTATE, 'estate') or operation in ('estate:income', 'estate:bonus'):
         return _ESTATE_CHECK
+    if operation.startswith('exploration:grip-'):
+        return '查看同一光釜是否仍被握持，核对「拉近/推远」「投掷」「放下」提示。请勿重复左击，以免投掷。'
     if kind == 'exploration' or operation.startswith('exploration:open-'):
         return '查看原处的宝箱是否已打开、奖励是否到账。'
     module, _, action = operation.partition(':')

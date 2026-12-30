@@ -8,6 +8,8 @@ from src.daily_flow.ocr import blank_hint, crop_region, norm, read_region_words 
 from src.daily_flow.window_retry import hard_stop
 
 MODAL_TITLE = (466, 262, 626, 326)
+TUTORIAL_TITLE = (537, 148, 1010, 203)
+TUTORIAL_CONTINUE = (840, 920, 1080, 965)
 SETTLE_ROW = 762  # 「客房寻珍」里「取消」「确认」那一行
 _MODAL_WORDS = re.compile('[\u4e00-\u9fff]{2}')  # 选牌时这里是第一张牌的图案，「火欧珀」的三角形会被认成 A
 BATTLE_TITLE = (815, 207, 1104, 279)
@@ -21,13 +23,14 @@ SHOP_PAGE = '已识别商店，未购买'
 SHOP_BUY = (1580, 965, 1743, 1015)
 SHOP_EXIT = ('退出补给商店', 'esc')
 SOUVENIR_STOP = '未确认免费纪念品选择状态，未选择或确认，请手动处理'
+TUTORIAL_STOP = '检测到旅馆首次教学引导，未操作，请手动完成首次教学后再启动'
 
 MODALS = {
     '住宿激励': '住宿激励可能消耗 60/120 精力，未领取或放弃，请手动处理',
     '客房寻珍': '这是终止结算确认，未提交，请手动处理',
 }
 ABORTED = '住宿中止，不视为通关，未退出或重新挑战'
-HOTEL_PAGES = frozenset({SHOP_PAGE, ABORTED, *MODALS.values()})  # 只有旅馆里才有的页面，不知道房号也认得准
+HOTEL_PAGES = frozenset({SHOP_PAGE, ABORTED, TUTORIAL_STOP, *MODALS.values()})  # 只有旅馆里才有的页面，不知道房号也认得准
 
 
 def check_settlement(frame, task):
@@ -63,6 +66,36 @@ def _is_shop_modal(modal) -> bool:
     return True
 
 
+def _gold_mask(frame, x, y, r, b):
+    patch = frame[y:b, x:r, :3].astype('int16')
+    blue, green, red = (patch[:, :, i] for i in range(3))
+    return (red > 165) & (green > 125) & (red - blue > 22)
+
+
+def tutorial_stop(frame, task, *, cards=False) -> str | None:
+    """识别新号首次进入旅馆弹出的通用教学框与选卡聚光引导；仅识别停手，不点击。"""
+    shape = getattr(frame, 'shape', ())
+    if (not hasattr(frame, '__array_interface__')
+            or getattr(getattr(frame, 'dtype', None), 'name', None) != 'uint8'
+            or len(shape) != 3 or shape[:2] != (1080, 1920) or shape[2] < 3
+            or not callable(getattr(task, 'ocr', None))):
+        return None
+    if (_gold_mask(frame, 534, 199, 1386, 211).any(axis=0).mean() >= .78
+            and _gold_mask(frame, 535, 698, 1385, 710).any(axis=0).mean() >= .78
+            and _gold_mask(frame, 515, 226, 530, 684).any(axis=1).mean() >= .78
+            and _gold_mask(frame, 1390, 222, 1406, 682).any(axis=1).mean() >= .78):
+        if ''.join(_read(frame, task, *TUTORIAL_TITLE)).strip(_SPECKS).startswith('希尔伯特旅馆'):
+            return TUTORIAL_STOP
+    if (_gold_mask(frame, 720, 848, 1200, 860).any(axis=0).mean() >= .78
+            and _gold_mask(frame, 720, 907, 1200, 920).any(axis=0).mean() >= .78
+            and (frame[860:908, 720:1200, :3].max(axis=2) < 55).mean() >= .50
+            and ''.join(_read(frame, task, *TUTORIAL_CONTINUE)).strip(_SPECKS) == '点击任意处继续'
+            and (cards or ''.join(_read(frame, task, *ROOM_TITLE)).strip(_SPECKS)
+                 in ('催化剂选择', '礼宾卡选择', '纪念品选择'))):
+        return TUTORIAL_STOP
+    return None
+
+
 def stop_reason(frame, task) -> str | None:
     """基于实录标题裁区的精确匹配；仅读取，未知画面不猜测。"""
     shape = getattr(frame, 'shape', ())
@@ -79,6 +112,8 @@ def stop_reason(frame, task) -> str | None:
         return '旅馆战斗失败，未终止结算或重新挑战'
     if ''.join(_read(frame, task, *SUMMARY_TITLE)) == '住宿中止':
         return ABORTED
+    if reason := tutorial_stop(frame, task):
+        return reason
     title = _read(frame, task, *ROOM_TITLE)
     if ''.join(title) in ('商店', '补给商店') and ''.join(_read(frame, task, *SHOP_BUY)) in ('购买','F购买'):
         if _is_shop_modal(modal):
@@ -738,6 +773,8 @@ def pause_cover(frame, task):
     """只用已有的标题和底部提示区域判断遮挡，不据此点按钮。"""
     if getattr(frame, 'shape', ())[:2] != (1080, 1920):
         return ''
+    if tutorial_stop(frame, task):
+        return '教学提示'
     areas = ROOM_TITLE, BATTLE_TITLE, MODAL_TITLE, SUMMARY_TITLE, (560, 840, 1360, 1060)
     text = ' '.join(''.join(_read(frame, task, *area)) for area in areas)
     if any(word in text for word in ('教程', '教学', '战斗方式')):

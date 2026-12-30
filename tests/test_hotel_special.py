@@ -381,3 +381,74 @@ class FreeSouvenirTests(TestCase):
             self.assertIsNone(special.abort_summary_exit(self.frame, self.task))
         with patch.dict(self.labels, {(1050, 952, 1220, 1026): ('确认',)}):
             self.assertIsNone(special.abort_summary_exit(self.frame, self.task))
+
+    def test_tutorial_stop_detects_modal_and_card_spotlight_without_false_positives(self):
+        gold = (90, 180, 220)  # BGR 暖金边框
+
+        def modal_frame(channels=3):
+            f = np.zeros((1080, 1920, channels), dtype=np.uint8)
+            f[202:208, 534:1386, :3] = gold
+            f[701:707, 535:1385, :3] = gold
+            f[226:684, 518:526, :3] = gold
+            f[222:682, 1394:1402, :3] = gold
+            if channels == 4:
+                f[:, :, 3] = 255
+            return f
+
+        def spotlight_frame(channels=3):
+            f = np.zeros((1080, 1920, channels), dtype=np.uint8)
+            f[852:856, 720:1200, :3] = gold
+            f[912:916, 720:1200, :3] = gold
+            f[860:908, 720:1200, :3] = (20, 20, 25)
+            if channels == 4:
+                f[:, :, 3] = 255
+            return f
+
+        # 1. 通用旅馆教学框（支持 BGR / BGRA 与多页标题）
+        for channels, title in ((3, ('希尔伯特旅馆-战斗',)), (4, ('希尔伯特旅馆-探索',)), (3, ('·希尔伯特旅馆-事件',))):
+            self.labels.clear()
+            self.labels[special.TUTORIAL_TITLE] = title
+            with self.subTest(case='modal', channels=channels, title=title):
+                frame = modal_frame(channels)
+                self.assertEqual(special.tutorial_stop(frame, self.task), special.TUTORIAL_STOP)
+                self.assertEqual(special.stop_reason(frame, self.task), special.TUTORIAL_STOP)
+                self.assertEqual(special.pause_cover(frame, self.task), '教学提示')
+
+        # 缺一条金边或非旅馆标题必须拒识，且缺金边时不触发教学标题 OCR
+        bad_modal = modal_frame()
+        bad_modal[202:208, 534:1386, :3] = 0
+        self.labels.clear()
+        self.labels[special.TUTORIAL_TITLE] = ('希尔伯特旅馆-战斗',)
+        self.assertIsNone(special.tutorial_stop(bad_modal, self.task))
+        self.labels[special.TUTORIAL_TITLE] = ('红藤秘弈-规则',)
+        self.assertIsNone(special.tutorial_stop(modal_frame(), self.task))
+
+        # 2. 选卡页底部聚光引导横幅（金上下边 + 暗底 + 「点击任意处继续」 + 选卡场景绑定）
+        for channels in (3, 4):
+            self.labels.clear()
+            self.labels[special.TUTORIAL_CONTINUE] = ('点击任意处继续',)
+            self.labels[special.ROOM_TITLE] = ('催化剂选择',)
+            with self.subTest(case='spotlight', channels=channels):
+                frame = spotlight_frame(channels)
+                self.assertEqual(special.tutorial_stop(frame, self.task), special.TUTORIAL_STOP)
+                self.assertEqual(special.stop_reason(frame, self.task), special.TUTORIAL_STOP)
+
+        # 非选卡页面（如无选卡标题的奖励页）、亮底非暗横幅或普通「点击空白处继续」不得误判
+        self.labels.clear()
+        self.labels[special.TUTORIAL_CONTINUE] = ('点击任意处继续',)
+        self.assertIsNone(special.tutorial_stop(spotlight_frame(), self.task))
+        self.assertEqual(special.tutorial_stop(spotlight_frame(), self.task, cards=True), special.TUTORIAL_STOP)
+        bright_banner = spotlight_frame()
+        bright_banner[860:908, 720:1200, :3] = 180
+        self.labels[special.ROOM_TITLE] = ('催化剂选择',)
+        self.assertIsNone(special.tutorial_stop(bright_banner, self.task))
+        self.labels[special.TUTORIAL_CONTINUE] = ('点击空白处继续',)
+        self.assertIsNone(special.tutorial_stop(spotlight_frame(), self.task))
+
+        # 3. 消费/结算高危弹窗优先级仍高于教学提示；非 uint8 / 非数组安全返回 None
+        self.labels.clear()
+        self.labels[special.MODAL_TITLE] = ('客房寻珍',)
+        self.labels[special.TUTORIAL_TITLE] = ('希尔伯特旅馆-战斗',)
+        self.assertEqual(special.stop_reason(modal_frame(), self.task), special.MODALS['客房寻珍'])
+        self.assertIsNone(special.tutorial_stop(modal_frame().astype(np.float32), self.task))
+        self.assertIsNone(special.tutorial_stop(('fake', None, None), self.task))

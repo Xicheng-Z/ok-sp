@@ -7,7 +7,7 @@ from src.daily_flow.reconnect import monotonic
 from src.tasks.BaseSPTask import BaseSPTask
 from ok.ui.qt.kit import icon
 
-from src.daily_flow.actions import acquire_window_lease, check_task_runtime
+from src.daily_flow.actions import acquire_window_lease, check_task_runtime, task_input
 from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.modules import qte, story
 from src.daily_flow.player_input import last_input_tick
@@ -34,15 +34,10 @@ class StoryTask(BaseSPTask):
 
     def run(self):
         with acquire_window_lease() as lease:
-            native = self.executor.interaction.foreground_input()
-            try:
+            with task_input(self) as native:
                 result = self.run_loop(native, lease)
                 self.info_set('结果', result)
                 self.log_info(result)
-            finally:
-                monitors = native.hwnd_window.visible_monitors
-                if native in monitors:
-                    monitors.remove(native)
 
     def run_loop(self, native, lease, lost_after=None, player_acting=None):
         """lost_after：剧情按钮消失这么多秒就返回本段跳过的次数；不给则一直等。

@@ -79,6 +79,9 @@ def translate(source, text, level=logging.INFO):
         return None  # 「结果 · X」已经显示过同一条
     if level >= logging.ERROR:
         if text == 'cant find a usable windows capture':  # 先开助手、后开游戏时，框架每次都这样报
+            from src.wgc_compat import TOO_OLD_LABEL, too_old_reason
+            if reason := too_old_reason():
+                return BAD, f'{TOO_OLD_LABEL}：{reason}'
             return INFO, '还没截到游戏画面。没开游戏时都会这样，开好后自动连上'
         first = re.sub(r' exception stopped.*', ' 出错，已停止', text.splitlines()[0]) if text else ''
         return BAD, first if _CHINESE.search(first) else '出错：' + first

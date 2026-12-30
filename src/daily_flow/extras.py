@@ -4,7 +4,7 @@
 还能不能往下做。按 F10、动了键鼠、窗口没有恢复、有结果不明的操作，或者没能退回大世界，后面的都不再做。
 某一个自己没做成（例如没认出页面），只要能退回大世界，就接着做下一个。"""
 from src.daily_flow import daily_order
-from src.daily_flow.actions import acquire_window_lease
+from src.daily_flow.actions import acquire_window_lease, task_input
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.daily_catalog import CLAIM_LOCKS, EXTRA_SCOPES, UNCLAIMED
 from src.daily_flow.failure import Kind, redact
@@ -36,13 +36,8 @@ def go_home(daily, leave=True):
     from src.daily_flow.modules.go_home import HomeRun
     journal = ActionJournal()
     with acquire_window_lease() as lease:
-        native = daily.executor.interaction.foreground_input()
-        try:
+        with task_input(daily) as native:
             HomeRun(daily, native, lease, journal, leave).run()
-        finally:
-            monitors = native.hwnd_window.visible_monitors
-            if native in monitors:
-                monitors.remove(native)
 
 
 def result(key, status, note):

@@ -480,6 +480,9 @@ class LiveInput(PynputInteraction):
         if LOCK.exists():
             raise RuntimeError('上次领取结果未核实，已阻止重复操作。请先人工核账，见 README。')
         if not isinstance(capture, WindowsGraphicsCaptureMethod):
+            from src.wgc_compat import too_old_reason
+            if reason := too_old_reason():
+                raise RuntimeError(reason)
             raise RuntimeError('实机任务要求 WGC 截图，游戏窗口可能尚未连接成功，未发送输入。请确认游戏窗口可见且未最小化，然后重新运行任务。')
         if refresh:
             refresh_binding(capture)

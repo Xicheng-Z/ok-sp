@@ -183,3 +183,33 @@ def panel(frame, task, kind):
     button = map_travel.panel_button(frame)
     if button and button[0] == map_travel.GOTO and street_ui.tracked(frame, task) is not None:
         return button
+
+
+def _exhausted(portrait):
+    """灰色头像，右边一整段红弧。缺少边框或纹理时不判断。"""
+    y, x = np.ogrid[-43:44, -43:44]
+    d = x*x + y*y
+    center = portrait[d <= 20**2]
+    if center.std() < 16:
+        return None
+    b, g, r = cv2.split(portrait.astype(np.int16))
+    gold = (r > 124) & (r-b > 26) & (g-b > 12) & (g >= r-54) & (g <= r+10) & (x < -12)
+    rim = np.count_nonzero(gold & (d >= 29**2) & (d <= 35**2)) >= 55
+    active = np.count_nonzero(gold & (d >= 36**2) & (d <= 42**2)) >= 75
+    color = np.ptp(center, axis=1).mean()
+    red = (r > 113) & (r-g > 70) & (r-b > 60) & (g < 78) & (b < 84)
+    arc = red & (x > 12) & (d >= 27**2) & (d <= 35**2)
+    if rim and color < 5 and all(np.count_nonzero(arc & (y >= j) & (y < j+10)) >= 13
+                                 for j in range(-25, 25, 10)):
+        return True
+    if (rim or active) and color > 12 and np.count_nonzero(arc) < 40:
+        return False
+
+
+def exhausted_pair(frame):
+    """只看大世界左下角一、二号位。返回两人各自的状态，让 wait 核对同一组读数。"""
+    if (not isinstance(frame, np.ndarray) or frame.dtype != np.uint8 or
+            frame.shape not in ((1080, 1920, 3), (1080, 1920, 4))):
+        return None
+    pair = tuple(_exhausted(frame[y-43:y+44, x-43:x+44, :3]) for x, y in ((197, 804), (120, 911)))
+    return None if None in pair else pair

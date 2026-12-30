@@ -7,7 +7,7 @@ from src.tasks.BaseSPTask import BaseSPTask, background_clicks, stop_for_camera
 from ok.task.exceptions import FinishedException, TaskDisabledException
 from ok.ui.qt.kit import icon
 
-from src.daily_flow.actions import ActionGateway
+from src.daily_flow.actions import ActionGateway, task_input
 from src.daily_flow import battle_mode, color_check, daily_order, extras, free_claim, reward_budget, roam_topup
 from src.daily_flow.roam_runner import Topup
 from src.daily_flow.journal import ActionJournal
@@ -350,13 +350,9 @@ class DailyUnifiedTask(BaseSPTask):
             return
         self.check_runtime()
         journal.assert_clear()
-        native = self.executor.interaction.foreground_input()
-        try:
+        with task_input(self) as native:
             battle_mode.ensure_simple(self, native, lease, journal)
             self._daily_simple_confirmed = True
-        finally:
-            if native in native.hwnd_window.visible_monitors:
-                native.hwnd_window.visible_monitors.remove(native)
 
     def start_daily(self, lease, gateway, locks, can_return):
         """从认得的页面退回菜单或大世界。旧记录仍交给原玩法核验。"""
@@ -389,12 +385,9 @@ class DailyUnifiedTask(BaseSPTask):
                 continue
             if kind not in TURNS or not page_turn(gateway.journal.for_module(kind), record, kind):
                 return
-        native = self.executor.interaction.foreground_input()
-        try:
+        with task_input(self) as native:
             driver = NativeRewardDriver(native, self, lease, gateway, allowed_actions=())
             self._return_daily(driver, can_return)
-        finally:
-            gift.release(native)
 
     def _return_daily(self, driver, can_return, *, world_only=False):
         from src.daily_flow.modules.go_home import DailyHome
@@ -442,8 +435,7 @@ class DailyUnifiedTask(BaseSPTask):
         mode = getattr(next_module, 'mode', 'roam')
         if mode not in ENTRY:
             return None
-        native = self.executor.interaction.foreground_input()
-        try:
+        with task_input(self) as native:
             driver = NativeRewardDriver(native, self, lease, gateway, allowed_actions=())
             read = NativeReader(self, driver, Profile(execution_scope=PC), mode,
                                 page_reader=getattr(next_module, 'page_reader', None))
@@ -508,10 +500,6 @@ class DailyUnifiedTask(BaseSPTask):
                 here = self._return_daily(driver, can_return, world_only=world_only)
                 return 'home' if here == HOME else 'menu' if here == MENU else None
             return None
-        finally:
-            monitors = native.hwnd_window.visible_monitors
-            if native in monitors:
-                monitors.remove(native)
 
     def wait_window_ready(self, lease, gateway):
         """弹窗或失焦后只读等待：不切前台、不发送输入。窗口连续 2 秒可用才继续。"""

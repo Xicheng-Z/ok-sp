@@ -554,6 +554,14 @@ def consume_selection_tags(task, pending_card) -> tuple[str, ...]:
     return ()
 
 
+_CARD_SCORERS = {
+    '催化剂': _score_catalyst_detail,
+    '礼宾卡': _score_privilege_detail,
+    '纪念品': _score_curio_detail,
+}
+_CARD_KINDS = tuple(_CARD_SCORERS)
+
+
 def choose_card_index(
     kind: str,
     names: tuple[str, str, str] | list[str],
@@ -576,11 +584,7 @@ def choose_card_index(
     if len(names) != 3 or not eligible:
         return CardChoice(default_idx, None, zero, False, '无可比较的三选一候选，沿用原策略')
 
-    score_fn = {
-        '催化剂': _score_catalyst_detail,
-        '礼宾卡': _score_privilege_detail,
-        '纪念品': _score_curio_detail,
-    }.get(kind)
+    score_fn = _CARD_SCORERS.get(kind)
     if score_fn is None:
         return CardChoice(default_idx, None, zero, False, f'未知卡片类型 {kind}')
 
@@ -657,7 +661,7 @@ def should_refresh(
             return RefreshDecision(False, f'招待券余额未确认或不足({tickets} < {cost})')
         if '挥金如土' in set(owned):
             return RefreshDecision(False, '持有「挥金如土」，保留招待券不刷新')
-    if not names or len(names) != 3 or kind not in ('催化剂', '礼宾卡', '纪念品'):
+    if not names or len(names) != 3 or kind not in _CARD_KINDS:
         return RefreshDecision(False, '三选一候选不完整，不盲刷')
 
     resolved = tuple(_exact_item(kind, name) for name in names)
@@ -678,11 +682,7 @@ def should_refresh(
         owned=owned,
         preferred_track=preferred_track,
     )
-    score_fn = {
-        '催化剂': _score_catalyst_detail,
-        '礼宾卡': _score_privilege_detail,
-        '纪念品': _score_curio_detail,
-    }[kind]
+    score_fn = _CARD_SCORERS[kind]
     details = [score_fn(item, profile) for item in resolved]
     best_idx = max(range(3), key=lambda i: details[i][0])
     best_item = resolved[best_idx]

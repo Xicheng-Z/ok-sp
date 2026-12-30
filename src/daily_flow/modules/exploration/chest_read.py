@@ -12,6 +12,7 @@ import re
 from unicodedata import normalize
 
 import cv2
+import numpy as np
 
 NONE, UNSURE = 'none', 'unsure'
 OPEN, OTHER = 'open', 'other'  # 提示：开启宝箱；另一种
@@ -25,6 +26,9 @@ NAME_FROM, COUNT_END, DIGIT, ROW = 1668, 1797, 11.5, 42  # 名称左边、数量
 EDGE = 5  # 数量右边允许差几像素，须小于半位数字：否则少读、多读一位也看不出来
 FAINT, SURE = .3, .8  # 低到前者的字也读出来：有一点像字就不能说「没有」；达到后者才算读准
 TALL = 60  # 这两处的字不到 30 像素高。比它高的单个字是把街景看成了字，不算；多个字可能是两行并在一起，不能确认
+ICON_AT, ICON_OFF, ICON_LIKE = (1009, 546, 1046, 582), 4, .9  # 按键和文字之间的图标（左、上、右、下），允许差几像素，相关系数
+ICON_MORE = 6  # 上下再各看这么多像素有没有别的东西，仍在提示的底板以内
+ICON_READ, ICON_CLEAR = 'XV冈—', .25  # 录像里这个图标被读成过的字；四周最亮处与底色之差不到图标的这么多，才算没有别的东西
 FLAT = 3.  # 灰度标准差低于它是黑屏、白屏或加载，读不到字不等于没有
 
 
@@ -74,10 +78,44 @@ def _words(frame, task, area):
     return sorted(words, key=lambda word: word.left)
 
 
+def _icon():
+    """按量到的尺寸画出的图标：菱形框，中间一颗横星，不是游戏图片。另给出它四周应当空着的地方。"""
+    y, x = np.abs(np.mgrid[-17.5 - ICON_MORE:18 + ICON_MORE, -18:19])
+    star = (y < 1) & (x < 6) | (y < 2) & (x < 2) | (y < 5) & (x == 0)
+    icon = np.select([star | (x + y > 10) & (x + y < 13), x + y < 13], [220, 0], 30).astype(np.uint8)
+    return icon, x + y > 14
+
+
+SHAPE, AROUND = _icon()
+ICON = SHAPE[ICON_MORE:-ICON_MORE]
+
+
+def _is_icon(frame, word):
+    """这个字其实是图标：是它被读成过的字，在提示这一行、图标的位置，而且画面上那里正是这个图标，四周没有别的东西。
+
+    锁、价格或另一个按键出现在这里时，字或画面对不上，照旧不能确认。
+    """
+    x, y, r, b = ICON_AT
+    if (word.text not in tuple(ICON_READ) or abs(word.y - LINE) > OFF
+            or word.left < x - ICON_OFF or word.right > r + ICON_OFF):
+        return False
+    more = ICON_OFF + ICON_MORE
+    part = frame[y - more:b + more, x - ICON_OFF:r + ICON_OFF, :3]
+    # 图标是白的，用最暗的通道比，变了颜色就对不上；四周用最亮的通道看，红、蓝角标不会漏掉。
+    white, part = part.min(axis=2), part.max(axis=2)
+    _, score, _, (column, row) = cv2.minMaxLoc(cv2.matchTemplate(white[ICON_MORE:-ICON_MORE], ICON, cv2.TM_CCOEFF_NORMED))
+    seen = part[row:row + len(SHAPE), column:column + r - x]
+    # 很小的角标几乎不影响相关系数，要另外看。
+    ground = seen[AROUND].mean()
+    return score >= ICON_LIKE and seen[AROUND].max() - ground < ICON_CLEAR * (seen[SHAPE == 220].mean() - ground)
+
+
 def read_prompt(frame, task):
     words = _words(frame, task, PROMPT)
     if words is None:
         return Prompt()
+    if len(words) == 3 and _is_icon(frame, words[1]):
+        del words[1]
     if not words:
         return Prompt(NONE)
     if len(words) != 2 or any(word.sure < SURE or abs(word.y - LINE) > OFF for word in words):
