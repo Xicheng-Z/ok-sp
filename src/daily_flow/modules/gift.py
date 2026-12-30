@@ -304,7 +304,7 @@ class GiftRun(PageSession):
                 right = order and alike(order.name, good.name) and (order.count, order.total) == (want, good.price*want)
                 return order if right else None
             return check
-        order = self.act(lambda: self.click('good', point), form(1), f'没有打开{good.name}的兑换窗口')
+        self.act(lambda: self.click('good', point), form(1), f'没有打开{good.name}的兑换窗口')
         for want in range(2, count+1):
             before = recoveries()
             for attempt in range(3):
@@ -323,18 +323,45 @@ class GiftRun(PageSession):
                     break
                 if order.count != want - 1 or attempt == 2 or recoveries() != before:
                     raise RuntimeError(f'要调到 {want} 件，实际读到 {order.count} 件，没有购买')
+        def checked_order(previous=None):
+            current = ui.order(self.frame(), task)
+            expected = f'要买{good.name} {count} 件，总价 {cost}'
+            if not current:
+                raise RuntimeError(f'{expected}，未读清兑换详情，没有购买')
+            actual = f'实际读到{current.name} {current.count} 件，总价 {current.total}'
+            if (current.name, current.count, current.total) != (good.name, count, cost):
+                raise RuntimeError(f'{expected}，{actual}，没有购买')
+            if previous and (self.gate.resumed or not same(previous, current)):
+                raise RuntimeError(f'{actual}，画面中断或确认按钮位置变化，没有购买')
+            return current
+
         journal = self.gateway.journal
         journal.assert_clear()
+        # 加号可能延迟生效。两帧中任何一帧异常就停，不等它重新变对。
+        first = checked_order()
+        task.sleep(.15)
+        latest = checked_order(first)
         plan = ActionPlan('gift', 'gift_buy', 'gift_shop', 'gift_shop_confirm', f'古董币 {coins} → {coins-cost}',
                           mutating=True)
-        token = journal.begin(plan)
+        token = None
+
+        def before_press():
+            nonlocal token
+            self.guard()
+            if self.native.point is not None:
+                checked_order(latest)
+                self.guard()
+                if token is None:
+                    token = journal.begin(plan)
+
         try:
-            self.click('buy', order.confirm)
+            self.native.click_client('gift_buy', latest.confirm, before_press)
             self.wait(lambda frame: ui.received(frame, task), 10, '没看到「已获得」')
             self.act(lambda: self.click('blank', ui.BLANK), lambda frame: ui.coins(frame, task) == coins-cost,
                      '古董币变化不符')
         except Exception as error:
-            journal.mark_uncertain(token, '购买未核验：' + type(error).__name__)
+            if token is not None:
+                journal.mark_uncertain(token, '购买未核验：' + type(error).__name__)
             raise
         journal.confirm(token, plan.expected_effect)
         self.actions += 1
