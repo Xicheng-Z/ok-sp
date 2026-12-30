@@ -226,18 +226,6 @@ def deep(task):
         brief(key) not in TICKS and not few(task, key) for key in common(task))
 
 
-def few(task, key):
-    """两三格就放得下的选项，做成滑块；放不下的是空的。"""
-    words = [CHOICES.get(o, str(o)) for o in spec(task, key).get('options') or ()]
-    return words if len(words) in (2, 3) and max(map(len, words)) <= 5 else []
-
-
-def deep(task):
-    """还有这一行里放不下的设置，才另有一页。"""
-    return bool(getattr(task, 'advanced_keys', ())) or any(
-        brief(key) not in TICKS and not few(task, key) for key in common(task))
-
-
 class Helper(Tile):
     """一样辅助占一行：名字、常用的选项、开关。窗口窄了，选项换到下面。"""
     sink = .994
