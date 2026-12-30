@@ -15,16 +15,16 @@ from src import task_registry as registry
 from src.daily_flow import daily_order, roam_topup
 from src.look import glass
 from src.look.controls import tile as tile_mark, LEFT, Chips, Field, Menu, Pill, Roll, Segments, Toggle, blend, font, ramp, short as elide, wide
-from src.look.desk_meta import SYMBOL, after_items, setting_keys, common, daily_items, groups, short, shown
+from src.look.desk_meta import FIGHT as FIGHT_NAMES, SYMBOL, after_items, setting_keys, common, daily_items, groups, short, shown
 from src.look.melt import FOLD, seen
 from src.look.motion import CLOSE, OUT, PAGE, POP, WINDOW, Spring, clock, cut, mix
 from src.look.popups import Help, Twin
 from src.look.tasklist import TaskList
 from src.task_settings import ADVANCED, assist_hint, resume_label
 
-from src.look.board import LIST, GAP, TILE, TALL, SPACE_X, SPACE_Y, Tile, Panel, Sliding, Board, More, summary, snapped, picture
+from src.look.board import LIST, GAP, Tile, Panel, Sliding, Board, More, summary, snapped, picture
 from src.look.today import Today, Line, PlanRow, ClearButton
-from src.look.shelf import PAGES, SAY, Veil
+from src.look.shelf import PAGES, SAY, Veil, deep
 
 
 def deal(owner, parent, keys, kind):
@@ -88,27 +88,23 @@ def place_fields(fields, x, y, wide, gap):
 
 
 class AdvancedRow(Field):
-    """高级设置末尾的手动任务。运行和编辑都用执行器里的同一个实例。"""
+    """常驻任务最后一张卡：同一件事只做一次。运行和设置都用执行器里的同一个实例。"""
 
-    def __init__(self, sheet, task):
-        super().__init__(task, task.entry_title, 'line', text=task.entry_text, parent=sheet.rows)
-        self.setFixedHeight(self.control.height())
-        self.go.clicked.connect(lambda: sheet.desk.play(task))
-        self.settings.clicked.connect(sheet.toggle_settings)
+    def __init__(self, body, task):
+        super().__init__(task, task.entry_title, symbol='play', text=task.entry_text, parent=body)
+        self.go.clicked.connect(lambda: body.desk.play(task))
+        self.settings.clicked.connect(lambda: body.desk.page.select_task(task))
         self.refresh()
 
     def _make(self):
         buttons = QWidget()
-        self.go = Pill('glass', '运行', 'play', buttons)
+        self.go = Pill('soft', '运行', 'play', buttons)
         self.settings = Pill('soft', symbol='gear', parent=buttons)
         self.settings.setToolTip(self.name + '的设置')
         self.settings.setAccessibleName(self.settings.toolTip())
-        self.settings.move(self.go.width() + 4, 4)
-        buttons.setFixedSize(self.settings.x() + self.settings.width(), 64)
+        self.settings.move(self.go.width() + 4, 0)
+        buttons.setFixedSize(self.settings.x() + self.settings.width(), max(self.go.height(), self.settings.height()))
         return buttons
-
-    def parts(self):
-        return dict(name=QRectF(12, 0, 140, 36), text=QRectF(12, 38, self.width() - 24, 22))
 
     def refresh(self):
         active = base.task_active(self.task)
@@ -161,8 +157,6 @@ class Sheet(QWidget):
         self.rows = QWidget(self)
         self.rows.hide()
         self.keys = tile.settings() if isinstance(owner, Today) else tile.keys
-        task = registry.advanced_task(self.task) if tile.key == ADVANCED else None
-        self.action = AdvancedRow(self, task) if task else None
         self.all = None
         if not isinstance(owner, Today) and (tile.task is not owner.task
                 or extended.has_full_settings(self.task, tile)
@@ -213,38 +207,13 @@ class Sheet(QWidget):
         self.desk.close_sheet(True)
         self.desk.page.select_task(self.tile.task)
 
-    def toggle_settings(self):
-        # 同名设置也不能复用常驻的控件，它们写入不同的配置文件。
-        for field in self.fields:
-            field.hide()
-            field.deleteLater()
-        self.fields = []
-        if self.plan is not None:
-            self.plan.hide()
-            self.plan.setParent(None)
-            self.plan.deleteLater()
-            self.plan = None
-        editing = self.task is self.tile.task
-        self.task = self.action.task if editing else self.tile.task
-        self.keys = [*common(self.task), *self.task.advanced_keys] if editing else self.tile.keys
-        self.action.settings.set(symbol='back' if editing else 'gear')
-        self.action.settings.setToolTip('返回常驻设置' if editing else self.action.name + '的设置')
-        self.action.settings.setAccessibleName(self.action.settings.toolTip())
-        self.build()
-
     def arrange(self):
-        editing = self.task is not self.tile.task
-        top = self.action.height() if editing else 0
+        top = 0
         if self.ask:
-            self.ask.setGeometry(0, top, self.WIDE - 16, self.ask.height())
+            self.ask.setGeometry(0, 0, self.WIDE - 16, self.ask.height())
             self.ask.show()
-            top += self.ask.height()
+            top = self.ask.height()
         y = place_fields(self.fields, 0, top, self.WIDE - 16, 0)
-        if self.action:
-            self.action.setGeometry(0, 0 if editing else y, self.WIDE - 16, self.action.height())
-            self.action.show()
-            if not editing:
-                y += self.action.height()
         if self.plan is not None:
             high = max(44, self.plan.fit_height(self.WIDE - 16))
             self.plan.setGeometry(0, y, self.WIDE - 16, high)
@@ -284,7 +253,7 @@ class Sheet(QWidget):
             return
         self.on = on
         if self.rows.isVisible() or not self.images:
-            rows = sorted(filter(None, [self.ask, *self.fields, self.plan, self.all, self.action]), key=lambda f: f.y())
+            rows = sorted(filter(None, [self.ask, *self.fields, self.plan, self.all]), key=lambda f: f.y())
             self.images = [picture(f) for f in rows]
         self.rows.hide()
         self.shoot()
@@ -444,7 +413,7 @@ FIGHT = 74      # 「战斗时」那一行多高，和别的设置一样
 
 
 class Cards(QScrollArea):
-    """设置卡片，加上「更多设置」的几组。"""
+    """设置卡片。一项的设置都在这一页里，不再分出去。"""
     LEFT, MOST, TOP, DEEP = 30, 1100, 14, 34
     fade_edge, _fade = Sliding.fade_edge, Sliding._fade
 
@@ -456,6 +425,7 @@ class Cards(QScrollArea):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setStyleSheet('QScrollArea, QWidget#cards {background: transparent; border: none}')
         self.viewport().setAutoFillBackground(False)
+        self.setViewportMargins(0, 0, -9, 0)  # 滚动条盖在上面，不占位置，卡片右边的影子才不会被切掉一条
         self.body = CardsBody(desk, task, keys, more, self)
         self.body.setObjectName('cards')
         self.setWidget(self.body)
@@ -491,22 +461,45 @@ class CardsBody(Panel):
         self.area, self.keys, self.fields = area, keys, []
         self.config_type = task.config_type
         self.plan, self.plain_keys = None, []
-        self.tiles = [Tile(self, name, name, symbol, text, own, own) for name, symbol, own, text in more]
-        self.title = 0
+        self.tiles, self.title = [], 0
         self.fight = self.energy_key = None
+        once = registry.advanced_task(task) if more else None
+        self.action = AdvancedRow(self, once) if once else None
+        # 原来收在「更多设置」里的几组：战斗开关合成一行，其余接在常用的后面
+        extra = [k for _, _, own, _ in more for k in own]
+        chips = {k: FIGHT_NAMES[short(k)] for k in extra if short(k) in FIGHT_NAMES and type(task.config.get(k)) is bool}
+        self.rest = [k for k in extra if k not in chips]
+        if chips:
+            self.fighting(chips, '勾上的由助手来按，没勾的交给游戏。')
         if isinstance(getattr(desk, 'came', None), Today.make):
             from src.daily_flow import consumption_plan as cp
             if desk.came.key in (cp.AUTO, '自动重案回顾'):
                 self.energy_key = self.keys[0]
                 # 两样共用日常里的战斗开关，所以两页都放，看得到什么就按什么来
                 from src.daily_flow.modules import combat
-                self.combat_keys = {combat.LOCK_ONCE: '开场锁敌', '大招 Q': '大招 Q', '技能 E': '技能 E'}
-                chosen = [v for k, v in self.combat_keys.items() if task.config.get(k) is True]
-                self.fight = Chips(self.combat_keys.values(), chosen, self, 36, True)
-                self.fight.setAccessibleName('战斗时')
-                self.fight.setFixedSize(self.fight.sizeHint())
-                self.fight.changed.connect(self.combat_changed)
+                self.fighting({combat.LOCK_ONCE: '开场锁敌', '大招 Q': '大招 Q', '技能 E': '技能 E'},
+                              '平时交给游戏，勾上才由助手来按。')
         self.build()
+
+    def fighting(self, keys, text):
+        self.combat_keys, self.fight_text = keys, text
+        chosen = [v for k, v in keys.items() if self.task.config.get(k) is True]
+        self.fight = Chips(keys.values(), chosen, self, 36, True)
+        self.fight.setAccessibleName('战斗时')
+        self.fight.changed.connect(self.combat_changed)
+
+    def place_fight(self, x, y, wide):
+        """放不下就把开关挪到字的下面，再不够自己换行。"""
+        size = self.fight.sizeHint()
+        low = wide - size.width() - 18 < 330
+        if low:
+            size.setWidth(min(size.width(), round(wide - 72 - 18)))
+            size.setHeight(self.fight.heightForWidth(size.width()))
+        self.fight.setFixedSize(size)
+        self.fight_top, self.fight_high = y, FIGHT + (size.height() + 12 if low else 0)
+        self.fight.move(round(x + 72 if low else x + wide - size.width() - 18),
+                        round(y + FIGHT - 4 if low else y + (FIGHT - size.height()) / 2))
+        return y + self.fight_high + 10
 
     def combat_changed(self, chosen):
         for k, label in self.combat_keys.items():
@@ -571,6 +564,8 @@ class CardsBody(Panel):
         for field in self.fields:
             if short(field.key) in ('领取倍率', '体力药上限', '本轮精力预算', '预留精力'):
                 field.set_dim(allow is False)
+        if self.fight:
+            self.fight.set_chosen([v for k, v in self.combat_keys.items() if config.get(k) is True])
 
     def arrange(self):
         x, wide = Cards.LEFT, Cards.room(self.area.width())     # 滚动条出没时宽度不变
@@ -586,25 +581,23 @@ class CardsBody(Panel):
             y = place_fields(after, x, y, wide, 10)
             self.fields = [*before, *after]
         else:
-            y = place_fields(self.fields, x, Cards.TOP, wide, 10)
+            last = next((i for i, f in enumerate(self.fields) if f.key in self.rest), len(self.fields))
+            before, after = self.fields[:last], self.fields[last:]
+            y = place_fields(before, x, Cards.TOP, wide, 10)
+            if self.fight:
+                y = self.place_fight(x, y, wide)
+            y = place_fields(after, x, y, wide, 10)
+            self.fields = [*before, *after]
+        if self.action:
+            self.action.setGeometry(x, y, wide, self.action.minimumHeight())
+            self.action.show()
+            y += self.action.height() + 10
         self.title, reset = y + 10, self.desk.reset
         if reset.parent() is self:
             reset.move(int(x + wide - reset.width()), y + 4)
-        if self.tiles:
-            y += 40
-            n = max(1, min(4, int((wide + SPACE_X) // (TILE - 26 + SPACE_X))))
-            each = (wide - SPACE_X * (n - 1)) / n if wide < n * TILE + SPACE_X * (n - 1) else TILE
-            for i, tile in enumerate(self.tiles):
-                tile.w = each
-                tile.x.jump(x + i % n * (each + SPACE_X))
-                tile.y.jump(y + i // n * (TALL + SPACE_Y))
-            y += -(-len(self.tiles) // n) * (TALL + SPACE_Y)
-        elif reset.parent() is self:
             y += 36
-        if self.fight:
-            self.fight.move(round(x + wide - self.fight.width() - 18), round(y + (FIGHT - self.fight.height()) / 2))
-            self.fight_top = y
-            y += FIGHT + 10
+        if self.fight and self.plan is not None and self.plan_after is not None:
+            y = self.place_fight(x, y, wide)
         self.setMinimumHeight(int(y + 24))
         self.dims()
         self.update()
@@ -634,29 +627,24 @@ class CardsBody(Panel):
                         p.setBrush(Qt.NoBrush)
                         p.drawRoundedRect(box.adjusted(1, 1, -1, -1), 24, 24)
                 p.restore()
-        for tile in self.tiles:
-            if tile is not skip and (clip is None or clip.intersects(tile.rect())):
-                tile.paint(p, d)
+        if self.action:
+            glass.plate(p, QRectF(self.action.geometry()), 'card', d)
 
     def paintEvent(self, event):
         d = self.devicePixelRatioF()
         with QPainter(self) as p:
             p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform | QPainter.TextAntialiasing)
             p.setClipRect(event.rect())
-            if self.tiles:
-                p.setFont(font(13, 500))
-                p.setPen(theme.color('text_secondary'))
-                p.drawText(QRectF(Cards.LEFT + 4, self.title, 300, 20), Qt.AlignLeft | Qt.AlignVCenter, '更多设置')
             if self.fight:
                 x, y, lit = Cards.LEFT, self.fight_top, any(self.task.config.get(k) is True for k in self.combat_keys)
-                glass.plate(p, QRectF(x, y, self.wide, FIGHT), 'card', d, lit=.8 * lit)
+                glass.plate(p, QRectF(x, y, self.wide, self.fight_high), 'card', d, lit=.8 * lit)
                 tile_mark(p, QRectF(x + 16, y + (FIGHT - 42) / 2, 42, 42), 15, 'sword', 21, float(lit), d)
                 p.setPen(theme.color('text'))
                 p.setFont(font(14.5, 600))
                 p.drawText(QRectF(x + 72, y + FIGHT / 2 - 21, 260, 22), LEFT, '战斗时')
                 p.setPen(theme.color('text_secondary'))
                 p.setFont(font(12.5))
-                p.drawText(QRectF(x + 72, y + FIGHT / 2 + 1, 320, 18), LEFT, '平时交给游戏，勾上才由助手来按。')
+                p.drawText(QRectF(x + 72, y + FIGHT / 2 + 1, 320, 18), LEFT, self.fight_text)
             self.scene(p, d)
             self.desk.soften(p, self)
 
@@ -976,16 +964,20 @@ class Desk(QWidget):
         self.host_sky(p)
         p.restore()
 
+    def casting(self):
+        """影子会落到清单上边的：标题那排玻璃按钮、方案那排和「清空」。"""
+        return [one for one in (self.plan_row, self.clear_button, self.back, self.schedule, self.hold, self.go, self.dots)
+                if not one.isHidden()]
+
     def thrown(self):
-        """方案那排和「清空」现在投下什么样的影子。"""
-        return tuple((one.geometry().getRect(), one.mood()) for one in (self.plan_row, self.clear_button)
-                     if not one.isHidden())
+        """它们现在投下什么样的影子。"""
+        return tuple((one.geometry().getRect(), one.mood()) for one in self.casting())
 
     def throw(self, p, widget):
         """它们的影子也是底图的一部分：清单从底下滚过去、贴着上边淡出时，影子不能被齐齐盖掉。"""
         p.translate(-QPointF(widget.mapTo(self.right, QPoint())))
-        for one in (self.plan_row, self.clear_button):
-            area = None if one.isHidden() else one.reach(QRegion(self.right.rect()))
+        for one in self.casting():
+            area = one.reach(QRegion(self.right.rect()))
             if area:
                 p.drawPixmap(area.topLeft(), one._shadow(area))
 
@@ -1151,6 +1143,8 @@ class Desk(QWidget):
             button.hide()
 
     def show_task(self, task, trigger):
+        if trigger and task is not None and not deep(task):     # 「辅助」那一行里就调完了，没有单独的一页
+            return self.show_shelf('辅助')
         detail = self.page.detail
         detail.task, detail.is_trigger = task, trigger
         if task is self.task and self.came is None:
@@ -1237,7 +1231,7 @@ class Desk(QWidget):
                 yield
             body = view.body
             body.resize(self.right.width() - GAP + Cards.LEFT, body.height())
-            body.keys = common(task)
+            body.keys = [*common(task), *body.rest]
             yield from deal_rows(body, body, shown(task, body.keys), 'card')
             self.making = None
             self.cards = view
@@ -1816,7 +1810,7 @@ class Desk(QWidget):
         self.list.refresh()
         if self.shelf:
             self.shelf.refresh()
-        action = self.sheet.action if self.sheet else None
+        action = self.cards.body.action if self.cards else None
         if action:
             action.refresh()
         task = self.task

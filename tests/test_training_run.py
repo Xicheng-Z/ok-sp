@@ -30,7 +30,7 @@ class TrainingRunTest(unittest.TestCase):
     def test_gate_holds_w_until_first_prompt_and_rechecks_before_f(self):
         gate = tr.Scene('gate_walk')
         prompt = tr.Scene('open_prompt')
-        views = iter([gate]*9 + [prompt]*4)
+        views = iter([gate]*9 + [prompt]*5)
         actions = []
         def press(keys, duration, guard, release_when=None):
             if keys == ('f',):
@@ -48,6 +48,78 @@ class TrainingRunTest(unittest.TestCase):
                        lambda reward: next(views), lambda: None)
         self.assertEqual(actions, ['down', 'up', 'f'])
 
+    def test_steps_back_when_the_prompt_was_passed(self):
+        """12-30 实机：「开启历练」走过去只露面约 0.7 秒，松手时已经过头。往回退到又看见为止，再按 F。"""
+        gate, prompt, gone = tr.Scene('gate_walk'), tr.Scene('open_prompt'), tr.Scene('world')
+        half = tr.Scene(detail=tr.HALF_PROMPT[0])
+        for seen in ([gate, prompt], [gate, gate], [gate, half]):
+            back = [gone, gate, prompt]
+            with self.subTest(seen=[v.page for v in seen]):
+                now, keys, flags = [0.], [], []
+                self.task.sleep = lambda n: now.__setitem__(0, now[0]+n)
+                views = iter([gate]*3 + seen + back + [prompt]*4)
+
+                def sample(reward=False, *, walking=False):
+                    flags.append(walking)
+                    return next(views)
+
+                def press(buttons, duration, guard, release_when=None):
+                    keys.append(buttons[0])
+                    if buttons == ('f',):
+                        raise StopIteration('开启历练')
+                    looks = [release_when() for _ in seen] if buttons == ('w',) else [release_when() for _ in back[1:]]
+                    self.assertEqual(looks[-1], buttons == ('s',) or seen[-1] is not gate)
+                    now[0] += duration
+                with patch.object(tr, 'monotonic', lambda: now[0]), self.assertRaisesRegex(StopIteration, '开启历练'):
+                    tr.execute(self.task, SimpleNamespace(activity_keys=press), Mock(), self.journal, sample, lambda: None)
+                self.assertEqual(keys, ['w', 's', 'f'])
+                # 只有按着键的时候才不认字；起步前、停下后和按 F 之前都照旧认全
+                self.assertEqual(flags[:3+len(seen)+3], [False]*3 + [True]*len(seen) + [False] + [True]*2)
+                self.assertFalse(any(flags[3+len(seen)+3:]))
+
+    def test_never_steps_back_on_another_screen(self):
+        """提示没了，但画面已经是加载、战斗、菜单或认不出的：一下都不退，也不按 F。退到一半变了，马上松手。"""
+        gate, prompt = tr.Scene('gate_walk'), tr.Scene('open_prompt')
+        others = [tr.Scene('loading', detail='37%'), tr.Scene('battle'), tr.Scene('menu'), tr.Scene('list', (872, 458), 240),
+                  tr.Scene('difficulty', (210, 388), 240, 4), tr.Scene()]
+        for halfway in (False, True):
+            for other in others:
+                with self.subTest(other=other.page, halfway=halfway):
+                    now, keys, looks = [0.], [], []
+                    self.task.sleep = lambda n: now.__setitem__(0, now[0]+n)
+                    views = iter([gate]*3 + [prompt] + ([gate] if halfway else []))
+
+                    def sample(reward=False, *, walking=False):
+                        now[0] += .1
+                        return next(views, other)
+
+                    def press(buttons, duration, guard, release_when=None):
+                        keys.append(buttons[0])
+                        looks.append(release_when())
+                        self.assertTrue(looks[-1])      # 第一眼就该松手
+                    with patch.object(tr, 'monotonic', lambda: now[0]), self.assertRaises(RuntimeError):
+                        tr.execute(self.task, SimpleNamespace(activity_keys=press), Mock(), self.journal, sample, lambda: None)
+                    self.assertEqual(keys, ['w', 's'] if halfway else ['w'])
+
+    def test_never_steps_back_from_the_chest_on_another_screen(self):
+        for other in ('loading', 'battle', 'unknown', 'world'):
+            with self.subTest(other=other):
+                self.moves.clear()
+                self.other = tr.Scene(other)
+                with self.assertRaises(RuntimeError):
+                    self.play(self.first, 'elsewhere')
+                self.assertEqual(self.moves[-1], 'w')
+                self.assertFalse(self.journal.has_pending())
+
+    def test_steps_back_to_the_chest_when_the_prompt_was_passed(self):
+        """12-30 实机：走到宝箱旁看到「领取」就松手，人又滑了一点，提示没了，整场停下没领。"""
+        receipt = tr.TrainingReceipt()
+        self.play(self.first, 'passed', receipt=receipt)
+        at = self.moves.index('s')
+        self.assertEqual(self.moves[at-1:at+2], ['w', 's', 'f'])
+        self.assertEqual(self.moves.count('s'), 1)
+        self.assertTrue(receipt.verified)
+
     def test_gear_walk_only_after_direct_travel_and_landing(self):
         from src.daily_flow.modules import training_queue
         travel = tr.Scene('travel', (1624,986))
@@ -55,7 +127,7 @@ class TrainingRunTest(unittest.TestCase):
         for target in ('狼王的狩猎', '督察的管制', '乱党的骚动', '滚石的炮火'):
             for frames in (0, 3, 9):
                 with self.subTest(target=target, frames=frames):
-                    views = iter([(True, v) for v in [tr.Scene()]*2 + [gate]*frames + [prompt]*(3 if frames else 2)]
+                    views = iter([(True, v) for v in [tr.Scene()]*2 + [gate]*frames + [prompt]*(4 if frames else 2)]
                                  + [(False, prompt)])
                     actions = []
                     def sample(reward=False, *, landing=False):
@@ -81,7 +153,7 @@ class TrainingRunTest(unittest.TestCase):
                     self.assertEqual(actions, ['training_travel'] + (['w'] if frames else []) + ['f'])
 
     def test_gear_never_presses_f_without_confirmed_prompt(self):
-        for state, expected in ((tr.Scene(), []), (tr.Scene('gate_walk'), ['w'])):
+        for state, expected in ((tr.Scene(), []), (tr.Scene('gate_walk'), ['w', 's'])):
             now, keys = [0.], []
             self.task.sleep = lambda n: now.__setitem__(0, now[0]+n)
             def press(buttons, duration, guard, release_when=None):
@@ -147,7 +219,7 @@ class TrainingRunTest(unittest.TestCase):
     def play(self, start, outcome=None, *, initial='single', energy=240, policy=None, receipt=None,
              direct_only=True, guard=lambda: None, measure_turn=None, result_sample=None,
              auto_rate=False, prepare=None, charge_limits=None, payout_sample=None):
-        state = [start]
+        state, passed = [start], {}
         regen = {'regen': 1, 'regen_big': 3, 'drop': -1}.get(outcome, 0)
         def one():
             return tr.Scene('single',(1132,762),180 if outcome == 'changed' else energy+regen,alternate=(1314,611))
@@ -189,6 +261,10 @@ class TrainingRunTest(unittest.TestCase):
         def keys(buttons, seconds, guard, release_when=None):
             guard()
             self.moves.append(buttons[0])
+            if outcome == 'passed' and buttons == ('s',):
+                passed['back'] = True
+                self.assertTrue(release_when())
+                return
             if outcome == 'cross' and buttons[0] == 'd':
                 state[0] = tr.Scene('reward_walk', reward_marker=(810, 330))
                 return
@@ -287,6 +363,10 @@ class TrainingRunTest(unittest.TestCase):
                 if self.clock() < shown:
                     return tr.Scene('world')
             page = state[0].page
+            if outcome in ('passed', 'elsewhere') and page == 'reward_prompt' and not passed.get('back'):
+                passed['shown'] = passed.get('shown', 0)+1
+                if passed['shown'] > 2:     # 松手后又滑了一点，提示没了
+                    return tr.Scene('reward_world') if outcome == 'passed' else self.other
             if page in ('single', 'double') and payout_sample:
                 return payout_sample(page)
             if outcome == 'cap_change' and page == 'single':
