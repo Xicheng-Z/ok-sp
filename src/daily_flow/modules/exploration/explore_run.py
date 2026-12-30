@@ -10,7 +10,7 @@ from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.ocr import uid
-from src.daily_flow.player_input import PlayerInput, f10_down
+from src.daily_flow.player_input import PlayerInput, f10_down, player_idle
 
 from .chest_open import open_once
 from .chest_progress import ChestProgress, ProgressError, Status
@@ -290,22 +290,43 @@ class _Patrol:
                 return self.summary('本站未确认开箱和到账，停止巡宝')
 
 
+def _activation_held() -> bool:
+    """鼠标切入、Alt+Tab、任务栏和窗口选择的按键可能在获得焦点后才松开。"""
+    import win32api
+
+    return any(win32api.GetAsyncKeyState(k) & 0x8000 for k in (1, 2, 4, 5, 6, 9, 13, 16, 17, 18, 91, 92))
+
+
 def _wait_focus(task, interaction, lease, gateway) -> bool:
     """从助手页启动时给玩家切回游戏的时间。只等首次切换，巡宝中失焦直接停止。"""
     capture = task.executor.method
     window = getattr(capture, 'hwnd_window', None)
     hwnd = getattr(window, 'hwnd', None)
     deadline = min(monotonic() + 8, gateway.deadline)
+    focused = False
+    released = None
     while hwnd and monotonic() < deadline:
         lease.assert_valid()
         check_key_runtime(task)
         if (f10_down() or task.executor.interaction is not interaction or interaction.post_enabled() is not False
                 or task.executor.method is not capture or capture.hwnd_window is not window or window.hwnd != hwnd):
             return False
-        if _foreground() == hwnd:
-            return True
-        task.info_set('探索进度', '请在 8 秒内切回游戏，助手不会主动切换窗口')
-        task.sleep(.1)
+        if _foreground() != hwnd:
+            if focused:
+                return False
+            task.info_set('探索进度', '请在 8 秒内切回游戏，助手不会主动切换窗口')
+            task.sleep(.1)
+            continue
+        focused = True
+        # PlayerInput 会把松开事件也算作手动接管。先等切窗动作结束，再开始监听。
+        if _activation_held():
+            released = None
+        elif released is None:
+            released = monotonic()
+        elif monotonic() - released >= .15 and player_idle() >= .15:
+            return monotonic() < deadline and _foreground() == hwnd and not f10_down()
+        task.info_set('探索进度', '请松开切窗按键和鼠标，等待游戏焦点稳定')
+        task.sleep(.03)
     return False
 
 

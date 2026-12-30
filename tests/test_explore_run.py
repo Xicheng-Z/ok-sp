@@ -53,6 +53,7 @@ class PatrolTests(TestCase):
         self.enterContext(patch.object(step_walk, 'sleep', self.wait))
         for name, value in {
             'time': lambda: self.now, 'monotonic': lambda: self.now, '_foreground': lambda: self.front,
+            '_activation_held': lambda: False, 'player_idle': lambda: 1.,
             'uid': lambda *_: self.number, 'f10_down': lambda: False, 'load_routes': lambda: self.data,
             'StationEyes': self.eyes, 'read_scene': self.read, 'ActionJournal': lambda: self.journal,
             'task_input': lambda task: nullcontext(self.native), 'acquire_window_lease': self.leases.acquire,
@@ -202,6 +203,56 @@ class PatrolTests(TestCase):
             with patch.object(run, 'f10_down', return_value=True):
                 self.assertIn('前台等待', self.start())
             self.assertAlmostEqual(self.now, 108, delta=.11)
+        desk.foreground_input.assert_not_called()
+        self.assertFalse(self.events)
+
+    def test_activation_release_and_idle_precede_takeover_monitor(self):
+        desk = self.task.executor.interaction
+        desk.post_enabled = lambda: False
+        self.native.is_background = False
+        self.native._no_steal_focus = True
+        self.native._post = None
+        self.native.on_destroy = Mock()
+        desk.foreground_input = Mock(return_value=self.native)
+        self.front = self.native.target
+        armed = []
+
+        def monitor(**kwargs):
+            armed.append(self.now)
+            # 新接管仍立即生效，不能清除 PlayerInput 已经记录的输入。
+            return nullcontext(NS(acting=lambda: False, any_input=True))
+
+        with (patch.object(run, '_activation_held', lambda: self.now < 100.34),
+              patch.object(run, 'player_idle', lambda: self.now - 100.42),
+              patch.object(run, 'PlayerInput', monitor)):
+            self.assertIn('手动接管', self.start())
+        self.assertEqual(len(armed), 1)
+        self.assertGreaterEqual(armed[0], 100.57)
+        self.assertLess(armed[0], 100.62)
+        self.assertFalse(self.events)
+
+    def test_focus_settling_keeps_original_deadline_window_and_stop_checks(self):
+        desk = self.task.executor.interaction
+        desk.post_enabled = lambda: False
+        desk.foreground_input = Mock()
+        for cause in ('held', 'lost', 'rebound', 'f10'):
+            with self.subTest(cause=cause):
+                self.now = 100.
+                self.front = self.native.target
+                self.native.hwnd_window.hwnd = self.native.target
+
+                def wait(amount):
+                    self.wait(amount)
+                    if cause == 'lost':
+                        self.front = 222
+                    if cause == 'rebound':
+                        self.native.hwnd_window.hwnd = 999
+
+                self.task.sleep = wait
+                with (patch.object(run, '_activation_held', return_value=cause == 'held'),
+                      patch.object(run, 'f10_down', lambda: cause == 'f10' and self.now > 100.)):
+                    self.assertIn('前台等待', self.start())
+                self.assertAlmostEqual(self.now, 108 if cause == 'held' else 100.03, delta=.031)
         desk.foreground_input.assert_not_called()
         self.assertFalse(self.events)
 
