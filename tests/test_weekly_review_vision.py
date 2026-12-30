@@ -43,12 +43,16 @@ def _visual_frame(kind):
         frame[ry0:ry1, rx0 + 460:rx1] = (10, 10, 10)    # 暗底（约 50% ∈ [0.12, 0.66]）
         frame[by0 + 20:by1 - 20, bx0 + 20:bx1 - 20] = (140, 210, 235)  # 米黄（H≈22, S≈103, V=235）
     elif kind == 'claim_success':
+        frame[:] = (15, 15, 15)  # 结算页整体压暗（mean<=75, dark>=0.30）
         tx0, ty0, tx1, ty1 = vision.CLAIM_VISUAL_RESULT_TOP
         bx0, by0, bx1, by1 = vision.CLAIM_VISUAL_RESULT_BOTTOM
         frame[ty0 + 20:ty0 + 120, tx0 + 100:tx0 + 300] = (240, 120, 40)  # 亮且饱和冷蓝
         frame[by0 + 20:by0 + 80, bx0 + 100:bx0 + 260] = (220, 220, 220)  # 底部亮起
     elif kind == 'exhausted_notice':
-        frame[:] = (15, 15, 15)  # 全屏暗底（row_dark=1.0, mean=15<=60, row_blue=0）
+        frame[:] = (30, 30, 30)  # 深暗提示底 + 居中正文与左右按钮亮区
+        frame[515:535, 760:1160] = (220, 220, 220)
+        frame[636:640, 750:810] = (220, 220, 220)
+        frame[636:640, 1090:1150] = (220, 220, 220)
     return frame
 
 
@@ -120,17 +124,30 @@ class VisionMonkeypatchSeamTests(unittest.TestCase):
         frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
         task = SimpleNamespace()
 
-        with patch.object(runner, '_claim_visual_state', return_value='victory'):
+        with patch.object(runner, '_claim_visual_state', return_value='victory'), \
+                patch.object(runner, '_read', return_value=_words('历练完成')):
             self.assertTrue(runner._victory_visible(task, frame))
             self.assertIsNone(runner._claim_panel(task, frame))
             self.assertFalse(runner._claim_exhausted_notice(task, frame))
             self.assertFalse(runner._claim_result_visible(task, frame))
 
-        with patch.object(runner, '_claim_visual_state', return_value='exhausted_notice'):
+        with patch.object(runner, '_claim_visual_state', return_value='victory'), \
+                patch.object(runner, '_read', return_value=_words('击败“首领”')):
+            self.assertFalse(runner._victory_visible(task, frame))
+
+        with patch.object(runner, '_claim_visual_state', return_value='exhausted_notice'), \
+                patch.object(runner, '_read', return_value=_words('可获取奖励次数已达上限')):
             self.assertTrue(runner._claim_exhausted_notice(task, frame))
 
-        with patch.object(runner, '_claim_visual_state', return_value='claim_success'):
+        with patch.object(runner, '_claim_visual_state', return_value='exhausted_notice'), \
+                patch.object(runner, '_read', return_value=_words('历练完成')):
+            self.assertFalse(runner._claim_exhausted_notice(task, frame))
+            self.assertFalse(runner._victory_visible(task, frame))
+
+        with patch.object(runner, '_claim_visual_state', return_value='claim_success'), \
+                patch.object(runner, '_read', return_value=_words('历练完成')):
             self.assertTrue(runner._claim_result_visible(task, frame))
+            self.assertFalse(runner._victory_visible(task, frame))
 
         def fake_read(_task, _frame, region):
             if region == runner.PANEL_ROW_REGION:
@@ -142,6 +159,7 @@ class VisionMonkeypatchSeamTests(unittest.TestCase):
         with patch.object(runner, '_claim_visual_state', return_value='reward_panel'), \
                 patch.object(runner, '_read', side_effect=fake_read):
             panel = runner._claim_panel(task, frame)
+            self.assertEqual(runner._claim_panel_readings(task, frame), (120, 240, 60))
         self.assertIsInstance(panel, vision.ClaimPanel)
         self.assertEqual(panel, vision.ClaimPanel(120, 240, 60, visually_confirmed=True))
 
@@ -170,11 +188,19 @@ class VisionPixelBehaviorAndSafetyTests(unittest.TestCase):
             with self.subTest(expected=expected):
                 self.assertEqual(vision.claim_visual_state(_visual_frame(expected)), expected)
 
-        # 优先级验证：victory 高于 reward_panel；reward_panel 高于 claim_success。
+        # 纯黑 / 均匀深灰转场帧必须返回 other，绝不误判为 exhausted_notice。
+        for shade in (0, 15, 30):
+            self.assertEqual(vision.claim_visual_state(np.full((1080, 1920, 3), shade, dtype=np.uint8)), 'other')
+
+        # 优先级验证：reward_panel / claim_success 高于 victory；reward_panel 高于 claim_success。
         both_vr = _visual_frame('reward_panel')
         x0, y0, _, _ = vision.VICTORY_REGION
         both_vr[y0 + 10:y0 + 25, x0 + 10:x0 + 65] = (230, 230, 230)
-        self.assertEqual(vision.claim_visual_state(both_vr), 'victory')
+        self.assertEqual(vision.claim_visual_state(both_vr), 'reward_panel')
+
+        both_vc = _visual_frame('claim_success')
+        both_vc[y0 + 10:y0 + 25, x0 + 10:x0 + 65] = (230, 230, 230)
+        self.assertEqual(vision.claim_visual_state(both_vc), 'claim_success')
 
         both_rc = _visual_frame('reward_panel')
         tx0, ty0, _, _ = vision.CLAIM_VISUAL_RESULT_TOP
@@ -193,22 +219,31 @@ class VisionPixelBehaviorAndSafetyTests(unittest.TestCase):
             np.zeros((1440, 2560, 3), dtype=np.uint8),
             np.zeros((2160, 3840, 3), dtype=np.uint8),
             np.zeros((1080, 1920), dtype=np.uint8),
+            np.zeros((1080, 1920, 1), dtype=np.uint8),
         )
         for sample in bad_inputs:
             self.assertIsNone(vision.glow_line(sample))
             self.assertIsNone(vision.glow_point(sample))
             self.assertIsNone(vision.eternal_glow_point(sample))
             self.assertIsNone(vision.roof_point(sample))
+            self.assertIsNone(vision.far_glow(sample))
             self.assertIsNone(vision.claim_visual_metrics(sample))
             self.assertEqual(vision.claim_visual_state(sample), 'other')
 
-        # 非 uint8 的 1080p 帧在 claim_visual_metrics 中可安全转换；只读帧不得就地修改。
+        # 非 uint8 的 1080p 帧在 claim_visual_metrics 中可安全转换；只读 BGR/BGRA 帧不得就地修改。
         ro = _synthetic_orb_frame(960, 390)
         ro.flags.writeable = False
         self.assertIsNotNone(vision.glow_point(ro))
         self.assertIsNotNone(vision.glow_line(ro))
         self.assertIsNone(vision.roof_point(ro))
         self.assertIsNone(vision.eternal_glow_point(ro))
+        bgra = np.zeros((1080, 1920, 4), dtype=np.uint8)
+        bgra[:, :, 3] = 255
+        bgra[280:390, 800:1100, :3] = (180, 120, 100)
+        bgra.flags.writeable = False
+        self.assertIsNotNone(vision.roof_point(bgra))
+        self.assertIsNone(vision.glow_point(bgra))
+        self.assertIsNotNone(vision.claim_visual_metrics(bgra))
         f32 = _visual_frame('victory').astype(np.float32)
         f32.flags.writeable = False
         self.assertEqual(vision.claim_visual_state(f32), 'victory')
@@ -233,6 +268,80 @@ class VisionPixelBehaviorAndSafetyTests(unittest.TestCase):
         self.assertIsNone(vision.claim_world_energy(task, panel_frame, read=raise_runtime))
         with self.assertRaises(ValueError):
             vision.claim_world_energy(task, panel_frame, read=raise_value)
+
+    def test_claim_panel_readings_rejects_decimal_and_split_or_cross_row_cost_digits(self):
+        task = SimpleNamespace()
+        frame = SimpleNamespace()
+        energy = [SimpleNamespace(text='120/240', x=.93, y=.055)]
+
+        def read_with(row_words):
+            def _reader(_t, _f, region):
+                return row_words if region == vision.PANEL_ROW_REGION else energy
+            return _reader
+
+        # 正常单行、全角数字、分框标签+完整数字、以及不同行的 x1 + 消耗×60 仍正常解析。
+        for label, row_words, expected_cost in (
+            ('标准单行', _words('x1', '消耗×60领取奖励'), 60),
+            ('全角数字', _words('消耗×６０领取奖励'), 60),
+            ('跨行前置x1与消耗行', [SimpleNamespace(text='×1', x=.32, y=.43),
+                                    SimpleNamespace(text='消耗×60获取奖励', x=.45, y=.48)], 60),
+            ('同行非数字与数字分框', [SimpleNamespace(text='消耗×', x=.35, y=.45),
+                                      SimpleNamespace(text='60', x=.42, y=.45),
+                                      SimpleNamespace(text='领取奖励', x=.50, y=.45)], 60),
+        ):
+            with self.subTest(ok=label):
+                self.assertEqual(vision.claim_panel_readings(task, frame, read=read_with(row_words)),
+                                 (120, 240, expected_cost))
+
+        # 小数点、逗号、中文句点、数字间空格、上标/非 ASCII 数字、跨行或同行的拆数框一律拒绝。
+        for label, row_words in (
+            ('小数6.0', _words('消耗×6.0领取奖励')),
+            ('全角小数6．0', _words('消耗×６．０领取奖励')),
+            ('小数60.0', _words('消耗×60.0获取奖励')),
+            ('逗号6,0', _words('消耗×6,0领取奖励')),
+            ('中文句点6。0', _words('消耗×6。0领取奖励')),
+            ('中点6·0', _words('消耗×6·0领取奖励')),
+            ('数字间空格6 0', _words('消耗×6 0领取奖励')),
+            ('数字间双空格6  0', _words('消耗×6  0领取奖励')),
+            ('百分号60%', _words('消耗×60%领取奖励')),
+            ('上标6⁰', _words('消耗×6⁰领取奖励')),
+            ('数学粗体𝟞𝟘', _words('消耗×𝟞𝟘领取奖励')),
+            ('圈数⑩', _words('消耗×⑩领取奖励')),
+            ('分数½', _words('消耗×½领取奖励')),
+            ('非ASCII数字٦0', _words('消耗×٦0领取奖励')),
+            ('跨行拆数6与0', [SimpleNamespace(text='消耗×6', x=.40, y=.43),
+                              SimpleNamespace(text='0领取奖励', x=.40, y=.48)]),
+            ('跨行仅数字6与0', [SimpleNamespace(text='消耗×', x=.35, y=.43),
+                                SimpleNamespace(text='6', x=.42, y=.43),
+                                SimpleNamespace(text='0', x=.42, y=.48),
+                                SimpleNamespace(text='领取奖励', x=.48, y=.48)]),
+            ('同行数字分框6与0', [SimpleNamespace(text='消耗×6', x=.38, y=.45),
+                                  SimpleNamespace(text='0领取奖励', x=.46, y=.45)]),
+        ):
+            with self.subTest(reject=label):
+                self.assertEqual(vision.claim_panel_readings(task, frame, read=read_with(row_words)),
+                                 (120, 240, None))
+
+    def test_claim_panel_readings_preserves_raw_ocr_boxes_on_real_ndarray_frame(self):
+        """走真实 task.ocr 路径（不经 words_from_boxes 提前折叠）：全角 ６０ 放行，6⁰ / 6 0 / 6  0 / 𝟞𝟘 / 60% / 6.0 一律拒认。"""
+        real_frame = _visual_frame('reward_panel')
+
+        def run_raw(row_text):
+            def ocr(*, frame, **_kwargs):
+                # PANEL_ROW_REGION 3x 缩放后宽 1200；PANEL_ENERGY_REGION 3x 缩放后宽 297。
+                if frame.shape[1] >= 1000:
+                    return [SimpleNamespace(name=row_text, x=100, y=80, width=400, height=40)]
+                return [SimpleNamespace(name='120/240', x=20, y=20, width=180, height=40)]
+
+            return vision.claim_panel_readings(SimpleNamespace(ocr=ocr), real_frame)
+
+        self.assertEqual(run_raw('消耗×６０领取奖励'), (120, 240, 60))
+        self.assertEqual(run_raw('消耗 60 点精力获得奖励'), (120, 240, 60))
+        for bad in ('消耗×6.0领取奖励', '消耗×6⁰领取奖励', '消耗×6 0领取奖励',
+                    '消耗×6  0领取奖励', '消耗×𝟞𝟘领取奖励', '消耗×60%领取奖励',
+                    '消耗×⑩领取奖励', '消耗×½领取奖励', '消耗×٦0领取奖励'):
+            with self.subTest(raw_ocr=bad):
+                self.assertEqual(run_raw(bad), (120, 240, None))
 
 
 if __name__ == '__main__':

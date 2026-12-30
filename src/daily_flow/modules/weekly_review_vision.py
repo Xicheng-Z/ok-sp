@@ -4,7 +4,9 @@
 """
 from dataclasses import dataclass
 from functools import cache
+import math
 import re
+from unicodedata import category, normalize
 
 from src.daily_flow.modules.training_vision import _read
 from src.training import _energy
@@ -12,6 +14,9 @@ from src.training import _energy
 # 战后领奖（离线用实机截图 08/09/10 核对过 OCR 区域；自动流程尚未实机闭环）。
 VICTORY_REGION = (45, 238, 390, 315)   # 击杀 Boss 后左上角「历练完成」
 PROMPT_REGION = (985, 535, 1300, 590)  # 走到光点旁边时 F 键右边的字
+# 打完没领到、要退出副本或核对耗尽提示时看的窗口正文与左右按钮区域。
+NOTICE_TEXT_REGION = (640, 490, 1280, 565)
+NOTICE_LEFT_REGION, NOTICE_RIGHT_REGION = (680, 610, 900, 672), (1020, 610, 1240, 672)
 PANEL_TITLE_REGION = (450, 250, 760, 335)
 PANEL_DESC_REGION = (530, 340, 1080, 405)
 PANEL_ROW_REGION = (560, 440, 960, 535)
@@ -94,24 +99,56 @@ class ClaimPanel:
     visually_confirmed: bool = False
 
 
+def has_finite_coords(words):
+    return bool(words) and all(
+        not isinstance(getattr(word, 'x', None), bool)
+        and not isinstance(getattr(word, 'y', None), bool)
+        and isinstance(getattr(word, 'x', None), (int, float))
+        and isinstance(getattr(word, 'y', None), (int, float))
+        and math.isfinite(word.x) and math.isfinite(word.y)
+        for word in words)
+
+
 def joined_text(task, frame, region, *, read=None):
     reader = _read if read is None else read
-    return ''.join(word.text.strip().replace(' ', '')
-                   for word in reader(task, frame, region))
+    words = list(reader(task, frame, region) or ())
+    if len(words) > 1 and has_finite_coords(words):
+        words = [word for row in group_reading_rows(words) for word in row]
+    return ''.join(word.text.strip().replace(' ', '') for word in words)
 
 
 def compact_text(text):
     return _PUNCTUATION.sub('', text)
 
 
+def bgr_frame(frame, *, cast_uint8=False):
+    """校验 1920x1080 至少 3 通道的图像并返回 3 通道视图（兼容 4 通道 BGRA，不修改原帧）。"""
+    dtype = getattr(frame, 'dtype', None)
+    shape = getattr(frame, 'shape', None)
+    if dtype is None or shape is None or len(shape) != 3 or tuple(shape[:2]) != (1080, 1920) or shape[2] < 3:
+        return None
+    bgr = frame[:, :, :3]
+    if getattr(dtype, 'name', None) != 'uint8':
+        if not cast_uint8 or not hasattr(bgr, 'astype'):
+            return None
+        import numpy as np
+        try:
+            bgr = bgr.astype(np.uint8)
+        except (TypeError, ValueError):
+            return None
+    return bgr
+
+
 def victory_visible(task, frame, *, read=None, visual_state=None):
-    """战后「历练完成」：左上角白色成就字样的像素占比 + 场景亮度，不读文字。"""
-    # 旧单测用不带像素的 SimpleNamespace 假画面驱动 OCR 文字桩；真实截屏始终是
-    # 带 astype 的 numpy 图像，走纯像素分型。只为测试替身保留文字桩兼容。
+    """战后「历练完成」：真实画面先排除弹窗再以 OCR 交叉核对左上角「历练完成」。"""
     if not hasattr(frame, 'astype'):
-        return '历练完成' in joined_text(task, frame, VICTORY_REGION, read=read)
+        return '历练完成' in compact_text(joined_text(task, frame, VICTORY_REGION, read=read))
+    if bgr_frame(frame, cast_uint8=True) is None:
+        return False
     state = claim_visual_state if visual_state is None else visual_state
-    return state(frame) == 'victory'
+    if state(frame) in ('reward_panel', 'claim_success', 'exhausted_notice'):
+        return False
+    return '历练完成' in compact_text(joined_text(task, frame, VICTORY_REGION, read=read))
 
 
 def glow_line(frame):
@@ -121,13 +158,12 @@ def glow_line(frame):
     它上下端的背景不同，但线本身仍是低饱和高亮。取最长竖向 run 及其相邻
     同高度列做加权，返回 (x, y)。不看形状中心，也不依赖整团光晕的面积。
     """
-    if getattr(frame, 'dtype', None) is None or getattr(frame, 'shape', None) is None:
-        return None
-    if tuple(frame.shape[:2]) != (1080, 1920) or len(frame.shape) != 3:
+    bgr = bgr_frame(frame)
+    if bgr is None:
         return None
     import cv2
     import numpy as np
-    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
     mask = ((hsv[:, :, 2] > GLOW_V_MIN) & (hsv[:, :, 1] < GLOW_S_MAX)
             & (hsv[:, :, 0] >= GLOW_H_MIN) & (hsv[:, :, 0] <= GLOW_H_MAX)).astype(np.uint8)
     x0, y0, x1, y1 = GLOW_REGION
@@ -187,13 +223,12 @@ def glow_point(frame, *, line=None):
     画面边缘进入时也只能按完整亮核定位，不能用画面中央凑巧存在的竖线代替。
     给测试的假帧不是 ndarray，这里返回 None，测试会 patch 这个函数。
     """
-    if getattr(frame, 'dtype', None) is None or getattr(frame, 'shape', None) is None:
-        return None
-    if tuple(frame.shape[:2]) != (1080, 1920) or len(frame.shape) != 3:
+    bgr = bgr_frame(frame)
+    if bgr is None:
         return None
     import cv2
     import numpy as np
-    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
     mask = ((hsv[:, :, 2] > GLOW_V_MIN) & (hsv[:, :, 1] < GLOW_S_MAX)
             & (hsv[:, :, 0] >= GLOW_H_MIN) & (hsv[:, :, 0] <= GLOW_H_MAX)).astype(np.uint8)
     x0, y0, x1, y1 = GLOW_REGION
@@ -244,14 +279,13 @@ def eternal_glow_point(frame):
     仅用于该副本的成品白光。近到整幅画面被光幕盖住时本函数会返回 None，
     调用方必须停步，不能把过曝画面或角色亮发当成方向。
     """
-    if getattr(frame, 'dtype', None) is None or getattr(frame, 'shape', None) is None:
-        return None
-    if tuple(frame.shape[:2]) != (1080, 1920) or len(frame.shape) != 3:
+    bgr = bgr_frame(frame)
+    if bgr is None:
         return None
     import cv2
     import numpy as np
 
-    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
     hue, saturation, value = cv2.split(hsv)
     mask = ((value > 190) & (saturation < 90)
             & (hue >= 90) & (hue <= 170)).astype(np.uint8)
@@ -310,14 +344,13 @@ def roof_point(frame):
     实拍 1920x1080「历练完成」抬头画面：蓝紫色天空是连续大区域，橙色场景
     与高亮白光不满足 conditions。只用连通域门槛与宽高过滤，不依赖模板。
     """
-    if getattr(frame, 'dtype', None) is None or getattr(frame, 'shape', None) is None:
-        return None
-    if tuple(frame.shape[:2]) != (1080, 1920) or len(frame.shape) != 3:
+    bgr = bgr_frame(frame)
+    if bgr is None:
         return None
     import cv2
     import numpy as np
-    blue, green, red = cv2.split(frame)
-    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    blue, green, red = cv2.split(bgr)
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
     value = hsv[:, :, 2]
     mask = ((blue.astype(np.int16) - red.astype(np.int16) > 10)
             & (blue.astype(np.int16) - green.astype(np.int16) > 5)
@@ -364,11 +397,12 @@ def _glow_shape(half):
 
 def far_glow(frame):
     """站在场地边上时远处的小光点；近处的由 glow_point 和 glow_line 认。"""
-    if getattr(frame, 'dtype', None) is None or tuple(getattr(frame, 'shape', ())[:2]) != (1080, 1920):
+    bgr = bgr_frame(frame)
+    if bgr is None:
         return None
     import cv2
     import numpy as np
-    hue, saturation, value = cv2.split(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV))
+    hue, saturation, value = cv2.split(cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV))
     mask = ((value > GLOW_EDGE_V_MIN-5) & (saturation < GLOW_EDGE_S_MAX+5)
             & (hue >= GLOW_EDGE_H_MIN) & (hue <= GLOW_EDGE_H_MAX)).astype(np.uint8)
     x0, y0, x1, y1 = GLOW_REGION
@@ -381,7 +415,7 @@ def far_glow(frame):
         if not (FAR_GLOW_WIDTH[0] <= width <= FAR_GLOW_WIDTH[1] and FAR_GLOW_HEIGHT[0] <= height <= FAR_GLOW_HEIGHT[1]
                 and area >= FAR_GLOW_AREA and (value[y:y+height, x:x+width] >= 250).sum() >= FAR_GLOW_CORE):
             continue
-        shape, cx, cy = max(_shape_at(frame, x+width//2, y+height//2, half) for half in FAR_GLOW_SIZES)
+        shape, cx, cy = max(_shape_at(bgr, x+width//2, y+height//2, half) for half in FAR_GLOW_SIZES)
         above = value[max(0, cy-34):cy-16].astype(int)
         beside = np.concatenate((above[:, max(0, cx-26):cx-14], above[:, cx+15:cx+27]), axis=1)
         if shape < FAR_GLOW_SHAPE or not beside.size or above[:, cx-3:cx+4].mean()-beside.mean() < FAR_GLOW_SHAFT:
@@ -435,15 +469,14 @@ def recovery_target(frame, *, glow=None, roof=None):
 
 
 def claim_visual_metrics(frame):
-    """从一帧 BGR 画面提取领奖链各状态的纯像素指标（不读任何文字）。"""
-    if (not hasattr(frame, 'astype') or getattr(frame, 'shape', None) is None
-            or tuple(frame.shape[:2]) != (1080, 1920) or len(frame.shape) != 3):
+    """从一帧 BGR/BGRA 画面提取领奖链各状态的纯像素指标（不读任何文字）。"""
+    if not hasattr(frame, 'astype'):
+        return None
+    bgr = bgr_frame(frame, cast_uint8=True)
+    if bgr is None:
         return None
     import cv2
-    import numpy as np
-    if getattr(frame, 'dtype', None) != np.uint8:
-        frame = frame.astype(np.uint8)
-    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
     h, s, v = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
 
     def frac(mask, box):
@@ -460,6 +493,7 @@ def claim_visual_metrics(frame):
     white = (v >= 150) & (s <= 55)
     dark = v < 40
     bright = v >= 170
+    lit = v >= 100
     return {
         'mean': float(v.mean()),
         'dark': float(dark.mean()),
@@ -470,6 +504,9 @@ def claim_visual_metrics(frame):
         'top_bright': frac(bright, CLAIM_VISUAL_RESULT_TOP),
         'top_blue': hsv_frac(100, 130, 90, 255, 45, 255, CLAIM_VISUAL_RESULT_TOP),
         'bottom_bright': frac(bright, CLAIM_VISUAL_RESULT_BOTTOM),
+        'notice_text_lit': frac(lit, NOTICE_TEXT_REGION),
+        'notice_left_lit': frac(lit, NOTICE_LEFT_REGION),
+        'notice_right_lit': frac(lit, NOTICE_RIGHT_REGION),
     }
 
 
@@ -477,36 +514,124 @@ def claim_visual_state(frame):
     """战后 UI 的画面分型：victory / reward_panel / exhausted_notice / claim_success / other。
 
     参考阈值来自真实 1920x1080 帧（离线校验，不含 OCR）：
-      victory            左上成就白字，中央场景整体仍亮；
       reward_panel       奖励行是大块饱和蓝、右下「领取奖励」是大块米色；
-      exhausted_notice   同区域几乎全黑，只有居中的提示文字与底部两按钮；
-      claim_success      顶部中央徽记发亮并带冷蓝，底部中央确认按钮亮起。
+      claim_success      顶部中央徽记发亮并带冷蓝，底部中央确认按钮亮起；
+      victory            左上成就白字（优先级低于已明确识别的弹窗/结算页）；
+      exhausted_notice   中部深暗无蓝行，但须有居中提示文字与左右按钮特征，不误认纯黑转场。
     阈值留了明显余量；不确定一律返回 other，绝不据此点击确认。
     """
     m = claim_visual_metrics(frame)
     if m is None:
         return 'other'
-    # 实拍：三个不同亮度的胜利视角都稳定落在 2.16%–2.17%；普通大世界
-    # 同区域白亮面积高达 14%–33%，领奖/提示/结算页则为 0。亮度不设门槛，
-    # 否则较亮的胜利场景会被误拒。
-    if 0.010 <= m['victory_white'] <= 0.06:
-        return 'victory'
     if (m['row_blue'] >= 0.25 and 0.12 <= m['row_dark'] <= 0.66
             and m['button_cream'] >= 0.07):
         return 'reward_panel'
-    if m['top_bright'] >= 0.02 and m['top_blue'] >= 0.03 and m['bottom_bright'] >= 0.008:
+    if (m['top_bright'] >= 0.02 and m['top_blue'] >= 0.03 and m['bottom_bright'] >= 0.008
+            and m['mean'] <= 75.0 and m['dark'] >= 0.30):
         return 'claim_success'
-    if m['row_blue'] <= 0.20 and m['row_dark'] >= 0.68 and m['mean'] <= 60.0:
+    # 实拍：三个不同亮度的胜利视角都稳定落在 2.16%–2.17%；普通大世界
+    # 同区域白亮面积高达 14%–33%，领奖/提示/结算页则为 0。
+    if 0.010 <= m['victory_white'] <= 0.06:
+        return 'victory'
+    if (m['row_blue'] <= 0.20 and m['row_dark'] >= 0.68 and 10.0 <= m['mean'] <= 60.0
+            and m['notice_text_lit'] >= 0.003
+            and min(m['notice_left_lit'], m['notice_right_lit']) >= 0.003):
         return 'exhausted_notice'
     return 'other'
 
 
+_COST_PATTERN = re.compile(r'消耗[:×xX]{0,2}(\d+)(?![\d.,，。·•、%])(?:点精力|点体力|精力|体力|点)?[获领][取得]奖励')
+_COST_PREFIX = re.compile(r'[^\d\-−]*(?:[xX×]1(?![.,，。·•、\d]))?[^\d\-−]*')
+_NUM_BOUNDARY = set('0123456789.,，。·•、')
+
+
+def _is_foreign_number(ch):
+    """非 ASCII 且非全角 0-9 的 Unicode 数值字符（如 ⁰/²/𝟞/⑩/Ⅰ/½/١）。"""
+    return category(ch).startswith('N') and not ('0' <= ch <= '9' or '\uff10' <= ch <= '\uff19')
+
+
+def _is_num_boundary_char(ch):
+    return bool(ch) and (ch in _NUM_BOUNDARY or category(ch).startswith('N'))
+
+
+def group_reading_rows(words):
+    """按动态行聚类（同行容差 0.025）分行，每行内部按 x 排序。"""
+    rows = []
+    for word in sorted(words, key=lambda item: (item.y, item.x)):
+        if rows and word.y - rows[-1][0] <= 0.025 + 1e-9:
+            rows[-1][1].append(word)
+        else:
+            rows.append((word.y, [word]))
+    return [sorted(row, key=lambda item: item.x) for _row_y, row in rows]
+
+
+_group_reading_rows = group_reading_rows
+
+
+def _normalize_cost_piece(text):
+    """仅将全角数字和常规标点做 NFKC 规范化，保留所有其他 Unicode 数值字符防止误折为整数。"""
+    if any(_is_foreign_number(ch) for ch in text):
+        text = ''.join(ch if _is_foreign_number(ch) else normalize('NFKC', ch) for ch in text)
+    else:
+        text = normalize('NFKC', text)
+    return text.strip()
+
+
+def _normalize_cost_line(words):
+    """保留小数点与任意长度的数字间空白，防止 6.0、6 0、6  0 或相邻数字框粘成多位数。"""
+    pieces = [_normalize_cost_piece(word.text or '') for word in words]
+    raw = ' '.join(piece for piece in pieces if piece)
+
+    def _keep_space(match):
+        left = raw[match.start() - 1] if match.start() > 0 else ''
+        right = raw[match.end()] if match.end() < len(raw) else ''
+        return ' ' if _is_num_boundary_char(left) and _is_num_boundary_char(right) else ''
+
+    return re.sub(r'\s+', _keep_space, raw)
+
+
+def _read_panel_row(task, frame):
+    """保留领奖费用区原始 OCR 文字与空白，避免 words_from_boxes 提前做 NFKC 与去空白。"""
+    import cv2
+    from src.daily import Word
+
+    x, y, r, b = PANEL_ROW_REGION
+    crop = cv2.resize(frame[y:b, x:r, :3], None, fx=3, fy=3)
+    boxes = task.ocr(frame=crop, threshold=.80, log=False, screenshot=False)
+    height, width = crop.shape[:2]
+    words = []
+    for box in boxes or ():
+        text = getattr(box, 'name', None)
+        if not text or not str(text).strip():
+            continue
+        bx = getattr(box, 'x', 0) + getattr(box, 'width', 0) / 2
+        by = getattr(box, 'y', 0) + getattr(box, 'height', 0) / 2
+        words.append(Word(str(text),
+                          (x + (bx / width if width else 0) * (r - x)) / 1920,
+                          (y + (by / height if height else 0) * (b - y)) / 1080))
+    return words
+
+
 def claim_panel_readings(task, frame, *, read=None):
-    """读领奖面板上的消耗与右上角当前精力；任一读不到就是 None，不猜。"""
+    """读领奖面板上的消耗与右上角当前精力；任一读不到或存在歧义就是 None，不猜。"""
     reader = _read if read is None else read
-    row = compact_text(joined_text(task, frame, PANEL_ROW_REGION, read=reader))
-    match = re.search(r'消耗[^0-9]{0,4}(\d+)[^0-9]{0,4}获取奖励', row)
-    cost = int(match.group(1)) if match else None
+    if (read is None or read is _read) and hasattr(frame, 'astype') and callable(getattr(task, 'ocr', None)):
+        words = _read_panel_row(task, frame)
+    else:
+        words = reader(task, frame, PANEL_ROW_REGION)
+    if has_finite_coords(words):
+        row = '\n'.join(_normalize_cost_line(line) for line in _group_reading_rows(words))
+    else:
+        row = _normalize_cost_line(words or ())
+    matches = list(_COST_PATTERN.finditer(row))
+    if (not any(_is_foreign_number(ch) for ch in row)
+            and row.count('消耗') == 1 and len(matches) == 1
+            and matches[0].group(1).isascii()
+            and _COST_PREFIX.fullmatch(row[:matches[0].start()])
+            and not re.search(r'\d', row[matches[0].end():])):
+        cost = int(matches[0].group(1))
+    else:
+        cost = None
     energy, cap = _energy(reader(task, frame, PANEL_ENERGY_REGION), ()) or (None, None)
     return energy, cap, cost
 
@@ -548,19 +673,24 @@ def claim_panel(task, frame, *, read=None, visual_state=None):
 def claim_exhausted_notice(task, frame, *, read=None, visual_state=None):
     """F 打开了奖励耗尽提示（不是可确认的领奖面板）；必须就此停手。
 
-    纯像素分型：提示弹窗中部的奖励选择带几乎全黑（没有蓝色奖励行），
-    而领奖面板在同一区域有一整条饱和蓝行。分不清就返回 False 走 UNCONFIRMED。
+    真实画面先过纯像素分型，再以 OCR 核对提示正文，避免深色转场或其它深色弹窗误判。
     """
     if not hasattr(frame, 'astype'):
         notice = compact_text(joined_text(task, frame, DIAG_REGION, read=read))
         return '可获取奖励次数已达上限' in notice or '暂无法获取奖励' in notice
     state = claim_visual_state if visual_state is None else visual_state
-    return state(frame) == 'exhausted_notice'
+    if state(frame) != 'exhausted_notice':
+        return False
+    notice = compact_text(joined_text(task, frame, NOTICE_TEXT_REGION, read=read))
+    return '奖励次数已达上限' in notice or '暂无法获取奖励' in notice
 
 
 def reward_prompt(task, frame, *, read=None):
     """F 键旁边写着「领取奖励」：已经站在光点旁边，可以按了。"""
-    return joined_text(task, frame, PROMPT_REGION, read=read).strip('|丨｜') == '领取奖励'
+    text = compact_text(joined_text(task, frame, PROMPT_REGION, read=read)).strip('|丨｜')
+    if len(text) == 5 and text[0] in ('F', 'f'):
+        text = text[1:]
+    return text == '领取奖励'
 
 
 def claim_result_visible(task, frame, *, read=None, visual_state=None):

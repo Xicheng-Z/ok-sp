@@ -311,7 +311,7 @@ class _FakeGameCase(TestCase):
 
     def _read_pc(self, frame, task, features, mode):
         page = {'world': HOME, 'menu': MENU, 'todo': TODO_TRAINING,
-                'cards': TODO_TRAINING}.get(frame.state, 'unknown')
+                'cards': TODO_TRAINING}.get(getattr(frame, 'state', None), 'unknown')
         return SimpleNamespace(page=page)
 
 
@@ -701,9 +701,7 @@ class WeeklyRunnerFlowTests(_FakeGameCase):
         self.assertIs(result.status, ModuleStatus.FAILED)
         self.assertIs(result.returned_home, False)
         self.assertIn('F2', result.note)
-        self.assertEqual(self.native.calls, [('key', 'f2'),
-                                              ('click', 'weekly_training_tab',
-                                               runner.TODO_TAB_POINT)])
+        self.assertEqual(self.native.calls, [('key', 'f2')])
         self.assertEqual(self.game.state, 'world')
 
     def test_menu_start_escapes_to_world_then_runs(self):
@@ -2093,6 +2091,858 @@ class _ClippedEdgeGlowCase(TestCase):
         for name in ('00', '13', '20'):
             with self.subTest(frame=name):
                 self.assertIsNone(runner._glow_point(self._frame(name)))
+
+
+@skipIf(tr is None, '需要 NumPy')
+class WeeklyHardeningRegressionTests(_FakeGameCase):
+    """重案回顾导航、结算、BGRA 兼容与安全红线回归。"""
+
+    def _run(self, **config):
+        self.task.config.update(config)
+        with acquire_window_lease() as lease:
+            return self.module.run(self.task, lease, self.gateway)
+
+    def _clicks(self):
+        return [call[1] for call in self.native.calls if call[0] == 'click']
+
+    def test_f2_waits_for_roam_tab_before_clicking_training_tab(self):
+        from src.daily_flow.modules.reward_ui import ROAM
+        orig_click = self._click
+        orig_pc = self._read_pc
+        frames_after_f2 = [0]
+        orig_frame = self._frame
+
+        def delayed_send(key, down_time=None):
+            self.native.calls.append(('key', key))
+            if key == 'f2' and self.game.state == 'world':
+                frames_after_f2[0] = 1
+
+        def delayed_frame():
+            if 1 <= frames_after_f2[0] <= 4:
+                frames_after_f2[0] += 1
+                if frames_after_f2[0] > 4:
+                    self.game.state = 'roam'
+            return orig_frame()
+
+        def roam_click(action, point, guard):
+            if action == 'weekly_training_tab' and self.game.state == 'roam':
+                guard()
+                self.native.calls.append(('click', action, tuple(point)))
+                self.game.state = 'todo'
+                return
+            orig_click(action, point, guard)
+
+        def roam_pc(frame, task, features, mode):
+            if frame.state == 'roam':
+                return SimpleNamespace(page=ROAM)
+            return orig_pc(frame, task, features, mode)
+
+        self.native.send_key = delayed_send
+        self.native.click_client = roam_click
+        self.task.executor.next_frame = delayed_frame
+        self.game.remaining = 0
+        with patch.object(runner, 'read_pc', side_effect=roam_pc):
+            result = self._run()
+        self.assertIs(result.status, ModuleStatus.SKIPPED_COOLDOWN)
+        self.assertEqual(self._clicks(), ['weekly_training_tab', 'weekly_category', 'weekly_card'])
+
+    def test_f2_opening_directly_on_todo_skips_training_tab_click(self):
+        self.game.remaining = 0
+        result = self._run()
+        self.assertIs(result.status, ModuleStatus.SKIPPED_COOLDOWN)
+        self.assertNotIn('weekly_training_tab', self._clicks())
+        self.assertEqual(self._clicks(), ['weekly_category', 'weekly_card'])
+
+    def test_cards_ready_accepts_single_target_with_anchor_and_rejects_missing_target(self):
+        target = wr.DUNGEONS[0]
+        other = wr.DUNGEONS[1]
+        self.game.title = target
+        self.game.remaining = 0
+        orig_read = self._read
+
+        def only_first_card(task, frame, region):
+            if frame.state == 'cards' and tuple(region) == runner.CARDS_REGION:
+                return self._words(target)
+            return orig_read(task, frame, region)
+
+        with patch.object(runner, '_read', side_effect=only_first_card):
+            ok = self._run(重案回顾副本=target)
+        self.assertIs(ok.status, ModuleStatus.SKIPPED_COOLDOWN)
+        self.assertIn('weekly_card', self._clicks())
+
+        # 只解锁了第一个周本，目标选第二个周本：不得误判 CARDS 或盲点第二张卡片。
+        self.setUp()
+        self.game.title = other
+        with patch.object(runner, '_read', side_effect=only_first_card):
+            blocked = self._run(重案回顾副本=other)
+        self.assertIs(blocked.status, ModuleStatus.FAILED)
+        self.assertNotIn('weekly_card', self._clicks())
+
+    def test_cards_ready_handles_interleaved_columns_and_rejects_unanchored_single_card(self):
+        frame = SimpleNamespace(shape=(1080, 1920, 3), state='other')
+        interleaved = [
+            SimpleNamespace(text='永恒', x=.35, y=.45),
+            SimpleNamespace(text='告别', x=.50, y=.45),
+            SimpleNamespace(text='与瞬息', x=.35, y=.50),
+            SimpleNamespace(text='与焚毁', x=.50, y=.50),
+        ]
+        with patch.object(runner, '_read', return_value=interleaved):
+            self.assertTrue(runner._cards_ready(self.task, frame, dungeon=wr.DUNGEONS[0]))
+            self.assertTrue(runner._cards_ready(self.task, frame, dungeon=wr.DUNGEONS[1]))
+
+        # 详情页漏读次数或弹窗仅含单个副本名且无待办/分类锚点：绝不误判 CARDS。
+        def single_no_anchor(task, f, region):
+            if tuple(region) == runner.CARDS_REGION:
+                return self._words(wr.DUNGEONS[0])
+            return []
+
+        with patch.object(runner, '_read', side_effect=single_no_anchor), \
+                patch.object(runner, 'read_pc', return_value=SimpleNamespace(page='unknown')):
+            self.assertFalse(runner._cards_ready(self.task, frame, dungeon=wr.DUNGEONS[0]))
+            self.assertEqual(runner._classify(self.task, frame, dungeon=wr.DUNGEONS[0])[0], runner.UNKNOWN)
+
+        # 带坐标时目标副本落在错列（如「告别与焚毁」出现在左槽 690）不得通过并盲点右槽 960。
+        def wrong_slot_with_anchor(task, f, region):
+            if tuple(region) == runner.CARDS_REGION:
+                return [SimpleNamespace(text=wr.DUNGEONS[1], x=690/1920, y=520/1080)]
+            if tuple(region) == runner.CATEGORY_REGION:
+                return self._words('重案回顾')
+            return []
+
+        with patch.object(runner, '_read', side_effect=wrong_slot_with_anchor):
+            self.assertFalse(runner._cards_ready(self.task, frame, dungeon=wr.DUNGEONS[1], anchored=True))
+
+    def test_claim_visual_state_precedence_black_rejection_and_victory_ocr_crosscheck(self):
+        import numpy as np
+
+        def paint(frame, box, bgr):
+            x0, y0, x1, y1 = box
+            frame[y0:y1, x0:x1, :3] = bgr
+
+        # 1. 纯黑 / 深灰暗屏绝不误判为 exhausted_notice。
+        self.assertEqual(runner._claim_visual_state(np.zeros((1080, 1920, 3), np.uint8)), 'other')
+        self.assertEqual(runner._claim_visual_state(np.full((1080, 1920, 3), 30, np.uint8)), 'other')
+
+        # 2. reward_panel / claim_success 即使左上 VICTORY_REGION 漏出 2% 白字，也不得被 victory 抢先劫持。
+        panel = np.full((1080, 1920, 3), 20, np.uint8)
+        paint(panel, (500, 410, 960, 583), (220, 80, 20))     # 饱和蓝行 (~50% row_blue, ~50% row_dark)
+        paint(panel, (1000, 720, 1300, 840), (140, 205, 230))  # 米色按钮 (H~22, S~100, V~230)
+        paint(panel, (60, 250, 140, 258), (240, 240, 240))     # ~2.4% victory_white
+        self.assertEqual(runner._claim_visual_state(panel), 'reward_panel')
+        with patch.object(runner, '_read', return_value=self._words('历练完成')):
+            self.assertFalse(runner._victory_visible(self.task, panel))
+
+        success = np.full((1080, 1920, 3), 15, np.uint8)
+        paint(success, (800, 120, 1100, 260), (235, 110, 30))   # 顶部冷蓝亮徽记
+        paint(success, (860, 950, 1060, 1000), (230, 230, 230))  # 底部确认亮区
+        paint(success, (60, 250, 140, 258), (240, 240, 240))     # ~2.4% victory_white
+        self.assertEqual(runner._claim_visual_state(success), 'claim_success')
+        with patch.object(runner, '_read', return_value=self._words('历练完成')):
+            self.assertFalse(runner._victory_visible(self.task, success))
+
+        # 3. 真实 exhausted_notice（含暗底白字次按钮 ~1.5% 亮像素）判 exhausted_notice，且须 OCR 核对正文。
+        exhausted = np.full((1080, 1920, 3), 30, np.uint8)
+        paint(exhausted, (760, 515, 1160, 535), (220, 220, 220))
+        paint(exhausted, (750, 636, 810, 640), (220, 220, 220))   # ~1.7% 暗底白字次按钮
+        paint(exhausted, (1090, 636, 1150, 640), (220, 220, 220))  # ~1.7% 暗底白字次按钮
+        self.assertEqual(runner._claim_visual_state(exhausted), 'exhausted_notice')
+        with patch.object(runner, '_read', return_value=self._words('可获取奖励次数已达上限，暂无法获取奖励')):
+            self.assertTrue(runner._claim_exhausted_notice(self.task, exhausted))
+        with patch.object(runner, '_read', return_value=self._words('其他未知弹窗')):
+            self.assertFalse(runner._claim_exhausted_notice(self.task, exhausted))
+
+        # 4. 亮冰蓝胜利场地（顶部冷蓝 + 底部亮雪，但整体明亮非压暗弹窗）不得误判为 claim_success。
+        icy_arena = np.full((1080, 1920, 3), 110, np.uint8)
+        paint(icy_arena, (800, 120, 1100, 260), (235, 110, 30))
+        paint(icy_arena, (860, 950, 1060, 1000), (230, 230, 230))
+        self.assertNotEqual(runner._claim_visual_state(icy_arena), 'claim_success')
+        with patch.object(runner, '_read', return_value=self._words('历练完成')):
+            self.assertTrue(runner._victory_visible(self.task, icy_arena))
+
+        # 5. _victory_visible 在真实 numpy 帧上必须 OCR 交叉核对「历练完成」，不能仅靠 2% 白像素误认战斗/夜世界。
+        arena = np.full((1080, 1920, 3), 80, np.uint8)
+        paint(arena, (60, 250, 140, 258), (240, 240, 240))
+        self.assertEqual(runner._claim_visual_state(arena), 'victory')
+        with patch.object(runner, '_read', return_value=self._words('击败“首领”')):
+            self.assertFalse(runner._victory_visible(self.task, arena))
+        with patch.object(runner, '_read', return_value=self._words('历练完成')):
+            self.assertTrue(runner._victory_visible(self.task, arena))
+        # 亮雪背景导致白像素超过 6% 时，只要非弹窗且 OCR 读到「历练完成」仍可确认。
+        bright_snow = np.full((1080, 1920, 3), 235, np.uint8)
+        with patch.object(runner, '_read', return_value=self._words('历练完成')):
+            self.assertTrue(runner._victory_visible(self.task, bright_snow))
+
+    def test_claim_panel_cost_parsing_resilience_and_spending_redline(self):
+        from src.daily import words_from_boxes
+
+        frame = SimpleNamespace(shape=(1080, 1920, 3), state='panel')
+        energy_words = [SimpleNamespace(text='120/240', x=.93, y=.055)]
+
+        def parse(row_words):
+            def fake_read(task, f, region):
+                if tuple(region) == runner.PANEL_ROW_REGION:
+                    return row_words
+                if tuple(region) == runner.PANEL_ENERGY_REGION:
+                    return energy_words
+                return []
+            with patch.object(runner, '_read', side_effect=fake_read):
+                return runner._claim_panel_readings(self.task, frame)
+
+        def real_boxes(*texts):
+            boxes = [SimpleNamespace(name=t, x=10 + i * 90, y=20, width=80, height=20)
+                     for i, t in enumerate(texts)]
+            return list(words_from_boxes(boxes, 400, 100))
+
+        # 全角数字、×/领取/获得变体、带坐标的乱序框均可准确解析 60。
+        for words in (
+            self._words('x1', '消耗 x６０ 获取奖励'),
+            self._words('x1', '消耗×60领取奖励'),
+            self._words('×1', '消耗 60 点精力获得奖励'),
+            real_boxes('x1', '消耗x60领取奖励'),
+            [SimpleNamespace(text='消耗', x=.35, y=.45), SimpleNamespace(text='x1', x=.31, y=.45),
+             SimpleNamespace(text='获取奖励', x=.45, y=.45), SimpleNamespace(text='x60', x=.40, y=.45)],
+            # 同行 2px y 抖动跨越 0.460 边界时仍应按同一行从左到右排列。
+            [SimpleNamespace(text='消耗', x=.35, y=.461), SimpleNamespace(text='x60', x=.40, y=.459),
+             SimpleNamespace(text='获取奖励', x=.46, y=.461)],
+        ):
+            self.assertEqual(parse(words), (120, 240, 60), words)
+
+        # 无坐标乱序劫持、负数、非 ASCII 数字、双「消耗」或非 x1 前置数字必须返回 None！
+        for bad in (
+            self._words('消耗', 'x1', '获取奖励', 'x60'),
+            self._words('x1', '消耗 -60 获取奖励'),
+            self._words('x1', '消耗x٦٠获取奖励'),
+            real_boxes('x1', '消耗x120', '消耗x60领取奖励'),
+            real_boxes('x1', '消耗x60', '消耗x60获取奖励'),
+            real_boxes('x2', '消耗x60领取奖励'),
+            real_boxes('120', '消耗x60领取奖励'),
+            real_boxes('x1', '120', '消耗x60领取奖励'),
+        ):
+            self.assertEqual(parse(bad), (120, 240, None), bad)
+
+        # 端到端防穿透：冲突双价经真实文字框转换进入领奖链时，绝不点击确认也不写待核。
+        self.gateway = ActionGateway(self.task, ActionJournal(f'{self.folder.name}/pending.json'))
+        self.task.config['允许消耗精力领奖'] = True
+        orig_read = self._read
+        conflicting = real_boxes('x1', '消耗x120', '消耗x60领取奖励')
+
+        def panel_conflict(task, f, region):
+            if f.state == 'panel' and tuple(region) == runner.PANEL_ROW_REGION:
+                return conflicting
+            return orig_read(task, f, region)
+
+        def run_battle(*args, **kwargs):
+            self.game.state = 'victory'
+            return '战斗画面消失，已停止。共操作 3 次'
+
+        with patch.object(runner, '_read', side_effect=panel_conflict), \
+                patch.object(runner.combat, 'run_combat', side_effect=run_battle):
+            stopped = self._run()
+        self.assertIs(stopped.status, ModuleStatus.UNCONFIRMED)
+        self.assertNotIn('weekly_claim_confirm', self._clicks())
+        self.assertFalse(self.gateway.journal.has_pending())
+
+    def test_overlay_blocks_background_ocr_on_post_claim_and_f2(self):
+        from src.daily_flow.modules.reward_ui import OVERLAY
+
+        # 1. _classify：read_pc 明确返回 OVERLAY 时直接返回 UNKNOWN，绝不读取背景文字。
+        frame = SimpleNamespace(shape=(1080, 1920, 3), state='overlay')
+        with patch.object(runner, 'read_pc', return_value=SimpleNamespace(page=OVERLAY)), \
+                patch.object(runner, '_read', side_effect=AssertionError('弹层不应穿透背景 OCR')), \
+                patch.object(wr, '_read', side_effect=AssertionError('弹层不应穿透详情 OCR')):
+            self.assertEqual(runner._classify(self.task, frame), (runner.UNKNOWN, None))
+
+        # 2. 战后结算落点遇到弹层（背景仍可读到「重案回顾」）：零 Esc，返回 UNCERTAIN 并保留待核。
+        self.gateway = ActionGateway(self.task, ActionJournal(f'{self.folder.name}/pending.json'))
+        self.task.config['允许消耗精力领奖'] = True
+        orig_click = self._click
+        orig_pc = self._read_pc
+        orig_read = self._read
+        orig_esc = self._escape
+
+        def land_on_overlay(action, point, guard):
+            orig_click(action, point, guard)
+            if action == 'weekly_claim_result_confirm':
+                self.game.state = 'overlay'
+
+        def overlay_pc(f, task, features, mode):
+            if getattr(f, 'state', None) == 'overlay':
+                return SimpleNamespace(page=OVERLAY)
+            return orig_pc(f, task, features, mode)
+
+        def overlay_bg_read(task, f, region):
+            if getattr(f, 'state', None) == 'overlay':
+                if tuple(region) == runner.CATEGORY_REGION:
+                    return self._words('重案回顾')
+                if tuple(region) == runner.TODO_TABS_REGION:
+                    return self._words('城中漫游', '历练')
+                return []
+            return orig_read(task, f, region)
+
+        def overlay_esc(guard):
+            orig_esc(guard)
+            if self.game.state == 'overlay':
+                self.game.state = 'world'
+
+        def run_battle(*args, **kwargs):
+            self.game.state = 'victory'
+            return '战斗画面消失，已停止。共操作 3 次'
+
+        self.native.click_client = land_on_overlay
+        self.native.send_reward_esc = overlay_esc
+        with patch.object(runner, 'read_pc', side_effect=overlay_pc), \
+                patch.object(runner, '_read', side_effect=overlay_bg_read), \
+                patch.object(runner.combat, 'run_combat', side_effect=run_battle):
+            result = self._run()
+        self.assertIs(result.status, ModuleStatus.UNCERTAIN)
+        self.assertEqual(self.native.calls.count(('esc',)), 0)
+        self.assertTrue(self.gateway.journal.has_pending())
+
+        # 3. F2 后弹出弹层（背景仍可读到双页签）：不点击历练页签或重案回顾，直接失败停手。
+        self.setUp()
+
+        def f2_shows_overlay(key, down_time=None):
+            self.native.calls.append(('key', key))
+            if key == 'f2' and self.game.state == 'world':
+                self.game.state = 'overlay'
+
+        self.native.send_key = f2_shows_overlay
+        with patch.object(runner, 'read_pc', side_effect=overlay_pc), \
+                patch.object(runner, '_read', side_effect=overlay_bg_read):
+            f2_res = self._run()
+        self.assertIs(f2_res.status, ModuleStatus.FAILED)
+        self.assertEqual(self._clicks(), [])
+
+    def test_unrewarded_exit_blocks_overlay_with_zero_esc(self):
+        import numpy as np
+        from src.daily_flow.modules.reward_ui import OVERLAY
+
+        # 1. _exit_page：明确 OVERLAY 在胜利文字兜底与退出弹窗 OCR 之前直接返回 UNKNOWN。
+        overlay_nd = np.full((1080, 1920, 3), 80, np.uint8)
+        with patch.object(runner, 'read_pc', return_value=SimpleNamespace(page=OVERLAY)), \
+                patch.object(runner, '_read', side_effect=AssertionError('弹层不应穿透退出页 OCR')), \
+                patch.object(runner, '_victory_visible', side_effect=AssertionError('弹层不应落入胜利兜底')):
+            self.assertEqual(runner._exit_page(self.task, overlay_nd), runner.UNKNOWN)
+
+        # 2. 端到端未领奖退出（实帧像素分型为 other、read_pc 为 OVERLAY、背景仍可读「历练完成」）：
+        #    leave_arena 必须零 Esc、零退出点击，返回 UNCONFIRMED 且不写待核。
+        self.gateway = ActionGateway(self.task, ActionJournal(f'{self.folder.name}/pending.json'))
+        self.task.config['允许消耗精力领奖'] = True
+        self.game.prompt_at = 99.0
+        self.game.exit_works = True
+        orig_frame = self._frame
+        orig_pc = self._read_pc
+        orig_read = self._read
+        orig_act = self._activity_keys
+        overlay_active = [False]
+
+        def walk_then_overlay(keys, seconds, guard, release_when=None):
+            orig_act(keys, seconds, guard, release_when=release_when)
+            if tuple(keys) in (('w',), ('w', 'shift')):
+                self.game.state = 'overlay'
+                overlay_active[0] = True
+
+        def next_frame():
+            if overlay_active[0]:
+                return overlay_nd.copy()
+            return orig_frame()
+
+        def overlay_pc(f, task, features, mode):
+            if isinstance(f, np.ndarray):
+                return SimpleNamespace(page=OVERLAY)
+            return orig_pc(f, task, features, mode)
+
+        def overlay_victory_bg(task, f, region):
+            if isinstance(f, np.ndarray):
+                if tuple(region) == runner.VICTORY_REGION:
+                    return self._words('历练完成')
+                return []
+            return orig_read(task, f, region)
+
+        def run_battle(*args, **kwargs):
+            self.game.state = 'victory'
+            return '战斗画面消失，已停止。共操作 3 次'
+
+        self.native.activity_keys = walk_then_overlay
+        self.task.executor.next_frame = next_frame
+        with patch.object(runner, 'read_pc', side_effect=overlay_pc), \
+                patch.object(runner, '_read', side_effect=overlay_victory_bg), \
+                patch.object(runner, 'loading_percent',
+                             side_effect=lambda f, task: getattr(f, 'percent', None)), \
+                patch.object(runner.combat, 'run_combat', side_effect=run_battle):
+            result = self._run()
+        self.assertIs(result.status, ModuleStatus.UNCONFIRMED)
+        self.assertIs(result.returned_home, False)
+        self.assertEqual(self.native.calls.count(('esc',)), 0)
+        self.assertEqual([c for c in self._clicks() if c.startswith('weekly_leave')], [])
+        self.assertFalse(self.gateway.journal.has_pending())
+
+    def test_weekly_boss_objective_matches_zero_one_multiline_and_rejects_done(self):
+        import numpy as np
+        frame = np.full((1080, 1920, 3), 100, np.uint8)
+        for words, expected in (
+            (('击败“首领”',), True),
+            (('击败「首领」',), True),
+            (('击败【首领】',), True),
+            (('击败：首领',), True),
+            (('击败•首领',), True),
+            (('击败首领0/1',), True),
+            (('击败“首领”', '(0/1)'), True),
+            (('当前目标', '击败“首领”', '（０／１）'), True),
+            (('历练完成',), False),
+            (('击败“首领”', '历练完成'), False),
+            (('击败“首领”', '(1/1)'), False),
+            (('击败首领1/1',), False),
+            (('已击败“首领”',), False),
+            (('击败', '0/1'), False),
+            (('暂停中',), False),
+        ):
+            with self.subTest(words=words):
+                objective = runner.WeeklyBossObjective(self.task)
+                with patch.object(runner, '_read', return_value=self._words(*words)):
+                    self.assertIs(objective(frame), expected)
+
+    def test_entry_prechecks_retry_transient_ocr_miss_but_fail_closed_on_real_change(self):
+        orig_read = self._read
+        seen = {'stage': 0, 'enter': 0, 'formation': 0}
+
+        def flaky(task, frame, region):
+            # 在前置 _wait_for（连续 2 帧）通过后的复核首帧注入单帧 OCR 漏读，验证有限重试能恢复。
+            if frame.state == 'detail' and tuple(region) == runner.STAGE_TITLE_REGION and self.game.stage == '一阶':
+                seen['stage'] += 1
+                if seen['stage'] == 3:
+                    return []
+            if frame.state == 'detail' and tuple(region) == runner.DETAIL_ENTER:
+                seen['enter'] += 1
+                if seen['enter'] == 1:
+                    return []
+            if frame.state == 'formation' and tuple(region) == runner.FORMATION_START:
+                seen['formation'] += 1
+                if seen['formation'] == 3:
+                    return []
+            return orig_read(task, frame, region)
+
+        with patch.object(runner, '_read', side_effect=flaky), \
+                patch.object(runner.combat, 'run_combat', return_value='战斗画面消失，已停止。共操作 1 次'):
+            result = self._run(重案回顾阶段='一阶')
+        self.assertIs(result.status, ModuleStatus.UNCONFIRMED)
+        self.assertEqual(result.actions, 1)
+        self.assertGreaterEqual(seen['stage'], 4)
+        self.assertGreaterEqual(seen['enter'], 2)
+        self.assertGreaterEqual(seen['formation'], 4)
+
+        # 次数真变化（2 -> 1）时立即停手，不得重试盖过或点击进入。
+        self.setUp()
+        reads = [0]
+
+        def count_changed(task, frame, region):
+            if frame.state == 'detail' and tuple(region) == COUNT_REGION:
+                reads[0] += 1
+                if reads[0] == 3:
+                    return self._words(self.game.title, '本周可收取奖励次数：1/3')
+            return orig_read(task, frame, region)
+
+        with patch.object(runner, '_read', side_effect=count_changed), \
+                patch.object(wr, '_read', side_effect=count_changed):
+            stopped = self._run()
+        self.assertIs(stopped.status, ModuleStatus.FAILED)
+        self.assertIn('进入历练前复核失败', stopped.note)
+        self.assertNotIn('weekly_enter', self._clicks())
+
+    def test_bgra_and_malformed_frames_never_crash_or_mutate_vision_helpers(self):
+        import numpy as np
+        self.roof.stop()
+        self.glow.stop()
+
+        bgra = np.zeros((1080, 1920, 4), np.uint8)
+        bgra[:, :, 3] = 255
+        bgra[280:390, 800:1100, :3] = (180, 120, 100)
+        bgra.setflags(write=False)
+        self.assertIsNotNone(runner._roof_point(bgra))
+        self.assertIsNone(runner._glow_point(bgra))
+        self.assertIsNone(runner._glow_line(bgra))
+        self.assertIsNone(runner._eternal_glow_point(bgra))
+        self.assertIsNone(runner._far_glow(bgra))
+        metrics = runner._vision.claim_visual_metrics(bgra)
+        self.assertIsNotNone(metrics)
+        self.assertLess(metrics['mean'], 30.0)
+        with patch.object(runner, '_read', return_value=[]):
+            self.assertFalse(runner._victory_visible(self.task, bgra))
+
+        for bad in (np.zeros((1080, 1920), np.uint8), np.zeros((1080, 1920, 1), np.uint8),
+                    np.zeros((1080, 1920, 3), np.float32)):
+            self.assertIsNone(runner._roof_point(bad))
+            self.assertIsNone(runner._glow_point(bad))
+            self.assertIsNone(runner._glow_line(bad))
+            self.assertIsNone(runner._eternal_glow_point(bad))
+            self.assertIsNone(runner._far_glow(bad))
+
+    def test_reward_prompt_exit_page_and_swallowed_esc_resilience(self):
+        frame = SimpleNamespace(shape=(1080, 1920, 3), state='other')
+        for text, expected in (('领取奖励', True), ('F领取奖励', True), ('[F]领取奖励', True),
+                               ('｜领取奖励｜', True), ('领取任务', False), ('放弃奖励', False),
+                               ('无法领取奖励', False)):
+            with patch.object(runner, '_read', return_value=self._words(text)):
+                self.assertIs(runner._reward_prompt(self.task, frame), expected, text)
+
+        def bracketed_pause(task, f, region):
+            if tuple(region) == runner.PAUSE_TITLE_REGION:
+                return self._words('「暂停中」')
+            if tuple(region) == runner.PAUSE_QUIT_REGION:
+                return self._words('[退出战斗]')
+            return []
+
+        with patch.object(runner, '_read', side_effect=bracketed_pause):
+            self.assertEqual(runner._exit_page(self.task, frame), runner.PAUSED)
+
+        # escape_to_world 遇到单次吞 Esc 时有限补按并安全回到大世界。
+        self.game.remaining = 0
+        self.game.lost_escapes = 1
+        result = self._run()
+        self.assertIs(result.status, ModuleStatus.SKIPPED_COOLDOWN)
+        self.assertTrue(result.returned_home)
+        self.assertEqual(self.game.state, 'world')
+        self.assertEqual(self.native.calls.count(('esc',)), 4)
+
+    def test_post_claim_landing_on_cards_escapes_to_world_and_verifies_energy(self):
+        self.gateway = ActionGateway(self.task, ActionJournal(f'{self.folder.name}/pending.json'))
+        self.task.config['允许消耗精力领奖'] = True
+        orig_click = self._click
+
+        def land_on_cards(action, point, guard):
+            orig_click(action, point, guard)
+            if action == 'weekly_claim_result_confirm':
+                self.game.state = 'cards'
+
+        def run_battle(*args, **kwargs):
+            self.game.state = 'victory'
+            return '战斗画面消失，已停止。共操作 3 次'
+
+        self.native.click_client = land_on_cards
+        with patch.object(runner.combat, 'run_combat', side_effect=run_battle):
+            result = self._run()
+        self.assertIs(result.status, ModuleStatus.COMPLETED)
+        self.assertTrue(result.returned_home)
+        self.assertIn('副本卡片页', result.note)
+        self.assertEqual(self.game.state, 'world')
+        self.assertFalse(self.gateway.journal.has_pending())
+
+    def test_scan_reconnect_missing_or_zero_progress_never_crashes_or_loops(self):
+        self.gateway = ActionGateway(self.task, ActionJournal(f'{self.folder.name}/pending.json'))
+        self.task.config['允许消耗精力领奖'] = True
+        calls = [0]
+
+        def interrupted_scan(guard, observe, *, max_units, progress):
+            calls[0] += 1
+            # 模拟未写入 progress['moved'] 即发生重连中断，验证不抛 KeyError 且有限次停滞后退出循环。
+            reconnect.after_release(lambda: None)
+            return None
+
+        def run_battle(*args, **kwargs):
+            self.game.state = 'victory'
+            return '战斗画面消失，已停止。共操作 3 次'
+
+        self.native.weekly_scan_for_glow = interrupted_scan
+        self.game.glow = None
+        self.game.roof = None
+        with patch.object(runner.combat, 'run_combat', side_effect=run_battle):
+            result = self._run()
+        self.assertIs(result.status, ModuleStatus.UNCONFIRMED)
+        self.assertLessEqual(calls[0], 6)
+        self.assertFalse(self.gateway.journal.has_pending())
+
+    def test_same_frame_overlay_blocks_detail_formation_and_pre_claim_confirm(self):
+        from src.daily_flow.modules.reward_ui import OVERLAY
+
+        # 1. 详情页进入历练前同帧出现弹层（背景仍可读到详情次数与「进入历练」）：阻断进入，零点击 weekly_enter。
+        orig_pc = self._read_pc
+        detail_seen = [0]
+
+        def overlay_on_detail_recheck(frame, task, features, mode):
+            if getattr(frame, 'state', None) == 'detail':
+                detail_seen[0] += 1
+                if detail_seen[0] >= 3:
+                    return SimpleNamespace(page=OVERLAY)
+            return orig_pc(frame, task, features, mode)
+
+        with patch.object(runner, 'read_pc', side_effect=overlay_on_detail_recheck):
+            detail_res = self._run()
+        self.assertIs(detail_res.status, ModuleStatus.FAILED)
+        self.assertGreaterEqual(detail_seen[0], 3)
+        self.assertNotIn('weekly_enter', self._clicks())
+
+        # 2. 编队页点击「开始战斗」前同帧出现弹层（背景仍可读到「搭档」「开始战斗」）：阻断开战，零点击 weekly_start_battle。
+        self.setUp()
+        orig_pc = self._read_pc
+        form_seen = [0]
+
+        def overlay_on_formation_recheck(frame, task, features, mode):
+            if getattr(frame, 'state', None) == 'formation':
+                form_seen[0] += 1
+                if form_seen[0] >= 3:
+                    return SimpleNamespace(page=OVERLAY)
+            return orig_pc(frame, task, features, mode)
+
+        with patch.object(runner, 'read_pc', side_effect=overlay_on_formation_recheck):
+            form_res = self._run()
+        self.assertIs(form_res.status, ModuleStatus.FAILED)
+        self.assertGreaterEqual(form_seen[0], 3)
+        self.assertIn('weekly_enter', self._clicks())
+        self.assertNotIn('weekly_start_battle', self._clicks())
+
+        # 3. 领奖面板确认前（Step 8.6）同帧出现弹层（背景仍可读到领奖面板）：阻断确认点击且不写待核。
+        self.setUp()
+        self.gateway = ActionGateway(self.task, ActionJournal(f'{self.folder.name}/pending.json'))
+        self.task.config['允许消耗精力领奖'] = True
+        orig_pc = self._read_pc
+        panel_seen = [0]
+
+        def overlay_on_claim_confirm(frame, task, features, mode):
+            if getattr(frame, 'state', None) == 'panel':
+                panel_seen[0] += 1
+                if panel_seen[0] >= 2:
+                    return SimpleNamespace(page=OVERLAY)
+            return orig_pc(frame, task, features, mode)
+
+        def run_battle(*args, **kwargs):
+            self.game.state = 'victory'
+            return '战斗画面消失，已停止。共操作 3 次'
+
+        with patch.object(runner, 'read_pc', side_effect=overlay_on_claim_confirm), \
+                patch.object(runner.combat, 'run_combat', side_effect=run_battle):
+            claim_res = self._run()
+        self.assertIs(claim_res.status, ModuleStatus.UNCONFIRMED)
+        self.assertGreaterEqual(panel_seen[0], 2)
+        self.assertNotIn('weekly_claim_confirm', self._clicks())
+        self.assertFalse(self.gateway.journal.has_pending())
+
+        # 4. 指定阶段时，详情页确认后出现弹层：绝不穿透点击 weekly_stage 或 weekly_enter。
+        self.setUp()
+        orig_pc = self._read_pc
+        stage_seen = [0]
+
+        def overlay_before_stage_click(frame, task, features, mode):
+            if getattr(frame, 'state', None) == 'detail':
+                stage_seen[0] += 1
+                if stage_seen[0] >= 3:
+                    return SimpleNamespace(page=OVERLAY)
+            return orig_pc(frame, task, features, mode)
+
+        with patch.object(runner, 'read_pc', side_effect=overlay_before_stage_click):
+            stage_res = self._run(重案回顾阶段='一阶')
+        self.assertIs(stage_res.status, ModuleStatus.FAILED)
+        self.assertGreaterEqual(stage_seen[0], 3)
+        self.assertNotIn('weekly_stage', self._clicks())
+        self.assertNotIn('weekly_enter', self._clicks())
+
+        # 5. 进入历练前按钮首次漏读期间阶段被切成「三阶」：复核必须重查指定阶段并立即阻断，零点击 weekly_enter。
+        self.setUp()
+        orig_read = self._read
+        enter_reads = [0]
+
+        def stage_drift_on_enter_retry(task, frame, region):
+            if frame.state == 'detail' and tuple(region) == runner.DETAIL_ENTER:
+                enter_reads[0] += 1
+                if enter_reads[0] == 1:
+                    self.game.stage = '三阶'
+                    return []
+            return orig_read(task, frame, region)
+
+        with patch.object(runner, '_read', side_effect=stage_drift_on_enter_retry):
+            drift_res = self._run(重案回顾阶段='一阶')
+        self.assertIs(drift_res.status, ModuleStatus.FAILED)
+        self.assertNotIn('weekly_enter', self._clicks())
+        self.assertNotIn('weekly_start_battle', self._clicks())
+
+        # 6. 详情页负号独立成 OCR 框（['-', '2/3']）：read_weekly_view 必须拒认，不放行正数 2/3。
+        fake = SimpleNamespace(shape=(1080, 1920, 3), state='detail')
+        with patch.object(wr, '_read', return_value=self._words(self.game.title, '本周可收取奖励次数：', '-', '2/3')):
+            self.assertIsNone(wr.read_weekly_view(self.task, fake))
+
+    def test_post_battle_overlay_vetoes_victory_and_scene_with_zero_actions(self):
+        import numpy as np
+        from src.daily_flow.modules.reward_ui import OVERLAY
+        from src.daily_observation import Word
+
+        outcome = '战斗画面消失，已停止。共操作 3 次'
+        no_action_methods = (
+            'view_turn', 'weekly_scan_turn', 'weekly_scan_for_glow', 'training_turn',
+            'weekly_look_up', 'activity_keys', 'activity_tap_during_hold',
+            'click_client', 'send_reward_esc',
+        )
+
+        # 1. 真实像素帧（claim_visual_state=='other'）底层仍读到「历练完成」，同帧出现系统弹层：
+        #    _victory_visible 必须返回 False，_claim 入口必须停手且零转向/零移动/零按 F/零点击/零 Esc。
+        other_pixel = np.full((1080, 1920, 3), 25, np.uint8)
+        self.assertEqual(runner._claim_visual_state(other_pixel), 'other')
+        with patch.object(runner, 'read_pc', return_value=SimpleNamespace(page=OVERLAY)), \
+                patch.object(runner, '_read', return_value=self._words('历练完成')):
+            self.assertFalse(runner._victory_visible(self.task, other_pixel))
+
+        self.setUp()
+        self.gateway = ActionGateway(self.task, ActionJournal(f'{self.folder.name}/pending.json'))
+        self.task.config['允许消耗精力领奖'] = True
+        native = Mock()
+        native.hwnd_window = None
+        with patch.object(runner, 'read_pc', return_value=SimpleNamespace(page=OVERLAY)), \
+                patch.object(runner, '_read', return_value=self._words('历练完成')), \
+                patch.object(runner, 'loading_percent', return_value=None), \
+                patch.object(runner, '_glow_point', return_value=(1100, 420)):
+            res = self.module._claim(
+                self.task, native, self.gateway, dungeon='告别与焚毁',
+                guard=lambda: None, guard_inflight=lambda: None,
+                capture=lambda: other_pixel, capture_inflight=lambda: other_pixel,
+                outcome=outcome, actions=1, claim_allowed=lambda task: (True, ''))
+        self.assertIs(res.status, ModuleStatus.UNCONFIRMED)
+        self.assertFalse(self.gateway.journal.has_pending())
+        for method in no_action_methods:
+            getattr(native, method).assert_not_called()
+
+        # 2. 8.1 胜利确认两帧真实通过后，刚进入 scene()（turn_rate.ready）即出现弹层：
+        #    必须由 scene() 拦截中止，零转向/零移动/零按 F/零点击/零 Esc。
+        self.setUp()
+        self.gateway = ActionGateway(self.task, ActionJournal(f'{self.folder.name}/pending.json'))
+        self.task.config['允许消耗精力领奖'] = True
+        native = Mock()
+        native.hwnd_window = None
+        ok_frame = np.full((1080, 1920, 3), 25, np.uint8)
+        ov_frame = np.full((1080, 1920, 3), 25, np.uint8)
+        frames = iter([ok_frame, ok_frame, ov_frame, ov_frame])
+        scene_invoked = []
+
+        def read_pc_by_identity(frame, task, features, mode):
+            return SimpleNamespace(page=OVERLAY if frame is ov_frame else 'unknown')
+
+        def probe_ready(nat, pic, guard, wait):
+            scene_invoked.append(True)
+            pic()
+            return False
+
+        with patch.object(runner, 'read_pc', side_effect=read_pc_by_identity), \
+                patch.object(runner, '_read', return_value=self._words('历练完成')), \
+                patch.object(runner, 'loading_percent', return_value=None), \
+                patch.object(runner.turn_rate, 'ready', side_effect=probe_ready), \
+                patch.object(runner, '_glow_point', return_value=(1100, 420)):
+            res2 = self.module._claim(
+                self.task, native, self.gateway, dungeon='告别与焚毁',
+                guard=lambda: None, guard_inflight=lambda: None,
+                capture=lambda: next(frames, ov_frame), capture_inflight=lambda: ov_frame,
+                outcome=outcome, actions=1, claim_allowed=lambda task: (True, ''))
+        self.assertEqual(scene_invoked, [True])
+        self.assertIs(res2.status, ModuleStatus.UNCONFIRMED)
+        self.assertFalse(self.gateway.journal.has_pending())
+        for method in no_action_methods:
+            getattr(native, method).assert_not_called()
+
+        # 3. 胜利与对中通过后，起步前（baseline_brightness 帧）或持键按 F 前出现弹层：
+        #    起步前弹层禁止按下 Shift+W；持键期间弹层在按 F 前立刻松键且不按 F、不点确认、不按 Esc。
+        for mode_name, seq, expect_walk in (
+                ('起步前遮挡', [ok_frame, ok_frame, ok_frame, ok_frame, ov_frame], False),
+                ('按F前遮挡', [ok_frame, ok_frame, ok_frame, ok_frame, ok_frame, ov_frame], True)):
+            with self.subTest(overlay_phase=mode_name):
+                self.setUp()
+                self.gateway = ActionGateway(self.task, ActionJournal(f'{self.folder.name}/pending.json'))
+                self.task.config['允许消耗精力领奖'] = True
+                native = Mock()
+                native.hwnd_window = None
+                seq_it = iter(seq)
+
+                def fake_activity_keys(keys, duration, guard, release_when=None):
+                    if release_when is not None:
+                        self.assertTrue(release_when())
+
+                native.activity_keys.side_effect = fake_activity_keys
+                with patch.object(runner, 'read_pc', side_effect=read_pc_by_identity), \
+                        patch.object(runner, '_read', return_value=self._words('历练完成')), \
+                        patch.object(runner, 'loading_percent', return_value=None), \
+                        patch.object(runner, '_glow_point', return_value=(960, 420)):
+                    res3 = self.module._claim(
+                        self.task, native, self.gateway, dungeon='告别与焚毁',
+                        guard=lambda: None, guard_inflight=lambda: None,
+                        capture=lambda: next(seq_it, ov_frame), capture_inflight=lambda: ov_frame,
+                        outcome=outcome, actions=1, claim_allowed=lambda task: (True, ''))
+                self.assertIs(res3.status, ModuleStatus.UNCONFIRMED)
+                self.assertFalse(self.gateway.journal.has_pending())
+                self.assertEqual(native.activity_keys.called, expect_walk)
+                native.activity_tap_during_hold.assert_not_called()
+                native.click_client.assert_not_called()
+                native.send_reward_esc.assert_not_called()
+
+        # 4. 连续扫描期间（weekly_scan_for_glow 的 observe 回调）出现弹层：
+        #    observe 立即返回中止哨兵结束扫描，不抬头、不移动、不按 F、不按 Esc。
+        self.setUp()
+        self.gateway = ActionGateway(self.task, ActionJournal(f'{self.folder.name}/pending.json'))
+        self.task.config['允许消耗精力领奖'] = True
+        native = Mock()
+        native.hwnd_window = None
+        scan_frames = iter([ok_frame, ok_frame, ok_frame, ov_frame])
+
+        def scan_once(g, obs, **kw):
+            return obs()
+
+        native.weekly_scan_for_glow.side_effect = scan_once
+        with patch.object(runner, 'read_pc', side_effect=read_pc_by_identity), \
+                patch.object(runner, '_read', return_value=self._words('历练完成')), \
+                patch.object(runner, 'loading_percent', return_value=None), \
+                patch.object(runner, '_glow_point', return_value=None):
+            res4 = self.module._claim(
+                self.task, native, self.gateway, dungeon='告别与焚毁',
+                guard=lambda: None, guard_inflight=lambda: None,
+                capture=lambda: next(scan_frames, ov_frame), capture_inflight=lambda: ov_frame,
+                outcome=outcome, actions=1, claim_allowed=lambda task: (True, ''))
+        self.assertIs(res4.status, ModuleStatus.UNCONFIRMED)
+        native.weekly_scan_for_glow.assert_called_once()
+        native.weekly_look_up.assert_not_called()
+        native.activity_keys.assert_not_called()
+        native.click_client.assert_not_called()
+        native.send_reward_esc.assert_not_called()
+
+        # 4b. 按 F 前的弹层检测抛出模板冲突 RuntimeError 时不得被吞掉，必须立刻向外传播并停手。
+        self.setUp()
+        self.gateway = ActionGateway(self.task, ActionJournal(f'{self.folder.name}/pending.json'))
+        self.task.config['允许消耗精力领奖'] = True
+        native = Mock()
+        native.hwnd_window = None
+        err_frames = iter([ok_frame, ok_frame, ok_frame, ok_frame, ok_frame, ov_frame])
+
+        def read_pc_conflict(frame, task, features, mode):
+            if frame is ov_frame:
+                raise RuntimeError('视觉目标存在多个匹配')
+            return SimpleNamespace(page='unknown')
+
+        def run_release(keys, duration, guard, release_when=None):
+            if release_when is not None:
+                release_when()
+
+        native.activity_keys.side_effect = run_release
+        with patch.object(runner, 'read_pc', side_effect=read_pc_conflict), \
+                patch.object(runner, '_read', return_value=self._words('历练完成')), \
+                patch.object(runner, 'loading_percent', return_value=None), \
+                patch.object(runner, '_glow_point', return_value=(960, 420)):
+            with self.assertRaisesRegex(RuntimeError, '多个匹配'):
+                self.module._claim(
+                    self.task, native, self.gateway, dungeon='告别与焚毁',
+                    guard=lambda: None, guard_inflight=lambda: None,
+                    capture=lambda: next(err_frames, ov_frame), capture_inflight=lambda: ov_frame,
+                    outcome=outcome, actions=1, claim_allowed=lambda task: (True, ''))
+        native.activity_tap_during_hold.assert_not_called()
+        native.click_client.assert_not_called()
+
+        # 5. 标题分框同行聚类（详情标题、阶段标题拆字、卡片标题）：右侧分框 y 略高 1–2px 时按同行从左到右还原。
+        fake = SimpleNamespace(shape=(1080, 1920, 3), state='detail')
+        split_detail = [
+            Word('瞬息', 0.14, 0.055),
+            Word('永恒与', 0.08, 0.057),
+            Word('3/3', 0.18, 0.100),
+            Word('本周可收取奖励次数：', 0.08, 0.102),
+        ]
+        with patch.object(wr, '_read', return_value=split_detail):
+            self.assertEqual(wr.read_weekly_view(self.task, fake), wr.WeeklyView('永恒与瞬息', 3, 3))
+        split_stage = [Word('阶', 0.86, 0.095), Word('永恒与瞬息·二', 0.78, 0.097)]
+        with patch.object(runner, '_read', return_value=split_stage):
+            self.assertEqual(runner._selected_stage(self.task, fake), '二阶')
+        split_cards = [Word('瞬息', 0.37, 0.355), Word('永恒与', 0.33, 0.357)]
+        self.assertEqual(runner._cards_present(split_cards), {'永恒与瞬息'})
 
 
 if __name__ == '__main__':

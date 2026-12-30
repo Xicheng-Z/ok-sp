@@ -47,7 +47,7 @@ class Loading:
             self.since, self.last = now, None
         elapsed = now - self.since
         remaining = LIMIT - (self.spent + elapsed)
-        if remaining <= 0:
+        if remaining <= 1e-9:
             raise hard_stop(LOAD_TIMEOUT)
         if not percent:
             self.delay = elapsed

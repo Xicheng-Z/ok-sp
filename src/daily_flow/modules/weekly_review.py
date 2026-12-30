@@ -10,11 +10,14 @@ import re
 
 from src.atomic_io import atomic_write_json
 from src.daily_flow.modules.training_vision import _read
+from src.daily_flow.modules.weekly_review_vision import group_reading_rows, has_finite_coords
+from src.daily_flow.ocr import norm
 
 GROUP = '重案回顾'
 # v0.34 的历练目录只保留「永恒与瞬息」，但实测周本页仍有两张副本卡；周本独立维护。
 DUNGEONS = ('永恒与瞬息', '告别与焚毁')
-COUNT_PATTERN = re.compile(r'本周可收取奖励次数[:：]?(\d+)[/／](\d+)')
+_COUNT_LABEL = re.compile(r'本周(?:剩余)?可[收领]取(?:奖励)?次数')
+_COUNT_RATIO = re.compile(r'([-−]?\s*\d+)\s*[/／⁄|｜]\s*([-−]?\s*\d+)')
 LEDGER_UI_KEY = '重案回顾耗尽记录'
 LEGACY_LEDGER_UI_KEY = '周本耗尽记录'
 
@@ -29,25 +32,38 @@ class WeeklyView:
 def read_weekly_view(task, frame):
     """读取周本详情页左上角的本周可收取次数；标题、标签或数值不完整时返回 None。
 
-    标题和次数谁先出现在 OCR 结果里取决于识别框顺序，两种顺序都要接受；
-    只有整段文字里恰好出现一个已知副本名，且次数标签完整、数值合理时才确认。
+    标题和次数谁先出现在 OCR 结果里取决于识别框顺序，允许标题插在标签与分数之间
+    或分数在标签之前；只有整段文字里恰好出现一个已知副本名、次数标签完整、分数唯一
+    且数值合理时才确认。
     """
-    if frame is None or frame.shape[:2] != (1080, 1920):
+    if frame is None or tuple(getattr(frame, 'shape', ())[:2]) != (1080, 1920):
         return None
-    text = ''.join(word.text.strip().replace(' ', '')
-                   for word in _read(task, frame, (16, 30, 700, 165)))
-    match = COUNT_PATTERN.search(text)
-    if not match:
-        return None
-    remaining, limit = int(match.group(1)), int(match.group(2))
-    if limit <= 0 or remaining < 0 or remaining > limit:
-        return None
-    # 把次数片段排除后再找标题：标题在次数前或后都能确认，缺标题则不算读到。
-    without_count = text[:match.start()] + text[match.end():]
-    titles = [name for name in DUNGEONS if name in without_count]
+    words = list(_read(task, frame, (16, 30, 700, 165)) or ())
+    if len(words) > 1 and has_finite_coords(words):
+        words = [word for row in group_reading_rows(words) for word in row]
+    parts = [norm(word.text or '') for word in words]
+    parts = [part for part in parts if part]
+    text = ''.join(parts)
+    titles = [name for name in DUNGEONS if name in text]
     if len(titles) != 1:
         return None
-    return WeeklyView(titles[0], remaining, limit)
+    title = titles[0]
+    rest = text.replace(title, '', 1)
+    if not _COUNT_LABEL.search(rest):
+        return None
+    spaced = ' '.join(parts)
+    ratios = _COUNT_RATIO.findall(spaced)
+    leftover = _COUNT_RATIO.sub('', spaced).replace(title, '', 1)
+    if len(ratios) != 1 or re.search(r'\d|[/／⁄\-−]', leftover):
+        return None
+    raw_remaining, raw_limit = ratios[0]
+    if (raw_remaining.startswith(('-', '−')) or raw_limit.startswith(('-', '−'))
+            or not (raw_remaining.isascii() and raw_limit.isascii())):
+        return None
+    remaining, limit = int(raw_remaining), int(raw_limit)
+    if limit <= 0 or remaining < 0 or remaining > limit:
+        return None
+    return WeeklyView(title, remaining, limit)
 
 
 def week_key(now=None):
@@ -84,7 +100,10 @@ class WeeklyLedger:
         exhausted = data.get('exhausted', {})
         if not isinstance(exhausted, dict):
             return {}, '账本的 exhausted 不是对象'
-        if any(not isinstance(entry, dict) for entry in exhausted.values()):
+        if any(not isinstance(entry, dict)
+               or isinstance(entry.get('remaining'), bool)
+               or isinstance(entry.get('limit'), bool)
+               for entry in exhausted.values()):
             return {}, '账本中存在未知形状的记录'
         return data, None
 
@@ -104,7 +123,9 @@ class WeeklyLedger:
             return False
         if entry.get('stage') != stage:
             return False
-        return entry.get('remaining') == 0 and isinstance(entry.get('limit'), int) and entry['limit'] > 0
+        remaining = entry.get('remaining')
+        limit = entry.get('limit')
+        return type(remaining) is int and remaining == 0 and type(limit) is int and limit > 0
 
     def record_exhausted(self, dungeon, stage, view, *, now=None, observed_at=None):
         """记录一次「本周可收取次数为 0」的观测。
@@ -115,9 +136,9 @@ class WeeklyLedger:
         """
         if not isinstance(view, WeeklyView) or view.title != dungeon or dungeon not in DUNGEONS:
             raise ValueError('无效的重案回顾记录')
-        if view.remaining != 0:
+        if type(view.remaining) is not int or view.remaining != 0:
             raise ValueError('只有本周可收取次数为 0 才能记录为已用尽')
-        if view.limit <= 0:
+        if type(view.limit) is not int or view.limit <= 0:
             raise ValueError('无效的重案回顾记录')
         if now is not None and observed_at is not None and week_key(now) != week_key(observed_at):
             raise ValueError('观测与写入跨周，拒绝写入')

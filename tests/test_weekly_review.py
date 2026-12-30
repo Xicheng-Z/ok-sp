@@ -41,6 +41,31 @@ class WeeklyViewTests(TestCase):
         self.assertIsNone(self._read(['告别与焚毁', '31/240']))
         self.assertIsNone(self._read(['本周可收取奖励次数：4/3']))
         self.assertIsNone(self._read(['本周可收取奖励次数：-1/3']))
+        self.assertIsNone(self._read(['告别与焚毁', '本周可收取奖励次数：-1/3']))
+        self.assertIsNone(self._read(['本周可收取奖励次数：', '告别与焚毁', '-1/3']))
+        self.assertIsNone(self._read(['告别与焚毁', '本周可收取奖励次数：2/-3']))
+        self.assertIsNone(self._read(['告别与焚毁', '本周可收取奖励次数：0/0']))
+        self.assertIsNone(self._read(['告别与焚毁', '本周可收取奖励次数：2/3', '1/3']))
+        self.assertIsNone(self._read(['告别与焚毁', '本周可收取奖励次数：2/31/3']))
+        self.assertIsNone(self._read(['告别与焚毁', '本周可收取奖励次数：', '1', '0/3']))
+        self.assertIsNone(self._read(['告别与焚毁', '本周可收取奖励次数：1', '0/3']))
+        self.assertIsNone(self._read(['告别与焚毁', '本周可收取奖励次数：', '0/3', '1']))
+
+    def test_interleaved_reversed_and_punctuated_ocr_boxes_are_accepted(self):
+        for texts in (
+            ['本周可收取奖励次数：', '告别与焚毁', '2/3'],
+            ['2/3', '本周可收取奖励次数：', '告别与焚毁'],
+            ['告别与焚毁', '本周可收取奖励次数：:2/3'],
+            ['告别与焚毁', '本周可收取奖励次数；２／３'],
+            ['告别与焚毁', '本周可收取奖励次数：2|3'],
+            ['告别与焚毁', '本周剩余可收取奖励次数：2/3'],
+            ['告别与焚毁', '本周可领取奖励次数：2/3'],
+            ['告别与焚毁', '本周可收取次数：2/3'],
+            ['告别与焚毁 | 本周可收取奖励次数：2/3'],
+        ):
+            with self.subTest(texts=texts):
+                view = self._read(texts)
+                self.assertEqual(view, wr.WeeklyView('告别与焚毁', 2, 3))
 
     def test_wrong_frame_size_is_not_read(self):
         with patch.object(wr, '_read') as read:
@@ -103,17 +128,26 @@ class WeeklyLedgerTests(TestCase):
             self.assertFalse(ledger.exhausted('永恒与瞬息', '最高已解锁', now=old))
 
     def test_corrupt_or_misshapen_file_is_reported_as_problem(self):
+        now = datetime(2026, 12, 21, 22, 0, tzinfo=TZ)
+        week = wr.week_key(now)
+        bool_entry = (f'{{"exhausted": {{"告别与焚毁": {{"week": "{week}", "stage": "三阶", '
+                      f'"remaining": false, "limit": true}}}}}}')
         for text in ('{broken', '[]', '{"exhausted": []}', '{"exhausted": {"告别与焚毁": "x"}}',
-                     '{"exhausted": {"告别与焚毁": 0}}'):
+                     '{"exhausted": {"告别与焚毁": 0}}', bool_entry):
             with tempfile.TemporaryDirectory() as folder:
                 path = f'{folder}/weekly-review.json'
                 with open(path, 'w', encoding='utf-8') as handle:
                     handle.write(text)
                 ledger = wr.WeeklyLedger(path)
                 self.assertIsNotNone(ledger.problem(), text)
-                self.assertFalse(ledger.exhausted('告别与焚毁', '三阶'))
+                self.assertFalse(ledger.exhausted('告别与焚毁', '三阶', now=now))
                 with self.assertRaises(ValueError):
-                    ledger.record_exhausted('告别与焚毁', '三阶', wr.WeeklyView('告别与焚毁', 0, 3))
+                    ledger.record_exhausted('告别与焚毁', '三阶', wr.WeeklyView('告别与焚毁', 0, 3), now=now)
+        with tempfile.TemporaryDirectory() as folder:
+            ledger = wr.WeeklyLedger(f'{folder}/weekly-review.json')
+            for bad in (wr.WeeklyView('告别与焚毁', False, 3), wr.WeeklyView('告别与焚毁', 0, True)):
+                with self.assertRaises(ValueError):
+                    ledger.record_exhausted('告别与焚毁', '三阶', bad, now=now)
 
     def test_missing_file_has_no_problem(self):
         with tempfile.TemporaryDirectory() as folder:
