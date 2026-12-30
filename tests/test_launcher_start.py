@@ -401,6 +401,19 @@ class RegisteredLauncherTest(LauncherCase):
         with self.assertRaisesRegex(RuntimeError, '多个官方安装'):
             game_start._registered_launcher('')
 
+    def test_no_binding_accepts_epic_complete_install_and_requires_unique(self):
+        launcher = self.world.exe(EPIC_EXE)
+        self.entries['用户', game_start.EPIC_UNINSTALL_KEY, 64 | 1] = launcher.parent.parent
+        self.world.exe('SilverPalaceLauncherEpic/epic/Game/Silver Palace Epic/'
+                       'SilverPalace/Binaries/Win64/' + GAME_EXE)
+        self.assertEqual(game_start._registered_launcher(None), launcher)
+        self.assertEqual(game_start._registered_launcher(''), launcher)
+
+        cn = self.register(NATIVE_EXE)
+        self.world.exe(cn.parent / 'Silver Palace/SilverPalace/Binaries/Win64' / GAME_EXE)
+        with self.assertRaisesRegex(RuntimeError, '多个官方安装'):
+            game_start._registered_launcher(None)
+
     def test_missing_or_nonstandard_client_skips_registry(self):
         self.register(NATIVE_EXE)
         Path(self.game_path).unlink()
