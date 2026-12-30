@@ -146,10 +146,44 @@ jobs:
       - name: Run offline tests
         run: python -X faulthandler -m unittest discover -s tests -p '${{ matrix.pattern }}' -v
 
-  # 沿用原来的检查名，各组都通过才算通过。
+  ruff:
+    name: Ruff 新增和修改行
+    if: github.event_name == 'pull_request' || (github.repository == 'Xicheng-Z/ok-sp' && startsWith(github.ref, 'refs/heads/release/v'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ inputs.pr && format('refs/pull/{0}/merge', inputs.pr) || github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: 判断是否涉及 Python
+        id: diff
+        shell: bash
+        run: |
+          # 与实际合并提交的第一父提交对比，覆盖 PR 的所有提交。
+          git rev-parse --verify HEAD^2
+          if git diff --quiet --diff-filter=AMRT HEAD^1 HEAD -- ':(icase)*.py' ':(icase)*.pyi' ':(icase)*.pyw'; then
+            echo '没有新增或修改 Python 文件，跳过 Ruff。'
+          else
+            test "$?" -eq 1
+            echo 'python=true' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        if: steps.diff.outputs.python == 'true'
+        with:
+          python-version: '3.12'
+      - name: 检查本次合并引入的 Python 代码
+        if: steps.diff.outputs.python == 'true'
+        run: |
+          python -I -m pip install --only-binary=:all: --require-hashes -r tools/requirements-ruff.txt
+          python -B -m unittest tests.test_ruff_changed -v
+          python -I tools/ruff_changed.py --base HEAD^1
+
+  # 保持现有必需检查名，Ruff 和 Windows 各组都通过才放行。
   offline:
     name: Windows x64 / Python 3.12
-    needs: parts
+    needs: [parts, ruff]
     if: always() && (github.event_name == 'pull_request' || (github.repository == 'Xicheng-Z/ok-sp' && startsWith(github.ref, 'refs/heads/release/v')))
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -163,6 +197,8 @@ jobs:
           CHECK_START: ${{ needs.parts.outputs.started }}
         run: |
           echo "准备 $PREPARED 秒，排队 $((CHECK_START - QUEUED)) 秒，Windows 检查 $(($(date +%s) - CHECK_START)) 秒。" >> "$GITHUB_STEP_SUMMARY"
-      - name: 确认各组全部通过
+      - name: 确认 Windows 和 Ruff 全部通过
         shell: bash
-        run: test "${{ needs.parts.result }}" = success
+        run: |
+          test "${{ needs.parts.result }}" = success
+          test "${{ needs.ruff.result }}" = success

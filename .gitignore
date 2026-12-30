@@ -7,6 +7,7 @@ screenshots/
 logs/
 reports/
 cache/
+.ruff_cache/
 runtime/
 dist/
 build/
