@@ -1,7 +1,7 @@
 """向已确认的 Windows 游戏客户区派发前台输入。"""
 from contextlib import contextmanager, nullcontext
 from contextvars import copy_context
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import logging
 import os
 from pathlib import Path
@@ -442,6 +442,8 @@ class _WindowHome:
     placed: tuple | None = None
     users: int = 0
     covered_work: tuple | None = None
+    # 跟随线程不能取主线程跨点击持有的 _position_lock。按键复核会重入此锁。
+    moving: object = field(default_factory=threading.RLock, repr=False, compare=False)
 
 
 def _opaque_frame(hwnd):
@@ -847,11 +849,13 @@ class LiveInput(PynputInteraction):
     def _check_binding(self):
         _check_f10()
         self.check_window(self.hwnd_window)
-        if _pending_positions:
-            self._wait_pending_position()
         home = getattr(self, '_window_home', None)
-        if home is not None:
-            self._check_home(home)
+        # 系统落位和跟随线程更新 home.placed 之间，不能将自己的移动判成手动拖窗。
+        with home.moving if home is not None else nullcontext():
+            if _pending_positions:
+                self._wait_pending_position()
+            if home is not None:
+                self._check_home(home)
         from ok import og
         if not host_input_ready(getattr(og, 'device_manager', None)):
             from src.daily_flow.actions import refused
@@ -1136,7 +1140,9 @@ class LiveInput(PynputInteraction):
                     # 失焦且负坐标时框架不会更新原点，下一次点击仍须核对客户区。
                     window.x, window.y = win32gui.ClientToScreen(hwnd, (0, 0))
 
-            align(checked=True, hover=True)
+            moving = home.moving if home is not None else threading.Lock()
+            with moving:
+                align(checked=True, hover=True)
             self.check()
             if any(item[0] != hwnd for item in window.hwnds):
                 raise hard_stop('WindowPos 点击目标变化，取消点击。')
@@ -1146,7 +1152,6 @@ class LiveInput(PynputInteraction):
             stop = threading.Event()
             errors = []
 
-            moving = threading.Lock()
             samples = []
 
             def align_button(message):

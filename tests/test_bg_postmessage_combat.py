@@ -1070,6 +1070,45 @@ class BackgroundLiveInputTests(unittest.TestCase):
         native.on_destroy()
         self.assertEqual(self.rect[:2], (-1930, -20))
 
+    def test_binding_waits_for_follower_to_publish_its_placement(self):
+        from concurrent.futures import ThreadPoolExecutor
+        native = self.ordinary_window()
+        native.begin_window_pos()
+        changed, resume, checking = threading.Event(), threading.Event(), threading.Event()
+        place = estate_live.win32gui.SetWindowPos.side_effect
+
+        def hold_after_move(*args):
+            place(*args)
+            # 系统坐标已变，跟随线程还没更新 home.placed。
+            if len(self.moves) == 2:
+                changed.set()
+                if not resume.wait(2):
+                    raise AssertionError('跟随线程未获释放')
+
+        def verify():
+            checking.set()
+            native._check_binding()
+
+        estate_live.win32gui.SetWindowPos.side_effect = hold_after_move
+        with (patch.object(estate_live.win32api, 'GetAsyncKeyState', return_value=0),
+              ThreadPoolExecutor(max_workers=1) as executor,
+              native._sync_window((450, 600), 999) as align):
+            try:
+                self.cursor = (-1180, 620)
+                self.assertTrue(changed.wait(1))
+                check = executor.submit(verify)
+                self.assertTrue(checking.wait(1))
+                with self.assertRaises(TimeoutError):
+                    check.result(timeout=.04)
+            finally:
+                resume.set()
+            check.result(timeout=1)
+            # 按下时仍在同一把锁内复核绑定。
+            native.check.side_effect = native._check_binding
+            align(estate_live.win32con.WM_LBUTTONDOWN)
+        native.on_destroy()
+        self.assertEqual(self.rect, self.origin)
+
     def test_window_pos_follows_while_pressed(self):
         from threading import Event
         native = self.window_fixture()
