@@ -124,21 +124,23 @@ def _write(path, before, after):
 def _patch(task, data, saved=None):
     config = task.config
     if saved:
-        # 借用前已清空时，先还原借走的值，再撤销临时勾选。
-        # 借用期间玩家自己改过的留着，撤销的授权不会被打开。
+        # 上次借着定时方案时断掉了。和正常归还一样只还借走的几项，玩家中途改过的都留着，撤销的授权不会被打开。
         original = {k: v for k, v in saved['values'].items() if _same(config.get(k), saved['lent'][k])}
         mine = saved['values'].keys() - original.keys()
         config = {**config, **original}
-    available = {i for i, key in daily_order.KEYS.items() if key in config}
-    if getattr(task, 'executor', None) is not None:
-        from src.daily_flow import extras
-        for i, key in daily_order.EXTRAS.items():
-            if i in data['enabled'] and extras.task_of(task, key) is None:
-                available.discard(i)
-    patch = presets.changes(config, data, available)
-    if saved:
-        patch = {**original, **patch} if saved['cleared'] else {**patch, **original}
-        patch = {k: v for k, v in patch.items() if k not in mine}
+    if saved and not saved['cleared']:
+        patch = original
+    else:
+        available = {i for i, key in daily_order.KEYS.items() if key in config}
+        if getattr(task, 'executor', None) is not None:
+            from src.daily_flow import extras
+            for i, key in daily_order.EXTRAS.items():
+                if i in data['enabled'] and extras.task_of(task, key) is None:
+                    available.discard(i)
+        patch = presets.changes(config, data, available)
+        if saved:
+            # 借用前勾选是清空的：再把勾选放回方案里的样子。清空只动勾选，别的设置不跟着改。
+            patch = {**original, **{k: v for k, v in patch.items() if k in daily_order.DEFAULT and k not in mine}}
     validate = getattr(task.config, 'validate', None)
     if validate and not all(validate(k, v) for k, v in patch.items()):
         raise ValueError('方案设置未通过检查，未切换')
@@ -221,7 +223,9 @@ def borrow_timer(task):
 
     if patch.keys() - original.keys():
         raise ValueError('日常设置不完整，请打开「日常」检查。')
-    saved = _snapshot({k: original[k] for k in patch}, patch, plans.cleared)
+    # 清空时把没借走的勾选也记上，断掉以后才分得出哪几个是玩家中途自己勾的
+    lent = {**{k: original[k] for k in daily_order.DEFAULT if plans.cleared and k in original}, **patch}
+    saved = _snapshot({k: original[k] for k in lent}, lent, plans.cleared)
     try:
         _validate_snapshot(saved)
     except (TypeError, ValueError) as exc:

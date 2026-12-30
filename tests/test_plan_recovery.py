@@ -7,7 +7,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from main import MANUAL_TASKS, register_tasks
-from src.daily_flow import consumption_plan as cp, daily_presets as presets, roam_topup as top
+from src.daily_flow import consumption_plan as cp, daily_order, daily_presets as presets, roam_topup as top
 from src.daily_flow.daily_plans import BASE, Plans, borrow_timer, open_plans
 from src.daily_flow.modules import training_queue as queue, training_run as run
 from src.look.desk_meta import adopt_training
@@ -78,7 +78,8 @@ class RecoveryTests(TestCase):
         return plans, dict(expected, 领取次数=2)
 
     def test_changes_made_during_a_timed_run_are_kept(self):
-        """跑着的时候关掉授权、改了别的：正常归还和中途断掉都留着，借走的其余几项照旧还。"""
+        """跑着的时候关掉授权、改了别的：正常归还和中途断掉都留着，借走的其余几项照旧还。
+        没借走的几项也一样，中途断掉后不能拿方案里的旧值盖回去。"""
         for crash in (False, True):
             with self.subTest(crash=crash):
                 self.setUp()
@@ -89,12 +90,16 @@ class RecoveryTests(TestCase):
                 plans.set_timer('定时')
                 plans.add('平时')
                 config['邮件'] = False
-                expected = dict(config, **{top.ENERGY: False, run.ALLOW: False, '领取次数': 2})
+                own = {'成就奖励': not config['成就奖励'], run.BUDGET: 60, run.RESERVE: 90}
+                expected = dict(config, **{top.ENERGY: False, run.ALLOW: False, '领取次数': 2}, **own)
                 give_back, _ = borrow_timer(self.task)
                 self.assertTrue(config['邮件'] and config[top.ENERGY])
                 for key in (top.ENERGY, run.ALLOW):
                     config[key] = False
                 config['领取次数'] = 2
+                self.assertFalse(own.keys() & json.loads(self.path.read_bytes())['original']['values'].keys())
+                for key, value in own.items():
+                    config[key] = value
                 task = self.start() if crash else self.task
                 if not crash:
                     give_back()
@@ -147,6 +152,20 @@ class RecoveryTests(TestCase):
         borrow_timer(self.task)
         self.task.config['领取次数'] = 2
         self.assertEqual(self.start().config, dict(expected, 领取次数=2))
+
+    def test_own_ticks_and_limits_survive_an_interrupted_run_over_clear(self):
+        """清空以后定时跑起来，玩家又自己勾了一项、收紧了精力：断掉重开，勾选回到清空前，自己改的都留着。"""
+        plans = Plans(self.task)
+        config = self.task.config
+        own = next(k for k in config if k in daily_order.DEFAULT and config[k] is False)
+        expected = dict(config, **{own: True, run.BUDGET: 60, run.RESERVE: 90})
+        plans.clear()
+        borrow_timer(self.task)
+        self.assertIs(config[own], False)
+        for key in (own, run.BUDGET, run.RESERVE):
+            config[key] = expected[key]
+        self.assertEqual(self.start().config, expected)
+        self.assertEqual(json.loads(self.file.read_bytes()), expected)
 
     def test_damage_blocks_run(self):
         self.borrow()
@@ -214,6 +233,23 @@ class TrainingTests(TestCase):
                 with self.assertRaisesRegex(ValueError, '已保留'):
                     adopt_training(daily, training)
                 self.assertEqual((daily.config, training.config), ({}, old(rounds, budget)))
+
+    def test_a_queue_that_outgrows_its_budget_stays_where_it_is(self):
+        """前面的打不了时，旧队列会拿省下的预算打后面的。装不下就不搬，免得把后面的副本丢掉。"""
+        targets = [t for t in cp.TRAIN_TARGETS if any(t == v[1] for v in queue.OPTIONS.values())][:2]
+        for budget, moved in ((60, False), (90, False), (120, True)):
+            with self.subTest(budget=budget):
+                old = {queue.ENABLE: True, queue.QUEUE: [queue.label(cp.training_category(t), t, 2) for t in targets],
+                       run.RATE: run.SINGLE, run.BUDGET: budget, run.RESERVE: 0, run.RUNS: 1}
+                before = {**old, queue.QUEUE: list(old[queue.QUEUE])}
+                daily, training = SimpleNamespace(config={}), SimpleNamespace(config=old)
+                if moved:
+                    self.assertTrue(adopt_training(daily, training))
+                    self.assertEqual(cp.training_count_entries_from_config(daily.config), tuple((t, 60) for t in targets))
+                    continue
+                with self.assertRaisesRegex(ValueError, '已保留'):
+                    adopt_training(daily, training)
+                self.assertEqual((daily.config, old), ({}, before))
 
     def test_disabled_queue(self):
         target, other = [t for t in cp.TRAIN_TARGETS if any(t == v[1] for v in queue.OPTIONS.values())][:2]

@@ -190,6 +190,9 @@ def adopt_training(daily, training, touched=None):
             visits.append((target, n))
     if not visits:
         raise ValueError('旧历练的精力预算不够打一场，已保留原设置')
+    if len(planned) > 1 and visits != planned:
+        # 旧队列里前面的副本打不了时，省下的预算会留给后面的；拆成各打几场就没有这一层了
+        raise ValueError('旧历练队列的预算不够打完每个副本，已保留原设置')
     entries = tuple((target, unit * n) for target, n in visits)
     reason = cp.validate_training_count_entries(entries, rate)
     if reason:
