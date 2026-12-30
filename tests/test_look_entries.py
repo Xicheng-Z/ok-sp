@@ -144,5 +144,7 @@ class EntryTests(unittest.TestCase):
         self.page.refresh_tasks()
         shelf = self.tab_in('辅助')
         self.key(shelf, Qt.Key_Down)
-        self.key(shelf, Qt.Key_Space)
-        self.assertIs(self.desk.task, helper)
+        with patch.object(self.desk, 'switch') as switch:
+            self.key(shelf, Qt.Key_Space)
+        switch.assert_called_once_with(helper, True)
+        self.assertIsNone(self.desk.task)       # 快速传送只有开关，没有单独一页
