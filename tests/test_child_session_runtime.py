@@ -1644,8 +1644,10 @@ class ChildSessionRuntimeTests(unittest.TestCase):
               patch.object(t,'begin',side_effect=[RuntimeError(), 'ticket']) as begin,
               patch.object(t,'release') as release,patch.object(cls.__base__,'start_session') as connect):
             tab.toggle_session()
+            begin.assert_called_once_with([('Run', 'one', 'demo.exe')], tab)
             connect.assert_not_called()
             tab.toggle_session()
+            self.assertEqual(begin.call_count, 2)
             connect.assert_called_once()
             release.assert_called_once_with('ticket')
 

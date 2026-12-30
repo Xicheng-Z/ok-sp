@@ -80,7 +80,6 @@ def _login_task(task, accounts):
 
 def task_accounts():
     import win32api
-    import win32com.client
     import win32security
 
     account = win32api.GetUserNameEx(2)  # NameSamCompatible
