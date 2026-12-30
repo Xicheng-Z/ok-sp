@@ -75,6 +75,7 @@ def title_screen(frame, task):
 def global_title_target(boxes):
     """按简中标题和侧栏识别。区服栏只核对布局，不匹配区服名称。"""
     labels = set()
+    logo = None
     server_labels = 0
     prompts = []
     for b in boxes:
@@ -91,11 +92,18 @@ def global_title_target(boxes):
             labels.add(name)
         elif (860 < x < 1060 and 850 < y < 920 and 0 < b.width <= 360 and 0 < b.height <= 50):
             server_labels += 1
-        elif 820 < x < 1100 and 400 < y < 560 and name == '白银之城':
-            labels.add(name)
+        elif 820 < x < 1100 and 400 < y < 560 and name in ('白银之城', '日银之城'):
+            if logo is not None:
+                return None, None
+            logo = b
         elif b.x < 1650 and b.x + b.width > 270 and b.y < 975 and b.y + b.height > 140:
             return None, None
-    if server_labels > 1 or len(labels) != 5:
+    if server_labels > 1 or len(labels) != 4 or logo is None:
+        return None, None
+    # 标题特效下大字「白」会被读成「日」。仅在区服栏和开始提示同时可见时接受，不能据此唤醒。
+    if ''.join(logo.name.split()) == '日银之城' and not (
+        360 <= logo.width <= 500 and 90 <= logo.height <= 170 and server_labels == 1 and prompts
+    ):
         return None, None
     if prompts:
         # 区服条在提示下方；国内标题判定会把它当弹窗，独立检查提示范围。
