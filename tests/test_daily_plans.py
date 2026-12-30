@@ -126,6 +126,30 @@ class PlanTests(TestCase):
         self.assertFalse(self.reopen().cleared)
         self.assertEqual(self.config, before)
 
+    def test_restart_after_cleared_single_without_writing_config(self):
+        plans = Plans(self.task)
+        before = dict(self.config)
+        plans.clear()
+        cleared = self.file.read_bytes()
+        plans.borrow_selection('邮件')
+        self.assertEqual(self.file.read_bytes(), cleared)
+        self.reopen()
+        self.assertEqual(self.config, before)
+        self.reopen().switch(BASE)
+        self.assertEqual(self.config, before)
+
+    def test_single_keeps_edited_budget_when_switching_plans(self):
+        plans = Plans(self.task)
+        plans.add('平时')
+        before = dict(self.config)
+        restore = plans.borrow_selection('邮件')
+        self.config[BUDGET] = 60
+        restore()
+        plans.switch(BASE)
+        self.assertEqual(self.config[BUDGET], before[BUDGET])
+        plans.switch('平时')
+        self.assertEqual(self.config, {**before, BUDGET: 60})
+
     def test_interrupted_return_does_not_restore_stale_budget(self):
         restore = Plans(self.task).borrow_selection('邮件')
         self.config[BUDGET] += 30

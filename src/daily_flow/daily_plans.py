@@ -127,6 +127,9 @@ def _patch(task, data, saved=None):
         # 上次借着定时方案时断掉了。和正常归还一样只还借走的几项，玩家中途改过的都留着，撤销的授权不会被打开。
         original = {k: v for k, v in saved['values'].items() if _same(config.get(k), saved['lent'][k])}
         mine = saved['values'].keys() - original.keys()
+        # 清空后单跑可能只改了内存。磁盘仍是借用前的整组原值时，不能把未写入的勾选当成玩家取消。
+        if saved['cleared'] and all(_same(config.get(k), v) for k, v in saved['values'].items()):
+            mine.clear()
         config = {**config, **original}
     if saved and not saved['cleared']:
         patch = original
@@ -231,6 +234,9 @@ def _borrow(plans, patch, *, single=False):
                 atomic_write_bytes(file, raw, before_replace=check)
         # 定时唤起后才创建的页面也要拿到归还后的状态。
         task._daily_plans._commit(temporary=state['temporary'], original=None)
+        if single:
+            # 归还勾选后再保存单跑期间改过的设置，避免把临时的一项写进原方案。
+            task._daily_plans.touched()
 
     if patch.keys() - original.keys():
         raise ValueError('日常设置不完整，请打开「日常」检查。')
