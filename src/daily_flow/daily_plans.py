@@ -221,10 +221,12 @@ def _borrow(plans, patch, *, single=False):
         """只还借走的几项。借用期间玩家自己改过的都留着，撤销的授权不会被打开；内存和磁盘是同一份。"""
         plain = lambda values: {k: v for k, v in values.items() if k != presets.ADVANCED}
         current = plain(config)
-        dict.update(config, {k: original[k] for k in patch if _same(config.get(k), patch[k])})
-        task._single_daily_card = False
-        task._timed_plan = False
-        after = plain(config)
+        returned = {k: original[k] for k in patch if _same(config.get(k), patch[k])}
+        after = {**current, **returned}
+        if not single:
+            # 定时任务只归还一次，即使磁盘不可写也先退出定时方案。
+            dict.update(config, returned)
+            task._timed_plan = False
         if file:
             untouched = file.read_bytes() == raw
             check = lambda: presets.check_current_file(file, plain(original) if untouched else current)
@@ -232,11 +234,16 @@ def _borrow(plans, patch, *, single=False):
                 presets.write_json(file, after, check)
             elif not untouched:
                 atomic_write_bytes(file, raw, before_replace=check)
-        # 定时唤起后才创建的页面也要拿到归还后的状态。
-        task._daily_plans._commit(temporary=state['temporary'], original=None)
         if single:
-            # 归还勾选后再保存单跑期间改过的设置，避免把临时的一项写进原方案。
-            task._daily_plans.touched()
+            # 单跑可以重试。配置写成后才归还内存，失败时下次仍能按磁盘上的原状态核对。
+            dict.update(config, returned)
+        # 定时唤起后才创建的页面也要拿到归还后的状态。单跑的设置修改与恢复标记一起提交。
+        active = task._daily_plans
+        changes = dict(temporary=state['temporary'], original=None)
+        if single and not active.cleared:
+            changes['plans'] = {**active._state['plans'], active.active: presets.capture(config)}
+        active._commit(**changes)
+        task._single_daily_card = False
 
     if patch.keys() - original.keys():
         raise ValueError('日常设置不完整，请打开「日常」检查。')

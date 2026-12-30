@@ -1541,6 +1541,32 @@ class DeskTests(unittest.TestCase):
             d.refresh()
         self.assertEqual(dict(self.daily.config), before)
 
+    def test_cancelled_single_returns_selection_after_start_without_another_refresh(self):
+        from ok import og
+        from PySide6.QtCore import QEventLoop, QTimer
+        from src.look.desk import base
+        d, b = self.desk, self.desk.board
+        mail = next(t for t in b.tiles if t.key == '邮件')
+        self.daily.config['城市地产'] = True
+        before = dict(self.daily.config)
+        controller = SimpleNamespace(starting=False, is_task_pending=lambda task: controller.pending, pending=False)
+
+        def start(*_):
+            controller.starting = controller.pending = True
+
+        with patch.object(og, 'app', SimpleNamespace(start_controller=controller)), patch.object(base, 'start_task', start):
+            d.run_one(mail)
+            controller.pending = False
+            d.refresh()  # 取消先通知任务页，启动线程稍后才退出，不会再发任务通知。
+            self.assertIsNotNone(d.temporary)
+            d.hide()
+            controller.starting = False
+            loop = QEventLoop()
+            QTimer.singleShot(600, loop.quit)
+            loop.exec()
+            self.assertIsNone(d.temporary)
+            self.assertEqual(dict(self.daily.config), before)
+
     def test_switching_cards_does_not_render_every_few_pixels(self):
         """按双倍像素画切页快照，限制重复绘制次数，不用机器快慢判定。"""
         from PySide6.QtGui import QPixmap

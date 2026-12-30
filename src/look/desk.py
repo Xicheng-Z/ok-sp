@@ -948,6 +948,8 @@ class Desk(QWidget):
         self.said, self.undone, self.strip, self.busy, self.moved = 0, None, None, False, []
         self.timer = QTimer(self, interval=1000)
         self.timer.timeout.connect(self.refresh)
+        self.wait_single = QTimer(self, interval=200, singleShot=True)
+        self.wait_single.timeout.connect(self.refresh)
         self.setMinimumSize(0, 0)
         theme.changed.connect(self.repaint_all)
         QTimer.singleShot(1500, self, self.ask_time)
@@ -1881,8 +1883,13 @@ class Desk(QWidget):
     def refresh(self):
         if self.temporary:
             from src.daily_preset_dialog import busy
-            if not busy(self.temporary.tile.task):     # 从排队到开始的空隙里仍要保留本次执行范围
+            target = self.temporary.tile.task
+            if not busy(target):     # 从排队到开始的空隙里仍要保留本次执行范围
+                self.wait_single.stop()
                 self.finish_one()
+            elif not target.enabled and not base.task_active(target) and not self.wait_single.isActive():
+                # 取消会先移出启动队列，启动线程退出后没有下一次通知。页面隐藏也要归还。
+                self.wait_single.start()
         self.list.refresh()
         if self.shelf:
             self.shelf.refresh()

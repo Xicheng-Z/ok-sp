@@ -150,6 +150,31 @@ class PlanTests(TestCase):
         plans.switch('平时')
         self.assertEqual(self.config, {**before, BUDGET: 60})
 
+    def test_single_restore_retries_both_writes_without_losing_edits(self):
+        plans = Plans(self.task)
+        for target in (plans.path, self.file):
+            with self.subTest(target=target.name):
+                before = dict(self.config)
+                restore = plans.borrow_selection('邮件')
+                self.config[BUDGET] -= 30
+                expected = {**before, BUDGET: before[BUDGET] - 30}
+                write = presets.write_json
+
+                def fail(path, *args):
+                    if path == target:
+                        raise OSError('临时无法写入')
+                    write(path, *args)
+
+                with patch.object(presets, 'write_json', fail), self.assertRaises((OSError, ValueError)):
+                    restore()
+                self.assertTrue(json.loads(plans.path.read_bytes())['temporary'])
+                restore()
+                self.assertFalse(self.task._single_daily_card)
+                self.assertFalse(json.loads(plans.path.read_bytes())['temporary'])
+                self.assertEqual(json.loads(self.file.read_bytes()), expected)
+                plans.switch(BASE)
+                self.assertEqual(self.config, expected)
+
     def test_interrupted_return_does_not_restore_stale_budget(self):
         restore = Plans(self.task).borrow_selection('邮件')
         self.config[BUDGET] += 30
