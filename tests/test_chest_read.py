@@ -306,14 +306,14 @@ class FrameTests(unittest.TestCase):
                                  (read_prompt(FRAME, fake), read_items(FRAME, fake)))
 
 
-class NotWiredTests(unittest.TestCase):
-    def test_nothing_in_the_app_refers_to_the_module(self):
+class IntegrationBoundaryTests(unittest.TestCase):
+    def test_only_the_exploration_adapters_read_the_evidence(self):
         files = [ROOT / 'main.py', *(ROOT / 'src').rglob('*.py')]
 
         def mentions(name):
             return {path.name for path in files if name in path.read_text(encoding='utf8')} - {name + '.py'}
         self.assertTrue(mentions('frame_gate'))  # 对照
-        self.assertEqual(mentions('chest_read'), {'chest_view.py', 'step_scene.py'})
+        self.assertEqual(mentions('chest_read'), {'chest_view.py', 'step_scene.py', 'chest_station.py'})
 
 
 if __name__ == '__main__':

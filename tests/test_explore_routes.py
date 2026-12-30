@@ -1,0 +1,144 @@
+"""#871 生成两个合成普通箱站的完整标定包。不包含游戏素材或输入操作。"""
+from dataclasses import replace
+from hashlib import sha256
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+import cv2
+import numpy as np
+
+from src.daily_flow.modules.exploration.chest_route import next_chest
+from src.daily_flow.modules.exploration.explore_routes import _digest, available_regions, load_routes
+from src.daily_flow.modules.exploration.locate import Fix
+from src.daily_flow.modules.exploration.resources import MapResourceManager, write_synthetic_resource_pack
+from src.daily_flow.modules.exploration.route import (
+    MapResourceRef, Route, RoutePoint, RouteSegment, RouteStop, dumps_route,
+)
+
+
+class RouteBundleTests(TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.folder = self.root / 'exploration'
+        self.folder.mkdir()
+        self.index = self.folder / 'verified.json'
+        self.manager = MapResourceManager(self.root / 'map_resources')
+        self.rng = np.random.default_rng(871)
+        self.source = write_synthetic_resource_pack(self.root / 'source')
+        self.loaded = self.manager.import_pack(self.source)
+        self.ref = MapResourceRef(self.loaded.manifest.resource_id, region_id='linhe', units_per_px=39.0625)
+        self.frames = []
+        self.legs = [self.leg('a', 80, 90), self.leg('b', 90, 100)]
+        self.data = dict(version=1, resource_id=self.ref.resource_id, map_digest=_digest(self.loaded.manifest.to_dict()),
+                         regions={'linhe': self.loaded.manifest.regions['linhe'].name}, legs=self.legs)
+        self.save()
+
+    def save(self):
+        self.index.write_text(json.dumps(self.data), encoding='utf8')
+
+    def store(self, blob, extension):
+        key = sha256(blob).hexdigest()
+        (self.folder / (key + extension)).write_bytes(blob)
+        return key
+
+    def image(self, pixels):
+        return self.store(cv2.imencode('.png', pixels)[1].tobytes(), '.png')
+
+    def leg(self, target, x, end):
+        segment = RouteSegment('s', (RoutePoint(x, 80), RoutePoint(end, 80)))
+        stop = RouteStop(target, '普通箱', 'chest_interact', end, 80, 's', 1)
+        route = Route(target, self.ref, segment.points[0], (segment,), (stop,), route_id='route-' + target)
+        ground = []
+        for _ in range(2):
+            frame = np.zeros((1080, 1920, 3), np.uint8)
+            pair = []
+            for left in (400, 1220):
+                mark = self.rng.integers(0, 256, (48, 48, 3), dtype=np.uint8)
+                frame[300:348, left:left + 48] = mark
+                pair.append([left, 300, self.image(mark)])
+            ground.append(pair)
+            self.frames.append(frame)
+        closed, empty = [self.image(self.rng.integers(0, 256, (90, 120, 3), dtype=np.uint8)) for _ in range(2)]
+        return dict(route=self.store(dumps_route(route).encode(), '.json'), stop_id=target,
+                    evidence='walked-ground-unique-free-ordinary', box=[640, 600, 120, 90],
+                    closed=closed, empty=empty, ground=ground)
+
+    def test_no_map_or_survey_performs_no_setup(self):
+        root = self.root / 'absent'
+        self.assertEqual(available_regions(root=root), ())
+        with self.assertRaisesRegex(ValueError, '地图定位资源'):
+            load_routes(root=root)
+        self.assertFalse(root.exists())
+        self.index.unlink()
+        self.assertEqual(available_regions(root=self.root), ())
+        with self.assertRaisesRegex(ValueError, '短线'):
+            load_routes(root=self.root)
+
+    def test_preview_is_metadata_only_even_if_asset_disappears(self):
+        (self.folder / (self.legs[1]['closed'] + '.png')).unlink()
+        with patch.object(MapResourceManager, 'load_active', side_effect=AssertionError):
+            self.assertEqual(available_regions(root=self.root), ('合成临河区',))
+        with self.assertRaises(ValueError):
+            load_routes(root=self.root)
+
+    def test_two_successive_choices_require_new_position(self):
+        data = load_routes(root=self.root)
+        self.assertEqual(set(data.stations), {'a', 'b'})
+        self.assertEqual(data.tracker.matcher.spec.rotation_means, 'camera')
+        options = dict(verified=data.verified, excluded=set(), epoch=1, after_stamp=1., blocked=set(), pending_review=False)
+
+        def choose(x):
+            fix = Fix(True, 'ok', 2., 1, (x, 80.))
+            return next_chest(data.routes, data.loaded, self.ref, fix, **options)
+
+        self.assertEqual(choose(80).stop.stop_id, 'a')
+        options.update(excluded={('route-a', 'a')})
+        self.assertEqual(choose(90).stop.stop_id, 'b')
+        options.update(pending_review=True)
+        self.assertIsNone(choose(90))
+
+    def test_ground_needs_two_independent_landmarks_in_the_same_scene(self):
+        data = load_routes(root=self.root)
+        for frame in self.frames:
+            self.assertEqual(data.observe_ground(frame), self.ref)
+        frame = self.frames[0].copy()
+        frame[:, 960:] = self.frames[1][:, 960:]
+        self.assertIsNone(data.observe_ground(frame))
+        self.assertIsNone(data.observe_ground(None))
+        ref, left, right = data.landmarks[0]
+        other = (replace(ref, region_id='south'), left, right)
+        bad = replace(data, landmarks=(*data.landmarks, other))
+        self.assertIsNone(bad.observe_ground(self.frames[0]))
+
+    def test_route_or_evidence_mismatch_rejected(self):
+        original, second = self.legs
+        for invalid in (dict(second, evidence='open_prompt'), dict(second, route='../outside'),
+                        dict(second, stop_id='a'), dict(second, closed=original['closed']),
+                        dict(second, empty=second['closed']), dict(second, ground=[]),
+                        self.leg('b', 95, 105), self.leg('b', 90, 93), self.leg('b', 90, 140)):
+            with self.subTest(reason=invalid['route']):
+                self.data['legs'] = [original, invalid]
+                self.save()
+                with self.assertRaises(ValueError):
+                    load_routes(root=self.root)
+
+    def test_content_change_invalidates_binding(self):
+        self.legs.pop()
+        self.save()
+        single = load_routes(root=self.root)
+        self.assertEqual(set(single.stations), {'a'})
+        self.legs[0]['ground'].pop()
+        self.save()
+        self.assertNotEqual(load_routes(root=self.root).map_digest, single.map_digest)
+        path = self.folder / (self.legs[0]['route'] + '.json')
+        path.write_bytes(path.read_bytes() + b' ')
+        with self.assertRaisesRegex(ValueError, '已变化'):
+            load_routes(root=self.root)
+
+    def test_map_replacement_with_same_id_refused(self):
+        self.manager.import_pack(write_synthetic_resource_pack(self.source, seed=9))
+        with self.assertRaisesRegex(ValueError, '地图已变化'):
+            load_routes(root=self.root)

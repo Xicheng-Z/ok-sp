@@ -359,9 +359,9 @@ class UpgradeTests(opens.Scene):
                 self.journal.path.unlink()
 
 
-class NotWiredTests(unittest.TestCase):
-    def test_nothing_in_the_app_refers_to_the_module(self):
-        self.assertEqual(opens.NotWiredTests.mentions('chest_view'), set())
+class IntegrationBoundaryTests(unittest.TestCase):
+    def test_only_the_exploration_adapters_read_the_evidence(self):
+        self.assertEqual(opens.NotWiredTests.mentions('chest_view'), {'chest_station.py'})
         self.assertIn('chest_view', chest_view.__name__)
 
 

@@ -333,6 +333,17 @@ class IsolationTest(unittest.TestCase):
                 bad_users.append(f'{rel}: 禁止引用 explore_replay')
             tree = ast.parse(text, filename=rel)
             mentioned_by_regex = bool(re.search(r'modules[./]exploration|import exploration', text))
+            if rel == 'src/tasks/ExploreTask.py':
+                # #871 仅候选设置可在入口加载。运行时才能引入巡宝协调器。
+                targets = [(top, name) for top, name in self._imported_targets(tree)
+                           if name == inside or name.startswith(inside + '.')]
+                options = f'{inside}.explore_options'
+                runner = f'{inside}.explore_run'
+                self.assertEqual(targets, [
+                    (True, options), (True, options + '.REGIONS'), (True, options + '.availability'),
+                    (False, runner), (False, runner + '.run_exploration'),
+                ])
+                continue
             if rel in self.GATHER_READONLY:
                 module = self.GATHER_READONLY[rel]
                 # 仅此文件既有的一条精确导入；不允许另加 replay、geo、资源库或动态包入口。

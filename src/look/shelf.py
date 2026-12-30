@@ -651,6 +651,46 @@ class Road(Helper):
         owner.refresh()
 
 
+class Exploration(Tile):
+    """独立任务，点击卡片进入设置和本次进度，不参与路段录制或工坊选择。"""
+    sink = .994
+
+    def __init__(self, owner, task):
+        super().__init__(owner, 'explore', name_of(task), symbol_of(task), '', task=task, on=False)
+        self.switch = Pill('back', '开始', 'play', owner, least=132)
+        self.switch.clicked.connect(self.play)
+
+    def play(self):
+        if self.owner.active() in (None, self):
+            self.owner.desk.play(self.task)
+
+    def click(self, _):
+        self.owner.desk.page.select_task(self.task)
+
+    def lay(self):
+        rect = self.rect()
+        x = rect.right() - 26 - self.switch.width()
+        self.switch.move(round(x), round(rect.center().y() - self.switch.height() / 2))
+
+    def face(self, p, rect, d, count=0., turn=0., arrow=1.):
+        box = QRectF(rect.left() + 22, rect.center().y() - 27, 54, 54)
+        room = rect.right() - self.switch.width() - box.right() - 60
+        paint_head(p, box, 19, self, 17.5, room, d)
+
+    def refresh(self, active):
+        self.live = active is self
+        self.switch.setEnabled(self.live or not active)
+        stats = self.task.info.get('探索统计')
+        if self.live:
+            self.switch.set('停止', 'stop', 'stop')
+            text = self.task.info.get('探索进度') or '正在检查，按 F10 停止'
+        else:
+            self.switch.set('开始', 'play', 'back')
+            text = self.task.info.get('结果') or stats or self.task.exploration_summary()
+        self.say.put(str(text).splitlines()[0])
+        self.switch.setToolTip(f'{text}\n{stats}' if stats and stats != text else str(text))
+
+
 class Singles(Helpers):
     option_top = 72
 
@@ -669,6 +709,9 @@ class Singles(Helpers):
             self.rec = Road(self, None, '录一条新路', 'pen', 'record')
             self.tiles.append(self.rec)
         self.roads = self.tiles.copy()
+        self.explore = Exploration(self, tasks['ExploreTask']) if 'ExploreTask' in tasks else None
+        if self.explore:
+            self.tiles.insert(len(self.runs), self.explore)
         self.count = Spring(0, POP, .002)  # 小窗的背景会调用 Board.scene
         self.previous = None
         for tile in self.roads:
@@ -692,7 +735,10 @@ class Singles(Helpers):
         y = float(self.TOP)
         for tile in self.tiles:
             tile.w = room
-            tile.high = (120 if self.low and tile.options else 110) if tile in self.roads else 82
+            if tile in self.roads:
+                tile.high = 120 if self.low and tile.options else 110
+            else:
+                tile.high = 110 if tile is self.explore else 82
             self.put(tile, self.LEFT, y, still)
             y += tile.high + 12
         self.step = 132 if self.low else 122
@@ -702,6 +748,8 @@ class Singles(Helpers):
     def slid(self):
         for tile in self.roads:
             tile.lay()
+        if self.explore:
+            self.explore.lay()
         for veil in self.veils:
             veil.cover()
 
@@ -755,6 +803,7 @@ class Singles(Helpers):
         if desk.note is None:
             desk.note = Help(desk)
         desk.note.tell(SimpleNamespace(name='路线', instructions=(
+            '自动探索可直接选择区域和开箱上限，无需录路。点卡片查看支持范围和本次进度。\n'
             '刷怪前先开简化模式，在历练里设好培养目标。「全部」按目标依次去打。\n'
             '采集选「全部」会按勾选顺序跑。点采集卡片可按材料找路。\n'
             '录路时等落地提示再走，走完点「结束」或按 F10。打怪的路走到怪跟前，开打也会保存。\n'
@@ -792,6 +841,8 @@ class Singles(Helpers):
     def active(self):
         if self.recording():
             return self.rec
+        if self.explore and (base.task_active(self.explore.task) or self.explore.task.running):
+            return self.explore
         return next((t for t in self.runs.values() if base.task_active(t.task) or t.task.running), None)
 
     def saved(self, tile, before):
@@ -830,7 +881,7 @@ class Singles(Helpers):
                 else:
                     self.rec.say.put('正在录，走完点「结束」，或按 F10')
         active = self.active()
-        if self.previous and self.previous is not active and self.previous is not self.rec:
+        if self.previous in self.runs.values() and self.previous is not active:
             self.attempt(self.previous, lambda: self.result(self.previous))
         self.previous = active
         if not active:
@@ -854,6 +905,8 @@ class Singles(Helpers):
                 t.say.put('正在跑，点「停止」或按 F10')
             else:
                 t.switch.set('开始', 'play', 'go' if t.key == 'hunt' else 'back')
+        if self.explore:
+            self.explore.refresh(active)
         for t in self.others:
             t.show_now()
 

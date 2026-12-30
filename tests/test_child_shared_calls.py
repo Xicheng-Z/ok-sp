@@ -37,6 +37,8 @@ EXEMPT = {
     ('src/daily_flow/modules/harvest_run.py', '_check_binding'): 'Run 构造即拒绝子会话；等手动传送时只读绑定',
     ('src/daily_flow/modules/harvest_run.py', 'open_harvest_map'): 'Run 构造即拒绝子会话',
     ('src/daily_flow/modules/harvest_walk.py', 'run_route_action'): 'Walker.go 先拒绝子会话',
+    ('src/daily_flow/modules/exploration/explore_run.py', '_post'): '先拒绝子会话，在移动及开箱阶段锁定原消息绑定',
+    ('src/daily_flow/modules/exploration/explore_run.py', 'is_background'): '先拒绝子会话，巡宝仅允许宿主窗口',
     ('src/daily_flow/modules/material_walk.py', 'run_route_action'): 'walk 先拒绝子会话',
     ('src/daily_flow/page_run.py', '_check_binding'): '只在等窗口恢复时用；子会话失焦直接停止，不会等',
     ('src/daily_flow/modules/combat.py', '_wait_keys_clear'):

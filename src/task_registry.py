@@ -68,6 +68,7 @@ TASKS = index((
     Task('HerdTask', MANUAL, GROW, 'claw', f'按培养目标逐处打怪，统计掉落 · {STOP_TIP}'),
     Task('GachaTask', PAGE),
     Task('WorkshopRouteTask', MANUAL, GROW, 'route', f'回放自己录制或工坊下载的路线 · {STOP_TIP}'),
+    Task('ExploreTask', MANUAL, GROW, 'pin', f'沿已核实的短线巡查普通宝箱 · {STOP_TIP}'),
     Task('CombatAssist', ASSIST, LIVE, 'bolt', '进了战斗自动接管，你一动手它就让开', 'AssistTask'),
     Task('AxisTask', ASSIST, LIVE, 'bars', '照你选的轴来打，打开后自动战斗会关掉', 'AssistTask'),
     Task('StoryAssist', ASSIST, LIVE, 'chat', '看到剧情就替你点', 'AssistTask'),

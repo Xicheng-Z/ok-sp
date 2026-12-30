@@ -54,6 +54,7 @@ NEEDS_PLATFORM = {
     'src.tasks.GachaTask': 'OK BaseTask',
     'src.tasks.GatherTask': 'OK BaseTask',
     'src.tasks.HerdTask': 'OK BaseTask',
+    'src.tasks.ExploreTask': 'OK BaseTask',
     'src.tasks.WorkshopRouteTask': 'OK BaseTask',
     'src.tasks.StreetHuntTask': 'OK BaseTask',
     'src.tasks.CombatTask': 'OK BaseTask',
