@@ -168,8 +168,13 @@ class Sheet(QWidget):
         self.rows = QWidget(self)
         self.rows.hide()
         self.keys = tile.settings() if isinstance(owner, Today) else tile.keys
-        self.all = None
-        if not isinstance(owner, Today) and not getattr(tile, 'flat', False) and (tile.task is not owner.task
+        self.all = self.once = None
+        if isinstance(owner, Today):
+            self.once = Pill('go', '单次运行', 'play', self.rows)
+            self.rows.removeEventFilter(self.once)  # 小窗已有投影，按钮的外阴影会被行边缘截断
+            self.once.clicked.connect(lambda: self.desk.run_one(tile))
+            self.once.setEnabled(not desk.locked())
+        elif not getattr(tile, 'flat', False) and (tile.task is not owner.task
                 or extended.has_full_settings(self.task, tile)
                 or len(shown(self.task, tile.every)) > len(shown(self.task, tile.keys))):
             self.all = More(self.rows)
@@ -234,6 +239,11 @@ class Sheet(QWidget):
             self.all.setGeometry(0, y, self.WIDE - 16, 38)
             self.all.show()
             y += 38
+        if self.once:
+            if y:
+                y += 6
+            self.once.setGeometry(6, y, self.WIDE - 28, 36)
+            y += self.once.height()
         self.rows.setFixedSize(self.WIDE - 16, y + 12)
         self.high = self.head + y + (8 if self.all else 12)
         self.follow()
@@ -264,8 +274,8 @@ class Sheet(QWidget):
             return
         self.on = on
         if self.rows.isVisible() or not self.images:
-            rows = sorted(filter(None, [self.ask, *self.fields, self.plan, self.all]), key=lambda f: f.y())
-            self.images = [picture(f) for f in rows]
+            rows = sorted(filter(None, [self.ask, *self.fields, self.plan, self.all, self.once]), key=lambda f: f.y())
+            self.images = [(f.pos(), picture(f)) for f in rows]
         self.rows.hide()
         self.shoot()
         self.grow.aim(float(on), WINDOW if on else CLOSE)
@@ -378,13 +388,11 @@ class Sheet(QWidget):
                 return
             p.setClipPath(glass.shape(rect, 25))
             y = rect.y() + self.head
-            for i, image in enumerate(self.images):
-                high = image.height() / d
+            for i, (pos, image) in enumerate(self.images):
                 seen = cut((x - .26 - i * .05) * 2.4)
                 if seen > 0:
                     p.setOpacity(seen)
-                    p.drawPixmap(QPointF(rect.x() + 8, y - (1 - cut(x)) * (12 + 7 * i)), image)
-                y += high
+                    p.drawPixmap(QPointF(rect.x() + 8, y - (1 - cut(x)) * (12 + 7 * i)) + pos, image)
 
     def mousePressEvent(self, event):
         pos = event.position() + QPointF(self.pos())
@@ -898,6 +906,9 @@ class Desk(QWidget):
         self.resume_preview.clicked.connect(self.open_resume_preview)
         self.hold = Pill('round', symbol='pause', parent=self.right)
         self.go = Pill('go', '运行', 'play', self.right)
+        self.once = Pill('go', '单次运行', 'play', self.right)
+        self.once.hide()
+        self.once.clicked.connect(lambda: self.run_one(self.came))
         self.power = Toggle(parent=self.right)
         self.undo = Pill('soft', '撤销', parent=self.right)
         self.reset = Pill('soft', '恢复默认', 'reset', self.right)
@@ -947,7 +958,7 @@ class Desk(QWidget):
             self.power.move(w - 14 - self.power.width(), 24)
             x = w - 24 - self.power.width()
         end = (self.back, self.dots) if self.came else (self.dots, self.back)
-        for widget in (self.go, self.hold, self.schedule, *end):
+        for widget in (self.go, self.once, self.hold, self.schedule, *end):
             if not widget.isHidden():
                 x -= widget.width()
                 widget.move(int(x), 14 + (44 - widget.height()) // 2)
@@ -1011,7 +1022,7 @@ class Desk(QWidget):
 
     def casting(self):
         """影子会落到清单上边的：标题那排玻璃按钮、方案那排和「清空」。"""
-        return [one for one in (self.plan_row, self.clear_button, self.back, self.schedule, self.hold, self.go, self.dots)
+        return [one for one in (self.plan_row, self.clear_button, self.back, self.schedule, self.hold, self.go, self.once, self.dots)
                 if not one.isHidden()]
 
     def thrown(self):
@@ -1190,7 +1201,7 @@ class Desk(QWidget):
         self.board = self.cards = self.info = self.came = None
         self.said += 1
         self.undone = None
-        for button in (self.tabs, self.back, self.undo):
+        for button in (self.tabs, self.back, self.once, self.undo):
             button.hide()
 
     def show_task(self, task, trigger):
@@ -1672,10 +1683,10 @@ class Desk(QWidget):
         self.reset.hide()
         self.undo.hide()
         self.cards = Cards(self, tile.task, tile.settings(), [], self.right)
-        self.back.set('一键日常', 'back', 'go')
+        self.back.set('返回一键日常', 'back', 'glass')
         self.cards.show()
         self.title.put(tile.name, animate=False)
-        self.sub.put('改完直接生效，返回后继续选', animate=False)
+        self.sub.put('按当前设置单独运行，日常勾选和顺序不变', animate=False)
         self.back.show()
         self.refresh()
         self.cards.body.arrange()
@@ -1806,38 +1817,45 @@ class Desk(QWidget):
             base.og.app.start_controller.start()
 
     def run_one(self, tile):
-        # 单跑历练和重案用同一份日常清单，保留多副本、倍率、顺序和授权。
+        if not self.board or tile not in self.board.tiles or self.temporary or self.locked():
+            return self.refresh()
+        self.close_sheet(True)
         target = tile.task
-        patch = {t.key: t is tile for t in self.board.tiles} if target is self.task else {}
-        before = {k: target.config.get(k) for k in patch}
-        self.temporary = target, before
+        restore = None
+        if target is self.task:
+            if not self.plans:
+                return self.hint('日常方案不可用，请检查后重试')
+            try:
+                restore = self.plans.borrow_selection(tile.key)
+            except ValueError as error:
+                return self.hint(str(error))
+        self.temporary = target, restore
         try:
-            for key, value in patch.items():
-                target.config[key] = value
-            if any(target.config.get(k) != v for k, v in patch.items()):
-                self.finish_one()
-                return self.hint('勾选没有保存，未启动任务')
             self.reload()
             self.play(target)
         except Exception:
-            self.finish_one()
+            if self.temporary:
+                self.finish_one()
             raise
 
     def finish_one(self):
-        target, before = self.temporary
-        for key, value in before.items():
-            target.config[key] = value
+        _, restore = self.temporary
+        if restore:
+            try:
+                restore()
+            except ValueError as error:
+                return self.hint(str(error))
         self.temporary = None
         if self.board:
             self.reload()
 
     def press(self):
         """右上角的键。从清单点进来的设置页上只管停止和继续，不从这里开始整个日常。"""
-        task = self.task
-        if self.came is not None and not (base.task_active(task) or task.enabled and task.paused):
+        task = self.temporary[0] if self.temporary and self.board else self.task
+        if self.board and (self.came or self.temporary) and not (base.task_active(task) or task.enabled and task.paused):
             return self.refresh()
         if self.temporary and self.board:
-            return self.play(self.temporary[0])
+            return self.play(task)
         if self.board and not base.task_active(task) and not any(self.board.picked(t) for t in self.board.tiles):
             return self.hint('请先点亮要跑的卡片')
         self.play(task)
@@ -1883,11 +1901,16 @@ class Desk(QWidget):
         else:
             self.power.hide()
             waiting = self.came is not None
-            paused = bool(task.enabled and task.paused)
+            running = self.temporary[0] if self.board and self.temporary else task
+            paused = bool(running.enabled and running.paused)
+            self.once.setVisible(isinstance(self.came, Today.make) and not active and not paused)
+            self.once.setEnabled(not self.once.isHidden() and not self.locked())
+            if self.sheet and self.sheet.once:
+                self.sheet.once.setEnabled(not self.locked())
             self.go.setVisible(not waiting or active or paused)
             self.hold.setVisible(bool(task.enabled and task.running and not task.paused) and not waiting)
-            self.go.set('停止' if active else '继续' if paused else '运行',
-                        'stop' if active else 'play', 'stop' if active else 'go')
+            self.go.set('继续' if paused else '停止' if active else '运行',
+                        'stop' if active and not paused else 'play', 'stop' if active and not paused else 'go')
         if self.cards and self.cards.body.config_type is not self.cards.body.task.config_type:
             # 运行后多选项变了，旧控件里还是建表时的那一份。
             body = self.cards.body

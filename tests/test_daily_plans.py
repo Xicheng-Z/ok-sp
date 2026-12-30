@@ -100,6 +100,35 @@ class PlanTests(TestCase):
         self.assertFalse(plans.cleared)
         self.assertEqual(self.config, initial)
 
+    def test_single_selection_returns_only_checkmarks_even_after_restart(self):
+        plans = Plans(self.task)
+        before = dict(self.config)
+        restore = plans.borrow_selection('邮件')
+        self.assertEqual([k for k in order.DEFAULT if self.config[k]], ['邮件'])
+        self.config[BUDGET] = before[BUDGET] + 30
+        restore()
+        self.assertEqual(self.config, {**before, BUDGET: before[BUDGET] + 30})
+        before = dict(self.config)
+        plans.borrow_selection('成就奖励')
+        self.assertFalse(self.reopen().cleared)
+        self.assertEqual(self.config, before)
+
+    def test_interrupted_return_does_not_restore_stale_budget(self):
+        restore = Plans(self.task).borrow_selection('邮件')
+        self.config[BUDGET] += 30
+        budget = self.config[BUDGET]
+        write = presets.write_json
+
+        def interrupt(path, *args):
+            if path == self.file:
+                raise KeyboardInterrupt
+            write(path, *args)
+
+        with patch.object(presets, 'write_json', interrupt), self.assertRaises(KeyboardInterrupt):
+            restore()
+        self.reopen()
+        self.assertEqual(self.config[BUDGET], budget)
+
     def test_interrupt(self):
         plans = Plans(self.task)
         before = plans.path.read_bytes()

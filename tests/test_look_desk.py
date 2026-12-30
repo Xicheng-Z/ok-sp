@@ -51,6 +51,13 @@ class MemoryPlans:
     def restore(self):
         self.switch(self.active)
 
+    def borrow_selection(self, key):
+        from src.daily_flow.daily_order import DEFAULT
+        config = self.task.config
+        before = {k: config[k] for k in DEFAULT}
+        config.update({k: k == key for k in DEFAULT})
+        return lambda: config.update(before)
+
     def add(self, name):
         self.active, self.cleared = name, False
         self.touched()
@@ -1358,10 +1365,86 @@ class DeskTests(unittest.TestCase):
             self.assertIsNone(d.came)
             self.assertFalse(b.picked(tile))
         plain = next(t for t in b.tiles if t.name == '邮件')
-        self.assertFalse(plain.keys)        # 没有设置的卡片，最右边不放「›」
+        self.assertFalse(plain.keys)
         point = plain.rect().center()
         point.setX(plain.rect().right() - 24)
-        self.assertIsNot(b.zone(plain, point), 'set')
+        self.assertEqual(b.zone(plain, point), 'set')
+
+    def test_daily_two_clicks_run_just_one_card(self):
+        from src.look.desk import base
+        d, b = self.desk, self.full_board()
+        self.size_window(900, 600)
+        b.change(next(t for t in b.tiles if t.name == '邮件'))
+        clock.settle()
+        before = dict(self.daily.config)
+        saved = dict(d.plans.data[d.plans.active])
+        calls = []
+
+        def start(task, parent):
+            calls.append((task, [t.key for t in b.tiles if b.picked(t)]))
+
+        self.enterContext(patch.object(base, 'start_task', start))
+        for tile in b.tiles:
+            with self.subTest(name=tile.name):
+                b.reveal(tile)
+                clock.settle()
+                at = tile.rect().center()
+                at.setX(tile.rect().right() - 24)
+                self.click(b, at)
+                clock.settle()
+                self.assertFalse(calls)
+                self.assertEqual(self.daily.config, before)
+                if tile.full_page():
+                    self.assertIs(d.came, tile)
+                    self.assertLess(d.back.height(), d.once.height())
+                    self.assertLess(d.back.geometry().right(), d.once.x())
+                    button = d.once
+                else:
+                    self.assertIs(d.sheet.tile, tile)
+                    self.assertEqual(bool(d.sheet.fields), bool(tile.keys))
+                    button = d.sheet.once
+                self.assertTrue(button.isVisible() and button.isEnabled())
+                self.assertEqual(button.accessibleName(), '单次运行')
+                self.assertIs(self.win.childAt(button.mapTo(self.win, button.rect().center())), button)
+                self.click(button, button.rect().center())
+                clock.settle()
+                self.assertEqual(len(calls), 1)
+                target, picked = calls.pop()
+                self.assertIs(target, tile.task)
+                if target is self.daily:
+                    self.assertEqual(picked, [tile.key])
+                self.assertEqual(self.daily.config, before)
+                self.assertEqual(d.plans.data[d.plans.active], saved)
+                self.assertFalse(d.plans.cleared)
+                self.assertIsNone(d.sheet)
+                if d.came:
+                    d.back.click()
+                    clock.settle()
+
+    def test_card_does_not_start_over_queued_task_or_stop_another(self):
+        from src.look.desk import base
+        d, task = self.desk, self.hotel
+        tile = next(t for t in d.board.tiles if t.task is task)
+        d.board.open(tile)
+        clock.settle()
+        start = self.enterContext(patch.object(base, 'start_task'))
+        stop = self.enterContext(patch.object(base, 'stop_task'))
+        task.executor.onetime_task_queue.append(self.training)
+        d.once.click()
+        start.assert_not_called()
+        task.executor.onetime_task_queue.clear()
+        d.refresh()
+        start.side_effect = lambda target, parent: setattr(target, '_enabled', True)
+        d.once.click()
+        start.assert_called_once_with(task, d)
+        self.assertTrue(d.once.isHidden())
+        self.assertEqual(d.go.accessibleName(), '停止')
+        d.go.click()
+        stop.assert_called_once_with(task)
+        task._enabled = False
+        d.go.click()
+        start.assert_called_once()
+        self.assertTrue(d.once.isVisible())
 
     def test_plan_actions_and_one_at_a_time(self):
         from src.daily_flow import daily_order
@@ -1440,8 +1523,14 @@ class DeskTests(unittest.TestCase):
         self.daily.config['城市地产'] = True
         before = dict(self.daily.config)
         controller = SimpleNamespace(starting=True)
-        with patch.object(og, 'app', SimpleNamespace(start_controller=controller)), patch.object(base, 'start_task'):
+        with patch.object(og, 'app', SimpleNamespace(start_controller=controller)), patch.object(base, 'start_task') as start:
             d.run_one(mail)
+            start.assert_not_called()
+            self.assertEqual(dict(self.daily.config), before)
+            controller.starting = False
+            start.side_effect = lambda *_: setattr(controller, 'starting', True)
+            d.run_one(mail)
+            start.assert_called_once_with(self.daily, d)
             d.refresh()
             self.assertEqual([t.key for t in b.tiles if b.picked(t)], ['邮件'])
             controller.starting = False

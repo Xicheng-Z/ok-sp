@@ -336,6 +336,29 @@ class Plans:
     def restore(self):
         self.switch(self.active)
 
+    def borrow_selection(self, key):
+        """单跑只临时借用勾选。中途退出时，沿用定时方案的恢复记录。"""
+        config = self.task.config
+        before = {k: config[k] for k in daily_order.DEFAULT if k in config}
+        if key not in before or any(type(v) is not bool for v in before.values()):
+            raise ValueError('日常勾选异常，请检查后重试')
+        cleared = self.cleared
+        selected = {k: k == key for k in before}
+        validate = getattr(config, 'validate', None)
+        if validate and not all(validate(k, v) for k, v in selected.items() if before[k] != v):
+            raise ValueError('勾选未通过检查，未启动任务')
+        self._apply(selected, clear=True, original=_snapshot(before, selected, cleared))
+        self.task._single_daily_card = True
+
+        def restore():
+            self.task._single_daily_card = False
+            # 勾选还到磁盘以后才能删恢复记录。原来已清空时保留清空标记。
+            self._apply(before, clear=cleared)
+            if cleared:
+                self._commit(original=None)
+
+        return restore
+
     def touched(self):
         if not self.cleared and not getattr(self.task, '_timed_plan', False):
             self._commit(plans={**self._state['plans'], self.active: presets.capture(self.task.config)})

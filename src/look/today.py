@@ -151,7 +151,7 @@ class Item(Tile):
                 focused = self.owner.single_buttons[self].hasFocus()
                 solid(p, QRectF(rect.right() - DO - 16, mid - 16, 32, 32), 16, tone('track_on' if focused else 'tile'))
                 symbol(p, 'play', tone('on_go' if focused else 'text'), 14, rect.right() - DO, mid, d, turn=90*(k-1))
-        if (self.keys or self.kind == 'look') and arrow > .01:      # 加没加上都能进设置
+        if arrow > .01:      # 没有设置的卡片也可以展开后单跑
             p.setOpacity(whole * arrow)
             symbol(p, 'next', tone('text_secondary'), 13, rect.right() - 24, mid, d, turn=turn)
         p.setOpacity(whole)
@@ -347,7 +347,7 @@ class Today(Board):
     def zone(self, tile, pos):
         """点在卡片右边哪一格：'set' 进设置，'run' 只跑这一件；别处是加上或拿掉。"""
         far, on = tile.rect().right() - pos.x(), self.picked(tile)
-        if (tile.keys or tile.kind == 'look') and far < (46 if on else DO - 18):
+        if far < (46 if on else DO - 18):
             return 'set'
         if not on and self.desk.plans and self.desk.plans.cleared and far < DO + 26:
             return 'run'
@@ -428,8 +428,6 @@ class Today(Board):
         self.change(tile, at)
 
     def open(self, tile):
-        if not tile.keys and tile.kind != 'look':
-            return super().open(tile)
         self.reveal(tile)
         if self.scroll in clock.moving or self.waiting is not None:
             self.pending_sheet = tile
