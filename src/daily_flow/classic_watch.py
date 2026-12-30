@@ -177,7 +177,7 @@ class DefenceWatch:
             self.sender.pause()
             try:
                 self.dispatch(kind, self.check, before_press)
-            except _SkipPress:
+            except (_SkipPress, combat.CursorCovered):
                 return
             self.sent[kind] = perf_counter()
             self.keys[kind] += 1

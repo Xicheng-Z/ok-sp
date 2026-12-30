@@ -2,7 +2,7 @@
 import threading
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from src.daily_flow import axis, axis_sender
 from src.daily_flow.axis_play import Play, Seen
@@ -104,11 +104,35 @@ class ClockTests(unittest.TestCase):
         config = {'总超时（秒）': 90, **dict.fromkeys(combat.OPTIONAL.values(), True)}
         with (patch.object(entries, 'Sim', lambda: self.sim), patch.object(combat, 'send_action'),
               patch.object(combat.Player, 'defence_watch', lambda player, task, native, sender, dispatch, guard: Watch(dispatch), create=True)):
-            _, result, shown = entries.play('打轴', entries.frames('12A'), config=config, untimed=True, sender=self.sender,
-                                            choose_attack=lambda *_: self.sender.fill(Seen(1), False, False))
+            _, result, shown = entries.play('打轴', entries.frames('12A U'), config=config, untimed=True,
+                                            sender=self.sender, resume_wait=.03, choose_attack=lambda *_: self.sender.fill(Seen(1), False, False))
         self.assertNotIsInstance(result, Exception, result)
         self.assertIn('右键派发 1 次', shown['格挡统计'])
         self.assertIn('Shift 派发 2 次', shown['闪避统计'])
+        self.assertIn(f'共操作 {self.sender.presses + 3} 次', result)
+
+    def test_no_subscription_expiry_during_hold_still_records_defence(self):
+        self.begin('1 普攻 2秒')
+        step = combat.Player.step
+        watcher = Mock(sent={})
+        watcher.duplicate.return_value = watcher.queue.return_value = False
+        watcher.eligible.return_value = True
+        config = {'总超时（秒）': 90, combat.OPTIONAL['parry']: True}
+
+        def read(player, *args):
+            return dict(step(player, *args), proof_limit=.01)
+
+        with (patch.object(entries, 'Sim', return_value=self.sim),
+              patch.object(combat.Player, 'step', read),
+              patch.object(combat.Player, 'defence_watch', return_value=watcher, create=True)):
+            _, result, shown = entries.play('打轴', entries.frames('2P W'), config=config,
+                                            untimed=True, sender=self.sender)
+        self.assertNotIsInstance(result, Exception, result)
+        watcher.queue.assert_called_once()
+        self.assertEqual(self.sim.events, [(.04, 'down', 'right'), (.085, 'up', 'right')])
+        self.assertIsNotNone(self.sender.released)
+        self.assertIn('parry', watcher.sent)
+        self.assertIn('右键派发 1 次', shown['格挡统计'])
 
     def test_popup_read_is_exclusive_with_defence(self):
         from src.daily_flow import frame_gate

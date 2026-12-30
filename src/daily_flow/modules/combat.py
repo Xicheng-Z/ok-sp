@@ -1041,7 +1041,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
 
     def fresh_input():
         guard()
-        if clock() >= state['input_until']:
+        if not defence_started and clock() >= state['input_until']:
             raise _ProofExpired
 
     fresh_input.tap_grace = guard.tap_grace
@@ -1083,7 +1083,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
 
     def defend(kind, check, before_press=None):
         """后台看到预警、主循环还没轮到时，由它来按这一下。只在主循环歇着时按，两边不会同时改次数。"""
-        nonlocal parries, dodges
+        nonlocal parries, dodges, total
         journal.assert_clear()
 
         def attempted():
@@ -1093,6 +1093,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
 
         send_action(native, kind, check, on_attempt=attempted)
         sender.defended()
+        total += 1
         if kind == 'parry':
             parries += 1
             task.info_set('右键派发次数', parries)
@@ -1351,11 +1352,15 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                 return f'战斗画面消失，已停止。共操作 {total} 次' if entered else '未确认战斗，未发送输入'
             if action:
                 journal.assert_clear()
+                defence_started = False
 
                 def attempted():
+                    nonlocal defence_started
                     stamp = monotonic()
                     evidence.attempted(action, stamp)
                     decision.attempted(action, stamp)
+                    # 控制器在按下前最后一次检查后通知。防御持键期间只继续检查安全条件。
+                    defence_started = action in OPTIONAL
 
                 started = False
                 check = fresh_input if 'input_until' in state else guard

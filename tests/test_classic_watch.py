@@ -122,6 +122,22 @@ class WatchTest(unittest.TestCase):
         self.w.press()
         self.assertEqual(self.inputs, [('dodge', 10.66)])
 
+    def test_cover_after_manual_wait_only_skips_one_press(self):
+        self.simulated_watch()
+        self.w.queue('parry', self.now)
+        self.now += .3
+        send = self.dispatch.side_effect
+        self.dispatch.side_effect = combat.CursorCovered('遮挡')
+        self.w.press()
+        self.assertFalse(self.w.sent)
+        self.assertEqual(self.w.keys['parry'], 0)
+        self.dispatch.side_effect = send
+        self.w.resume({'page': 'combat'}, self.options, self.now)
+        self.w.queue('parry', self.now)
+        self.now += .3
+        self.w.press()
+        self.assertEqual(self.inputs, [('parry', self.now)])
+
     def test_manual_release_after_either_deadline(self):
         self.simulated_watch()
         for age, delay in ((.3, .06), (.01, .16)):
