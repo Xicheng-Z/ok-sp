@@ -710,10 +710,16 @@ class Stage(QWidget):
                 if widget := getattr(self.desk, name, None):
                     widget.raise_()
 
-    def leave(self, top, view=None, before=None):
-        """切任务时先在旧内容上淡入底色，首帧不用拍照。"""
+    def leave(self, top, view=None, before=None, *, cards=False):
+        """卡片之间切换直接保留旧页，打开设置表单时在原内容上逐渐淡入底色。"""
         self.stop()
-        self.base(top)
+        if cards and isinstance(view, Board):
+            # 卡片之间切换会在本次事件里铺好新底。旧页只取一次，也不用重画旧标题和阴影。
+            self.setGeometry(self.desk.right.rect().adjusted(0, top, 0, 0))
+            before = picture(view, self.geometry().translated(-view.pos()))
+            view = None
+        else:
+            self.base(top)
         self.old, self.before, self.before_y = view, before, top
         if view:
             if view.focusWidget():
@@ -733,7 +739,7 @@ class Stage(QWidget):
         self.setAttribute(Qt.WA_OpaquePaintEvent)
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
 
-    def take(self, view):
+    def take(self, view, first=0):
         """只拍内容。按行滑入时，行间露出的渐变底色和页签阴影不跟着动。"""
         image = QPixmap(self.ground.size())
         image.setDevicePixelRatio(self.ground.devicePixelRatio())
@@ -742,26 +748,41 @@ class Stage(QWidget):
         # 卡片页每分一段都要重新遍历卡片。沿用整页切换的分段大小，设置表单仍按小段画。
         pixels = 600_000 if isinstance(view, Board) else 100_000
         tall = max(4, int(pixels / max(1, area.width()) / image.devicePixelRatio() ** 2) // 4 * 4)
-        for y in range(area.y(), area.bottom() + 1, tall):
+        y = area.y()
+        while y <= area.bottom():
             if self.isHidden() or view is self.old and self.out.x < .02:
                 return
-            part = QRect(area.x(), y, area.width(), min(tall, area.bottom() + 1 - y))
+            height = max(tall, (first - y + 3) // 4 * 4)
+            part = QRect(area.x(), y, area.width(), min(height, area.bottom() + 1 - y))
             view.render(image, part.topLeft() - self.pos(), QRegion(part.translated(-view.pos())), QWidget.DrawChildren)
-            yield
+            y += height
+            yield image
         return image
 
     def enter(self, view, way):
         self.lift()
         self.job = self.fill(view, way)
+        if isinstance(view, Board):
+            next(self.job, None)
         clock.work(self.job)
 
     def fill(self, view, way):
         # 滚动条要等排版完成才会出现，出现后卡片会变窄。
         QApplication.sendPostedEvents(view, QEvent.MetaCall)
-        self.after = yield from self.take(view)
+        bands = self.desk.bands()
+        cards = isinstance(view, Board) and bool(bands)
+        if cards:
+            # 第一行先画完、先露出来，下面几行趁首行动画进行时再画。
+            remaining = self.take(view, self.y() + round(bands[0].bottom()))
+            self.after = next(remaining, None)
+            if self.after is None:
+                return
+            self.out.x = min(self.out.x, .35)
+        else:
+            self.after = yield from self.take(view)
         springs, movers = [], []
-        for i, band in enumerate(self.desk.bands()):
-            spring = Spring(0, PAGE, .004)
+        for i, band in enumerate(bands):
+            spring = Spring(.4 if cards and not i else 0, PAGE, .004)
             springs.append(spring)
             movers.append(self.desk.slide(self.after, band, spring, way * (16 + 4 * i)))
         self.start(movers, springs)
@@ -770,6 +791,9 @@ class Stage(QWidget):
                 clock.after(i * .024, lambda s=spring: s in self.springs and s.aim(1))
             else:
                 spring.aim(1)
+        if cards:
+            yield
+            yield from remaining
 
     def follow(self):
         if not any(s in clock.moving for s in self.springs):
@@ -890,6 +914,7 @@ class Desk(QWidget):
         self.dots.setToolTip('更多操作')
         self.dots.clicked.connect(self.open_menu)
         self.stage = Stage(self)
+        self.first_show = True
         self.said, self.undone, self.strip, self.busy, self.moved = 0, None, None, False, []
         self.timer = QTimer(self, interval=1000)
         self.timer.timeout.connect(self.refresh)
@@ -1074,8 +1099,7 @@ class Desk(QWidget):
             stage.before_y = top
         elif stage.isHidden():
             old = self.info if self.info and not self.info.isHidden() else self.cards or self.board or self.shelf
-            stage.leave(88, old)
-        old = stage.old
+            stage.leave(88, old, cards=True)
         self.put_away(None)
         self.task, self.trigger, self.daily = None, False, False
         self.title.put({'辅助': '边玩边帮忙'}.get(name, name), animate=animate, start=.6)
@@ -1087,15 +1111,19 @@ class Desk(QWidget):
         self.arrange()
 
         def enter():
-            if old:
-                stage.before = yield from stage.take(old)
+            if stage.old:
+                stage.before = yield from stage.take(stage.old)
                 stage.clear_old()
+            self.job = None
             self.shelf.show()
             if not stage.isHidden():
                 stage.base(88)
                 stage.enter(self.shelf, way)
-        if animate:
-            clock.work(enter())
+        if animate and stage.old:
+            self.job = enter()
+            clock.work(self.job)
+        elif animate:
+            next(enter(), None)
         else:
             self.shelf.show()
         self.right.update()
@@ -1174,7 +1202,7 @@ class Desk(QWidget):
             stage.before_y = top
         elif stage.isHidden():
             old = self.info if self.info and not self.info.isHidden() else self.cards or self.board or self.shelf
-            stage.leave(88, None if stage.last else old, stage.last)
+            stage.leave(88, None if stage.last else old, stage.last, cards=task is self.daily_task)
         self.put_away(task)
         self.task, self.trigger = task, trigger
         if task is None:
@@ -1194,7 +1222,7 @@ class Desk(QWidget):
             self.back.show()
         self.refresh()
         cached = self.cache.get(task)
-        ready = cached and not stage.old
+        ready = (cached or self.daily) and not stage.old
         if ready and not self.daily:
             ready = shown(task, cached.body.keys) == [f.key for f in cached.body.fields]
         if animate and not ready:
@@ -1893,6 +1921,14 @@ class Desk(QWidget):
 
     def showEvent(self, _):
         self.refresh()
+        if self.first_show:
+            self.first_show = False
+            QTimer.singleShot(0, self, self.prepare_transition)
+
+    def prepare_transition(self):
+        # Qt 首次 render 还会处理窗口内积压的布局。初次显示后先画一个像素，不等点击时才做。
+        if seen(self.right):
+            self.right.render(QPixmap(1, 1), QPoint(), QRegion(0, 0, 1, 1), QWidget.RenderFlag(0))
 
     def hideEvent(self, _):
         self.timer.stop()

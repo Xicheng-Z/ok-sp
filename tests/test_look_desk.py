@@ -1464,6 +1464,28 @@ class DeskTests(unittest.TestCase):
                 finally:
                     stage.stop()
 
+    def test_card_switch_shows_the_first_row_before_the_next_tick(self):
+        """松开按键时首行就能画，连续切页不会让过期的任务重画上一页。"""
+        from src.look.shell import at_once
+
+        desk, stage = self.desk, self.desk.stage
+        self.addCleanup(clock.settle)
+        for name in ('辅助', '日常', '辅助', '日常'):
+            desk.visit(name)
+            self.assertTrue(stage.isVisible(), name)
+            self.assertIsNotNone(stage.after, name)
+            self.assertGreater(stage.springs[0].x, .16)
+            self.assertLess(stage.springs[0].x, 1)
+            self.assertIn(stage.job, clock.jobs)
+            if name == '日常':
+                clock.toil(perf_counter() + 1)
+                expected = at_once(stage.take(desk.board))
+                self.assertEqual(stage.after.toImage(), expected.toImage())
+                clock.settle()
+        self.assertIs(desk.task, self.daily)
+        self.assertTrue(desk.board.isVisible())
+        self.assertTrue(stage.isHidden())
+
     def test_plan_row_is_not_covered_while_the_daily_page_comes_back(self):
         """切回「日常」时，过渡画面不能盖住「方案」那一排：盖住了只剩几个空框，过渡完字才突然冒出来。"""
         self.desk.visit('辅助')
