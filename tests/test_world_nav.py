@@ -742,6 +742,28 @@ class EvidenceTest(TestCase):
         self.assertEqual((walk.detour.way.walls, walk.refuted), ([], -1))
         self.assertAlmostEqual(walk.held, held+3)       # 键确实按着，只算进换边的时间
 
+    def test_repeated_frames_do_not_hide_a_long_gap(self):
+        """重复送来的旧画面不能掩盖两张新画面隔了多久。隔 0.5 秒以内仍照常走。"""
+        for repeats, broken in ((3, False), (5, True)):
+            with self.subTest(repeats=repeats):
+                city, _ = self.begin(walk := plan((0, 200), max_step=300.))
+                city.move(0., .08)
+                old = city.fix()
+                self.assertIsNone(walk.watch(city.now, old, 0.))
+                for _ in range(repeats):
+                    city.move(0., .09)
+                    self.assertIsNone(walk.watch(city.now, old, 0.))
+                held = walk.held
+                city.move(0., .09)
+                self.assertEqual(walk.watch(city.now, city.fix(), 0.), nav.LOOK if broken else None)
+                self.assertEqual(walk.lost is not None, broken)
+                self.assertAlmostEqual(walk.held, held+.09)
+                if broken:      # 松键后两张新画面对得上才继续
+                    city.now += .1
+                    self.assertEqual(walk.decide(city.now, city.fix()), nav.LOOK)
+                    city.now += .1
+                    self.assertIsInstance(walk.decide(city.now, city.fix()), nav.Step)
+
     def test_stuck_presses_are_bounded_when_the_first_frame_is_bad(self):
         for bad in ('lost', 'stale', 'repeated', 'none', 'epoch'):
             for road in (True, False):

@@ -272,7 +272,8 @@ class Nav:
                 self.detour.blocked(before, pushed, self.held)
             span = max(0., now-self.seen)
             self.held, self.seen = self.held+span, self.seen+span
-        if span > self.max_age:     # 隔得太久，按断开处理
+        # 两次来看或两张新画面隔得太久，都按断开处理。中间重复送来的旧画面不算新的。
+        if span > self.max_age or start and fix and fix.stamp-self.last.stamp > self.max_age:
             fix = None
         new = self.result or stop or now >= self.deadline or not self._repeated(now, fix)
         pose = self._observe(now, fix, stop) if new else self.pose
