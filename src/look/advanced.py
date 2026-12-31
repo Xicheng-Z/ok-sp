@@ -66,6 +66,8 @@ def sections(category, tasks):
     elif category == '日常':
         yield '一键日常', daily, [TIME, '保存执行报告', reward_budget.ENABLED]
         yield '历练和重案回顾', daily, ['仅显示当前危情等级所需材料', '查看历练试算', weekly_review.LEDGER_UI_KEY]
+        yield '单独运行历练', tasks.get('TrainingTask'), [TIME]
+        yield '单独运行重案回顾', tasks.get('WeeklyReviewTask'), [TIME, '保存执行报告']
         yield '每日送礼', daily, [gift_plan.SKIP, gift_plan.ANY, gift_plan.ORDER, gift_plan.RESERVE]
         yield '自动悬赏', tasks.get('BountyTask'), ['跳过这些悬赏', TIME]
         yield '自动刷狼人', tasks.get('StreetHuntTask'), ['去哪些巡逻点', TIME]

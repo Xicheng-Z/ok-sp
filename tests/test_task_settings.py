@@ -355,19 +355,37 @@ class SavedConfigTests(unittest.TestCase):
         for task in (daily, training):
             self.assertFalse(prefs.effective(task)[prefs.PARRY])
             self.assertFalse(prefs.effective(task)[prefs.DODGE])
-            self.assertTrue(prefs.effective(task)[prefs.SKILL])
+            self.assertFalse(prefs.effective(task)[prefs.SKILL])
             self.assertFalse(task.config[tr.ALLOW])
         daily.shared_preferences[prefs.PARRY] = True
-        daily.shared_preferences[prefs.SKILL] = False
+        daily.shared_preferences[prefs.SKILL] = True
         self.assertTrue(prefs.effective(training)[prefs.PARRY])
-        self.assertFalse(prefs.effective(training)[prefs.SKILL])
-        self.write('TrainingTask', {prefs.PARRY: False, prefs.SKILL: True, tr.ALLOW: False})
+        self.assertTrue(prefs.effective(training)[prefs.SKILL])
+        self.write('TrainingTask', {prefs.PARRY: False, prefs.SKILL: False, tr.ALLOW: False})
         restored = self.load('TrainingTask')
         self.assertTrue(prefs.effective(restored)[prefs.PARRY])
-        self.assertFalse(prefs.effective(restored)[prefs.SKILL])
+        self.assertTrue(prefs.effective(restored)[prefs.SKILL])
         disk = json.loads(self.path('TrainingTask').read_text(encoding='utf-8'))
         self.assertTrue(disk.keys().isdisjoint(prefs.DEFAULTS))
         self.assertFalse(disk[tr.ALLOW])
+
+    def test_blocked_weekly_plan_stays_unapproved_after_restart(self):
+        from src.daily_flow import consumption_plan as cp
+        from src.daily_flow.modules import weekly_review_runner as weekly
+        count = next(iter(cp.WEEK_COUNT_KEYS.values()))
+        for name, key in (('DailyUnifiedTask', weekly.ASSEMBLE_KEY), ('WeeklyReviewTask', weekly.LEGACY_ASSEMBLE_KEY)):
+            with self.subTest(name=name):
+                self.write(name, {key: True, '自动重案回顾': True, cp.WEEK_MODE_KEY: cp.MODE_ALL, count: 2})
+                first = self.load(name)
+                self.assertFalse(cp.weekly_plan(first.config).ok)
+                self.assertTrue(any('重案回顾' in note for note in first.migration_notes))
+                again = self.load(name)
+                self.assertNotIn(key, again.config)
+                self.assertEqual(again.config[count], 2)
+                self.assertFalse(cp.weekly_plan(again.config).ok)
+                self.assertFalse(any(m.module_id == 'weekly_review' for m in again.build_modules()))
+                again.config[cp.WEEK_MODE_KEY] = cp.MODE_ALL
+                self.assertTrue(cp.weekly_plan(self.load(name).config).ok)
 
     def test_daily_goal_defaults_only_fill_missing_settings(self):
         name = 'DailyUnifiedTask'

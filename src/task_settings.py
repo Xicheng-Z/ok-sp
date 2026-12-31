@@ -118,6 +118,9 @@ def _shared_config(task, section):
         if not saved or not all(isinstance(saved.get(key), bool) for key in prefs.DEFAULTS):
             legacy = {name: read_json_file(folder / (name + '.json')) for name in prefs.TASKS}
             _write(path, prefs.migrate(saved or {}, legacy))
+            if any(isinstance(old, dict) and old.keys() & prefs.DEFAULTS.keys() for old in legacy.values()):
+                task.log_info('战斗偏好已合并至「高级设置 → 战斗」。旧设置有关闭时保留关闭，'
+                              '追击、锁敌和战后切回经典模式仅在所有适用任务都已开启时沿用。')
         option = ConfigOption(section, prefs.DEFAULTS.copy(), config_description=COMBAT_HELP, config_type={})
     return registry.get_config(option)
 

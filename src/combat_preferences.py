@@ -17,7 +17,6 @@ DEFAULTS = {
     ATTACK: True, PARRY: True, DODGE: True, ULTIMATE: True, SKILL: True,
     FINISH: False, LOCK_ONCE: False, SINGLE: True, RESTORE: False,
 }
-_OLD_DEFAULTS = {**DEFAULTS, ULTIMATE: False, SKILL: False, SINGLE: False}
 
 TASKS = (
     'CombatAssist', 'CombatTask', 'DailyUnifiedTask', 'TrainingTask', 'WeeklyReviewTask',
@@ -26,19 +25,28 @@ TASKS = (
 
 
 def migrate(saved: dict, legacy: dict[str, dict]) -> dict[str, bool]:
-    """Prefer shared choices, then departures from the old auto-saved defaults."""
-    values = DEFAULTS.copy()
+    """已有全局选择优先。升级时不把单个任务的授权扩展到别的任务。"""
+    choices = {key: [] for key in DEFAULTS}
     for name in TASKS:
         raw = legacy.get(name)
         if not isinstance(raw, dict):
-            continue
-        for key, old in _OLD_DEFAULTS.items():
+            raw = {}
+        for local in for_task(name, DEFAULTS):
+            key = ALIASES.get(local, local)
             value = raw.get(key)
             if key == DODGE and key not in raw:
                 value = raw.get(HOTEL_DODGE, raw.get(OLD_DODGE))
-            if isinstance(value, bool) and value != old:
-                values[key] = value
-    values.update((key, saved[key]) for key in DEFAULTS if isinstance(saved.get(key), bool))
+            choices[key].append(value)
+    values = DEFAULTS.copy()
+    for key, previous in choices.items():
+        if isinstance(saved.get(key), bool):
+            values[key] = saved[key]
+        elif DEFAULTS[key]:
+            # 自动保存的关闭和手动关闭无法区分。只有未设置的项使用新默认。
+            values[key] = not any(v is False for v in previous)
+        elif previous:
+            # 追击、锁敌和战后切回经典模式要求所有适用入口都曾明确开启。
+            values[key] = all(v is True for v in previous)
     return values
 
 

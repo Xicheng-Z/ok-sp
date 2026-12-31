@@ -36,16 +36,26 @@ def state(**flags):
 
 
 class PreferencesTests(unittest.TestCase):
-    def test_saved_global_wins_and_old_defaults_do_not_disable_skills(self):
+    def test_saved_global_wins_without_widening_old_choices(self):
         old = {'CombatTask': {prefs.ATTACK: False, prefs.OLD_DODGE: False},
                'DailyUnifiedTask': {prefs.ATTACK: True, prefs.SKILL: False, prefs.ULTIMATE: False},
                'HotelTask': {prefs.HOTEL_DODGE: True, prefs.LOCK_ONCE: True},
                'AxisTask': {prefs.PARRY: False}}
         migrated = prefs.migrate({prefs.SKILL: False}, old)
         self.assertEqual(migrated, {**prefs.DEFAULTS, prefs.ATTACK: False, prefs.DODGE: False,
-                                    prefs.LOCK_ONCE: True, prefs.SKILL: False})
+                                    prefs.ULTIMATE: False, prefs.SKILL: False})
         self.assertFalse(prefs.for_task('HotelTask', migrated)[prefs.HOTEL_DODGE])
         self.assertEqual(prefs.migrate(migrated, {'CombatTask': {prefs.PARRY: False}}), migrated)
+
+    def test_only_unanimous_opt_ins_become_global(self):
+        old = {'BountyTask': {prefs.FINISH: True, prefs.RESTORE: True},
+               'DailyUnifiedTask': {prefs.FINISH: False, prefs.RESTORE: False},
+               'CombatAssist': {prefs.SINGLE: False, prefs.LOCK_ONCE: True}}
+        self.assertEqual(prefs.migrate({}, old), {**prefs.DEFAULTS, prefs.SINGLE: False})
+        self.assertTrue(prefs.migrate({prefs.FINISH: True}, old)[prefs.FINISH])
+        all_on = {name: {prefs.FINISH: True} for name in prefs.TASKS if name != 'HotelTask'}
+        self.assertTrue(prefs.migrate({}, all_on)[prefs.FINISH])
+        self.assertEqual(prefs.migrate({}, {}), prefs.DEFAULTS)
 
 
 @unittest.skipIf(combat is None, '需要 NumPy')

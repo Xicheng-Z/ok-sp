@@ -1,7 +1,8 @@
 """#145、#298 七个战斗入口跑同一组画面。合成测试，不连接客户端，不跑进场导航。
 
 用各任务的默认设置和实际调用参数跑 run_combat。模拟取帧、视觉证据、时钟和输入设备。
-换版本对照时，把本文件和 combat_baseline.json 放到对方的 tests 目录，在仓库根目录运行
+换版本对照时，只把同一份 combat_baseline.json 放到各自的 tests 目录。保留各版本配套的测试文件和
+默认配置读取逻辑（旧版本没有 combat_preferences），分别在仓库根目录运行
 python -m unittest tests.test_combat_entries.BaselineTests
 只有确认要换基线时才运行 python -m tests.test_combat_entries --write-baseline
 """

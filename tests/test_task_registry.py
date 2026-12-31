@@ -677,6 +677,14 @@ class PageTests(unittest.TestCase):
                 self.assertNotEqual(tasklist.symbol_of(task), 'dots')
                 self.assertTrue(desk.summary(task))
         from src.look.advanced import CATEGORIES, sections
+        from src.look import desk_meta
+        daily = tasks['DailyUnifiedTask']
+        visible = {t: set(desk_meta.regular(t)) for t in tasks.values() if t is not daily}
+        visible[daily] = set()
+        for _, rows in desk_meta.daily_items(daily):
+            for key, _, _, _, _, full, *owner in rows:
+                visible[daily].add(key)
+                visible[owner[0] if owner else daily].update(full)
         for category in CATEGORIES:
             for title, task, keys in sections(category, tasks):
                 if task is None or type(task).__name__ not in tasks:
@@ -684,7 +692,19 @@ class PageTests(unittest.TestCase):
                 with self.subTest(section=title):
                     self.assertFalse(set(keys) - task.config.keys() - task.config_type.keys())
                     self.assertEqual(len(set(keys)), len(keys))
-        daily = tasks['DailyUnifiedTask']
+                    visible[task].update(keys)
+        for task, keys in visible.items():
+            with self.subTest(coverage=type(task).__name__):
+                pending = list(keys)
+                while pending:
+                    spec = (task.config_type or {}).get(pending.pop(), {})
+                    for group in (spec.get('sub_configs') or {}).values():
+                        for key in ([group] if isinstance(group, str) else group or []):
+                            if key not in keys:
+                                keys.add(key)
+                                pending.append(key)
+                expected = set(desk_meta.common(task)) | set(getattr(task, 'advanced_keys', ()))
+                self.assertFalse({k for k in expected - keys if not desk_meta._button(task, k)})
         self.assertEqual(daily_order.DEFAULT, ('城市地产', '地产协助', '邮件', '声望奖励', '成就奖励', '自动重案回顾', '自动历练', '每日送礼', '城中漫游/足迹',
                                                '侦探行令', '咖啡工坊', '速清空闲行程', '红藤秘弈', '自动刷狼人', '希尔伯特旅馆', '自动悬赏'))
         self.assertEqual([k for k in daily_order.DEFAULT if daily.default_config[k]], ['城市地产', '邮件', '声望奖励', '成就奖励', '城中漫游/足迹', '侦探行令'])

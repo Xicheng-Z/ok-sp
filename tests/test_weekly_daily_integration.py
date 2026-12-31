@@ -143,7 +143,8 @@ class DailyUnifiedWeeklyWiringTests(unittest.TestCase):
         }
         config = {**self.task.default_config, **raw}
         notes = migrate(raw, config)
-        self.assertEqual(config[cp.WEEK_MODE_KEY], cp.MODE_COUNT)
+        self.assertEqual(config[cp.WEEK_MODE_KEY], cp.MODE_NONE)
+        self.assertFalse(cp.weekly_plan(config).ok)
         self.assertNotIn(weekly_review_runner.ASSEMBLE_KEY, config)
         self.assertEqual([config[self.D0 + '次数'], config[self.D1 + '次数']], [2, 1])
         for old in (cp.LEGACY_WEEK_MODE_KEY, weekly_review_runner.LEGACY_ASSEMBLE_KEY,

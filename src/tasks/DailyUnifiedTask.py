@@ -84,12 +84,6 @@ def migrate_config(raw, config):
             notes.append('已将旧重案回顾设置「重案回顾（每周）」迁移为「自动重案回顾」')
         raw.pop('重案回顾（每周）', None)
         config.pop('重案回顾（每周）', None)
-    # The unsupported switch only rejected the run. Keep the saved stage and spending plan.
-    for key in (weekly_review_runner.LEGACY_ASSEMBLE_KEY, weekly_review_runner.ASSEMBLE_KEY):
-        if key in raw:
-            raw.pop(key)
-            config.pop(key, None)
-            notes.append(f'已移除未支持的「{key}」，不修改反应釜')
     for old, new in (
         (consumption.LEGACY_WEEK_MODE_KEY, consumption.WEEK_MODE_KEY),
         (consumption.LEGACY_WEEK_PREVIEW_KEY, consumption.WEEK_PREVIEW_KEY),
@@ -108,7 +102,19 @@ def migrate_config(raw, config):
             dict.__setitem__(config, options.GOAL, False)
             notes.append(f'已选过副本，「{options.GOAL}」保持关闭')
         notes += consumption.migrate_training(raw, config)
-    return notes + consumption.migrate_weekly(raw, config)
+    notes += consumption.migrate_weekly(raw, config)
+    # 旧版的装配开关打开或值损坏时，进场前就会停止。不能在删掉开关时放行原计划。
+    assembly = (weekly_review_runner.ASSEMBLE_KEY, weekly_review_runner.LEGACY_ASSEMBLE_KEY)
+    if any(key in raw for key in assembly):
+        if any(raw.get(key, False) is not False for key in assembly):
+            config[consumption.WEEK_MODE_KEY] = consumption.MODE_NONE
+            notes.append('旧反应釜设置曾阻止重案回顾，已保留关卡和次数，请重新选择消耗方式或调整次数后再运行')
+        else:
+            notes.append('已移除未支持的反应釜装配设置')
+        for key in assembly:
+            raw.pop(key, None)
+            config.pop(key, None)
+    return notes
 
 
 def preview(daily, config, shared, estimate):
@@ -222,7 +228,8 @@ class DailyUnifiedTask(BaseSPTask):
 
     def load_config(self):
         # 迁移出错时关闭消费授权，等用户重新确认。
-        task_settings.load(self, super().load_config, migrate_config, {training_run.ALLOW: False})
+        task_settings.load(self, super().load_config, migrate_config,
+                           {training_run.ALLOW: False, consumption.WEEK_MODE_KEY: consumption.MODE_NONE})
 
     def post_init(self):
         super().post_init()
