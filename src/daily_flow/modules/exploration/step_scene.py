@@ -144,3 +144,22 @@ def read_scene(frame, task, *, stop_id=None, key=None, resource=None, floor=UNKN
     if unread or prompt.kind == chest_read.UNSURE:
         return scene(crop, '提示读不准', unsure=True)
     return scene(crop, '开箱提示不在预期内' if prompt.kind == chest_read.OPEN else '别的交互提示')
+
+
+def read_observation(frame, task, *, resource=None, floor=UNKNOWN) -> StepScene:
+    """只认按住右键、尚未锁定路人的观察画面。外部仍须逐帧核实区域和楼层。
+
+    观察界面丢失部分常驻键帽，不能借此放宽行走用的 read_scene。小地图外圈消失也不走。
+    """
+    if (not isinstance(frame, np.ndarray) or frame.dtype != np.uint8 or frame.ndim != 3
+            or frame.shape[:2] != (1080, 1920) or frame.shape[2] < 3):
+        return StepScene(reason='观察画面尺寸或格式不对')
+    ring = street_vision.read_ring(frame)
+    if (ring is None or ring.color == street_vision.RED or street_vision.watching(frame) != street_vision.AIM
+            or street_vision.can_expose(frame) or street_vision.targeted(frame)):
+        return StepScene(reason='未确认自由观察或已锁定路人')
+    if (reconnect.is_reconnecting(frame, task) or loading.loading_percent(frame, task)
+            or _fighting(frame, task.executor.feature_set) or _covered(frame)
+            or key_vision.f_prompt(frame) or chest_read.read_prompt(frame, task).kind != chest_read.NONE):
+        return StepScene(reason='观察中出现其他操作或遮挡')
+    return StepScene(minimap(frame), resource, floor, clear=True)

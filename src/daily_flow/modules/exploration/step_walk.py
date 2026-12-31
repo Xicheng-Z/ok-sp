@@ -1,7 +1,7 @@
 """沿一段已核实的探索轨迹短步跟随（#190）。默认只向已绑定的后台驱动请求方向键。
 
 地图像素、角度沿用 route 和 locate。半径、时长和反馈容差是合成测试初值。
-每步先交还全部方向键再取帧，定位慢或失锁期间不按键。到达不表示已交互。
+每步先交还全部方向键再取帧。显式校正镜头时可在持观察键期间取帧。到达不表示已交互。
 """
 from dataclasses import dataclass
 from math import atan2, degrees, dist, isfinite
@@ -9,6 +9,7 @@ from time import monotonic, time
 
 from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.key_runtime import check_key_runtime
+from src.daily_flow.modules.exploration import step_turn
 from src.daily_flow.modules.exploration.geo import angle_diff
 from src.daily_flow.modules.exploration.route import (
     DEFAULT_MAX_STEP_PX, GROUND_FLOOR, MapResourceRef, Route, RouteStop, is_traversable,
@@ -79,12 +80,14 @@ def _foreground():
 
 
 def walk_segment(task, native, lease, route, segment_id, tracker, inspect, *,
-                 ready, timeout=45., max_steps=80, foreground: bool = False) -> Arrival:
+                 ready, timeout=45., max_steps=80, foreground: bool = False,
+                 turn: step_turn.BackgroundTurn | None = None) -> Arrival:
     """跟随显式选中的已核实路段。须在原任务持有的窗口租约内调用。
 
     inspect(frame) 对归一化新帧返回 StepView。tracker 为 #188 Tracker，须已完成镜头标定。
     ready() 须为非阻塞检查，仅在本段可通行、授权有效、无人接管、没有待核验操作时返回 True。
     foreground=True 仅供明确选择前台、禁止拉焦点的宿主驱动。模式全程固定，禁止降级。
+    turn 只用于后台、标明目标方向的观察点。允许先在终点附近移动，再返回终点验收，默认关闭。
     每次持键前和持键中都复核。返回 Arrival 或停下抛出异常，不补发、不自动切换路线。
     """
     # 子会话没有宿主 WGC 和后台消息绑定。先拒绝，不能触碰该驱动的窗口或取帧接口。
@@ -97,6 +100,12 @@ def walk_segment(task, native, lease, route, segment_id, tracker, inspect, *,
     points, stop = _checked_segment(route, segment_id)
     if tracker.matcher.spec.rotation_means != 'camera':
         raise ValueError('没有标定小地图与镜头朝向的关系')
+    if turn is not None:
+        if (foreground or not isinstance(turn, step_turn.BackgroundTurn) or not callable(turn.clear)
+                or not callable(turn.inspect) or not stop or stop.action != 'observe' or stop.heading is None
+                or native.size != (1920, 1080) or tracker.matcher.spec.scale != 1.368
+                or tracker.matcher.spec.rotates is not True):
+            raise ValueError('只允许在已标定的后台观察点校正镜头')
     front = _foreground()
     gate = FrameGate()
     executor = task.executor
@@ -104,6 +113,7 @@ def walk_segment(task, native, lease, route, segment_id, tracker, inspect, *,
     post = getattr(native, '_post', None)
     target_seen = False
     last_frame = None
+    turning = False
 
     def bound():
         if foreground:
@@ -125,6 +135,9 @@ def walk_segment(task, native, lease, route, segment_id, tracker, inspect, *,
             raise RuntimeError('探索需要原后台窗口和输入绑定')
         if not front or (front == hwnd) != foreground or _foreground() != front or ready() is not True:
             raise RuntimeError('窗口焦点变化、接管或路段条件未核实，已停止探索')
+        if turning and (target_seen or getattr(window, 'top_hwnd', None) not in (None, 0, hwnd)
+                        or turn.clear(route.resource, points[-1].xy, step_turn.CLEAR_RADIUS_PX) is not True):
+            raise RuntimeError('转向区域未核实或出现交互，停止校正镜头')
         native.check()
         if monotonic() >= deadline:
             raise RuntimeError('探索路段超时，已停止')
@@ -133,8 +146,8 @@ def walk_segment(task, native, lease, route, segment_id, tracker, inspect, *,
         if not tracker.is_current(fix, time()):
             raise RuntimeError('探索定位已失效')
 
-    def locate(check_motion=None):
-        # 松键后再开启新的时间窗。失锁允许原地等候重新确认，不沿旧方向盲走。
+    def locate(check_motion=None, *, observing=False):
+        # 松开方向键后再开启新的时间窗。观察中只保留右键，不沿旧方向盲走。
         nonlocal target_seen, last_frame
         after = time()
         until = min(deadline, monotonic()+5.)
@@ -156,12 +169,14 @@ def walk_segment(task, native, lease, route, segment_id, tracker, inspect, *,
                 if array_equal(frame, last_frame):
                     raise RuntimeError('探索画面冻结，停止移动')
             last_frame = frame
-            view = inspect(frame)
+            view = turn.inspect(frame) if observing else inspect(frame)
             guard()
             if (not isinstance(view, StepView) or view.clear is not True
                     or view.resource != route.resource or view.floor != GROUND_FLOOR):
                 raise RuntimeError('探索场景、区域或楼层未核实')
             if view.target is not None:
+                if turn is not None:
+                    raise RuntimeError('出现交互提示，停止校正镜头')
                 if not stop or view.target != stop.stop_id:
                     raise RuntimeError('出现非目标交互，已停止探索')
                 target_seen = True
@@ -192,6 +207,7 @@ def walk_segment(task, native, lease, route, segment_id, tracker, inspect, *,
         raise RuntimeError('未能重新确认位置与方向，已停止探索')
 
     def follow():
+        nonlocal turning
         pair, target = locate()
         fix = pair[-1]
         if any(dist(f.position, points[0].xy) > RADIUS for f in pair):
@@ -246,10 +262,47 @@ def walk_segment(task, native, lease, route, segment_id, tracker, inspect, *,
                 last_direction = direction
         guard()
         current(fix)
-        if any(dist(f.position, points[-1].xy) > RADIUS for f in pair):
-            raise RuntimeError('终点位置未稳定')
-        if stop and any(dist(f.position, (stop.u, stop.v)) > RADIUS for f in pair):
-            raise RuntimeError('未到达所选停靠点')
+
+        def at_end():
+            if any(dist(f.position, points[-1].xy) > RADIUS for f in pair):
+                raise RuntimeError('终点位置未稳定')
+            if stop and any(dist(f.position, (stop.u, stop.v)) > RADIUS for f in pair):
+                raise RuntimeError('未到达所选停靠点')
+
+        at_end()
+        if turn is not None:
+            turning = True
+
+            def reserve(before, seconds):
+                guard()
+                current(before)
+                if steps >= max_steps or deadline - monotonic() < seconds:
+                    raise RuntimeError('校正镜头剩余步数或时间不足')
+
+            def right(before):
+                nonlocal steps
+                reserve(before, .75)
+                device, code = native._key_controller('right')
+                if (code != 'right' or getattr(device, '_post', None) is not post
+                        or getattr(device, '_is_mouse', False) is not True or getattr(native, 'point', None) is not None
+                        or getattr(post, '_held_buttons', None)):
+                    raise RuntimeError('需要空闲的原后台观察键设备')
+                reserve(before, .75)
+                steps += 1
+                return device, code
+
+            def run(before, key, seconds):
+                nonlocal steps
+                reserve(before, seconds)
+                native.run(tuple(key), seconds, guard, lambda: False)
+                steps += 1
+
+            pair = step_turn.align(pair, points[-1].xy, stop.heading, radius=RADIUS, directions=DIRECTIONS,
+                                   guard=guard, current=current, locate=locate, run=run, right=right)
+            fix = pair[-1]
+            guard()
+            current(fix)
+            at_end()
         # 只到达坐标时不把交互点交给开箱模块。唯一提示也要在最后两帧再次确认。
         reached = stop
         if stop and stop.action == 'chest_interact' and target != stop.stop_id:

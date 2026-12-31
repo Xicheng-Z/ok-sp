@@ -18,7 +18,7 @@ from src.daily_flow.modules.combat import DONE_MARKS
 from src.daily_flow.modules.exploration.locate import Matcher, Tracker
 from src.daily_flow.modules.exploration.replay import Look, render, synthetic_map
 from src.daily_flow.modules.exploration.route import MapResourceRef
-from src.daily_flow.modules.exploration.step_scene import CENTER, SPEC, StepScene, minimap, read_scene
+from src.daily_flow.modules.exploration.step_scene import CENTER, SPEC, StepScene, minimap, read_observation, read_scene
 from tests import test_finisher, test_map_travel  # 只借它们画的提示和弹窗
 from tests.test_chest_read import CHEST, KEY, Task as Words, word
 from tests.test_qte import disc
@@ -246,6 +246,32 @@ class SceneTests(unittest.TestCase):
             glyph = street_vision._glyph(name)
             frame[y:y+glyph.shape[0], x:x+glyph.shape[1]] = glyph[..., None]
             self.refuse(frame, '观察')
+
+    def test_observation_needs_free_aim_and_no_prompt(self):
+        def read(image, *words):
+            return read_observation(image, Task(*words), resource=MAP, floor='ground')
+
+        frame = world()
+        self.assertFalse(read(frame).clear)
+        put(frame, 'street_aim')
+        seen = read(frame)
+        self.assertTrue(seen.clear, seen.reason)
+        self.assertEqual((seen.resource, seen.floor), (MAP, 'ground'))
+        np.testing.assert_array_equal(seen.crop, minimap(frame))
+        self.assertFalse(read(frame, KEY, OTHER).clear)
+        self.assertFalse(read(frame[:-1]).clear)
+        for mark in ('street_lock', 'street_expose', 'street_mark', 'combat_clock'):
+            with self.subTest(mark=mark):
+                other = frame.copy()
+                if mark == 'street_mark':
+                    x, y = map(int, street_vision.GLYPHS[street_vision.MARK][0][:-4].split('_')[-2:])
+                    glyph = street_vision._glyph(street_vision.MARK)
+                    area = other[y:y + glyph.shape[0], x:x + glyph.shape[1]]
+                    area[:] = 0
+                    area[..., 2] = glyph
+                else:
+                    put(other, mark)
+                self.assertFalse(read(other).clear)
 
     def test_dialog_buttons_at_any_known_height(self):
         for row in (606, 680, 726, 762, 840, 894):
