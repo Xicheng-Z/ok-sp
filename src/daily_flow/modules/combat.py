@@ -761,6 +761,10 @@ class CursorCovered(WindowTemporarilyBlocked):
     """光标处被其他窗口遮挡，尚未按下或已松开。只有它进入战斗内的有限复核，失焦仍直接停止。"""
 
 
+class _ProofExpired(Exception):
+    """等窗口或手动操作结束时，原画面已失效。"""
+
+
 def _cursor_covered(native):
     # 子会话由自身检查光标处窗口，不在宿主侧读取。
     if getattr(native, 'is_child_session', False):
@@ -1041,6 +1045,13 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
 
     guard.tap_grace = .6 if person is not None else 0
 
+    def fresh_input():
+        guard()
+        if not defence_started and clock() >= state['input_until']:
+            raise _ProofExpired
+
+    fresh_input.tap_grace = guard.tap_grace
+
     def cover_sleep(seconds):
         # 等待期间本程序没有按住任何键。逐段检查，急停、手动接管和窗口变化不必等满 2 秒。
         end = monotonic() + seconds
@@ -1073,18 +1084,44 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
         last_pair, last_seen, last_clock = last_pair+waited, last_seen+waited, last_clock+waited
         last_frame = None  # 主动等待不是取帧变慢：恢复后首帧间隔记 0，从头测量
 
+    defence = None
+    captured_at = None
+
+    def defend(kind, check, before_press=None):
+        """后台看到预警、主循环还没轮到时，由它来按这一下。只在主循环歇着时按，两边不会同时改次数。"""
+        nonlocal parries, dodges, total
+        journal.assert_clear()
+
+        def attempted():
+            if before_press:
+                before_press()
+            decision.attempted(kind, monotonic())
+
+        send_action(native, kind, check, on_attempt=attempted)
+        sender.defended()
+        total += 1
+        if kind == 'parry':
+            parries += 1
+            task.info_set('右键派发次数', parries)
+        else:
+            dodges += 1
+            task.info_set('Shift 派发次数', dodges)
+
     attack_hold = AttackHold()
     gate.repeat_error = '重复的画面对象，停止输入'
     recognition_start = None
 
     def let_go():
+        if defence is not None:
+            defence.stop()
         if sender is not None:
             sender.pause()
         attack_hold.stop()
 
     def capture():
-        nonlocal recognition_start
+        nonlocal recognition_start, captured_at
         raw = task.next_frame()
+        captured_at = clock() if sender is not None else None
         recognition_start = monotonic()
         return raw
 
@@ -1097,12 +1134,15 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
     try:
         if sender is not None:
             sender.start(guard)
+        task.before_popup = lambda: defence and defence.park()      # 取画面时会顺手点掉「模式切换」弹窗，那一下后台不许按
         while True:
             guard()
             if sender is not None:
                 sender.check()
             attack_hold.check()
-            frame = read_frame(gate, task, native, guard, capture=capture, release=let_go)
+            frame = read_frame(gate, task, native, guard, capture=capture, release=let_go)     # 等新画面时后台照样能按
+            if defence is not None:
+                defence.park()
             if recovered != recoveries():  # 也包括在 QTE 持键期间等过重连
                 recognition_start = monotonic()
                 if player is not None:
@@ -1138,8 +1178,14 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
 
             hit = frame_hit(frame, features)
 
+            if defence is None and sender is not None and getattr(player, 'defence_watch', None):
+                defence = player.defence_watch(task, native, sender, defend, guard)
             state = player.step(frame, task, hit, recognition_start)
             state['taken'] = recognition_start      # 认画面要花零点一秒上下，要对时的玩法从这一刻算
+            if captured_at is not None and 'proof_limit' in state:
+                # 玩法只复核了局部时，派发与后台预警都沿用最早的场景证据。
+                captured_at -= state.get('proof_age', 0.)
+                state['input_until'] = captured_at + state['proof_limit']
             guard()
             now = monotonic()
             spacing = now - last_frame if last_frame is not None else 0
@@ -1149,7 +1195,8 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                 slow_shown = True
                 task.info_set('取帧过慢', f'两帧相隔约 {spacing:.2f} 秒，格挡和闪避会偏慢；' + (
                     f'超过 {frame_limit} 秒时{rules.place}不出招' if handoff else '普攻会断续'))
-            if state['page'] == 'combat' and now - recognition_start > frame_limit:
+            if state['page'] == 'combat' and (now - recognition_start > frame_limit or
+                                              'input_until' in state and clock() >= state['input_until']):
                 # OCR 冷启动或阻塞期间画面已过期。松键，重新等待相邻新帧。
                 let_go()
                 decision.interrupt()
@@ -1216,6 +1263,10 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                 elif now - last_pair > HUD_SECONDS:
                     return rules.gave_up
             action = decision.next_action(state, options, now)
+            if (defence is not None and 'input_until' in state and action in OPTIONAL
+                    and (defence.duplicate(action, clock())
+                         or defence.eligible(state, options) and defence.queue(action, captured_at))):
+                action = None
             if sender is not None and action != 'attack':
                 # 漏认和同布局恢复首帧只让旧计划走到时限。布局或倒计时模式变了，马上松键。
                 same = state['page'] == 'combat' and queued_layout == (state['layout'], state['timed'])
@@ -1304,13 +1355,18 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                 return f'战斗画面消失，已停止。共操作 {total} 次' if entered else '未确认战斗，未发送输入'
             if action:
                 journal.assert_clear()
+                defence_started = False
 
                 def attempted():
+                    nonlocal defence_started
                     stamp = monotonic()
                     evidence.attempted(action, stamp)
                     decision.attempted(action, stamp)
+                    # 控制器在按下前最后一次检查后通知。防御持键期间只继续检查安全条件。
+                    defence_started = action in OPTIONAL
 
                 started = False
+                check = fresh_input if 'input_until' in state else guard
                 try:
                     if button:
                         if person is not None and person.take_click():
@@ -1319,9 +1375,16 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                         attack_hold.seconds = action.hold if custom else KEYS['attack'][1]
                         started = attack_hold.start(native, guard)
                     else:
-                        send_action(native, action, guard, on_attempt=attempted)
+                        send_action(native, action, check, on_attempt=attempted)
                         if sender is not None and action in OPTIONAL:
                             sender.defended()
+                            if defence is not None and 'input_until' in state:
+                                defence.sent[action] = clock()
+                except _ProofExpired:
+                    let_go()
+                    decision.interrupt()
+                    last_frame = None
+                    continue
                 except CursorCovered as error:
                     decision.not_sent(action)
                     wait_cover(error)
@@ -1356,15 +1419,22 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                 last_report = report
                 task.info_set('技能回执', report)
             # 战斗中下一轮本来就要等新画面，这里只留出检查暂停的机会（Windows 上 .02 实际约 .03 秒）。
+            if defence is not None:
+                defence.resume(state, options, captured_at)
             task.sleep(.002 if state['page'] == 'combat' else .065)
     finally:
         had_error = exc_info()[0] is not None
+        task.before_popup = None
         if had_draw_boxes:
             features._draw_boxes_enabled = prev_draw_boxes
         else:
             vars(features).pop('_draw_boxes_enabled', None)
-        if sender is not None:
-            sender.close()
+        try:
+            if defence is not None:
+                defence.finish()
+        finally:
+            if sender is not None:
+                sender.close()
         try:
             attack_hold.stop()
         except RuntimeError:

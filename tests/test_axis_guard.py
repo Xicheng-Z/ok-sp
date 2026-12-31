@@ -28,6 +28,17 @@ class GuardTests(unittest.TestCase):
     def downs(self):
         return [round(e.at, 3) for e in self.sender.events if e.down and e.key == 'left']
 
+    def test_casting_covers_the_moment_after_the_ultimate_key(self):
+        self.begin('1 绝技, 普攻 2下 0.4秒')
+        self.assertFalse(self.sender.casting())
+        for i in range(4):
+            self.frame(i/10, ultimate=True)
+        self.assertTrue([e for e in self.sender.events if e.key == 'q' and e.down])
+        self.assertTrue(self.sender.casting())
+        for i in range(4, 14):
+            self.frame(i/10, ultimate=False)
+        self.assertFalse(self.sender.casting())
+
     def test_workshop_and_text(self):
         for text in (STRING.format(' 第3下起算数'), '1 普攻 1秒 第4下起算数{等一等}'):
             found = axis.parse(TEAM+text)

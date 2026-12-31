@@ -23,6 +23,7 @@ _cache = {}
 _learned = {}       # (模板名, 模板尺寸, 灰度, 客户区) -> [已确认的比例, 上次全面查找的时间]
 _lock = threading.Lock()
 _installed = []
+distinct_sizes = ContextVar('distinct_sizes', default=False)
 _compare_scales = ContextVar('compare_scales', default=False)
 
 
@@ -36,6 +37,20 @@ def compare_scales():
         _compare_scales.reset(token)
 
 
+def _size(template, scale):
+    return max(1, round(template.shape[1]*scale)), max(1, round(template.shape[0]*scale))
+
+
+def _alternatives(template, used, scales):
+    # 缩到原尺寸就是原图。其他尺寸只会从同一方向到达，插值方法也相同。
+    seen = {_size(template, used)}
+    for scale in scales:
+        size = _size(template, scale)
+        if size not in seen:
+            seen.add(size)
+            yield scale
+
+
 def scaled_template(template, s):
     import cv2
     key = (id(template), s)
@@ -43,7 +58,7 @@ def scaled_template(template, s):
         hit = _cache.get(key)
         if hit is not None and hit[0] is template:
             return hit[1]
-    size = (max(1, round(template.shape[1]*s)), max(1, round(template.shape[0]*s)))
+    size = _size(template, s)
     out = cv2.resize(template, size, interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
     with _lock:
         if len(_cache) > 4096:
@@ -157,7 +172,11 @@ def install():
             except ValueError:
                 return []
 
-        for scale in (1., *TEMPLATE_SCALES):
+        scales = (1., *TEMPLATE_SCALES)
+        # 长条模板在各比例附近还要细找，中心相同不代表细找范围相同。
+        if not fine and distinct_sizes.get():
+            scales = _alternatives(template, used, scales)
+        for scale in scales:
             if scale == used:
                 continue
             # 长条文字的比例差半档就掉分：差一点到门槛的位置，在它周围细找比例，仍按原门槛判断。
@@ -199,13 +218,19 @@ def install():
                 return results
         if max(template.shape[:2]) > SMALL_ICON and kw.get('match_method') in (None, cv2.TM_CCOEFF_NORMED):
             # 长条文字差 0.3% 就错开一个像素：先粗后细找准比例，再按调用方原来的门槛匹配一次。
+            scores = {}
+
             def score(s):
+                size = _size(template, s) if distinct_sizes.get() else s
+                if size in scores:
+                    return scores[size]
                 try:
                     hits = original(self, mat, category_name,
                                     **dict(kw, template=scaled_template(template, s), threshold=.01, limit=1))
                 except ValueError:
                     return 0.
-                return max((b.confidence for b in hits), default=0.)
+                scores[size] = max((b.confidence for b in hits), default=0.)
+                return scores[size]
             wanted = kw.get('threshold') or self.default_threshold
             tried = {1.: top or score(1.)}
             for step in (.01, .005, .0025):
@@ -226,7 +251,8 @@ def install():
             if alt:
                 found[0] = exact
             return alt or results
-        for s in TEMPLATE_SCALES:
+        scales = _alternatives(template, 1., TEMPLATE_SCALES) if distinct_sizes.get() else TEMPLATE_SCALES
+        for s in scales:
             try:
                 alt = original(self, mat, category_name, **dict(kw, template=scaled_template(template, s)))
             except ValueError:

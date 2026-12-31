@@ -2,7 +2,7 @@
 import threading
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from src.daily_flow import axis, axis_sender
 from src.daily_flow.axis_play import Play, Seen
@@ -23,9 +23,11 @@ class ClockTests(unittest.TestCase):
         self.enterContext(patch.object(combat, '_cursor_covered', lambda _: False))
         self.enterContext(patch.object(combat, '_controller', self.controller))
 
-    def controller(self, native, guard, *, own_left):
+    def controller(self, native, guard, on_attempt=None, *, own_left=False):
         self.assertEqual(own_left, 'left' in self.sim.down)
         guard()
+        if on_attempt:
+            on_attempt()
         return lambda key: (self.sim, key)
 
     def begin(self, steps):
@@ -54,6 +56,128 @@ class ClockTests(unittest.TestCase):
         self.assertNotIsInstance(result, Exception, result)
         self.assertFalse(self.sim.down)
         return planned
+
+    def test_casting_survives_axis_advance(self):
+        self.begin('1 绝技, 普攻 2下 0.4秒')
+        self.frame(0, ultimate=True)
+        self.assertFalse(self.sender.casting())
+        self.frame(.2, ultimate=True)
+        self.assertIn((.2, 'down', 'q'), self.sim.events)
+        self.frame(.5, ultimate=False)
+        self.assertEqual(self.play.track.step.kind, 'attack')
+        self.sim.advance(.799)
+        self.assertTrue(self.sender.casting())
+        self.sim.advance(.8)
+        self.assertFalse(self.sender.casting())
+
+    def test_bridged_parry_stays_synchronous(self):
+        step = combat.Player.step
+
+        def read(player, *args):
+            state = step(player, *args)
+            return dict(state, proof_limit=.35, bridged=self.sim.now >= .12)
+
+        watcher = SimpleNamespace(sent={}, park=lambda: None, resume=lambda *_: None,
+                                  stop=lambda: None, finish=lambda: None,
+                                  duplicate=lambda *_: False, queue=lambda *_: True,
+                                  eligible=lambda state, options: not state['bridged'])
+        with (patch.object(combat.Player, 'step', read),
+              patch.object(combat.Player, 'defence_watch', return_value=watcher, create=True)):
+            self.fight('2A 2P')
+        self.assertIn((.12, 'down', 'right'), self.sim.events)
+
+    def test_presses_of_the_background_watch_are_counted(self):
+        """后台替主循环按下的化解、闪避也算进次数。只报主循环的，会写成「派发 0 次」。"""
+        class Watch:
+            sent, todo = {}, ['dodge', 'parry', 'dodge']
+
+            def __init__(self, dispatch):
+                self.dispatch = dispatch
+
+            def resume(self, *_):
+                if self.todo:
+                    self.dispatch(self.todo.pop(0), lambda: None)
+
+            park = stop = finish = lambda self: None
+
+        self.begin('1 普攻 2秒')
+        config = {'总超时（秒）': 90, **dict.fromkeys(combat.OPTIONAL.values(), True)}
+        with (patch.object(entries, 'Sim', lambda: self.sim), patch.object(combat, 'send_action'),
+              patch.object(combat.Player, 'defence_watch', lambda player, task, native, sender, dispatch, guard: Watch(dispatch), create=True)):
+            _, result, shown = entries.play('打轴', entries.frames('12A U'), config=config, untimed=True,
+                                            sender=self.sender, resume_wait=.03, choose_attack=lambda *_: self.sender.fill(Seen(1), False, False))
+        self.assertNotIsInstance(result, Exception, result)
+        self.assertIn('右键派发 1 次', shown['格挡统计'])
+        self.assertIn('Shift 派发 2 次', shown['闪避统计'])
+        self.assertIn(f'共操作 {self.sender.presses + 3} 次', result)
+
+    def test_no_subscription_expiry_during_hold_still_records_defence(self):
+        self.begin('1 普攻 2秒')
+        step = combat.Player.step
+        watcher = Mock(sent={})
+        watcher.duplicate.return_value = watcher.queue.return_value = False
+        watcher.eligible.return_value = True
+        config = {'总超时（秒）': 90, combat.OPTIONAL['parry']: True}
+
+        def read(player, *args):
+            return dict(step(player, *args), proof_limit=.01)
+
+        with (patch.object(entries, 'Sim', return_value=self.sim),
+              patch.object(combat.Player, 'step', read),
+              patch.object(combat.Player, 'defence_watch', return_value=watcher, create=True)):
+            _, result, shown = entries.play('打轴', entries.frames('2P W'), config=config,
+                                            untimed=True, sender=self.sender)
+        self.assertNotIsInstance(result, Exception, result)
+        watcher.queue.assert_called_once()
+        self.assertEqual(self.sim.events, [(.04, 'down', 'right'), (.085, 'up', 'right')])
+        self.assertIsNotNone(self.sender.released)
+        self.assertIn('parry', watcher.sent)
+        self.assertIn('右键派发 1 次', shown['格挡统计'])
+
+    def test_popup_read_is_exclusive_with_defence(self):
+        from src.daily_flow import frame_gate
+        read = frame_gate.read_frame
+        inputs, reads = [], []
+
+        class Watch:
+            live = False
+            sent = {}
+
+            def resume(self, *_):
+                self.live = True
+
+            def park(self):
+                self.live = False
+
+            stop = finish = park
+
+        watcher = Watch()
+
+        def create(player, task, native, sender, dispatch, guard):
+            watcher.dispatch = dispatch
+            return watcher
+
+        def send(native, action, check, *, on_attempt):
+            inputs.append((action, self.sim.now))
+
+        def popup(gate, task, *args, **kwargs):
+            if inputs:
+                reads.append(watcher.live)
+                task.before_popup()     # mode_prompt.next_frame 点「取消」之前会叫它
+                inputs.append(('click', self.sim.now))
+                if watcher.live:
+                    watcher.dispatch('dodge', lambda: None)
+            else:
+                inputs.append(('first', self.sim.now))
+            return read(gate, task, *args, **kwargs)
+
+        with (patch.object(frame_gate, 'read_frame', popup),
+              patch.object(combat, 'send_action', send),
+              patch.object(combat.Player, 'defence_watch', create, create=True)):
+            self.fight('12A')
+        self.assertIn('click', dict(inputs))
+        self.assertNotIn('dodge', dict(inputs))
+        self.assertTrue(all(reads))     # 主循环等新画面的时候后台要能按，每圈一开始就让它停手等于永远按不出去
 
     def test_ambiguous_parry_with_dodge_cancels_pending_keys(self):
         scene = {**entries.SCENES['R'], **entries.DODGE, 'combat_parry_icon': RuntimeError('视觉目标存在多个匹配')}

@@ -13,6 +13,10 @@ install_wgc_compat()
 
 from ok import DoNothingInteraction
 from ok.util import win32_window
+from ok.device.capture_methods.windows_graphics import WindowsGraphicsCaptureMethod
+from src.wgc_glance import install as install_glance
+
+install_glance(WindowsGraphicsCaptureMethod)
 
 
 def image_path(hwnd):

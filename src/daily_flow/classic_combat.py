@@ -73,6 +73,10 @@ class ClassicPlayer(combat.Player):
         self.last_alert_source = ''
         self._hold_first_frame = None
 
+    def defence_watch(self, task, native, sender, dispatch, guard):
+        from src.daily_flow.classic_watch import DefenceWatch
+        return DefenceWatch(task, native, self, sender, dispatch, guard)
+
     def _clear_hold(self):
         self._hold_kind = ''
         self._hold_start = -1e9
