@@ -4,7 +4,6 @@
 """
 import importlib
 from pathlib import Path
-import sys
 from tempfile import TemporaryDirectory
 from types import ModuleType, SimpleNamespace as NS
 import unittest
@@ -25,6 +24,7 @@ from tests import test_combat_entries as fights
 from tests import test_hotel_flow as hotels
 from tests import test_training_queue as queues
 from tests import test_vine_campaign as campaigns
+from tests.module_stubs import stub_modules
 
 try:  # 旧源码没有这个模块，对照时用例应因行为失败，而不是整个文件无法导入
     from src.daily_flow import stop_outcome  # noqa: F401
@@ -79,11 +79,7 @@ class RunCase(unittest.TestCase):
         kit.icon = lambda name: name
         errors.TaskDisabledException = TaskDisabledException
         modules = {'ok': ok, 'ok.ui.qt.kit': kit, 'ok.task': ModuleType('ok.task'), 'ok.task.exceptions': errors}
-        # 任务文件还会挂在 src.tasks 上。只还原 sys.modules，别的测试用 from src.tasks import 仍会拿到替身。
-        self.enterContext(patch.dict(vars(importlib.import_module('src.tasks'))))
-        self.enterContext(patch.dict(sys.modules, modules))
-        for name in STUBS:
-            sys.modules.pop(name, None)
+        self.enterContext(stub_modules(modules, fresh=STUBS))
 
     def make(self, name, cls=None, **config):
         module = importlib.import_module('src.tasks.' + name)

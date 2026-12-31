@@ -5,13 +5,13 @@ HwndWindow、StartController 和 TaskExecutor 的方法都是真实代码，只�
 """
 import importlib
 import importlib.util
-import sys
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from src.resolution import (BASE, MAX_SIZE, MIN_SIZE, NATIVE_SUPPORTED_RESOLUTION, RESIZE_TO, client_point,
                             supported_size, unsupported_reason)
+from tests.module_stubs import stub_modules
 
 HAS_OK = all(importlib.util.find_spec(name) for name in ('ok', 'numpy', 'cv2', 'PySide6'))
 if HAS_OK:
@@ -46,9 +46,9 @@ class NativeResizeTest(unittest.TestCase):
     def setUp(self):
         stubs = {name: Mock(name=name) for name in
                  ('win32api', 'win32con', 'win32gui', 'win32process', 'win32ui', 'pywintypes')}
-        self.enterContext(patch.dict(sys.modules, stubs))
-        for name in ('ok.device.capture_methods.hwnd_window', 'ok.device.capture_methods.bitblt_utils'):
-            sys.modules.pop(name, None)
+        # 整表回滚会丢掉本用例首次加载的 startup_resize 和 log_overlay，父包却还留着旧对象。
+        fresh = ('ok.device.capture_methods.hwnd_window', 'ok.device.capture_methods.bitblt_utils')
+        self.enterContext(stub_modules(stubs, fresh=fresh))
         self.native = importlib.import_module('ok.device.capture_methods.hwnd_window')
         from ok.core import start_controller
         self.controller_module = start_controller
