@@ -22,6 +22,10 @@ NUDGE_GRACE = 1.  # 恢复后短暂忽略纯移动，不延迟重认剧情按钮
 NUDGE = '没点上，请移动一下鼠标，动了会自动继续'
 
 
+class _MouseMoving(RuntimeError):
+    """提示期间玩家又动了鼠标，这次还没点下。"""
+
+
 class StoryTask(BaseSPTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -78,6 +82,12 @@ class StoryTask(BaseSPTask):
             if player_acting is not None and player_acting():
                 raise RuntimeError('检测到手动操作键盘或鼠标')
             native.check()
+
+        def click_guard():
+            # 提示期间移动鼠标不算接管，所以点下前另外确认：正在动就不抢光标。
+            guard()
+            if player is not None and player.ignore_motion and player.moving:
+                raise _MouseMoving
 
         while True:
             try:
@@ -160,7 +170,10 @@ class StoryTask(BaseSPTask):
                         continue
                 else:
                     try:
-                        native.click_client('story_' + action, point, guard)
+                        native.click_client('story_' + action, point, click_guard)
+                    except _MouseMoving:
+                        pending = None  # 不计次数，停稳后重新确认两帧
+                        continue
                     except RuntimeError as error:
                         if '归位光标' not in str(error):
                             raise

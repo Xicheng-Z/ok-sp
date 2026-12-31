@@ -359,7 +359,8 @@ class AutoPlayTests(unittest.TestCase):
 class StoryNudgeTests(unittest.TestCase):
     """使用真实剧情循环和 Raw Input 判定，取帧、时间、按键与点击均为替身。"""
 
-    def simulate(self, events=(), *, mode='跳过', fail_cursor=0, before=False, duration=1.6, blink=False):
+    def simulate(self, events=(), *, mode='跳过', fail_cursor=0, before=False, duration=1.6, blink=False,
+                 settle=0.):
         from src.tasks import StoryTask as story_task
 
         class Story(Probe, module.StoryAssist):
@@ -420,6 +421,9 @@ class StoryNudgeTests(unittest.TestCase):
         def click(action, point, guard):
             guard()
             attempts.append(action)
+            if settle and prompted:  # 光标落位到按下之间的耗时，按下前还会再核对一次
+                advance(settle)
+                guard()
             if len(attempts) <= fail_cursor:
                 raise RuntimeError('连续多次尝试归位光标仍发生偏移，停止点击。')
             clicks.append((action, elapsed()))
@@ -472,6 +476,21 @@ class StoryNudgeTests(unittest.TestCase):
         self.assertNotIn('先让开', task.info['状态'])
         self.assertGreaterEqual(len(clicked), 4)
         self.assertLess(clicked[3][1], 1.)
+
+    def test_movement_between_confirmation_and_press_cancels_only_that_click(self):
+        for mode in ('跳过', '自动播放'):
+            with self.subTest(mode=mode):
+                task, attempts, clicks = self.simulate([(.1, 'move'), (.5, 'move')], mode=mode, duration=1.3, settle=.2)
+                self.assertNotIn('先让开', task.info['状态'])
+                self.assertEqual(len(attempts), len(clicks)+1)  # 只作废正在准备的那一次
+                self.assertGreater(clicks[3][1], .65)  # 停稳后重新确认两帧才点
+
+    def test_key_or_f10_between_confirmation_and_press_still_stops(self):
+        for event in ('key', 'click', 'f10'):
+            with self.subTest(event=event):
+                task, attempts, clicks = self.simulate([(.1, 'move'), (.5, event)], settle=.2)
+                self.assertEqual((len(attempts), len(clicks)), (4, 3))
+                self.assertIn('F10' if event == 'f10' else '先让开', task.info['状态'])
 
     def test_new_prompt_cannot_reuse_the_previous_movement(self):
         _, attempted, _ = self.simulate([(.1, 'move')], duration=3.6)
