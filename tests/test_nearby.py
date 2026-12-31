@@ -337,13 +337,13 @@ class NearbyTests(unittest.TestCase):
             with self.assertRaises(TypeError):
                 bool(value)
 
-    def test_frame_is_not_changed_and_not_wired(self):
+    def test_frame_is_not_changed_and_only_one_entry(self):
         frame = scene()
         before = frame.copy()
         self.nearby.look(frame, 1.)
         np.testing.assert_array_equal(frame, before)
         users = {p.name for p in (ROOT / 'src').rglob('*.py') if 'Nearby(' in p.read_text(encoding='utf8')}
-        self.assertEqual(users, set())
+        self.assertEqual(users, {'AssistTask.py'})
 
 
 if __name__ == '__main__':
