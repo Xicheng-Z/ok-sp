@@ -491,8 +491,9 @@ class CardsBody(Panel):
         if self.energy_key and self.fields:
             field = self.fields[0]
             field.name = '花多少精力'
+            field.text = '可以指定上限，也可以用完现有精力。'
             field.control.setAccessibleName(field.name)
-            names = {cp.MODE_NONE: '暂不消耗', cp.MODE_COUNT: '按副本分配', cp.MODE_ALL: '用完全部精力',
+            names = {cp.MODE_NONE: '暂不消耗', cp.MODE_COUNT: '指定精力上限', cp.MODE_ALL: '用完全部精力',
                      cp.MODE_LEGACY: '单副本预算'}
             field.control.set_options([names[mode] for mode in field.choices], field.control.index)
             if not self.task.config.get(cp.ALLOW) and self.task.config.get(cp.TRAIN_MODE_KEY) != cp.MODE_LEGACY:
@@ -1538,6 +1539,8 @@ class Desk(QWidget):
             return self.sheet.turn()
         self.close_sheet()
         self.sheet = Sheet(self, owner, tile, count)
+        if self.sheet.once:
+            self.prepare_once(self.sheet.once, tile)
 
     def close_sheet(self, now=False):
         for page in (self.board, self.shelf):
@@ -1553,6 +1556,10 @@ class Desk(QWidget):
         """小窗和整页改的是同一份设置，改完把另一处也刷新。"""
         self.stage.stop()
         self.save_plan()
+        if self.sheet and self.sheet.once:
+            self.prepare_once(self.sheet.once, self.sheet.tile)
+        elif isinstance(self.came, Today.make):
+            self.prepare_once(self.once, self.came)
         for view in (self.cards.body if self.cards else None, self.board):
             if view and view is not source:
                 view.words()
@@ -1719,9 +1726,23 @@ class Desk(QWidget):
         if base.og.executor.exclusive_owner is None:
             base.og.app.start_controller.start()
 
+    def prepare_once(self, button, tile):
+        from src.daily_flow import consumption_plan as cp, plain
+        need = plain.missing(self.task, tile.key) if tile.task is self.task else ''
+        labels = {'选花多少精力': '先选用量', '选打哪个副本': '先选副本', '选打几次': '先选次数'}
+        config = self.task.config
+        if tile.key == cp.AUTO and config.get(cp.TRAIN_MODE_KEY) == cp.MODE_LEGACY and not config.get(cp.ALLOW):
+            labels[need] = '先开领奖'
+        button.set(labels.get(need, '单次运行'))
+        button.setEnabled(not need and not self.locked())
+
     def run_one(self, tile):
+        from src.daily_flow import plain
         if not self.board or tile not in self.board.tiles or self.temporary or self.locked():
             return self.refresh()
+        if tile.task is self.task and plain.missing(self.task, tile.key):
+            # 清空方案后，卡片上的播放键也能直接进入对应的消耗选择。
+            return self.board.open(tile)
         self.close_sheet(True)
         target = tile.task
         picked = frozenset(t.key for t in self.board.tiles if self.board.picked(t))
@@ -1757,8 +1778,13 @@ class Desk(QWidget):
             return self.refresh()
         if self.temporary and self.board:
             return self.play(task)
-        if self.board and not base.task_active(task) and not any(self.board.picked(t) for t in self.board.tiles):
-            return self.hint('请先点亮要跑的卡片')
+        if self.board and not base.task_active(task) and not task.paused:
+            from src.daily_flow import plain
+            picked = [t for t in self.board.tiles if self.board.picked(t)]
+            if not picked:
+                return self.hint('请先点亮要跑的卡片')
+            if all(plain.missing(task, t.key) for t in picked):
+                return self.board.open(picked[0])
         self.play(task)
 
     def play(self, task):
@@ -1808,9 +1834,10 @@ class Desk(QWidget):
             running = self.temporary.tile.task if self.board and self.temporary else task
             paused = bool(running.enabled and running.paused)
             self.once.setVisible(isinstance(self.came, Today.make) and not active and not paused)
-            self.once.setEnabled(not self.once.isHidden() and not self.locked())
+            if not self.once.isHidden():
+                self.prepare_once(self.once, self.came)
             if self.sheet and self.sheet.once:
-                self.sheet.once.setEnabled(not self.locked())
+                self.prepare_once(self.sheet.once, self.sheet.tile)
             self.go.setVisible(not waiting or active or paused)
             self.hold.setVisible(bool(task.enabled and task.running and not task.paused) and not waiting)
             self.go.set('继续' if paused else '停止' if active else '运行',

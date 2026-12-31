@@ -1500,6 +1500,10 @@ class Field(QWidget):
         if kind == 'drop_down' and not isinstance(default, list):
             self.choices = list(spec['options'])
             texts = [tr(str(o)) for o in self.choices]
+            if key == '红藤出牌策略':
+                from src.daily_flow.modules.vine_plan import CLASSIC_POLICY, ES_POLICY
+                labels = {CLASSIC_POLICY: '经典', ES_POLICY: '推荐'}
+                texts = [tr(labels.get(o, o)) for o in self.choices]
             at = self.choices.index(value) if value in self.choices else -1
             small = [brief(t) for t in texts]
             if line and len(small) <= 3 and sum(wide(t, 12.5, 600) + 22 for t in small) <= 182:

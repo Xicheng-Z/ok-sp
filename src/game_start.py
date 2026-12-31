@@ -153,6 +153,7 @@ def _registered_launcher(game_path):
 
     uninstall = r'Software\Microsoft\Windows\CurrentVersion\Uninstall'
     candidates = set()
+    registered = set()
     parts = {p.casefold() for p in (*folder.parts, *Path(game_path).parts)} if folder else set()
     if folder is None:
         entries = (
@@ -181,6 +182,8 @@ def _registered_launcher(game_path):
                     if root.name.casefold() != root_name or not (launcher := _launcher_at(launcher_dir)):
                         continue
                     if not folder:
+                        # 游戏可以单独装在别处。不能因为另一服用了自选目录，就默认启动标准目录的服。
+                        registered.add(launcher)
                         # 首次连接只认同目录的完整标准安装，仍由 request_start 验证签名。
                         if subdir == 'epic':
                             game = (root / 'epic' / 'Game' / EPIC_GAME_DIR / 'SilverPalace'
@@ -193,9 +196,9 @@ def _registered_launcher(game_path):
                     candidates.add(launcher)
                 except (OSError, TypeError, ValueError):
                     continue
+    if not folder and len(registered) > 1:
+        raise RuntimeError('发现多个官方安装，请先打开要玩的区服，进入游戏后再点运行。')
     if len(candidates) > 1:
-        if not folder:
-            raise RuntimeError('发现多个官方安装，无法选择区服。请先手动打开本次要使用的客户端。')
         candidates = {path for path in candidates if _monitors_game(path, folder)}
         if len(candidates) != 1:
             raise RuntimeError(_NO_LAUNCHER)

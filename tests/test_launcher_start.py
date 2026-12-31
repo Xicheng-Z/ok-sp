@@ -401,6 +401,18 @@ class RegisteredLauncherTest(LauncherCase):
         with self.assertRaisesRegex(RuntimeError, '多个官方安装'):
             game_start._registered_launcher('')
 
+    def test_first_start_does_not_choose_global_over_custom_cn_install(self):
+        cn = self.register(NATIVE_EXE)
+        self.monitor(cn, self.game_folder)
+        other = self.register(GLOBAL_EXE)
+        self.world.exe(other.parent / 'Silver Palace/SilverPalace/Binaries/Win64' / GAME_EXE)
+        dispatch = Mock(return_value=True)
+        with patch.object(game_start, 'trusted_native_launcher', return_value=True):
+            with self.assertRaisesRegex(RuntimeError, '多个官方安装'):
+                game_start.request_start(None, (), Mock(), open_launcher=dispatch)
+        dispatch.assert_not_called()
+        self.assertEqual(game_start._registered_launcher(self.game_path), cn)
+
     def test_no_binding_accepts_epic_complete_install_and_requires_unique(self):
         launcher = self.world.exe(EPIC_EXE)
         self.entries['用户', game_start.EPIC_UNINSTALL_KEY, 64 | 1] = launcher.parent.parent

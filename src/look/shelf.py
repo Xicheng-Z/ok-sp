@@ -260,7 +260,14 @@ class Helper(Tile):
         if not self.deep:
             self.sink = 1.
             self.switch.setToolTip(getattr(task, 'instructions', None) or '')
-        self.switch.toggled.connect(lambda on: (desk.switch(task, on), owner.refresh()))
+        self.switch.toggled.connect(self.toggle)
+
+    def toggle(self, on):
+        if on and self.link and not self.show_axis():
+            self.owner.refresh()
+            return self.link.clicked.emit()
+        self.owner.desk.switch(self.task, on)
+        self.owner.refresh()
 
     def add(self, control, name, read):
         control.setAccessibleName(name)
@@ -283,6 +290,7 @@ class Helper(Tile):
         self.link.text = short(name or '选一套轴', 14, 400, 150)
         self.link.setFixedSize(round(wide(self.link.text, 14)) + 48, 40)
         self.link.update()
+        return name
 
     def needs(self):
         return sum(o.width() for o in self.options) + 10 * max(0, len(self.options) - 1)
@@ -500,7 +508,7 @@ class Road(Helper):
                 self.choices = {first: self.choices[first], **self.choices}
             count = sum(map(len, areas.values()))
             self.text = ('照培养目标去打' + (f'，自带 {count} 处狼人' if count else '') if hunt else
-                         '沿路走过去，材料自己捡起来' if self.rows else '还没有路，先在下面录一条')
+                         '沿路走过去，材料自己捡起来' if self.rows else '点卡片按材料找路，或在下面录一条')
             if self.rows:
                 result = self.task.route_option('上次')
                 if result:
