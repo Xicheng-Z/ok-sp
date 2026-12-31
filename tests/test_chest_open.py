@@ -798,7 +798,7 @@ class NotWiredTests(unittest.TestCase):
     def test_only_exploration_uses_open_and_progress(self):
         self.assertIn('pc_cycle.py', self.mentions('roam_paging'))  # 对照：同样的查找能发现已接入的模块
         self.assertEqual(self.mentions('chest_open'), {
-            'chest_view.py', 'chest_progress.py', 'chest_station.py', 'explore_run.py',
+            'chest_view.py', 'chest_progress.py', 'chest_station.py', 'explore_run.py', 'chest_visual.py',
         })
         self.assertEqual(self.mentions('chest_progress'), {'explore_run.py'})
 

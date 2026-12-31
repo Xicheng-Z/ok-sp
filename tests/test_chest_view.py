@@ -361,7 +361,7 @@ class UpgradeTests(opens.Scene):
 
 class IntegrationBoundaryTests(unittest.TestCase):
     def test_only_the_exploration_adapters_read_the_evidence(self):
-        self.assertEqual(opens.NotWiredTests.mentions('chest_view'), {'chest_station.py'})
+        self.assertEqual(opens.NotWiredTests.mentions('chest_view'), {'chest_station.py', 'chest_visual.py'})
         self.assertIn('chest_view', chest_view.__name__)
 
 

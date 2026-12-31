@@ -314,7 +314,7 @@ class IntegrationBoundaryTests(unittest.TestCase):
             return {path.name for path in files if name in path.read_text(encoding='utf8')} - {name + '.py'}
         self.assertTrue(mentions('frame_gate'))  # 对照
         self.assertEqual(mentions('chest_read'),
-                         {'chest_view.py', 'step_scene.py', 'chest_station.py', 'nearby.py'})
+                         {'chest_view.py', 'step_scene.py', 'chest_station.py', 'nearby.py', 'chest_visual.py'})
 
 
 if __name__ == '__main__':
