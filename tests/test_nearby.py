@@ -61,12 +61,12 @@ class NearbyTests(unittest.TestCase):
         return [self.look(**changes).stopped_at_chest_price_unknown for _ in range(times)]
 
     def answered(self):
-        self.assertEqual(self.ready(4), [False, False, False, True])
+        self.assertEqual(self.ready(5), [False] * 4 + [True])
 
     def refuse(self, reason, *words, frame=None, **changes):
         """正在核对时来这么一张，要写明原因并从头数起。"""
         self.setUp()
-        self.ready(3)
+        self.ready(4)
         self.assertIn(reason, self.look(frame, *words, **changes).reason)
         self.answered()
 
@@ -78,7 +78,7 @@ class NearbyTests(unittest.TestCase):
         self.assertIn('已经答过', self.look().reason)
 
     def test_needs_both_time_and_frames(self):
-        self.assertEqual(self.ready(6, after=.09), [False] * 6)
+        self.assertEqual(self.ready(7, after=.09), [False] * 7)
         self.assertEqual(self.ready(1, after=.09), [True])
         self.setUp()
         self.assertEqual(self.ready(4, after=.9), [False, False, False, True])
@@ -88,7 +88,7 @@ class NearbyTests(unittest.TestCase):
             self.setUp()
             for i in range(12):
                 self.assertIn('还没停稳', self.look(move=step * i).reason)
-            self.assertEqual(self.ready(3, move=step * 11), [False, False, True])
+            self.assertEqual(self.ready(4, move=step * 11), [False] * 3 + [True])
 
     def test_slow_drift_is_measured_from_the_first_frame(self):
         self.assertFalse(any(self.ready(move=i)[0] for i in range(20)))
@@ -114,6 +114,26 @@ class NearbyTests(unittest.TestCase):
             frame[470:660, 880:1400] = scene()[470:660, 880:1400]
             self.assertIn('还没停稳', self.look(frame).reason)
 
+    def test_most_of_the_street_moving_far(self):
+        """散在全画面的小块每张挪 9 像素，超出搜索范围而对不上：过半就不算停稳，小半被挡住仍可以。"""
+        for kept, still in ((2, False), (4, True)):  # 每五块留几块不动
+            with self.subTest(kept=kept):
+                self.setUp()
+                found = []
+                for i in range(8):
+                    frame, other = scene(), scene(move=9 * i)
+                    for n, (x, y) in enumerate(nearby.PATCHES):
+                        if n % 5 >= kept:
+                            frame[y:y + 48, x:x + 48] = other[y:y + 48, x:x + 48]
+                    found.append(self.look(frame).stopped_at_chest_price_unknown)
+                self.assertEqual(found.count(True), still)
+
+    def test_time_starts_at_the_first_readable_frame(self):
+        """只作基准的那一张没有核对过提示，它到第一张读清之间不计时。"""
+        self.look(None, KEY, OTHER)
+        self.assertEqual(self.ready(1, after=.9) + self.ready(4, after=.01), [False] * 5)
+        self.assertEqual(self.ready(1, after=.5), [True])
+
     def test_too_few_marks(self):
         """画面大多是平的，每个四分之一只有几块花纹，不下结论。"""
         few, gray = {}, cv2.cvtColor(scene(), cv2.COLOR_BGR2GRAY)
@@ -135,14 +155,14 @@ class NearbyTests(unittest.TestCase):
             self.assertIn('没有更新', self.nearby.look(frame if i % 2 else frame.copy(), 1 + i / 10).reason)
 
     def test_repeats_do_not_break_the_run_and_time_must_advance(self):
-        self.ready(3)
+        self.ready(4)
         for now in (self.now, self.now - 50, float('nan')):
             self.assertIn('没有更新', self.nearby.look(scene(move=30), now).reason)
         self.assertEqual(self.ready(), [True])
 
     def test_reused_buffer(self):
         buffer = scene()
-        for i in range(4):
+        for i in range(5):
             buffer[...] = scene()
             buffer[0, 8 * i] ^= 1
             self.task.words = KEY, CHEST
@@ -154,9 +174,9 @@ class NearbyTests(unittest.TestCase):
             self.assertIn('还没停稳', moving.look(buffer, 1 + i * STEP).reason)
 
     def test_long_gap_starts_over(self):
-        self.ready(3)
+        self.ready(4)
         self.assertEqual(self.ready(1, after=1.5), [False])
-        self.assertEqual(self.ready(3), [False, False, True])
+        self.assertEqual(self.ready(4), [False] * 3 + [True])
 
     # 提示
 

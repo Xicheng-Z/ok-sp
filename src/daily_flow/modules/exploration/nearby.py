@@ -18,11 +18,12 @@ from src.daily_flow import key_vision
 from src.daily_flow.modules.exploration import chest_read, chest_watch, step_scene
 
 STOP = 'nearby'  # 只用来让 read_scene 核对提示，不代表认出了哪个箱子
-STILL_SECONDS, FRAMES = .5, 3  # 与同一张基准相比没动满这么久，其间至少这么多张画面都确认过
+STILL_SECONDS, FRAMES = .5, 3  # 没动而且提示都确认过的画面，从第一张起满这么久、至少这么多张
 GAP = 1.  # 两张画面相隔超过它，中间发生过什么不知道，重新计数
 LEFT_SECONDS = .5  # 没有提示、也不在原处，连续满这么久、至少 FRAMES 张才算离开
 # 小地图转到最像的方向后的相关系数。录像里原地转镜头一整圈不低于 .82，走开后停下不高于 .57（近处）。
 SAME_SPOT, STEADY_MAP = .6, .9
+KEPT = .5  # 至少一半街景小块留在原位；录像里站定时不低于 .54。挪出搜索范围和被人物挡住分不清，都只算没留住
 SIZE, REACH = chest_watch.PATCH, chest_watch.REACH
 # 只看得出动没动，不要求花纹独一无二，所以比 Watch 便宜得多。位置固定，避开不随镜头移动的界面。
 PATCHES = tuple((x, y) for y in range(0, 1080 - SIZE, 2 * SIZE) for x in range(0, 1920 - SIZE, 2 * SIZE)
@@ -39,7 +40,7 @@ class Answer:
 
 
 def _still(first, gray):
-    """街景与基准相比留在原位（误差 1 像素）。够不够、散不散沿用 Watch 的标准；看不清时也不算。"""
+    """街景与基准相比留在原位（误差 1 像素）。散不散沿用 Watch 的标准，总数要过半，比 Watch 严；看不清时也不算。"""
     seen, placed, moved = [0] * 4, [0] * 4, 0
     for x, y in PATCHES:
         part = first[y:y + SIZE, x:x + SIZE]
@@ -55,7 +56,7 @@ def _still(first, gray):
             placed[quarter] += here
             moved += not here
     held = sum(n >= max(chest_watch.MIN_EACH, chest_watch.STILL_SHARE * all_) for n, all_ in zip(placed, seen))
-    return (sum(placed) >= max(chest_watch.MIN_PATCHES, chest_watch.STILL_SHARE * sum(seen))
+    return (sum(placed) >= max(chest_watch.MIN_PATCHES, KEPT * sum(seen))
             and held >= chest_watch.MIN_QUARTERS and moved <= chest_watch.MOVED_SHARE * sum(placed))
 
 
@@ -77,7 +78,7 @@ class Nearby:
     def __init__(self, task):
         self.task = task
         self._time, self._sample = -inf, None  # 上一张新画面
-        self._run = None  # 连续的证据。答过之前为 (基准灰度图, 基准小地图, 起始时间, 张数)，答过之后为没有提示的 (起始时间, 张数)
+        self._run = None  # 连续的证据。答过之前为 (基准灰度图, 基准小地图, 首张确认过的时间, 张数)，答过之后为没有提示的 (起始时间, 张数)
         self._spot = None  # 答过的那一处的小地图；确认离开后清空
 
     def look(self, frame, now, *, hold=False) -> Answer:
@@ -109,7 +110,7 @@ class Nearby:
             return '没有看清 F 键'
         gray, around = cv2.cvtColor(frame[:, :, :3], cv2.COLOR_BGR2GRAY), _around(frame)
         if run is None or not _still(run[0], gray):
-            self._run = gray, around, now, 0  # 换这一张作基准，走动时不必识别文字
+            self._run = gray, around, None, 0  # 换这一张作基准，走动时不必识别文字；它的提示没核对过，不计时
             return '还没停稳，或看不清画面有没有动'
         first, spot, since, count = run
         scene = step_scene.read_scene(frame, self.task, stop_id=STOP, key='F')
@@ -117,6 +118,7 @@ class Nearby:
             return scene.reason or '没有开箱提示'
         if around.std() < chest_watch.CONTRAST or not _alike(spot, around) >= STEADY_MAP:
             return '小地图没有内容或正在变，答过后无法确认离开'
+        since = now if since is None else since
         self._run = first, spot, since, count + 1
         return '' if count + 1 >= FRAMES and now - since >= STILL_SECONDS else '正在核对是否停稳'
 
