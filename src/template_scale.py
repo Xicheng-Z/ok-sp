@@ -10,8 +10,6 @@ install() 让 OK 的 FeatureSet 在帧来自其他尺寸时，取原尺寸及附
 1920×1080 客户区只比一次，行为不变。阈值、唯一性和搜索区域都沿用调用方的参数。
 """
 import threading
-import weakref
-from collections import OrderedDict
 from contextlib import contextmanager
 from contextvars import ContextVar
 from time import monotonic
@@ -21,9 +19,7 @@ GOOD_ENOUGH = .97  # 原尺寸已达此分时不再补试
 HOPELESS = .20      # 小图标原尺寸比门槛低这么多时不补试：补偿只多 0.03～0.09 分，补试却让每帧慢 7 倍
 SMALL_ICON = 60     # 长边不超过此值的是小图标，1% 一档已不到一个像素；更大的模板要再细找比例
 RECHECK = 1.        # 已知比例没匹配上时，最多每隔这么久再把各比例重找一遍
-_cache = OrderedDict()
-_cache_bytes = 0
-_CACHE_LIMIT = 24 * 1024 * 1024
+_cache = {}
 _learned = {}       # (模板名, 模板尺寸, 灰度, 客户区) -> [已确认的比例, 上次全面查找的时间]
 _lock = threading.Lock()
 _installed = []
@@ -42,27 +38,17 @@ def compare_scales():
 
 def scaled_template(template, s):
     import cv2
-    global _cache_bytes
-    size = (max(1, round(template.shape[1]*s)), max(1, round(template.shape[0]*s)))
-    mode = cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR
-    # 小模板的相邻比例常落在同一像素尺寸，插值方法也相同时才可共用。
-    key = (id(template), size, mode)
+    key = (id(template), s)
     with _lock:
         hit = _cache.get(key)
-        if hit is not None and hit[0]() is template:
-            _cache.move_to_end(key)
+        if hit is not None and hit[0] is template:
             return hit[1]
-    out = cv2.resize(template, size, interpolation=mode)
-    if out.nbytes <= _CACHE_LIMIT:
-        with _lock:
-            previous = _cache.pop(key, None)
-            if previous is not None:
-                _cache_bytes -= previous[1].nbytes
-            # 原图有时是大图切片，不让缓存延长整张大图的生命周期。
-            _cache[key] = (weakref.ref(template), out)
-            _cache_bytes += out.nbytes
-            while _cache_bytes > _CACHE_LIMIT or len(_cache) > 4096:
-                _cache_bytes -= _cache.popitem(last=False)[1][1].nbytes
+    size = (max(1, round(template.shape[1]*s)), max(1, round(template.shape[0]*s)))
+    out = cv2.resize(template, size, interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
+    with _lock:
+        if len(_cache) > 4096:
+            _cache.clear()
+        _cache[key] = (template, out)
     return out
 
 
@@ -258,11 +244,7 @@ def install():
 
 def uninstall():
     """恢复 OK 原有的 find_one_feature（供测试隔离）。"""
-    global _cache_bytes
     from ok.feature.FeatureSet import FeatureSet
-    with _lock:
-        _cache.clear()
-        _cache_bytes = 0
     if _installed:
         FeatureSet.find_one_feature = _installed.pop()
         _learned.clear()

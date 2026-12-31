@@ -64,3 +64,19 @@ class PerformanceParityTests(unittest.TestCase):
             frame[417, 453] = color
             self.assertTrue(tr._double_badge_visible(frame, task))
             read.assert_called_once()
+
+    def test_vine_low_ace_jump_and_alliance(self):
+        from src.daily_flow.vine_engine.advise import evaluate
+        jump = dict(id='jump', name='跳跃')
+        alliance = dict(id='alliance', name='同盟')
+        for hand, effects, expected in (
+            ('AM 2R 3M 4R 5M', [], '连环'),
+            ('AM 3R 5M 7R 9M', [jump], '连环'),
+            ('AM 3R 5M 7R 9M', [alliance], '同族'),
+            ('AM 3R 5M 7R 9M', [alliance, jump], '族中秘闻'),
+            ('KM AM 2R 3R 4M', [jump], '散证'),
+            ('AM 3R 5M 5R 7M', [jump], '成对'),
+        ):
+            with self.subTest(hand=hand, effects=effects):
+                result = evaluate(hand.split(), dict(knowers=effects, levels={}, enhanced=True))
+                self.assertEqual(result['牌型'], expected)

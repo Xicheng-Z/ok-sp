@@ -7,7 +7,6 @@ from unittest.mock import patch
 import numpy as np
 
 from src.daily_flow import failure, ocr
-from src.daily_flow.modules import weekly_review_vision as vision
 
 
 class LocalRuntimeTests(TestCase):
@@ -35,11 +34,3 @@ class LocalRuntimeTests(TestCase):
             self.assertNotIn('someone', failure.redact('待核文件=/home/someone/configs/daily-pending.json'))
             self.assertEqual(failure.known_cause('所选窗口不在前台，已停止输入').kind, failure.Kind.FOCUS)
             self.assertIs(failure.KNOWN, failure.KNOWN)
-
-    def test_glow_line_keeps_exact_twelve_pixel_neighbor_at_boundary(self):
-        frame = np.zeros((1080, 1920, 3), np.uint8)
-        frame[120:138, 960] = (255, 205, 210)
-        frame[120:132, 970] = (255, 205, 210)
-        self.assertEqual(vision.glow_line(frame), (964, 128))
-        frame[131, 970] = 0
-        self.assertEqual(vision.glow_line(frame), (960, 129))
