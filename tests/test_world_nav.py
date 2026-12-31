@@ -645,6 +645,42 @@ class EvidenceTest(TestCase):
                             if way is City.hold or kwargs:
                                 self.assertLess(len(city.steps), 2.4*length/(drift*UNIT))
 
+    def test_surveyed_step_lands_on_the_road_for_every_key_error(self):
+        """路段两端也算：按键偏 45 度以内，整步走完都不出已核实的范围。第一例来自审查。"""
+        luck = Random(5)
+        cases = [((-.79, -.6), 60.), *(((r*sin(t), r*cos(t)), 60.) for r in (.3, .7, .99) for t in np.arange(0, 6.3, .2))]
+        for _ in range(300):
+            end = luck.choice((.3, 1., 2., 12.))
+            at = luck.uniform(-1, 1), luck.uniform(-1, end+1)
+            if dist(at, (0, min(end, max(0, at[1])))) < 1:
+                cases.append((at, end))
+        for (x, y), end in cases:
+            with self.subTest(x=x, y=y, end=end):
+                walk = nav.Nav(px(0, end), PLACE, .1, 400., drift=1/UNIT, route=[px(0, 0), px(0, end)])
+                walk.index = 1
+                walk.detour.retarget(walk.goals[1])
+                for now in (100., 100.1):
+                    said = walk.decide(now, nav.Fix(now, px(x, y), 0., PLACE))
+                if not isinstance(said, nav.Step):
+                    self.assertLess(dist((x, y), (0, end)), .11)    # 已在终点
+                    continue
+                self.assertGreater(said.distance, 0)
+                for off in range(-45, 46, 5):
+                    u = x+said.distance*UNIT*sin(radians(said.heading+off))
+                    v = y+said.distance*UNIT*cos(radians(said.heading+off))
+                    self.assertLessEqual(dist((u, v), (0, min(end, max(0, v)))), 1+1e-6, off)
+
+    def test_walk_from_beside_and_behind_the_start(self):
+        for at in ((-.79, -.6), (.6, -.75), (0, -.95), (.95, 0), (-.9, .3)):
+            for yaw in range(0, 360, 15):
+                for way, kwargs in ((City.hold, {}), (City.tap, dict(longest=9.))):
+                    with self.subTest(at=at, yaw=yaw, way=way.__name__):
+                        city = City(at=at, yaw=yaw)
+                        walk = nav.Nav(px(0, 8), PLACE, 2, 400., drift=1/UNIT, patience=20., route=[px(0, 0), px(0, 8)])
+                        self.assertEqual(way(city, walk, **kwargs).status, nav.ARRIVED)
+                        self.assertLess(len(city.steps), 40)
+                        self.assertLess(max(dist((x, y), (0, min(8, max(0, y)))) for x, y in city.track), 1.01)
+
     def test_long_surveyed_road_is_kept_with_keys_that_never_point_along_it(self):
         for way in ('hold', 'tap'):
             for yaw in (20, -15, 22):

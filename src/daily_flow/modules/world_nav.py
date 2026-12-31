@@ -358,8 +358,12 @@ class Nav:
         if surveyed:
             # 没有后斜向的键，按键最多偏 45 度。离路越远越往路中间瞄，整步走完仍在路上。
             off = dist(foot := _foot(self.goals[self.index-1], goal, here), here)
-            aim = _from(foot, bearing(foot, goal), min(dist(foot, goal), max(self.drift-off, off)))
-            length = min(length, STRIDE*self.drift)
+            lead = min(dist(foot, goal), max(self.drift-off, off))
+            for part in (1., .5, 0.):       # 在路段两端可能走出去，就瞄得更近。瞄离路最近的一点总能留在路上
+                aim = _from(foot, bearing(foot, goal), lead*part)
+                length = min(dist(here, aim), self.max_step, STRIDE*self.drift)
+                if all(self._on_road(_from(here, bearing(here, aim)+turn, length)) for turn in range(-45, 46, 15)):
+                    break
             way.rest()          # 每步很短，接起来误差会越积越大，受阻只看有没有靠近
         aim_now = _from(here, bearing(here, aim), length)
         evidence = (SURVEYED if surveyed else INFERRED if self._inferred(look(), pose, aim_now) else GUESS)
