@@ -1,4 +1,4 @@
-"""「一键日常」那一页：下方点卡片添加，上方点左侧减号移除。跑完的结果直接写在卡片上。"""
+"""「一键日常」那一页：点左侧图标增减，点卡片展开设置。跑完的结果直接写在卡片上。"""
 from time import monotonic
 
 from PySide6.QtCore import QPointF, QRectF, Qt
@@ -16,7 +16,7 @@ from src.look.motion import LIGHT, OUT, PAGE, POP, SLIDE, Spring, clock, cut, mi
 TIGHT, LOOSE = (68, 47, 8), (82, 56, 11)
 HEAD, LEAST, MOST = 42, 300, 400    # 下面每组的名字占的高度，一张卡最窄、最宽
 WEEKLY = '自动重案回顾'
-DO = 58     # 「＋」「▶」离卡片右边多远；最右边那一格留给「›」
+DO = 58     # 「▶」离卡片右边多远；最右边那一格留给「›」
 TONES = dict(ok='success', look='warning', now='warning', none='text_secondary')
 
 
@@ -44,9 +44,9 @@ class Item(Tile):
         self.m.jump(self.on.x)
         self.m.heard.append(self.moved)
         self.swap.heard.append(self.moved)
-        self.minus = Spring(0, LIGHT, .003, [self.moved])
+        self.action = Spring(0, LIGHT, .003, [self.moved])
+        self.action_picked = bool(self.on.to)
         self.hot = Spring(0, LIGHT, .003, [self.moved])
-        self.guide = Spring(0, POP, .003, [self.moved])
 
     @property
     def high(self):
@@ -101,30 +101,42 @@ class Item(Tile):
         side = mix(34, 46, m)
         return QRectF(rect.left() + mix(14, 16, m), rect.center().y() - side / 2, side, side)
 
-    def on_minus(self, pos):
-        # 命中区只跟着卡片走，不受按压和减号放大的影响。
+    def on_icon(self, pos):
+        # 命中区只跟着卡片走，不受按压和图标缩放的影响。
         area = QRectF(0, 0, 40, 40)
         area.moveCenter(self.icon_box(self.rect()).center())
         return area.contains(pos)
 
-    def draw_minus(self, p, box, whole, heat):
-        guide, shown = self.guide.x, cut((self.minus.x - .36) / .64)
+    def draw_action(self, p, box, whole, heat):
+        shown = cut((self.action.x - .36) / .64)
         p.setOpacity(whole * shown)
         p.setBrush(Qt.NoBrush)
-        width = mix(1.9, 2.5, guide)
-        p.setPen(QPen(blend(tone('ink'), tone('danger'), heat), width, Qt.SolidLine, Qt.RoundCap))
-        radius = mix(11, 17.5, guide) * mix(.78, 1, shown) - width / 2
+        width = 1.9
         center = box.center()
-        p.drawEllipse(center, radius, radius)
-        half = QPointF(radius * .49, 0)
-        p.drawLine(center - half, center + half)
+        if self.action_picked:
+            p.setPen(QPen(blend(tone('ink'), tone('danger'), heat), width, Qt.SolidLine, Qt.RoundCap))
+            radius = 11 * mix(.78, 1, shown) - width / 2
+            p.drawEllipse(center, radius, radius)
+            half = QPointF(radius * .49, 0)
+            p.drawLine(center - half, center + half)
+        else:
+            p.setPen(QPen(blend(tone('text_secondary'), tone('ink'), heat), width, Qt.SolidLine, Qt.RoundCap))
+            radius = 10.5 * mix(.78, 1, shown) - width / 2
+            p.drawEllipse(center, radius, radius)
+            half = QPointF(radius * .49, 0)
+            vhalf = QPointF(0, radius * .49)
+            p.drawLine(center - half, center + half)
+            p.drawLine(center - vhalf, center + vhalf)
 
     def face(self, p, rect, d, count=0., turn=0., arrow=1.):
         whole, m, on = p.opacity(), cut(self.m.x), cut(self.on.x * 1.25)
         box = self.icon_box(rect)
         side, mid = box.width(), rect.center().y()
-        heat = cut(max(self.guide.x, self.hot.x))
+        heat = cut(self.hot.x)
         solid(p, box, side * .35, tone('tile'))
+        if on < 1 and heat > 0 and not self.action_picked:
+            p.setOpacity(whole * (1 - on) * heat * .85)
+            solid(p, box, side * .35, gradient(box))
         if on > 0:
             k = .7 + .3 * on
             inner = QRectF(0, 0, side * k, side * k)
@@ -136,18 +148,19 @@ class Item(Tile):
                 for stop, color in fill.stops():
                     fill.setColorAt(stop, blend(color, tint, heat))
             solid(p, inner, side * .35 * k, fill)
-        fade = cut(self.minus.x * 2.3)
+        fade = cut(self.action.x * 2.3)
         for name, strength in (('text_secondary', 1 - on), ('ink', on)):
             if strength > .01 and fade < 1:
                 p.setOpacity(whole * strength * (1 - fade))
                 symbol(p, self.symbol, tone(name), 22, box.center().x(), mid, d, scale=mix(.78, 1, m) * (1 - .2 * fade))
-        if self.minus.x > .36:
-            self.draw_minus(p, box, whole, heat)
+        if self.action.x > .36:
+            self.draw_action(p, box, whole, heat)
         p.setOpacity(whole)
-        shift = 4 * self.guide.x
-        self._mark(p, box.translated(shift, shift), d, count, whole)
+        self._mark(p, box, d, count, whole)
         x = box.right() + mix(12, 14, m)
-        room, y = rect.right() - x - mix(DO + 26, 42, m), mix(mid - 11, mid - 23, m)
+        cleared_k = cut(self.owner.triangle.x)
+        room = rect.right() - x - mix(42 + (DO + 26 - 42) * cleared_k, 42, m)
+        y = mix(mid - 11, mid - 23, m)
         if self.kind:
             y = mid - 22 - m
         for px, weight, strength, color in ((14.5, 500, 1 - m, 'text_secondary'), (15.5, 600, m, 'text')):
@@ -158,27 +171,16 @@ class Item(Tile):
                 p.drawText(QRectF(x, y, room, 22), LEFT, short(self.name, px, weight, room))
         say = 1. if self.kind else cut(m * 1.8 - .8)
         if say > .01:
-            guide = cut(self.guide.x)
-            p.setOpacity(whole * say * cut(1 - 2 * guide))
+            p.setOpacity(whole * say)
             gold = self.live or self.kind == 'look' or not self.kind and self.needs
             color = 'warning' if gold else TONES.get(self.kind, 'text_secondary')
             self.say.draw(p, QRectF(x, mid + 2, room, 20), LEFT, tone(color), face=font(13, 500 if gold else 400), elide=True)
-            if guide > .4:
-                p.setOpacity(whole * say * cut((guide - .4) / .6))
-                p.setFont(font(13, 500))
-                p.setPen(tone('danger'))
-                p.drawText(QRectF(x, mid + 2, room, 20), LEFT, '点击左侧减号移除')
-        if m < .99:
-            p.setOpacity(whole * (1 - m))
-            k = cut(self.owner.triangle.x)
-            if k < 1:
-                p.setOpacity(whole * (1-m) * (1-k))
-                symbol(p, 'plus', tone('text_secondary'), 14, rect.right() - DO, mid, d, turn=90*(m+k))
-            if k:
-                p.setOpacity(whole * (1-m) * k)
-                focused = self.owner.single_buttons[self].hasFocus()
-                solid(p, QRectF(rect.right() - DO - 16, mid - 16, 32, 32), 16, tone('track_on' if focused else 'tile'))
-                symbol(p, 'play', tone('on_go' if focused else 'text'), 14, rect.right() - DO, mid, d, turn=90*(k-1))
+        if m < .99 and cleared_k > .01:
+            p.setOpacity(whole * (1 - m) * cleared_k)
+            focused = self.owner.single_buttons[self].hasFocus()
+            solid(p, QRectF(rect.right() - DO - 16, mid - 16, 32, 32), 16, tone('track_on' if focused else 'tile'))
+            symbol(p, 'play', tone('on_go' if focused else 'text'), 14, rect.right() - DO, mid, d,
+                   turn=90 * (cleared_k - 1))
         if arrow > .01:      # 没有设置的卡片也可以展开后单跑
             p.setOpacity(whole * arrow)
             symbol(p, 'next', tone('text_secondary'), 13, rect.right() - 24, mid, d, turn=turn)
@@ -355,18 +357,20 @@ class Today(Board):
     def hover(self, pos):
         super().hover(pos)
         tile = self.hit(pos) if pos is not None and not self.held else None
-        if tile and (not self.picked(tile) or self.desk.locked() or self.desk.came or self.desk.sheet):
+        if tile and (self.desk.locked() or self.desk.came or self.desk.sheet):
             tile = None
         if self.hovered is not tile:
             if self.hovered:
-                self.hovered.minus.aim(0)
+                self.hovered.action.aim(0)
                 self.hovered.hot.aim(0)
-                self.hovered.guide.aim(0, LIGHT)
             self.hovered = tile
             if tile:
-                tile.minus.aim(1)
-        if tile and tile.hot.to != (hot := tile.on_minus(pos)):
-            tile.hot.aim(hot)
+                tile.action_picked = self.picked(tile)
+                tile.action.aim(1)
+        if tile:
+            tile.action_picked = self.picked(tile)
+            if tile.hot.to != (hot := tile.on_icon(pos)):
+                tile.hot.aim(hot)
 
     def scrolled(self):
         if self.hovered and self.offset != self.scroll.x:
@@ -378,7 +382,6 @@ class Today(Board):
             self.last_shift = None
         super().mouseMoveEvent(event)
         if self.held and self.hovered:
-            self.hovered.guide.jump(0)
             self.hover(None)
             self.setCursor(Qt.ClosedHandCursor)
 
@@ -388,27 +391,36 @@ class Today(Board):
             return super().mouseReleaseEvent(event)
         tile, pos = hand['tile'], event.position()
         picked = self.picked(tile)
-        if not hand['up'] and hand['zone'] in ('run', 'repeat'):
-            self.down = None
-            tile.press.aim(1, POP)
-            if hand['zone'] == 'repeat':
-                self.last_shift = pos, monotonic(), tile
-            elif self.hit(pos) is tile and self.zone(tile, pos) == 'run':
-                self.single(tile)
-            return
-        if not hand['up'] and not hand['arrow'] and picked and not self.desk.locked():
-            if hand['zone'] != 'remove' or not tile.on_minus(pos):
-                self.down = None
-                tile.press.aim(1, POP)
-                self.hover(pos)
-                if self.hovered is tile:
-                    tile.guide.aim(1, POP)
-                return
-        super().mouseReleaseEvent(event)
-        if hand['up'] or self.picked(tile) != picked:
-            # 父类松开时会在原坐标刷新悬停。卡片随后移走，不能带着减号飞到新位置。
+        if hand['up']:
+            super().mouseReleaseEvent(event)
             self.hover(None)
             self.last_shift = pos, monotonic(), tile
+            return
+        self.down = None
+        tile.press.aim(1, POP)
+        zone = hand['zone']
+        if zone == 'repeat':
+            self.last_shift = pos, monotonic(), tile
+            return
+        if zone == 'run':
+            if self.hit(pos) is tile and self.zone(tile, pos) == 'run':
+                self.single(tile)
+            return
+        if zone in ('add', 'remove'):
+            if self.hit(pos) is tile and tile.on_icon(pos):
+                self.toggle(tile, (pos.x() - tile.x.x - tile.w / 2, pos.y() - tile.rect().top() - tile.high / 2))
+                if self.picked(tile) != picked:
+                    self.hover(None)
+                    self.last_shift = pos, monotonic(), tile
+            else:
+                self.hover(pos)
+            return
+        if self.hit(pos) is tile and self.zone(tile, pos) == 'set':
+            if self.running:
+                self.toggle(tile)
+            else:
+                self.open(tile)
+        self.hover(pos)
 
     def mousePressEvent(self, event):
         super().mousePressEvent(event)
@@ -416,15 +428,28 @@ class Today(Board):
             pos = event.position()
             zone = self.zone(self.down['tile'], pos)
             # 刚补位的卡片不能接走原地连点。移到别处仍可立即点下一张。
-            if self.last_shift and zone in (None, 'remove'):
-                at, when, previous = self.last_shift
+            if self.last_shift and zone in ('add', 'remove'):
+                at, when, _ = self.last_shift
                 nearby = (pos - at).manhattanLength() < 5
-                if (zone == 'remove' or self.down['tile'] is previous) and nearby and (
-                        monotonic() - when < QApplication.doubleClickInterval() / 1000):
+                if nearby and monotonic() - when < QApplication.doubleClickInterval() / 1000:
                     zone = 'repeat'
             self.down['zone'] = zone
 
     mouseDoubleClickEvent = mousePressEvent
+
+    def keyPressEvent(self, event):
+        key, line = event.key(), self.walk()
+        if key in (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter) and self.focus in line:
+            self.pending_sheet = None
+            self.desk.stage.stop()
+            if key == Qt.Key_Space:
+                self.toggle(self.focus)
+            elif self.running:
+                self.toggle(self.focus)
+            else:
+                self.open(self.focus)
+            return
+        super().keyPressEvent(event)
 
     @staticmethod
     def items(task):
@@ -448,14 +473,13 @@ class Today(Board):
         return [t for t in self.line() if self.picked(t)] + [t for t in self.tiles if not self.picked(t)]
 
     def zone(self, tile, pos):
-        """右侧进设置或单跑。上方卡片只有左侧图标能移除。"""
+        """左侧图标增减；清空态下未选卡的 ▶ 单跑；其余区域点开设置。"""
+        if tile.on_icon(pos):
+            return 'remove' if self.picked(tile) else 'add'
         far, on = tile.rect().right() - pos.x(), self.picked(tile)
-        if far < (46 if on else DO - 18):
-            return 'set'
-        if on and tile.on_minus(pos):
-            return 'remove'
-        if not on and self.desk.plans and self.desk.plans.cleared and far < DO + 26:
+        if not on and self.desk.plans and self.desk.plans.cleared and DO - 18 <= far < DO + 26:
             return 'run'
+        return 'set'
 
     def arrow(self, tile, pos):
         return self.zone(tile, pos) == 'set'
@@ -640,6 +664,8 @@ class PlanRow(Cast, QWidget):
                 b.label = Roll(self)
                 b.position = Spring(x, PAGE, .05, [self.layout_buttons])
                 b.clicked.connect(lambda _, b=b: self.desk.choose_plan(b))
+                b.setContextMenuPolicy(Qt.CustomContextMenu)
+                b.customContextMenuRequested.connect(lambda _, b=b: self.desk.plan_menu(b))
                 self.buttons.append(b)
                 b.show()
             b = self.buttons[i]
@@ -649,7 +675,7 @@ class PlanRow(Cast, QWidget):
             b.setAccessibleName(('当前方案，' if name == store.active and not store.cleared else '') +
                                 (label or '把当前勾选存为新方案'))
             b.setToolTip(label or '存为新方案')
-            b.resize(min(260, round(wide(label, 15, 600)) + 36) if name else 44, 44)
+            b.resize(min(260, round(wide(label, 15, 600)) + 48) if name else 44, 44)
             b.position.aim(x)
             x += b.width() + 10
         self.end = x - 10
@@ -744,8 +770,12 @@ class PlanRow(Cast, QWidget):
                     p.setClipPath(glass.shape(thumb, 22))
                 for b in self.buttons:
                     if b.name and (b.geometry().right() < self.width() or self.scroll in clock.moving):
-                        b.label.draw(p, QRectF(b.geometry()).adjusted(10, 0, -10, 0), CENTER,
+                        r = QRectF(b.geometry())
+                        is_active = active and b.name == self.desk.plans.active and not self.desk.plans.cleared
+                        b.label.draw(p, r.adjusted(10, 0, -24 if is_active else -10, 0), CENTER,
                                      tone('ink' if active else 'text'), face=font(15, 600), elide=True)
+                        if is_active:
+                            symbol(p, 'down', tone('ink'), 10, r.right() - 15, 22, d)
 
 
 class ClearButton(Cast, QPushButton):

@@ -147,12 +147,16 @@ class Sheet(QWidget):
         self.rows = QWidget(self)
         self.rows.hide()
         self.keys = tile.settings() if isinstance(owner, Today) else tile.keys
-        self.all = self.once = None
+        self.all = self.once = self.plan_toggle = None
         if isinstance(owner, Today):
             self.once = Pill('go', '单次运行', 'play', self.rows)
             self.rows.removeEventFilter(self.once)  # 小窗已有投影，按钮的外阴影会被行边缘截断
             self.once.clicked.connect(lambda: self.desk.run_one(tile))
             self.once.setEnabled(not desk.locked())
+            picked = owner.picked(tile)
+            self.plan_toggle = Pill('soft', '移出' if picked else '加入', 'minus' if picked else 'plus', self.rows)
+            self.plan_toggle.clicked.connect(self.toggle_plan)
+            self.sync_plan_toggle()
         elif not getattr(tile, 'flat', False) and (tile.task is not owner.task
                 or extended.has_full_settings(self.task, tile)
                 or len(shown(self.task, tile.every)) > len(shown(self.task, tile.keys))):
@@ -221,11 +225,35 @@ class Sheet(QWidget):
         if self.once:
             if y:
                 y += 6
-            self.once.setGeometry(6, y, self.WIDE - 28, 36)
+            total = self.WIDE - 28
+            if self.plan_toggle:
+                toggle_w = min(total // 2, max(84, self.plan_toggle.sizeHint().width() + 8))
+                self.plan_toggle.setGeometry(6, y, toggle_w, 36)
+                self.plan_toggle.show()
+                self.once.setGeometry(6 + toggle_w + 8, y, total - toggle_w - 8, 36)
+            else:
+                self.once.setGeometry(6, y, total, 36)
             y += self.once.height()
         self.rows.setFixedSize(self.WIDE - 16, y + 12)
         self.high = self.head + y + (8 if self.all else 12)
         self.follow()
+
+    def sync_plan_toggle(self):
+        if not self.plan_toggle:
+            return
+        picked = self.owner.picked(self.tile)
+        self.plan_toggle.set('移出' if picked else '加入', 'minus' if picked else 'plus')
+        tip = '移出当前方案' if picked else '加入当前方案'
+        self.plan_toggle.setAccessibleName(tip)
+        self.plan_toggle.setToolTip(tip)
+        self.plan_toggle.setEnabled(not self.desk.locked())
+
+    def toggle_plan(self):
+        if self.desk.locked():
+            return
+        owner, tile = self.owner, self.tile
+        self.desk.close_sheet(True)
+        owner.toggle(tile)
 
     def edited(self, key):
         limit_weekly_counts(self, key)
@@ -257,7 +285,8 @@ class Sheet(QWidget):
             return
         self.on = on
         if self.rows.isVisible() or not self.images:
-            rows = sorted(filter(None, [self.ask, *self.fields, self.plan, self.all, self.once]), key=lambda f: f.y())
+            rows = sorted(filter(None, [self.ask, *self.fields, self.plan, self.all, self.plan_toggle, self.once]),
+                          key=lambda f: (f.y(), f.x()))
             self.images = [(f.pos(), picture(f)) for f in rows]
         self.rows.hide()
         self.shoot()
@@ -835,6 +864,10 @@ class Desk(QWidget):
         self.once = Pill('go', '单次运行', 'play', self.right)
         self.once.hide()
         self.once.clicked.connect(lambda: self.run_one(self.came))
+        self.plan_toggle = Pill('glass', '加入', 'plus', self.right)
+        self.plan_toggle.width_.heard.append(self.arrange)
+        self.plan_toggle.hide()
+        self.plan_toggle.clicked.connect(self.toggle_came_plan)
         self.power = Toggle(parent=self.right)
         self.undo = Pill('soft', '撤销', parent=self.right)
         self.reset = Pill('soft', '恢复默认', 'reset', self.right)
@@ -886,7 +919,7 @@ class Desk(QWidget):
             self.power.move(w - 14 - self.power.width(), 24)
             x = w - 24 - self.power.width()
         end = (self.back, self.dots) if self.came else (self.dots, self.back)
-        for widget in (self.go, self.once, self.hold, self.schedule, *end):
+        for widget in (self.go, self.once, self.plan_toggle, self.hold, self.schedule, *end):
             if not widget.isHidden():
                 x -= widget.width()
                 widget.move(int(x), 14 + (44 - widget.height()) // 2)
@@ -950,7 +983,8 @@ class Desk(QWidget):
 
     def casting(self):
         """影子会落到清单上边的：标题那排玻璃按钮、方案那排和「清空」。"""
-        return [one for one in (self.plan_row, self.clear_button, self.back, self.schedule, self.hold, self.go, self.once, self.dots)
+        return [one for one in (self.plan_row, self.clear_button, self.back, self.schedule, self.hold,
+                                self.plan_toggle, self.go, self.once, self.dots)
                 if not one.isHidden()]
 
     def thrown(self):
@@ -1054,7 +1088,7 @@ class Desk(QWidget):
         self.task, self.trigger, self.daily = None, False, False
         self.title.put({'辅助': '边玩边帮忙'}.get(name, name), animate=animate, start=.6)
         self.sub.put(SAY[name], animate=animate, start=.6)
-        for widget in (self.go, self.hold, self.power, self.schedule, self.dots, self.back):
+        for widget in (self.go, self.hold, self.power, self.schedule, self.dots, self.back, self.plan_toggle):
             widget.hide()
         self.dots.setVisible(name == '路线')
         self.shelf = PAGES[name](self, name, self.right)
@@ -1129,7 +1163,7 @@ class Desk(QWidget):
         self.board = self.cards = self.info = self.came = None
         self.said += 1
         self.undone = None
-        for button in (self.tabs, self.back, self.once, self.undo):
+        for button in (self.tabs, self.back, self.once, self.plan_toggle, self.undo):
             button.hide()
 
     def show_task(self, task, trigger):
@@ -1385,10 +1419,17 @@ class Desk(QWidget):
             return self.name_plan()
         if name != plans.active or plans.cleared:
             return self.change_plan(plans.switch, name)
+        self.plan_menu(button)
+
+    def plan_menu(self, button):
+        if self.locked() or not button.name:
+            return
+        name, plans = button.name, self.plans
         rows = [('改名', lambda: self.name_plan(name))]
         if name != plans.base:
             rows.append(('删除', lambda: self.change_plan(plans.delete, name)))
-        rows.append(('分享到工坊', self.share_plan))
+        if name == plans.active and not plans.cleared:
+            rows.append(('分享到工坊', self.share_plan))
         self.menu = Menu(button, [label for label, _ in rows], -1, lambda i: rows[i][1]())
         self.menu.popup()
 
@@ -1450,9 +1491,9 @@ class Desk(QWidget):
             if self.locked():
                 text = '任务正在运行或排队，结束后才能换方案或清空。' + registry.STOP_TIP
             elif self.plans and self.plans.cleared:
-                text = '点 ▶ 就只跑这一件；点卡片可以多选几件，再按「运行」'
+                text = '点 ▶ 只跑这一件，点卡片看设置，点左侧 ＋ 可多选后再按「运行」'
             else:
-                text = f'按编号的顺序做，按住可以拖动。{registry.STOP_TIP}'
+                text = f'点卡片看设置，点左侧图标增减；已选可按编号拖动排序。{registry.STOP_TIP}'
             self.sub.put(text)
 
     def hint(self, text=None, back=None):
@@ -1762,6 +1803,26 @@ class Desk(QWidget):
                 self.finish_one()
             raise
 
+    def toggle_came_plan(self):
+        if not self.board or not isinstance(self.came, Today.make) or self.locked():
+            return
+        tile = self.came
+        on = not self.board.picked(tile)
+        self.task.config[tile.key] = on
+        tile.tick(on, (0., 0.))
+        tile.become('')
+        self.board.changed()
+        self.board.place(still=True)
+        self.refresh()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Escape and self.came is not None and not self.sheet:
+            if not any(m.isVisible() for m in self.window().findChildren(Menu)):
+                self.fold()
+                event.accept()
+                return
+        super().keyPressEvent(event)
+
     def finish_one(self):
         restore = self.temporary.restore
         if restore:
@@ -1823,6 +1884,7 @@ class Desk(QWidget):
             self.go.setVisible(bool(hint) and task.executor.connected())
             self.go.set(resume_label(), 'play', 'go')
             self.hold.hide()
+            self.plan_toggle.hide()
             self.power.show()
             if self.power.isChecked() != bool(task.enabled):
                 self.power.blockSignals(True)
@@ -1834,10 +1896,20 @@ class Desk(QWidget):
             running = self.temporary.tile.task if self.board and self.temporary else task
             paused = bool(running.enabled and running.paused)
             self.once.setVisible(isinstance(self.came, Today.make) and not active and not paused)
+            self.plan_toggle.setVisible(isinstance(self.came, Today.make) and not active and not paused)
             if not self.once.isHidden():
                 self.prepare_once(self.once, self.came)
+            if not self.plan_toggle.isHidden():
+                picked = self.board.picked(self.came)
+                self.plan_toggle.set('移出' if picked else '加入', 'minus' if picked else 'plus')
+                tip = '移出当前方案' if picked else '加入当前方案'
+                self.plan_toggle.setAccessibleName(tip)
+                self.plan_toggle.setToolTip(tip)
+                self.plan_toggle.setEnabled(not self.locked())
             if self.sheet and self.sheet.once:
                 self.prepare_once(self.sheet.once, self.sheet.tile)
+            if self.sheet and self.sheet.plan_toggle:
+                self.sheet.sync_plan_toggle()
             self.go.setVisible(not waiting or active or paused)
             self.hold.setVisible(bool(task.enabled and task.running and not task.paused) and not waiting)
             self.go.set('继续' if paused else '停止' if active else '运行',

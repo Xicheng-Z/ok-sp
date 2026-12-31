@@ -188,10 +188,7 @@ class DeskTests(unittest.TestCase):
 
     @staticmethod
     def minus(tile):
-        rect = tile.rect()
-        center = rect.center()
-        center.setX(rect.left() + 39)
-        return center
+        return tile.icon_box(tile.rect()).center()
 
     def tab(self, n):
         from PySide6.QtCore import QPointF
@@ -477,7 +474,7 @@ class DeskTests(unittest.TestCase):
                 self.assertEqual(header, self.win.grab(area).toImage())
                 tile = next(t for t in b.tiles if t.key == '自动悬赏')
                 was = b.picked(tile)
-                self.click(b, self.minus(tile) if was else tile.rect().center())
+                self.click(b, self.minus(tile))
                 clock.settle()
                 self.assertNotEqual(was, b.picked(tile))
                 self.assertTrue(self.desk.tabs.isHidden())
@@ -1211,7 +1208,7 @@ class DeskTests(unittest.TestCase):
         for tile in (mail, vine):
             b.reveal(tile)
             clock.settle()
-            self.click(b, tile.rect().center())
+            self.click(b, self.minus(tile))
             clock.settle()
         self.assertEqual(shown(), [])
 
@@ -1221,28 +1218,47 @@ class DeskTests(unittest.TestCase):
         mail = next(t for t in b.tiles if t.key == '邮件')
         rect, icon = mail.rect(), self.minus(mail)
         before = dict(d.plans.data[d.plans.active])
+        # 点已选卡片主体：展开设置，不移除
         self.click(b, rect.center())
-        self.assertTrue(b.picked(mail))
-        self.click(b, rect.center(), double=True)
         clock.settle()
-        for at in (rect.center(), QPointF(rect.right() - 48, icon.y()),
-                   icon + QPointF(21, 0), icon + QPointF(0, 21)):
-            with self.subTest(at=at):
-                self.click(b, at)
-                self.assertTrue(b.picked(mail))
-                self.assertFalse(d.sheet or d.came)
-                self.assertTrue(mail.guide.to)
-        inside, outside = (icon + QPointF(x, 0) for x in (19, 21))
-        for start, end in ((inside, outside), (outside, inside)):
+        self.assertTrue(b.picked(mail))
+        self.assertIsNotNone(d.sheet)
+        self.assertIs(d.sheet.tile, mail)
+        d.close_sheet(True)
+        clock.settle()
+        # 图标区域外按压/拖出图标释放：不移除
+        for start, end in ((icon + QPointF(19, 0), icon + QPointF(21, 0)),
+                           (icon + QPointF(21, 0), icon + QPointF(19, 0))):
             with self.subTest(start=start, end=end):
                 self.click(b, start, release_at=end)
                 self.assertTrue(b.picked(mail))
+                self.assertFalse(d.sheet or d.came)
         b.hover(None)
         clock.settle()
-        self.assertFalse(mail.guide.x or mail.minus.x)
+        self.assertFalse(mail.action.x)
         self.assertEqual(d.plans.data[d.plans.active], before)
+        # 点左侧图标内边缘：移除
         self.click(b, icon + QPointF(19, 19))
+        clock.settle()
         self.assertFalse(b.picked(mail))
+        # 点未选卡片主体：展开设置，不添加
+        self.click(b, mail.rect().center())
+        clock.settle()
+        self.assertFalse(b.picked(mail))
+        self.assertIsNotNone(d.sheet)
+        self.assertIs(d.sheet.tile, mail)
+        d.close_sheet(True)
+        clock.settle()
+        # 未选卡片从图标内拖出：不添加、不展开
+        icon = self.minus(mail)
+        self.click(b, icon + QPointF(10, 0), release_at=icon + QPointF(24, 0))
+        clock.settle()
+        self.assertFalse(b.picked(mail))
+        self.assertFalse(d.sheet or d.came)
+        # 点左侧图标：添加
+        self.click(b, icon)
+        clock.settle()
+        self.assertTrue(b.picked(mail))
 
     def test_daily_cards_moving_into_place_do_not_take_the_click(self):
         b = self.desk.board
@@ -1264,6 +1280,22 @@ class DeskTests(unittest.TestCase):
             self.click(b, self.minus(front))
             self.assertTrue(b.picked(passing))
             self.assertFalse(b.picked(front))
+            # 未选区原地连点同样防误添加
+            clock.settle()
+            unpicked = [t for t in b.tiles if not b.picked(t)]
+            u1 = unpicked[0]
+            b.reveal(u1)
+            clock.settle()
+            u_at = self.minus(u1)
+            self.click(b, u_at)
+            self.click(b, u_at, double=True)
+            clock.settle()
+            self.assertTrue(b.picked(u1))
+            if len(unpicked) > 1:
+                u2 = unpicked[1]
+                if b.hit(u_at) is u2:
+                    self.click(b, u_at)
+                    self.assertFalse(b.picked(u2))
 
     def test_today_add_remove_and_sizes(self):
         from src.look.today import TIGHT, LOOSE
@@ -1274,10 +1306,10 @@ class DeskTests(unittest.TestCase):
             for on in (False, True):
                 b.reveal(mail)
                 clock.settle()
-                self.click(b, mail.rect().center() if on else self.minus(mail))
+                self.click(b, self.minus(mail))
                 clock.settle()
                 self.assertIs(self.daily.config['邮件'], on)
-                self.assertFalse(mail.minus.x or mail.guide.x)
+                self.assertFalse(mail.action.x)
                 self.assertEqual(mail.seat[0], int(not on))
                 i = int(not on)
                 self.assertLessEqual(TIGHT[i], mail.rect().height())
@@ -1287,7 +1319,7 @@ class DeskTests(unittest.TestCase):
     def test_card_missing_a_choice_still_unticks(self):
         b = self.desk.board
         review = next(t for t in b.tiles if t.name == '重案回顾')
-        self.click(b, review.rect().center())       # 加上，还没选花多少精力，设置自己打开
+        self.click(b, self.minus(review))       # 点左侧图标加上，还没选花多少精力，设置自己打开
         clock.settle()
         self.desk.fold()
         self.desk.close_sheet()
@@ -1327,6 +1359,7 @@ class DeskTests(unittest.TestCase):
         for i, mode in ((1, cp.MODE_COUNT), (0, cp.MODE_ALL)):
             self.click(b, train.rect().center())
             clock.settle()
+            self.assertFalse(b.picked(train))
             body = self.desk.cards.body
             field = body.fields[0]
             self.assertEqual(field.control.accessibleName(), '花多少精力')
@@ -1347,11 +1380,143 @@ class DeskTests(unittest.TestCase):
                 body.plan.widgets[0]['remove'].click()
                 clock.settle()
                 self.assertFalse(self.desk.once.isEnabled())
+                self.desk.plan_toggle.click()
+                clock.settle()
+                self.assertTrue(b.picked(train))
                 self.desk.fold()
                 clock.settle()
                 self.click(b, self.minus(train))
                 clock.settle()
                 self.assertFalse(b.picked(train))
+
+    def test_unified_hover_action_and_body_opens_settings(self):
+        b, d = self.desk.board, self.desk
+        mail = next(t for t in b.tiles if t.key == '邮件')
+        train = next(t for t in b.tiles if t.name == '自动历练')
+        self.assertTrue(b.picked(mail))
+        self.assertFalse(b.picked(train))
+        # 悬停未选卡：左侧显示 + 动作，移到图标上 hot 为 1
+        b.hover(train.rect().center())
+        clock.settle()
+        self.assertEqual(train.action.x, 1)
+        self.assertFalse(train.action_picked)
+        self.assertEqual(train.hot.x, 0)
+        b.hover(self.minus(train))
+        clock.settle()
+        self.assertEqual(train.hot.x, 1)
+        # 悬停已选卡：左侧显示 - 动作，移到图标上 hot 为 1
+        b.hover(mail.rect().center())
+        clock.settle()
+        self.assertEqual(mail.action.x, 1)
+        self.assertTrue(mail.action_picked)
+        self.assertEqual(mail.hot.x, 0)
+        b.hover(self.minus(mail))
+        clock.settle()
+        self.assertEqual(mail.hot.x, 1)
+        # 点未选大卡主体：整页展开且未加入
+        self.click(b, train.rect().center())
+        clock.settle()
+        self.assertIs(d.came, train)
+        self.assertFalse(b.picked(train))
+
+    def test_sheet_plan_toggle_beside_once(self):
+        b, d = self.desk.board, self.desk
+        mail = next(t for t in b.tiles if t.key == '邮件')
+        self.assertTrue(b.picked(mail))
+        self.click(b, mail.rect().center())
+        clock.settle()
+        sheet = d.sheet
+        self.assertIsNotNone(sheet)
+        toggle, once = sheet.plan_toggle, sheet.once
+        self.assertIsNotNone(toggle)
+        self.assertTrue(toggle.isVisible() and once.isVisible())
+        self.assertEqual(toggle.y(), once.y())
+        self.assertLess(toggle.width(), once.width())
+        self.assertLess(toggle.geometry().right(), once.x())
+        self.assertEqual(toggle.say.text, '移出')
+        toggle.click()
+        clock.settle()
+        self.assertIsNone(d.sheet)
+        self.assertFalse(b.picked(mail))
+        # 再次点未选卡主体打开小窗：按钮变为「加入」
+        self.click(b, mail.rect().center())
+        clock.settle()
+        sheet = d.sheet
+        self.assertIsNotNone(sheet)
+        self.assertEqual(sheet.plan_toggle.say.text, '加入')
+        sheet.plan_toggle.click()
+        clock.settle()
+        self.assertIsNone(d.sheet)
+        self.assertTrue(b.picked(mail))
+
+    def test_unfold_plan_toggle_beside_once_and_esc_returns(self):
+        from PySide6.QtCore import Qt
+        b, d = self.desk.board, self.desk
+        train = next(t for t in b.tiles if t.name == '自动历练')
+        self.assertFalse(b.picked(train))
+        self.click(b, train.rect().center())
+        clock.settle()
+        self.assertIs(d.came, train)
+        toggle, once, back = d.plan_toggle, d.once, d.back
+        self.assertTrue(toggle.isVisible() and once.isVisible() and back.isVisible())
+        self.assertLess(toggle.height(), once.height())
+        self.assertLess(back.geometry().right(), toggle.x())
+        self.assertLess(toggle.geometry().right(), once.x())
+        self.assertEqual(toggle.say.text, '加入')
+        # 原地点击「加入」，不离开整页
+        toggle.click()
+        clock.settle()
+        self.assertIs(d.came, train)
+        self.assertTrue(b.picked(train))
+        self.assertEqual(toggle.say.text, '移出')
+        # 按 Esc 返回一键日常并保留加入状态
+        self.key_click(d.cards, Qt.Key_Escape)
+        clock.settle()
+        self.assertIsNone(d.came)
+        self.assertTrue(b.picked(train))
+        # 再进去移出并按 Esc 返回
+        self.click(b, train.rect().center())
+        clock.settle()
+        self.assertEqual(d.plan_toggle.say.text, '移出')
+        d.plan_toggle.click()
+        clock.settle()
+        self.assertFalse(b.picked(train))
+        self.assertEqual(d.plan_toggle.say.text, '加入')
+        self.key_click(d, Qt.Key_Escape)
+        clock.settle()
+        self.assertIsNone(d.came)
+        self.assertFalse(b.picked(train))
+
+    def test_today_keyboard_space_toggles_and_enter_opens(self):
+        from PySide6.QtCore import Qt
+        b, d = self.desk.board, self.desk
+        mail = next(t for t in b.tiles if t.key == '邮件')
+        b.focus = mail
+        was = b.picked(mail)
+        self.key_click(b, Qt.Key_Space)
+        clock.settle()
+        self.assertNotEqual(b.picked(mail), was)
+        self.key_click(b, Qt.Key_Space)
+        clock.settle()
+        self.assertEqual(b.picked(mail), was)
+        self.key_click(b, Qt.Key_Return)
+        clock.settle()
+        self.assertIsNotNone(d.sheet)
+        self.assertIs(d.sheet.tile, mail)
+        d.close_sheet(True)
+
+    def test_plan_row_right_click_opens_menu(self):
+        from PySide6.QtCore import QPoint
+        d = self.desk
+        d.change_plan(d.plans.add, '周末')
+        clock.settle()
+        first = d.plan_row.buttons[0]
+        self.assertEqual(first.name, '日常')
+        d.menu = None
+        first.customContextMenuRequested.emit(QPoint(10, 10))
+        self.assertIsNotNone(d.menu)
+        self.assertTrue(d.menu.isVisible())
+        d.menu.hide()
 
     def test_today_progress_and_advice(self):
         from src.daily_flow.contracts import ModuleResult, ModuleStatus
