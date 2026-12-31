@@ -27,6 +27,7 @@ NEEDS_PLATFORM = {
     'src.estate_reader': 'OK 模板',
     'src.read_daily': 'OK 模板',
     'src.gacha.board': 'Qt',
+    'src.gacha.mobile_dialog': 'Qt 手机查看弹窗与小程序码放大，记录整理仍可独立导入',
     'src.gacha.page': 'Qt',
     'src.gacha.paint': 'Qt',
     'src.gacha.poster': 'Qt',

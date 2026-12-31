@@ -835,6 +835,14 @@ class DeskTests(unittest.TestCase):
                     d.board.setFocus()
                     self.assertEqual(original, pixels())
 
+    def test_multi_selection_keeps_original_values_in_option_order(self):
+        from src.look.controls import Field
+        spec = {'type': 'multi_selection', 'options': [4, '1', 1]}
+        task = SimpleNamespace(config={'选项': []}, default_config={'选项': []}, config_type={'选项': spec})
+        field = Field(task, '选项', parent=self.win)
+        field.control.changed.emit(['1', '4'])
+        self.assertEqual(task.config['选项'], [4, '1', 1])
+
     def test_list_editors_keep_names_and_modify_button_on_one_line(self):
         from src.daily_flow.modules import gift_plan as gift
         from src.daily_flow.modules import training_queue as queue

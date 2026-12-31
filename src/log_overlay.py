@@ -10,6 +10,8 @@ import threading
 import time
 from collections import deque
 
+from src.overlay_window import place_overlay
+
 SWITCH = '日志小窗'
 MAX_LINES = 7
 ASK = '请移动一下鼠标'  # 等玩家动手的提示：标黄，玩家动之前不收起
@@ -223,22 +225,8 @@ def _build_widget(hwnd_of_game, enabled, keys):
                         self.hide()
                     self.rect_now = None
                     return
-                if not self.isVisible():
-                    self.show()
-                hwnd = int(self.winId())
-                if win32gui.IsIconic(hwnd) or not win32gui.IsWindowVisible(hwnd):
-                    # 「显示桌面」或截图工具会把小窗一起最小化或藏起来，Qt 不知情，之后只剩一条空底不再画字。
-                    # 收起再按正常状态重新显示，让 Qt 重建画面。
-                    self.hide()
-                    win32gui.ShowWindow(hwnd, win32con.SW_SHOWNOACTIVATE)
-                    self.setWindowState(Qt.WindowState.WindowNoState)
-                    self.show()
-                    self.rect_now = self.painted = None
-                if place != self.rect_now or win32gui.GetWindowRect(hwnd) != place:
-                    x, y, r, b = place
-                    win32gui.SetWindowPos(hwnd, win32con.HWND_TOPMOST, x, y, r-x, b-y,
-                                          win32con.SWP_NOACTIVATE | win32con.SWP_NOOWNERZORDER)
-                    self.rect_now = place
+                if place_overlay(self, place):
+                    self.painted = None
                 mark = self.notice or (_state['version'], int(time.time()), self._hint(), self._quiet(),
                                        keys.opening())  # 每秒刷新一次计时
                 if mark != self.painted:

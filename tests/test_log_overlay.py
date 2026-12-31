@@ -222,6 +222,25 @@ class AlertTests(unittest.TestCase):
         self.assertTrue(self.look())
         self.assertEqual((self.widget.rect_now, self.widget.notice), (normal, ()))
 
+    def test_restored_overlay_repaints_without_taking_focus(self):
+        lo.alert(self.LINES)
+        self.assertTrue(self.look())
+        gui, con = sys.modules['win32gui'], sys.modules['win32con']
+        self.widget.winId = lambda: self.OURS
+        gui.GetWindowRect = lambda hwnd: self.widget.rect_now
+        con.SW_SHOWNOACTIVATE = 4
+        x, y, right, bottom = self.widget.rect_now
+        for name, query in (('IsIconic', lambda hwnd: hwnd == self.OURS),
+                            ('IsWindowVisible', lambda hwnd: hwnd != self.OURS)):
+            with self.subTest(query=name), patch.object(gui, name, query):
+                self.widget.update = Mock()
+                gui.ShowWindow, gui.SetWindowPos = Mock(), Mock()
+                self.assertTrue(self.look())
+                gui.ShowWindow.assert_called_once_with(self.OURS, con.SW_SHOWNOACTIVATE)
+                gui.SetWindowPos.assert_called_once_with(self.OURS, con.HWND_TOPMOST, x, y, right-x, bottom-y,
+                                                        con.SWP_NOACTIVATE | con.SWP_NOOWNERZORDER)
+                self.widget.update.assert_called_once()
+
     def test_our_own_window_may_cover_the_game_but_other_programs_hide_it(self):
         lo.alert(self.LINES)
         for self.on_top, visible in ((self.OURS, True), (self.OTHER, False), (self.GAME, True)):
