@@ -168,6 +168,18 @@ def _sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def _synthetic_map():
+    """用一像素分块测试打包规则，避免每个反例重复打包整张底图。"""
+    import json
+    from src.daily_flow.modules.exploration.resource_export import _encode_gray_png_pure
+    from tools.verify_release import MAP_DIR, MAP_TILES
+
+    tile = _encode_gray_png_pure(1, 1, b'\x7f')
+    entries = [{'file': name, 'sha256': _sha(tile)} for name in sorted(MAP_TILES)]
+    return {MAP_DIR + 'manifest.json': json.dumps({'tiles': entries}).encode(),
+            **{MAP_DIR + name: tile for name in MAP_TILES}}
+
+
 class PackageFixture:
     """在临时目录合成最小的 PyAppify 发布目录，不含任何真实素材、截图或配置。"""
     A, B = 'sp_auto_a_1920x1080_1_1.png', 'sp_auto_b_1920x1080_2_2.png'
@@ -191,6 +203,7 @@ class PackageFixture:
             'assets/ok-sp.png': b'icon',
             'docs/guide.md': b'line one\nline two\n',
         }
+        self.source.update(_synthetic_map())
         self.launcher = b'MZ-launcher'
         self.app = {'name': 'ok-sp', 'current_version': version, 'app_starting_version': None,
                     'update_target_version': None, 'current_profile': 'Windows', 'update_method': 'AUTO_UPDATE',
@@ -290,6 +303,9 @@ class ReleaseCheckTests(TestCase):
     def setUp(self):
         import tools.verify_release as verify
         self.verify = verify
+        self.real_map_digest = verify.MAP_MANIFEST
+        synthetic_digest = _sha(_synthetic_map()[verify.MAP_DIR + 'manifest.json'])
+        self.enterContext(patch.object(verify, 'MAP_MANIFEST', synthetic_digest))
         self.tmp = TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
@@ -481,6 +497,27 @@ class ReleaseCheckTests(TestCase):
         fix = self.fixture('none')
         fix.source = {k: v for k, v in fix.source.items() if not k.startswith('assets/chars/')}
         self.assertOnlyFails(self.release(fix), '旅馆角色图', '缺少旅馆角色识别图')
+
+    def test_only_the_approved_map_manifest_and_tiles_may_ship(self):
+        prefix = self.verify.MAP_DIR
+        tile = prefix + 'tiles/tile_1001.png'
+        fix = self.fixture('absent')
+        del fix.source[tile]
+        self.assertOnlyFails(self.release(fix), '内置灰度底图', '缺', 'tile_1001.png')
+        fix = self.fixture('other_tile')
+        fix.source[tile] = b'changed'
+        self.assertOnlyFails(self.release(fix), '内置灰度底图', '灰度分块')
+        fix = self.fixture('other_manifest')
+        fix.source[prefix + 'manifest.json'] += b' '
+        self.assertOnlyFails(self.release(fix), '内置灰度底图', '清单与审核版本不符')
+        fix = self.fixture('extra')
+        fix.source[prefix + 'tiles/tile_1006.png'] = b'unknown'
+        report = self.release(fix)
+        self.assertFails(report, '内置灰度底图', '多', 'tile_1006.png')
+        self.assertFails(report, '拒绝个人数据', '未授权原始素材或截图')
+        fix = self.fixture('unmanaged')
+        fix.unmanaged.add('data/apps/ok-sp/working/' + tile)
+        self.assertOnlyFails(self.release(fix), '受管文件清单', 'tile_1001.png')
 
     def test_package_identity_and_update_source(self):
         for key, value in (('app', 'other'), ('platform', 'linux'), ('profile', 'Mac'), ('index_name', 'x.json')):
@@ -705,7 +742,8 @@ class ReleaseCheckTests(TestCase):
     def test_preflight_on_this_checkout_and_on_bad_sources(self):
         import shutil
         from src.config import VERSION
-        report = self.verify.preflight(ROOT, VERSION, self.verify.channel_of(VERSION))
+        with patch.object(self.verify, 'MAP_MANIFEST', self.real_map_digest):
+            report = self.verify.preflight(ROOT, VERSION, self.verify.channel_of(VERSION))
         self.assertTrue(report.ok, report.text())
         fix = self.fixture(version='v0.0.40')
         repo = self.root/'repo'

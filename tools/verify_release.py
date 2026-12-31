@@ -52,6 +52,9 @@ LABEL_RE = re.compile(r'''(?<![A-Za-z0-9.])(?:
 DATE_RE = re.compile(r'(?<![0-9])(?:19|20)\d\d([._-])\d{1,2}\1\d{1,2}(?![0-9])')
 # 通用模板和旅馆角色图另按清单核对；其余随包图片只允许下列已审核文件。
 IMAGES = {'assets/ok-sp.png', 'assets/gacha/mpcode.png', 'docs/daily-ui.png', 'docs/wechat-appreciation.jpg'}
+MAP_DIR = 'assets/exploration/map/'
+MAP_MANIFEST = 'be43c0a70371070cc68c1dd296044969fbe078dbfbbd4332a78c31e9fabb88e2'
+MAP_TILES = {f'tiles/tile_{1001 + 20 * row + col}.png' for row in range(4) for col in range(5)}
 IMAGE_EXT = ('.png', '.jpg', '.jpeg', '.jfif', '.bmp', '.webp', '.gif', '.tif', '.tiff', '.heic', '.heif', '.avif')
 ARCHIVE_EXT = ('.zip', '.7z', '.rar', '.tar', '.gz', '.tgz', '.bz2', '.xz')
 MEDIA_EXT = ('.mp4', '.mkv', '.avi', '.mov', '.webm', '.flv', '.dmp')
@@ -610,6 +613,30 @@ def check_characters(bundle, source):
     return errors or f'{len(expected)} 张'
 
 
+def check_map(names, read):
+    """仅允许审核过的内置清单和其中的灰度分块。构建前和成包后使用同一规则。"""
+    expected = MAP_TILES | {'manifest.json'}
+    if names != expected:
+        raise ValueError(f'内置地图文件与清单不符，缺 {_few(expected - names) or "无"}，多 {_few(names - expected) or "无"}')
+    raw = read('manifest.json')
+    if hashlib.sha256(raw).hexdigest() != MAP_MANIFEST:
+        raise ValueError('内置地图清单与审核版本不符')
+    tiles = {entry['file']: entry['sha256'] for entry in json.loads(raw)['tiles']}
+    if tiles.keys() != MAP_TILES:
+        raise ValueError('内置地图分块名称与审核范围不符')
+    for name, digest in tiles.items():
+        data = read(name)
+        if data[24:26] != b'\x08\x00' or hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(f'灰度分块与审核版本不符 {name}')
+    return f'{len(tiles)} 张灰度图'
+
+
+def check_bundled_map(bundle):
+    prefix = WORKING + MAP_DIR
+    names = {n[len(prefix):] for n in bundle.namelist() if n.startswith(prefix) and not n.endswith('/')}
+    return check_map(names, lambda name: bundle.read(prefix + name))
+
+
 def private_reason(name):
     """分发包不能带的文件或目录，返回原因；None 表示允许。目录条目以 / 结尾。"""
     path = name.replace(chr(92), '/')
@@ -655,7 +682,8 @@ def private_reason(name):
 
 
 def exempt_image(rel):
-    return rel.startswith(('assets/templates/', 'assets/chars/')) or rel in IMAGES
+    return (rel.startswith(('assets/templates/', 'assets/chars/')) or rel in IMAGES
+            or rel.startswith(MAP_DIR) and rel[len(MAP_DIR):] in MAP_TILES)
 
 
 def magic_reason(data):
@@ -711,6 +739,7 @@ def inspect_bundle(report, bundle, version, channel, source, *, allow_scripts, e
     report.run('源码与发布提交一致', check_source, bundle, source)
     report.run('通用模板', check_templates, bundle)
     report.run('旅馆角色图', check_characters, bundle, source)
+    report.run('内置灰度底图', check_bundled_map, bundle)
     report.run('拒绝个人数据', check_private, bundle)
     report.run('运行要求', check_runtime, bundle, exe_manifest)
     if not exe_manifest:
@@ -873,6 +902,12 @@ def preflight(root, version, channel=None):
         if changed:
             errors.append(f'模板内容与审核版本不符 {_few(changed)}')
         return errors or f'{len(approved)} 张'
+    def maps():
+        folder = root / MAP_DIR
+        names = {p.relative_to(folder).as_posix() for p in folder.rglob('*') if p.is_file()}
+        return check_map(names, lambda name: (folder / name).read_bytes())
+
+    report.run('内置灰度底图', maps)
     report.run('通用模板', templates)
     report.run('旅馆角色图', lambda: f'{len(list((root/"assets/chars").rglob("*.png")))} 张'
                if any((root/'assets/chars').rglob('*.png')) else ['缺少旅馆角色识别图'])

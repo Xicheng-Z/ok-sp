@@ -94,6 +94,11 @@ __all__ = (
     'write_synthetic_resource_pack',
 )
 
+_ROOT = Path(__file__).resolve().parents[4]
+_DEFAULT_STORE = _ROOT / 'configs' / 'map_resources'
+_BUNDLED = _ROOT / 'assets' / 'exploration' / 'map'
+_BUNDLED_ID = 'builtin:silverpalace_ground_20261218_222436'
+_BUNDLED_SHA256 = 'be43c0a70371070cc68c1dd296044969fbe078dbfbbd4332a78c31e9fabb88e2'
 _SAFE_SLUG_RE = re.compile(r'^[A-Za-z0-9._-]+$')
 
 
@@ -108,8 +113,9 @@ class MapResourceManager:
     """面向普通玩家便携版的地图定位资源本地库管理（支持干净目录导入、重启复用、失败回退与移除）。"""
 
     def __init__(self, store_root: Path | str | None = None):
-        default = Path(__file__).resolve().parents[4] / 'configs' / 'map_resources'
-        self.root = Path(default if store_root is None else store_root)
+        self.root = _DEFAULT_STORE if store_root is None else Path(store_root)
+        # 任务入口也会显式传入默认路径。--store 指定的独立库仍可单独验证缺图和导入。
+        self._bundled = self.root.absolute() == _DEFAULT_STORE
 
     def _index_path(self) -> Path:
         return self.root / INDEX_NAME
@@ -128,11 +134,16 @@ class MapResourceManager:
             data = json.loads(raw.decode('utf-8-sig'), object_pairs_hook=_unique_keys)
         except ResourceError:
             raise
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, RecursionError):
             raise ResourceError('corrupt', 'index.json 损坏，请移除异常索引后重新导入地图资源') from None
         if not isinstance(data, dict) or not isinstance(data.get('packs'), dict):
             raise ResourceError('corrupt', 'index.json 结构损坏，请重新导入地图资源')
-        return {'index_version': 1, 'active': data.get('active'), 'packs': dict(data['packs'])}
+        active, packs = data.get('active'), data['packs']
+        if (active is not None and (not isinstance(active, str) or active not in packs)
+                or self._bundled and _BUNDLED_ID in packs
+                or any(not isinstance(info, dict) or not isinstance(info.get('slug'), str) for info in packs.values())):
+            raise ResourceError('corrupt', '地图资源索引与已安装资源不符，请检查本机地图')
+        return {'index_version': 1, 'active': active, 'packs': packs}
 
     def _write_index(self, data: dict) -> None:
         with _io_guard('资源索引'):
@@ -149,43 +160,41 @@ class MapResourceManager:
             raise ResourceError('unsafe', '资源目录路径越界，已拒绝访问')
         return target
 
+    def _installed(self, index: dict) -> tuple[str, ...]:
+        ids = set(index['packs'])
+        if self._bundled:
+            ids.add(_BUNDLED_ID)
+        return tuple(sorted(ids))
+
+    def _active(self, index: dict) -> str | None:
+        return index['active'] or (_BUNDLED_ID if self._bundled else None)
+
     def list_installed(self) -> tuple[str, ...]:
-        if not self.root.exists():
-            return ()
         try:
-            data = self._read_index()
+            return self._installed(self._read_index())
         except ResourceError:
             return ()
-        return tuple(sorted(data['packs'].keys()))
 
     def active_id(self) -> str | None:
-        if not self.root.exists():
-            return None
+        """仅读取选择，不在界面初始化时加载分块。"""
         try:
-            return self._read_index().get('active')
+            return self._active(self._read_index())
         except ResourceError:
             return None
 
     def status(self, *, expected_coord_version: str | None = None) -> ResourceStatus:
         """自动检测当前地图定位资源是否存在、完整且有效。"""
-        if not self.root.exists() or not self._index_path().exists():
-            return ResourceStatus(
-                ready=False,
-                code='missing',
-                message='未安装大世界地图定位资源（旅馆和其他日常任务不受影响）',
-                fix_hint='如需使用大世界定位或路线，请按 docs/map-resources.md 准备并导入地图资源包。',
-            )
         try:
             data = self._read_index()
         except ResourceError as error:
             return ResourceStatus(False, error.code, str(error), error.fix_hint)
-        installed = tuple(sorted(data['packs'].keys()))
-        active = data.get('active')
-        if not active or active not in data['packs']:
+        installed = self._installed(data)
+        active = self._active(data)
+        if not active:
             return ResourceStatus(
                 ready=False,
                 code='missing',
-                message='当前未激活任何地图定位资源',
+                message='未安装或激活大世界地图定位资源（旅馆和其他日常任务不受影响）',
                 fix_hint='请导入地图资源包或选择已安装的资源激活。',
                 installed_ids=installed,
             )
@@ -200,10 +209,13 @@ class MapResourceManager:
                 active_resource_id=active,
                 installed_ids=installed,
             )
+        message = f'地图定位资源已就绪：{loaded.manifest.name}（{loaded.manifest.resource_id}）'
+        if not loaded.manifest.supported_regions:
+            message += '。分区尚未核验，不能自动移动。'
         return ResourceStatus(
             ready=True,
             code='ok',
-            message=f'地图定位资源已就绪：{loaded.manifest.name}（{loaded.manifest.resource_id}）',
+            message=message,
             fix_hint='',
             active_resource_id=loaded.manifest.resource_id,
             coord_version=loaded.manifest.coord_version,
@@ -222,6 +234,8 @@ class MapResourceManager:
         """从外部目录校验并导入地图资源包；任何校验失败自动回滚，保留原有正常资源。"""
         verified = verify_resource_dir(source_dir, expected_coord_version=expected_coord_version)
         rid = verified.manifest.resource_id
+        if self._bundled and rid == _BUNDLED_ID:
+            raise ResourceError('invalid', '不能用导入的资源替换内置地图，请使用独立的本机资源标识')
         slug = _safe_dir_slug(rid)
 
         with _io_guard('地图资源库'):
@@ -265,7 +279,7 @@ class MapResourceManager:
                 'name': staged_verified.manifest.name,
                 'coord_version': staged_verified.manifest.coord_version,
             }
-            if activate or not index.get('active'):
+            if activate or not self._active(index):
                 index['active'] = rid
             self._write_index(index)
             result = verify_resource_dir(final_dir, expected_coord_version=expected_coord_version)
@@ -334,16 +348,30 @@ class MapResourceManager:
             )
             return self.import_pack(exported, activate=activate, expected_coord_version=expected_version, tracker=tracker)
 
-    def set_active(self, resource_id: str, *, tracker=None) -> LoadedMapResource:
-        index = self._read_index()
+    def _load(self, index, resource_id, expected_coord_version=None):
+        if self._bundled and resource_id == _BUNDLED_ID:
+            return verify_resource_dir(_BUNDLED, expected_coord_version=expected_coord_version,
+                                       expected_manifest_sha256=_BUNDLED_SHA256)
         if resource_id not in index['packs']:
             raise ResourceError('missing', f'未找到已安装的地图资源：{resource_id}', '请先导入该资源包。')
-        slug = index['packs'][resource_id]['slug']
-        loaded = verify_resource_dir(self._pack_path(slug), tracker=tracker)
-        index['active'] = resource_id
-        self._write_index(index)
-        _invalidate_tracker(tracker)
+        path = self._pack_path(index['packs'][resource_id]['slug'])
+        loaded = verify_resource_dir(path, expected_coord_version=expected_coord_version)
+        if loaded.manifest.resource_id != resource_id:
+            raise ResourceError('corrupt', '索引记录的资源标识与清单内容不一致', '请移除后重新导入该资源包。')
         return loaded
+
+    def set_active(self, resource_id: str, *, tracker=None) -> LoadedMapResource:
+        try:
+            index = self._read_index()
+            loaded = self._load(index, resource_id)
+            # 不往玩家索引写入随版本更换的内置资源标识，保留本机导入的所有包。
+            choice = None if self._bundled and resource_id == _BUNDLED_ID else resource_id
+            if index['active'] != choice:
+                index['active'] = choice
+                self._write_index(index)
+            return loaded
+        finally:
+            _invalidate_tracker(tracker)
 
     def load_active(
         self,
@@ -356,21 +384,14 @@ class MapResourceManager:
         """加载并实时校验当前激活的地图定位资源；异常时作废 tracker 旧位置。"""
         try:
             index = self._read_index()
-            active = index.get('active')
-            if not active or active not in index['packs']:
+            active = self._active(index)
+            if not active:
                 raise ResourceError(
                     'missing',
                     '尚未安装或激活大世界地图定位资源',
                     '请按 docs/map-resources.md 导入地图资源包；未安装地图不影响其他任务。',
                 )
-            slug = index['packs'][active]['slug']
-            loaded = verify_resource_dir(
-                self._pack_path(slug),
-                expected_coord_version=expected_coord_version,
-                tracker=tracker,
-            )
-            if loaded.manifest.resource_id != active:
-                raise ResourceError('corrupt', '索引记录的资源标识与清单内容不一致', '请移除后重新导入该资源包。')
+            loaded = self._load(index, active, expected_coord_version)
             if region_id is not None:
                 region = loaded.manifest.regions.get(region_id)
                 if region is None:
@@ -448,6 +469,8 @@ class MapResourceManager:
 
     def remove(self, resource_id: str, *, tracker=None) -> bool:
         """移除已安装的地图资源；若为当前激活资源，同步清除激活并作废旧定位。"""
+        if self._bundled and resource_id == _BUNDLED_ID:
+            raise ResourceError('invalid', '内置地图随助手更新，不能从本机资源库移除')
         if not self._index_path().exists():
             return False
         index = self._read_index()

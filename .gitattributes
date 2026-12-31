@@ -2,3 +2,5 @@ assets/templates.sha256 -text
 assets/templates/*.png binary
 assets/models/*.onnx binary
 tools/linux_tests/* text eol=lf
+assets/exploration/map/manifest.json -text
+assets/exploration/map/tiles/*.png binary
