@@ -1730,6 +1730,8 @@ class PendingRecordsOffscreenTests(Fixture):
         self.app.processEvents()
         self.assertIsNone(watch.notice)  # 没有记录时不提示
         self.coffee_only()
+        self.assertIn('咖啡工坊', shown_text(watch.check()))
+        self.write('daily-pending.json', daily_record())
         notice = watch.check()
         self.assertIsNotNone(notice)
         self.assertTrue(notice.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating))
@@ -1750,7 +1752,7 @@ class PendingRecordsOffscreenTests(Fixture):
         before = self.tree()
         button.click()
         from src import overview
-        self.assertEqual(overview._manager.list.count(), 2)
+        self.assertEqual(overview._manager.list.count(), 3)
         self.assertEqual(self.tree(), before)  # 只读打开
 
     @unittest.skipUnless(importlib.util.find_spec('ok'), '需要 ok-script 才能导入 src.preview')
@@ -2508,8 +2510,8 @@ class RecoveryOffscreenTests(Fixture):
         prompt = self.prompt('红藤升级结果不明，已停止并保留记录，不重试')
         text = self.prompt_text(prompt)
         self.assertNotIn('咖啡', text)
-        self.assertIn('已保留', text)
-        self.assertIn('先在游戏内核对', text)
+        self.assertIn('游戏内核对', text)
+        self.assertNotIn('不用手动归档', text)
         self.assert_view_all_only(prompt, before)
 
     def test_block_without_file_name_says_record_cannot_be_determined(self):
@@ -2884,17 +2886,26 @@ class RecoveryOffscreenTests(Fixture):
         page.open_button.click()
         self.assertEqual(self.overview()._manager.list.count(), 1)
 
-    def test_page_shows_separate_locks_and_their_scopes(self):
+    def test_page_shows_each_record_and_that_the_next_run_goes_on(self):
         self.journal.for_module('mail').begin(ActionPlan('mail', 'mail-1', 'reward_mail', 'mail_all', '邮件'))
         self.journal.for_module('estate').begin_estate('当前可领取')
         page = self.overview().PendingPage(self.journal, self.leases)
         self.addCleanup(page.deleteLater)
         self.assertIn('2 笔', page.summary.text())
         for record in list_pending_records(self.journal):
-            self.assertIn(record.scope, page.records_text())
+            self.assertNotIn(record.scope, page.records_text())
             self.assertIn(record.operation, page.records_text())
+        self.assertEqual(page.records_text().count('下次运行照常做'), 2)
         page.open_button.click()
         self.assertEqual(self.overview()._manager.list.count(), 2)
+
+    def test_vine_shop_waits_for_confirmed_new_game(self):
+        self.write('daily-pending-vine-shop.json', vine_record())
+        page = self.overview().PendingPage(self.journal, self.leases)
+        self.addCleanup(page.deleteLater)
+        self.assertIn('确认进入新局', page.hint.text())
+        self.assertIn('这一局不再买东西', page.records_text())
+        self.assertNotIn('不影响下次运行', page.summary.text())
 
     def test_page_shows_empty_records_and_read_error_states(self):
         page = api(self, 'PendingPage', self.overview())(self.journal, self.leases)
@@ -2908,7 +2919,8 @@ class RecoveryOffscreenTests(Fixture):
         self.assertEqual(len(rows), 4)
         text = page.records_text()
         for record in _journal_module.list_pending_records(self.journal):
-            for part in (record.title, record.scope, record.status):  # 是什么、挡住什么、什么状态都要看得到
+            effect = record.scope if _journal_module.blocks_all_inputs(record) else '这一局不再买东西' if 'vine' in record.file_name else '下次运行照常做'
+            for part in (record.title, effect, record.status):  # 是什么、挡不挡下次运行、什么状态都要看得到
                 self.assertIn(part, text)
         self.assertEqual({row.control.property('tone') for row in rows}, {'warning', 'danger'})
         page.refresh()
@@ -2960,11 +2972,12 @@ class RecoveryOffscreenTests(Fixture):
             self.assertIsNone(watch.check())
             self.assertIn('邮件', page.records_text())
             self.write('daily-pending-coffee.json', coffee_record())
-            text = shown_text(watch.check())
-            self.assertIn('咖啡', text)
-            self.assertNotIn('邮件', text)
+            self.assertIsNotNone(watch.check())
+            self.assertIn('共享预算', page.records_text())
+            self.assertNotIn('不影响下次运行', page.summary.text())
+            self.assertIn('咖啡', page.records_text())
             clock.now.return_value = datetime(2026, 12, 20, 13, tzinfo=timezone.utc)
-            self.assertIn('邮件', shown_text(watch.check()))
+            self.assertIsNone(watch.check())
 
     def test_notice_gets_out_of_the_way_when_a_run_starts(self):
         watch = self.watch()
@@ -2976,11 +2989,11 @@ class RecoveryOffscreenTests(Fixture):
 
     def test_notice_explains_the_check_and_closes_after_archiving(self):
         watch = self.watch()
-        self.journal.for_module('estate').begin_estate('当前可领取')
+        self.new_estate_record()
         notice = watch.check()
-        for text in ('城中动向', '冷却', '不会丢'):
+        for text in ('城市地产', '余额', '不会丢'):
             self.assertIn(text, shown_text(notice))
-        self.archive(self.record('estate'))
+        self.archive(self.record(LEGACY_ESTATE))
         watch.check()
         self.assertFalse(notice.isVisible())
 
@@ -3030,7 +3043,7 @@ class RecoveryOffscreenTests(Fixture):
         self.new_estate_record()
         notice = watch.check()
         self.assertIsNotNone(notice)
-        self.assertIn('3 笔', shown_text(notice))
+        self.assertIn('2 笔', shown_text(notice))
 
     def test_read_error_is_reported_again_when_it_comes_back_but_records_are_not(self):
         watch = self.watch()

@@ -11,6 +11,7 @@ from src.daily_flow.window_retry import hard_stop
 from src.resolution import source_size, supported_size
 
 from src.daily_flow import reward_budget, turn_rate
+from src.daily_flow.reward_budget import available_energy
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.loading import Loading, loading_percent
 from src.daily_flow.contracts import ActionPlan
@@ -22,7 +23,7 @@ from src.daily_flow.modules.training_reward_walk import RewardSpots, walk_reward
 from src.daily_flow.modules.training_targets import EXERCISE, OFF, TARGET, TARGETS
 from src.daily_flow.modules.training_vision import Scene, _balance, _read
 from src.daily_flow.modules.training_reward_vision import (
-    GLOW_SHAPES, glow_marker, key_inside, mark_shape, observe_reward_marker, prompt_key, take_label)
+    GLOW_SHAPES, glow_marker, hud_key, mark_shape, observe_reward_marker, prompt_key, take_label)
 from src.daily_flow.modules.training_reward_search import (
     REREAD_SECONDS, SECONDS_CAP, STILL_CAP, TURN_CAP, SearchBudget, conflicting, steady)
 from src.daily_flow.ocr import read_region_words
@@ -105,6 +106,16 @@ def _require_foreground_training(native):
         raise RuntimeError('后台输入模式不支持自动历练，未发送输入')
 
 
+def _plain_key(frame, features):
+    key = features.get_feature_by_name(frame, 'sp_auto_training_reward_f')
+    return key is not None and prompt_key(frame, key.mat)
+
+
+def _soft_take_label(frame, features):
+    label = features.get_feature_by_name(frame, 'sp_auto_training_take')
+    return take_label(frame, label.mat) if label is not None else None
+
+
 def _walk_reward_ui(frame, features):
     """冲刺途中只看领奖提示或单倍/双倍面板的模板特征，不做 OCR、不读精力、不决定领取。
 
@@ -116,12 +127,8 @@ def _walk_reward_ui(frame, features):
                                                    (x/1920, y/1080, r/1920, b/1080)),
                           threshold)
 
-    def plain_key():
-        return (features.feature_exists('sp_auto_training_reward_f')
-                and prompt_key(frame, features.feature_dict['sp_auto_training_reward_f'].mat))
-
     # 与 recognize 的 reward_prompt 分支同源，优先用便宜的键帽内芯判断；模板命中也算。
-    plain = plain_key()
+    plain = _plain_key(frame, features)
     if plain:
         key = True
     else:
@@ -129,8 +136,8 @@ def _walk_reward_ui(frame, features):
                    or mark('reward_f', 896, 504, 986, 628, .85))
     if key:
         take = mark('take', 1021, 505, 1223, 630, .84)
-        if (not take and plain and features.feature_exists('sp_auto_training_take')):
-            take = take_label(frame, features.feature_dict['sp_auto_training_take'].mat)
+        if not take and plain:
+            take = _soft_take_label(frame, features)
         if take:
             return 'reward_prompt'
     # 领奖面板的 payout 标题区域独立于大世界；命中即先停，具体单/双倍由停稳后的完整识别决定。
@@ -152,9 +159,7 @@ def _walk_world_hud(frame, features):
                           threshold)
 
     corner = hit('hud_alt', 1780, 77, 1895, 135, .81) or hit('hud_esc', 1780, 77, 1895, 135, .81)
-    on_foot = hit('hud_h', 310, 25, 365, 88, .84)
-    if not on_foot and features.feature_exists('sp_auto_hud_h'):
-        on_foot = key_inside(frame, features.feature_dict['sp_auto_hud_h'].mat)
+    on_foot = hit('hud_h', 310, 25, 365, 88, .84) or hud_key(frame, features)
     return bool(corner and on_foot)
 
 
@@ -172,14 +177,6 @@ def _walk_probe_result(frame, features):
 def regenerated(before, now):
     """两次精力读数相同，或只多出自然恢复的几点。"""
     return before is not None and now is not None and 0 <= now-before <= ENERGY_REGEN_MAX
-
-
-def available_energy(balance, reserve, shared):
-    """分组和自动选倍率都只用扣除预留后、本轮还能支付的精力。"""
-    available = max(0, balance - reserve)
-    if shared is not None:
-        return shared.available(balance=balance, authorized=available)
-    return available
 
 
 @dataclass
@@ -237,6 +234,8 @@ class TrainingReceipt:
     # 进程内唯一序号，供一键日常按回执身份去重（#105）。不随对象地址变化，不参与相等比较和 repr；
     # 不能由调用方指定，replace 出的新回执另取序号。
     serial: int = field(default_factory=count(1).__next__, init=False, repr=False, compare=False)
+
+    energy_after: int | None = field(default=None, compare=False)  # 末组结束后从列表复读，不使用估算值
 
     @property
     def rounds(self):
@@ -648,52 +647,68 @@ def _same_view(before, after):
         and max(abs(a-b) for a,b in zip(before.point,after.point)) <= 4)
 
 
+def _badge_mask(image):
+    import cv2
+    if image.dtype == 'uint8' and image.shape[2] == 3:
+        return cv2.inRange(image, (0, 56, 166), (84, 174, 255))
+    b, g, r = (image[:, :, i].astype(int) for i in range(3))
+    return ((r > 165) & (g > 55) & (g < 175) & (b < 85)).astype('uint8')
+
+
 def _double_badge_visible(frame, task, features=None) -> bool:
     if frame is None or getattr(frame, 'ndim', 0) != 3 or frame.shape[:2] != (1080, 1920):
         return False
     import cv2
     # 覆盖双排 (y=410..492)、单排 (y=494..576) 及少掉落居中排布 (x=360..1560)。
     band = frame[380:590, 360:1560, :3]
+    # 模板的 43×21 区域要求至少 22% 橙色（199 点），OCR 至少要 150 点。
+    # 先排除两条路径均不可能命中的画面，匹配大图时不同时保留颜色掩膜。
+    orange = _badge_mask(band)
+    if cv2.countNonZero(orange) < 150:
+        return False
     fs = features or getattr(getattr(task, 'executor', None), 'feature_set', None)
-    if fs is not None and fs.feature_exists('sp_auto_training_double'):
-        tmpl = fs.feature_dict['sp_auto_training_double'].mat
+    feature = fs.get_feature_by_name(frame, 'sp_auto_training_double') if fs is not None else None
+    if feature is not None:
+        tmpl = feature.mat
         if tmpl is not None and tmpl.shape[0] >= 28 and tmpl.shape[1] >= 48:
             # 模板底部 y>=28 混入了实战锻炼某道具的金角；只裁纯橙色「双倍」角标区在整行居中搜索。
             badge = tmpl[7:28, 5:48, :3]
+            del orange
             scores = cv2.matchTemplate(band, badge, cv2.TM_CCOEFF_NORMED)
             _, top, _, at = cv2.minMaxLoc(scores)
+            del scores
             if top >= .78:
                 patch = band[at[1]:at[1]+badge.shape[0], at[0]:at[0]+badge.shape[1]]
-                b, g, r = patch[:, :, 0].astype(int), patch[:, :, 1].astype(int), patch[:, :, 2].astype(int)
-                if ((r > 165) & (g > 55) & (g < 175) & (b < 85)).mean() >= .22:
+                mask = _badge_mask(patch)
+                if cv2.countNonZero(mask) / mask.size >= .22:
                     return True
+            if not callable(getattr(task, 'ocr', None)):
+                return False
+            orange = _badge_mask(band)
     if callable(getattr(task, 'ocr', None)):
-        b, g, r = band[:, :, 0].astype(int), band[:, :, 1].astype(int), band[:, :, 2].astype(int)
-        orange = ((r > 165) & (g > 55) & (g < 175) & (b < 85)).astype('uint8')
-        if int(orange.sum()) >= 150:
-            count, _, stats, _ = cv2.connectedComponentsWithStats(orange, connectivity=8)
-            candidates = sorted(
-                (
-                    (int(stats[i, cv2.CC_STAT_LEFT]), int(stats[i, cv2.CC_STAT_TOP]),
-                     int(stats[i, cv2.CC_STAT_WIDTH]), int(stats[i, cv2.CC_STAT_HEIGHT]),
-                     int(stats[i, cv2.CC_STAT_AREA]))
-                    for i in range(1, count)
-                    if stats[i, cv2.CC_STAT_WIDTH] >= 20 and stats[i, cv2.CC_STAT_HEIGHT] >= 10
-                    and stats[i, cv2.CC_STAT_AREA] >= 120
-                ),
-                key=lambda item: item[0],
-            )[:3]
-            for x, y, w, h, _area in candidates:
-                try:
-                    words = read_region_words(
-                        frame, task,
-                        max(360, 360 + x - 8), max(380, 380 + y - 6),
-                        min(1560, 360 + x + w + 8), min(590, 380 + y + h + 6),
-                    )
-                except (RuntimeError, AttributeError):
-                    continue
-                if '双倍' in ''.join(words):
-                    return True
+        import numpy as np
+        _, _, stats, _ = cv2.connectedComponentsWithStats(orange, connectivity=8)
+        candidates = sorted(
+            (
+                (int(stats[i, cv2.CC_STAT_LEFT]), int(stats[i, cv2.CC_STAT_TOP]),
+                 int(stats[i, cv2.CC_STAT_WIDTH]), int(stats[i, cv2.CC_STAT_HEIGHT]),
+                 int(stats[i, cv2.CC_STAT_AREA]))
+                for i in 1 + np.flatnonzero(stats[1:, cv2.CC_STAT_AREA] >= 120)
+                if stats[i, cv2.CC_STAT_WIDTH] >= 20 and stats[i, cv2.CC_STAT_HEIGHT] >= 10
+            ),
+            key=lambda item: item[0],
+        )[:3]
+        for x, y, w, h, _area in candidates:
+            try:
+                words = read_region_words(
+                    frame, task,
+                    max(360, 360 + x - 8), max(380, 380 + y - 6),
+                    min(1560, 360 + x + w + 8), min(590, 380 + y + h + 6),
+                )
+            except (RuntimeError, AttributeError):
+                continue
+            if '双倍' in ''.join(words):
+                return True
     return False
 
 
@@ -2130,6 +2145,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                     state['last'] = seen
                     if seen.page in ('reward_prompt', 'single', 'double', 'result'):
                         return seen
+                    if seen.page not in reward_routes | search_pages or not seen.reward_star_checked:
+                        raise hard_stop('星芒搜索时画面不明，未回传或领取')
                     star = seen.reward_star
                     if star is None:
                         return None
@@ -2533,7 +2550,7 @@ def open_session(task, native, lease, *, target, settings, navigable=False, auto
                 # 选中时蓝色底板会变亮，用同一门槛复核灰度字形。
                 return unique_hit(frame, features, spec, threshold, gray=True)
             if not point and reward and name == 'training_take' and plain_key():
-                return take_label(frame, features.feature_dict['sp_auto_training_take'].mat)
+                return _soft_take_label(frame, features)
             return point
 
         def edge_hit(name,x,y,r,b,threshold):
@@ -2541,22 +2558,23 @@ def open_session(task, native, lease, *, target, settings, navigable=False, auto
                               threshold, gray=True)
 
         def glow():
-            names = ['sp_auto_'+k for k in GLOW_SHAPES]
-            if not all(features.feature_exists(k) for k in names):  # 同时触发模板加载
-                return None
-            return glow_marker(frame, [features.feature_dict[k].mat for k in names])
+            templates = []
+            for name in GLOW_SHAPES:
+                feature = features.get_feature_by_name(frame, 'sp_auto_'+name)
+                if feature is None:
+                    return None
+                templates.append(feature.mat)
+            return glow_marker(frame, templates)
 
         def shape(box):
-            return (features.feature_exists('sp_auto_training_mark')
-                    and mark_shape(frame, features.feature_dict['sp_auto_training_mark'].mat, box))
+            mark = features.get_feature_by_name(frame, 'sp_auto_training_mark')
+            return mark is not None and mark_shape(frame, mark.mat, box)
 
         def bright_key():
-            return (features.feature_exists('sp_auto_hud_h')
-                    and key_inside(frame, features.feature_dict['sp_auto_hud_h'].mat))
+            return hud_key(frame, features)
 
         def plain_key():
-            return (features.feature_exists('sp_auto_training_reward_f')
-                    and prompt_key(frame, features.feature_dict['sp_auto_training_reward_f'].mat))
+            return _plain_key(frame, features)
 
         evidence = {} if reward else None
         if not reward:

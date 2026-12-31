@@ -25,9 +25,8 @@ def enter_prompt(frame, task, hit):
     F 键不到 0.90 时再比键帽内部。读到别的名字时，即使整块提示匹配也不进店。"""
     key = hit('coffee_enter_key', *KEY_BOX, threshold=.90)
     if not key:
-        features = getattr(getattr(task, 'executor', None), 'feature_set', None)
-        feature = getattr(features, 'feature_dict', {}).get('sp_auto_coffee_enter_key')
-        if feature is not None and key_inside(frame, feature.mat, KEY_BOX, slice(4, 30), slice(8, 34)):
+        cap = activity_marker.template(frame, task, 'coffee_enter_key')
+        if cap is not None and key_inside(frame, cap, KEY_BOX, slice(4, 30), slice(8, 34)):
             key = hit('coffee_enter_key', *KEY_BOX, threshold=.78)
     if not key:
         return None

@@ -127,7 +127,8 @@ class Shop:
         win = NS(hwnd=1)
         native = NS(hwnd_window=win, target=1, size=(1920, 1080), point=(1, 1), check=Mock(), click_client=self.click,
                     activity_keys=Mock(), send_reward_esc=self.escape)
-        ex = NS(method=NS(hwnd_window=win), feature_set=Mock(feature_dict={}), _last_frame_time=0, check_enabled=Mock())
+        features = Mock(feature_dict={}, get_feature_by_name=lambda frame, name: None)
+        ex = NS(method=NS(hwnd_window=win), feature_set=features, _last_frame_time=0, check_enabled=Mock())
 
         def sleep(seconds):
             self.now += seconds

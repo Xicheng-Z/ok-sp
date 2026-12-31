@@ -79,8 +79,27 @@ class MapTrailTests(TestCase):
         return captures
 
     def painted(self,m,point):
-        pixel=m.canvas.grab().toImage().pixelColor(m.canvas.xy(point).toPoint())
+        image = m.canvas.grab().toImage()
+        pixel = image.pixelColor((m.canvas.xy(point) * image.devicePixelRatio()).toPoint())
         return pixel.green()>180 and pixel.green()>pixel.red()+60 and pixel.blue()>140
+
+    def test_paint_projects_edge_markers_but_skips_distant_points_after_pan(self):
+        owner = NS(center=(100, 100), zoom=2, selected='near', focus=(100, 100), unit=1, reach=50)
+        edge, far = (185, 100), (100, 300)
+        owner.ports = [('near', edge), ('far', far)]
+        owner.points = [edge, far]
+        owner.matches = [NS(uv=edge, key='near'), NS(uv=far, key='far')]
+        owner.catalog = NS(completed=set())
+        owner.current = owner.matches[0]
+        image = QImage(320, 240, QImage.Format_RGB32)
+        for cls, count in ((self.view.Canvas, 2), (self.view.ClueCanvas, 1)):
+            canvas = cls(owner)
+            canvas.resize(320, 240)
+            for center, visible in (((100, 100), edge), ((100, 300), far)):
+                owner.center = center
+                with patch.object(canvas, 'xy', wraps=canvas.xy) as project, QPainter(image) as painter:
+                    canvas.paint_points(painter)
+                    self.assertEqual([call.args[0] for call in project.call_args_list], [visible] * count)
 
     def test_clues_use_existing_pose_and_only_manual_progress(self):
         from pathlib import Path

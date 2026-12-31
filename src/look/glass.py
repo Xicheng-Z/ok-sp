@@ -77,20 +77,20 @@ def _grain(h, w):
     """0～1 的细噪点，取整前加上去，免得大片渐变出现一圈圈的色带。"""
     import numpy as np
     noise = _noise()
-    if h > 1024 or w > 1024:
-        noise = np.tile(noise, (h // 1024 + 1, w // 1024 + 1))
-    return noise[:h, :w]
+    if h <= 1024 and w <= 1024:
+        return noise[:h, :w]
+    # 只铺实际使用的行列，避免窄条也分配多张 1024² 大图。
+    grain = np.empty((h, w), dtype=noise.dtype)
+    for y in range(0, h, 1024):
+        for x in range(0, w, 1024):
+            tile = grain[y:y+1024, x:x+1024]
+            tile[:] = noise[:tile.shape[0], :tile.shape[1]]
+    return grain
 
 
-@lru_cache(maxsize=4)
-def sky(w, h, dpr, name, night):
-    """整个窗口的底。"""
-    from PySide6.QtGui import QColor, QPixmap
-    if name == PLAIN:
-        flat = QPixmap(8, 8)
-        flat.fill(QColor(FLAT[night]))
-        return flat
-    import cv2
+@lru_cache(maxsize=2)
+def _gradient(night):
+    """固定尺寸的渐变只与明暗主题有关，缩放时复用。"""
     import numpy as np
     base, glow = SKY[night]
     x, y = np.meshgrid((np.arange(240, dtype=np.float32) + .5) * 5, (np.arange(160, dtype=np.float32) + .5) * 5)
@@ -100,9 +100,23 @@ def sky(w, h, dpr, name, night):
     for gx, gy, rx, ry, c, s in glow:
         k = (s * np.exp(-((x - gx) / rx) ** 2 - ((y - gy) / ry) ** 2))[..., None]
         out += (np.float32(_rgb(c)) - out) * k
-    w, h = max(1, round(w * dpr)), max(1, round(h * dpr))
     fine = np.full(out.shape[:2] + (4,), 255 * 128, np.uint16)  # 每级再分 128 份，放大后不断层
     fine[..., :3] = np.clip(out[..., ::-1] * 255 * 128, 0, 255 * 128)
+    return fine
+
+
+@lru_cache(maxsize=2)
+def sky(w, h, dpr, name, night):
+    """整个窗口的底。"""
+    from PySide6.QtGui import QColor, QPixmap
+    if name == PLAIN:
+        flat = QPixmap(8, 8)
+        flat.fill(QColor(FLAT[night]))
+        return flat
+    import cv2
+    import numpy as np
+    w, h = max(1, round(w * dpr)), max(1, round(h * dpr))
+    fine = _gradient(night)
     image, view = _image(w, h, True)
     speck = np.uint16((_grain(128, w) * 1.6 + .2) * 128)[..., None].repeat(4, 2)
 
@@ -415,3 +429,5 @@ def forget():
     _whole.cache_clear()
     _plate.cache_clear()
     sky.cache_clear()
+    _gradient.cache_clear()
+    _noise.cache_clear()

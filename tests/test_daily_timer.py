@@ -15,6 +15,7 @@ from unittest.mock import Mock, patch
 import main
 from src import daily_timer as timer, daily_timer_start as start
 from src.daily_flow.window_lease import default_lease_manager
+from tests.module_stubs import stub_modules
 
 SID = 'S-1-5-21-123'
 EXE = Path('D:/games & tools/ok-sp.exe')
@@ -402,7 +403,7 @@ class StartupNoticeTests(unittest.TestCase):
         os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
         app = QApplication.instance() or QApplication([])
         windows = NS(install_auto_connect=Mock(), install_game_start=Mock())
-        with patch.dict(sys.modules, {'src.windows': windows}), patch('src.update_notice.install') as update, \
+        with stub_modules({'src.windows': windows}), patch('src.update_notice.install') as update, \
                 patch('src.preview.PendingWatch'), patch('src.log_overlay.install'), patch('src.axis_overlay.install'), \
                 patch('ok.core.events.communicate'):
             for timed in (True, False):

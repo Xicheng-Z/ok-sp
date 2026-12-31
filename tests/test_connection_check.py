@@ -352,8 +352,8 @@ class CollectTest(unittest.TestCase):
         self.assertEqual(result.expected, expected)
         with TemporaryDirectory() as tmp:
             folder = Path(tmp) / 'templates'
-            folder.mkdir()
-            names = [f'sp_auto_x{i}_1920x1080_1_1.png' for i in range(3)]
+            (folder / 'sheets').mkdir(parents=True)
+            names = ['sp_auto_x0_1920x1080_1_1.png', 'sheets/a.png', 'sheets/b.png']
             for name in names:
                 (folder / name).write_bytes(name.encode())
             manifest = Path(tmp) / 'templates.sha256'
@@ -371,7 +371,7 @@ class CollectTest(unittest.TestCase):
             result = cc.check_templates(folder, manifest, digest)
             self.assertEqual((result.missing, result.mismatched), (1, 1))
             self.assertIs(cc.check_templates(folder, manifest, '0' * 64).audited, False)
-            (folder / 'my_crop.png').write_bytes(b'x')
+            (folder / 'sheets/my_crop.png').write_bytes(b'x')
             result = cc.check_templates(folder, manifest, digest)
             self.assertEqual(result.extra, 1)
             self.assertIn('另有 1 个清单外文件', cc.summary(cc.evaluate(good(templates=cc.Templates(3, extra=1)))))

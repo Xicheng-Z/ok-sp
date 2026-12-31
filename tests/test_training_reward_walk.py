@@ -323,8 +323,9 @@ class RewardWalkTest(unittest.TestCase):
         frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
         label = template('training_take')
         key = template('training_reward_f')
-        features = NS(feature_exists=lambda name: True, check_size=lambda f: True, feature_dict={
-            'sp_auto_training_take': NS(mat=label), 'sp_auto_training_reward_f': NS(mat=key)})
+        marks = {'sp_auto_training_take': NS(mat=label), 'sp_auto_training_reward_f': NS(mat=key)}
+        features = NS(feature_exists=lambda name: True, check_size=lambda f: True,
+                      get_feature_by_name=lambda frame, name: marks.get(name))
         window = NS(hwnd=1)
         native = NS(check=lambda: None, size=(1920, 1080), target=1, hwnd_window=window)
         executor = NS(feature_set=features, method=NS(hwnd_window=window), check_enabled=lambda **k: None)

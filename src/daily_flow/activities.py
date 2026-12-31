@@ -290,7 +290,12 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
     shared_end = ''     # 共享额度或预留不够再领一笔的原因
     features = task.executor.feature_set
     gate = FrameGate()
-    window_retry = WindowRetry(task)
+
+    def check_wait():
+        lease.assert_valid()
+        check_task_runtime(task)
+
+    window_retry = WindowRetry(task, check=check_wait, remaining=lambda: deadline - monotonic(), clock=monotonic)
     player = player_cls()
     vine_shop_journal = journal.vine_shop() if mode == 'vine' and hasattr(journal, 'vine_shop') else journal
     if count and hasattr(journal, 'for_module'):
@@ -427,7 +432,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
         return frame
 
     def pause_window(blocked) -> str | None:
-        nonlocal changed, last_seen, previous, result_before
+        nonlocal changed, last_seen, previous, result_before, idle_tick
         blocked_at = monotonic()
         try:
             window_retry.pause(blocked)
@@ -444,7 +449,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
         last_seen = resumed
         # 窗口遮挡不延长任务总时限。已发送操作仍等回执，不沿用中断前的候选帧。
         if mode == 'vine':
-            discard_candidates(0.)
+            idle_tick += resumed - blocked_at
+            discard_candidates(resumed - blocked_at)
         else:
             previous = result_before = None
 
@@ -471,8 +477,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
             if not is_reconnecting(fresh, task):
                 return fresh
 
+        waited = window_retry.waited
         reconnect.wait(task, clear, lambda: window_retry.read(guard), clock=monotonic)
-        resume(monotonic() - since)
+        # 网络重连可以暂停活动计时，嵌在其中的失焦等待仍计入总时限。
+        resume(max(0., monotonic() - since - (window_retry.waited - waited)))
         return True
 
     def resume(pause):
@@ -693,6 +701,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                             raise RuntimeError('未复核当前角色通关与右箭头，未切换')
                     try:
                         native.click_client('vine_next_role',arrow,role_guard)
+                    except WindowTemporarilyBlocked as blocked:
+                        if stop := pause_window(blocked):
+                            return stop
+                        continue
                     except Reconnected:
                         continue
                     role_flow.dispatch(chapter,monotonic())
@@ -740,6 +752,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                             raise RuntimeError('左栏下一关标记已变化，未点击')
                     try:
                         native.click_client('vine_next_stage_row', candidate, verify_stage_row)
+                    except WindowTemporarilyBlocked as blocked:
+                        if stop := pause_window(blocked):
+                            return stop
+                        continue
                     except Reconnected:
                         continue
                     task.info_set('通关进度', '已选中左栏下一关，等待核对开始竞秘')
@@ -793,7 +809,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
             from src.daily_flow.modules import activity_nav
             first = activity_nav.observe(mode, frame, task, nav_matcher(frame))
             if first:
-                status = activity_nav.navigate(mode, first, task, native, journal, guard, route_frame, nav_matcher)
+                status = activity_nav.navigate(mode, first, task, native, journal, guard, route_frame, nav_matcher,
+                                               pause_window=pause_window if mode == 'vine' else None)
                 if status:
                     return status
                 starting = False
@@ -899,7 +916,12 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                 # 桌面标志仍在，但一张牌或次数不清。重新读整帧，不沿用残缺状态。
                 if starting and state['reason'] == '手牌未读全' and hasattr(native, 'center_cursor'):
                     # 接手时鼠标可能还停在牌上。只移到桌面中央，不点击，下一帧再认。
-                    native.center_cursor(0, guard)
+                    try:
+                        native.center_cursor(0, guard)
+                    except WindowTemporarilyBlocked as blocked:
+                        if stop := pause_window(blocked):
+                            return stop
+                        continue
                 starting = False
                 if pending_hand and rereads < reread_limit:
                     hand_stop = pending_hand.late_stop(elapsed, state)
@@ -1042,7 +1064,16 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                 # 红藤：已提交待核验时补上此前的已核验数，不把本笔计为零消耗（#66）。
                 uncertain = reward.RewardUncertain if mode == 'vine' else ()
                 try:
-                    cost = reward.claim_once(task, native, lease, journal, reward_frame, guard, budget)
+                    # 咖啡回执内部已有只读重试，沿用本轮截止时间，不能另开一次等待。
+                    options = {'retry': window_retry} if mode == 'coffee' else {}
+                    cost = reward.claim_once(task, native, lease, journal, reward_frame, guard, budget, **options)
+                except WindowTemporarilyBlocked as blocked:
+                    # 红藤提交后的不确定结果由 claim_once 保留待核并抛 RewardUncertain。
+                    if mode != 'vine' or journal.has_pending():
+                        raise
+                    if stop := pause_window(blocked):
+                        return stop
+                    continue
                 except Reconnected:
                     continue
                 except RuntimeError as error:
@@ -1236,6 +1267,12 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                     try:
                         updated = handle_shop(task, native, lease, vine_shop_journal, shop_frame, guard,
                                               strategy=player.strategy, levels=player.levels, on_verified=shop_verified)
+                    except WindowTemporarilyBlocked as blocked:
+                        # 入店后不重开购物流程。仅在没有未决购买时交回牌局重认。
+                        vine_shop_journal.assert_clear()
+                        if stop := pause_window(blocked):
+                            return stop
+                        continue
                     except VineStop as stop:
                         stop.unsettled = vine_shop_journal.has_pending()
                         raise

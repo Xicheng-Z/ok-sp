@@ -9,6 +9,15 @@ from src.daily_flow.modules import vine
 
 
 class VineWinSummaryTitleRegressionTests(unittest.TestCase):
+    def test_summary_hint_scale_cache_is_bounded(self):
+        from src.daily_flow.modules.vine_prompt import BLANK, _glyphs
+
+        _glyphs.cache_clear()
+        self.addCleanup(_glyphs.cache_clear)
+        for percent in range(94, 107):
+            self.assertIsNotNone(_glyphs(BLANK, (percent / 100,)))
+        self.assertLessEqual(_glyphs.cache_info().currsize, 8)
+
     def test_summary_hint_without_template(self):
         frame = SimpleNamespace(shape=(1080, 1920, 3))
         seen = {'vine_summary_score': (734, 526), 'vine_summary_type': (1192, 525)}
@@ -72,6 +81,8 @@ class VineWinSummaryTitleRegressionTests(unittest.TestCase):
         import numpy as np
         from ok.feature.FeatureSet import FeatureSet
         from onnxocr.onnx_paddleocr import ONNXPaddleOcr
+        from src.ocr_threads import install
+        install()
         from src.daily_flow.template_match import Feature, unique_hit
 
         raw = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
@@ -80,7 +91,11 @@ class VineWinSummaryTitleRegressionTests(unittest.TestCase):
         fs = FeatureSet(debug=False, coco_json='assets/features.json', template_folder='assets/templates',
                         default_horizontal_variance=0, default_vertical_variance=0, default_threshold=0)
         fs.check_size(frame)
-        ocr_lib = ONNXPaddleOcr(use_angle_cls=False, use_gpu=False, use_openvino=True)
+        ocr_lib = ONNXPaddleOcr(use_angle_cls=False, use_gpu=False, use_npu=False, use_openvino=True)
+        for predictor in (ocr_lib.text_detector, ocr_lib.text_recognizer):
+            threads = int(predictor.session.get_property("INFERENCE_NUM_THREADS"))
+            self.assertGreaterEqual(threads, 1)
+            self.assertLessEqual(threads, max(1, min(4, (os.cpu_count() or 1) // 2)))
 
         class LocalTask:
             def ocr(self, frame=None, threshold=0.82, **kw):

@@ -63,11 +63,23 @@ class KeyInsideTests(unittest.TestCase):
     def test_hud_key_covers_a_washed_out_border_only(self):
         from types import SimpleNamespace
         key = template('hud_h')
-        features = SimpleNamespace(feature_dict={'sp_auto_hud_h': SimpleNamespace(mat=key)})
+        keys = {'sp_auto_hud_h': SimpleNamespace(mat=key)}
+        features = SimpleNamespace(get_feature_by_name=lambda frame, name: keys.get(name))
         self.assertTrue(hud_key(self.frame(key, 255), features))
         self.assertFalse(hud_key(np.full((1080, 1920, 3), 60, np.uint8), features))
         self.assertFalse(hud_key(self.frame(key, 255), None))
-        self.assertFalse(hud_key(self.frame(key, 255), SimpleNamespace(feature_dict={})))
+        keys.clear()
+        self.assertFalse(hud_key(self.frame(key, 255), features))
+
+    def test_hud_key_uses_current_frame_after_resize(self):
+        try:
+            from src.read_daily import offline_features
+        except ImportError:
+            self.skipTest('需要 OK 运行库')
+        features = offline_features()
+        small = np.zeros((720, 1280, 3), np.uint8)
+        self.assertIsNotNone(features.get_feature_by_name(small, 'sp_auto_hud_h'))
+        self.assertTrue(hud_key(self.frame(template('hud_h'), 255), features))
 
     def test_prompt_key_ignores_what_is_behind_the_key(self):
         key = template('training_reward_f')

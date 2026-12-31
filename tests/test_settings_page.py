@@ -20,6 +20,9 @@ class Features:
     def feature_exists(self, name):
         return name in self.feature_dict
 
+    def get_feature_by_name(self, frame, name):
+        return self.feature_dict.get(name)
+
     def find_feature(self, frame, name, *, x, y, to_x, to_y, threshold, template=None, **kw):
         mark = self.feature_dict[name].mat if template is None else template
         left, top = round(x*1920), round(y*1080)

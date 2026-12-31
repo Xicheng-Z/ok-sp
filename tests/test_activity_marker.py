@@ -18,7 +18,11 @@ class MarkerTests(unittest.TestCase):
         self.frame = np.zeros((1080, 1920, 3), np.uint8)
         self.hits = {'hud_h': (335, 54)}
         self.features = {'sp_auto_'+name: NS(mat=template(name)) for name in ('vine_nav_mid_cards', 'coffee_nav_cup')}
-        self.task = NS(executor=NS(feature_set=NS(feature_dict=self.features)), ocr=self.ocr)
+        self.task = NS(executor=NS(feature_set=NS(get_feature_by_name=self.lookup)), ocr=self.ocr)
+
+    def lookup(self, frame, name):
+        self.assertIs(frame, self.frame)
+        return self.features.get(name)
 
     def ocr(self, frame, **kwargs):
         if frame.max() and (frame[:, :4].any() or frame[:, -4:].any() or frame[:4].any() or frame[-4:].any()):

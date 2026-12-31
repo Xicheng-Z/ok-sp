@@ -50,7 +50,7 @@ class DailyOrchestrator:
     def __init__(self, task: Any, modules: Iterable[DailyModule], actions: ActionGateway, *,
                  config: dict | None = None, lease_manager: WindowLeaseManager | None = None,
                  clock=monotonic, propagate_exceptions: tuple[type[BaseException], ...] = (),
-                 on_progress=None, extra_schedule: extras.Schedule | None = None):
+                 on_progress=None, new_round=None, extra_schedule: extras.Schedule | None = None):
         self.task = task
         self.modules = sorted(modules, key=lambda module: module.order)
         self.actions = actions
@@ -59,6 +59,7 @@ class DailyOrchestrator:
         self.clock = clock
         self.propagate_exceptions = propagate_exceptions
         self.on_progress = on_progress
+        self.new_round = new_round
         self.extra_schedule = extra_schedule
 
     def _kind(self, key) -> str | None:
@@ -185,14 +186,22 @@ class DailyOrchestrator:
         """
         wait = getattr(self.task, 'wait_window_ready', None)
         resumes = 0
+        verified = 0
         seen = None  # 已出现过的回执身份 (提交, 核验)；只有带回执身份的模块（历练）才会有。
         while True:
             INTERRUPTIONS.clear()
             result = self._run_once(module, lease, options)
             own = (result.actions, result.verified_actions)
             receipts = _receipts(result)
+            # 只认新增的已核验回执。无回执身份时保守地使用已核验数量的新高，
+            # 防止每次重进重复报告同一笔就无限续期。
             if receipts is not None:
+                if receipts[1] and (seen is None or receipts[1] - seen[1]):
+                    resumes = 0
                 seen = receipts if seen is None else (seen[0] | receipts[0], seen[1] | receipts[1])
+            elif own[1] > verified:
+                resumes = 0
+                verified = own[1]
             if seen is not None:
                 # 重进时模块会再次带上中断前的同一批回执：按身份取并集，只在本项最终结果里计一次。
                 extra = own if receipts is None else (0, 0)
@@ -211,7 +220,7 @@ class DailyOrchestrator:
                     or self.actions.journal.has_pending() or self.actions.expired()):
                 return result, False
             if resumes >= MAX_RESUMES:
-                report.notes.append(f'「{module.title}」多次被窗口遮挡或失焦打断，停止整轮自动输入。')
+                report.notes.append(f'「{module.title}」多次被窗口遮挡或失焦打断，连续恢复仍无新进展，停止整轮自动输入。')
                 return result, True
             resumes += 1
             if hasattr(self.task, 'info_set'):
@@ -283,6 +292,10 @@ class DailyOrchestrator:
             return report.finish('failed')
 
         root = self.actions.journal
+        real = isinstance(root, ActionJournal) and root.kind == DAILY
+        restart = real and (root.auto_file is True if self.new_round is None else self.new_round)
+        # 迁移前固定候选；即使旧版总记录可迁移，也不能在这次启动时自动归档它。
+        candidates = root.scoped_records() if restart and not root.path.exists() else {}
         if root.has_pending():
             message = root.pending_message()
             blocked_file = classify_block(message).file_name
@@ -300,7 +313,7 @@ class DailyOrchestrator:
 
         locks = records()
         previous = locks.copy()
-        report.initial_locks = previous if isinstance(root, ActionJournal) else None
+        report.initial_locks = locks.copy() if isinstance(root, ActionJournal) else None
 
         def locked(module):
             return lock_for(locks, module.module_id)
@@ -308,14 +321,6 @@ class DailyOrchestrator:
         def can_review(module, record):
             check = getattr(module, 'can_review', None)
             return callable(check) and bool(check(root, record))
-
-        if not enabled:
-            INTERRUPTIONS.clear()  # 接着跑追加任务，上一轮按 F10 或动了键鼠的停止到此为止
-            report.notes.append('没有启用任何模块，未执行。')
-            if locks:
-                report.locked(locks.values())
-                return report.finish('uncertain')
-            return report.finish('no_work')
 
         try:
             lease = self.lease_manager.acquire()
@@ -327,7 +332,34 @@ class DailyOrchestrator:
             if callable(self.on_progress):
                 self.on_progress(report, stage, exc)
 
+        def put_away(items):
+            shared = getattr(self.task, 'shared_budget', None)
+            for record in root.file_previous(lease, items, shared_budget=shared):
+                held = shared.set_aside(record) if shared is not None else ''
+                report.notes.append(record.restart_note + held)
+                locks.pop(record.kind, None)
+
         try:
+            if restart:
+                INTERRUPTIONS.clear()
+                reviewers = {m.module_id for m in enabled if callable(getattr(m, 'check_pending', None))}
+                immediate = {k: r for k, r in candidates.items() if k not in reviewers}
+                if (shared := getattr(self.task, 'shared_budget', None)) is not None:
+                    report.notes.extend(shared.carry(root))     # 先算以前收起来的，再收这次的，不会重复扣
+                put_away(immediate)
+                if root.has_pending() or records() != locks:
+                    report.pending = True
+                    report.notes.append(root.pending_message() or '待核验记录与本次回执不匹配，保留原记录。')
+                    return report.finish('uncertain')
+                previous = {k: r for k, r in locks.items() if k in reviewers}
+                report.initial_locks = locks.copy()
+            if not enabled:
+                INTERRUPTIONS.clear()
+                report.notes.append('没有启用任何模块，未执行。')
+                if locks:
+                    report.locked(locks.values())
+                    return report.finish('uncertain')
+                return report.finish('no_work')
             before = self.extra_schedule.split(enabled, self.config) if self.extra_schedule else {}
             if enabled[0].module_id in before:
                 # 首项由单独任务在自身取得窗口并通过检查后激活断点。
@@ -389,6 +421,7 @@ class DailyOrchestrator:
                         continue
                 record = previous.get(module.module_id)
                 check = getattr(module, 'check_pending', None)
+                unchecked = False
                 # 只允许本项核对开跑前已有的记录。归档后仍要核对其余记录，不能接纳被换过的文件。
                 if (record and record == locks.get(module.module_id) and callable(check)
                         and self._evidence(module) in AUTO_EVIDENCE and not self.actions.expired()
@@ -396,24 +429,23 @@ class DailyOrchestrator:
                     INTERRUPTIONS.clear()
                     try:
                         reviewing = can_review(module, record)
-                        if check(self.task, lease, self.actions, record, report.notes.append) is True:
+                        decision = check(self.task, lease, self.actions, record, report.notes.append)
+                        unchecked = decision is False
+                        if decision is True:
                             del locks[record.kind]
                             report.rechecked |= reviewing
                     except Exception as error:
                         if self.propagate_exceptions and isinstance(error, self.propagate_exceptions):
                             raise
                         stopped = True
-                # 专门核对路径优先：无法确认账号、游戏日、画面等时保留原锁。
-                # 仅无需专门核对的有效旧分项允许自动留档，并继续由模块判断新画面。
-                if (auto_file and record and record == locks.get(module.module_id) and not callable(check)
+                # 只收走本轮开始时交给专门核对的原件。核对异常或中途换件一律停手。
+                if (restart and unchecked and record == candidates.get(record.kind)
                         and not stopped and self._evidence(module) in AUTO_EVIDENCE and not self.actions.expired()
-                        and INTERRUPTIONS.hard_stop is None and INTERRUPTIONS.blocked is None
                         and not root.has_pending() and records() == locks):
-                    old_scope = root.for_module(record.kind)
-                    if old_scope.file_unverified(lease, record):
-                        del locks[record.kind]
-                        report.notes.append(f'{module.title} 上轮未确认记录已留档（{old_scope.filed_result.result_name}），'
-                                            '不计到账，按当前画面执行。')
+                    put_away({record.kind: record})
+                if record and record.kind not in locks and report.initial_locks is not None:
+                    report.initial_locks.pop(record.kind, None)
+                    previous.pop(record.kind, None)
                 if root.has_pending() or records() != locks:
                     message = root.pending_message() or '待核验记录与本次回执不匹配，保留原记录。'
                     report.pending = True

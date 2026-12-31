@@ -642,6 +642,28 @@ class ChildInputBase:
         """平滑连续对中，约定见 LiveInput.training_aim_sweep；这里逐步发相对移动并由 agent 复核。"""
         sign, speed = check_aim_sweep(direction, guard, observe, max_seconds, speed,
                                       self.size, bool(supported_size(self.size)))
+        guard()
+        client = self.adapter.client
+        from ok.child_session.protocol import AgentError
+        try:
+            reply = client.call("ok_aim_watch", enabled=True)
+        except AgentError as exc:
+            if str(exc) == "unknown command ok_aim_watch":
+                raise RuntimeError("子会话 agent 还是旧版本，未按键") from exc
+            raise
+        try:
+            if not isinstance(reply, dict) or reply.get("aim_watched") is not True:
+                raise RuntimeError("子会话 agent 还是旧版本，未按键")
+            if reply.get("safety_stop"):
+                raise RuntimeError(MANUAL_INPUT)
+            result = self._watched_aim(sign, speed, max_seconds, guard, observe)
+        finally:
+            stopped = client.try_call("ok_aim_watch", enabled=False)
+        if not stopped or stopped.get("aim_watched") is not False or stopped.get("safety_stop") is not False:
+            raise RuntimeError(MANUAL_INPUT)
+        return result
+
+    def _watched_aim(self, sign, speed, max_seconds, guard, observe):
         start, recenter_x, _row = aim_sweep_geometry(self.size, sign)
         self.point = None
         guard()
@@ -660,7 +682,6 @@ class ChildInputBase:
         max_units = max(1, int(round(speed * max_seconds)))
         stop_event = threading.Event()
         state = {"moved": 0}
-        position = [start[0]]
         worker_error = [None]
 
         def send_step(delta):
@@ -669,10 +690,23 @@ class ChildInputBase:
                 probe = self._probe()
                 self._require_front(probe)
                 self._require_pointer(probe)
+                if not probe.get("aim_watched"):
+                    raise RuntimeError(MANUAL_INPUT)
+                guard()
+                if stop_event.is_set():
+                    return
                 self._call("move_relative", dx=int(delta), dy=0)
-                position[0] += delta
-                x = position[0]
+                probe = self._probe()
+                self._require_front(probe)
+                self._require_pointer(probe)
+                cursor = probe.get("cursor_client")
+                if not isinstance(cursor, (list, tuple)) or len(cursor) != 2 or type(cursor[0]) is not int:
+                    raise RuntimeError("子会话历练连续对中鼠标回中失败，已停止转动")
+                x = cursor[0]
                 if (sign > 0 and x >= recenter_x) or (sign < 0 and x <= recenter_x):
+                    guard()
+                    if stop_event.is_set() or not probe.get("aim_watched"):
+                        return
                     self._call("move", x=start[0], y=start[1])
                     probe = self._probe(start[0], start[1])
                     self._require_front(probe)
@@ -681,7 +715,6 @@ class ChildInputBase:
                         raise RuntimeError("子会话历练连续对中鼠标回中失败，已停止转动")
                     if probe.get("cursor_client") not in (None, [start[0], start[1]]):
                         raise RuntimeError("子会话历练连续对中鼠标回中失败，已停止转动")
-                    position[0] = start[0]
 
         def rotate():
             try:

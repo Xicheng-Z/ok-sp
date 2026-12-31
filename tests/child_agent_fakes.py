@@ -136,7 +136,10 @@ class FakeAgentClient(WireClient):
         if cmd == 'ok_size_probe':
             return self.probe(sizing=True)
         if cmd == 'ok_probe':
-            return self.probe(**kwargs)
+            return dict(self.probe(**kwargs), aim_watched=getattr(self, 'aim_watched', False))
+        if cmd == 'ok_aim_watch':
+            self.aim_watched = kwargs['enabled']
+            return {'ok': True, 'aim_watched': self.aim_watched, 'safety_stop': self.latched}
         if cmd == 'ok_clear_stop':
             self.latched = False
             self.stop_reason = None

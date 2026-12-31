@@ -26,13 +26,13 @@ from src.daily_flow.key_runtime import one_action
 from src.daily_flow.player_input import stopped_by_f10
 from src.daily_flow.training_aim import (
     aim_sweep_geometry, check_aim_sweep, training_aim_cycle)
-from src.daily_flow.window_retry import INTERRUPTIONS, blocked, hard_stop
+from src.daily_flow.window_retry import INTERRUPTIONS, WAIT_RELEASE, blocked, hard_stop
 from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
 from src.resolution import client_point, supported_size, unsupported_reason
 
 
-# 失焦时仍按着这些键或鼠标，视为用户主动操作（如 Alt+Tab、点别处），不自动继续。
-# 不含任务自身可能按住的 W/A/D/Shift/空格。
+# 显式拉回焦点前和持键中跳跃时检查这些键。切到其他窗口时按键本身不代表接管。
+# 排除任务自身可能按住的 W/A/D/Shift/空格。
 MANUAL_KEYS = (1, 2, 4, 17, 18, 27, 91, 92)
 INPUT_NAMES = {1: '鼠标左键', 2: '鼠标右键', 4: '鼠标中键', 16: 'Shift', 17: 'Ctrl', 18: 'Alt',
                27: 'Esc', 91: '左 Win 键', 92: '右 Win 键'}
@@ -437,24 +437,56 @@ def _check_f10():
         raise hard_stop('按下 F10，停止本次前台操作')
 
 
-def window_ready():
-    """只读检查绑定窗口能否继续输入；不切前台、不发送输入。返回未就绪原因或 None。"""
+def _check_capture_binding(native):
+    from ok import og
+    if not host_input_ready(getattr(og, 'device_manager', None)):
+        from src.daily_flow.actions import refused
+        raise refused('WGC 截图目标已切换，停止本次前台操作')
+    if getattr(native.capture, 'capture_hwnd', 0) not in (0, native.target):
+        raise RuntimeError('WGC 截图目标已切换，停止本次前台操作')
+
+
+def window_ready(*, require_release=True, native=None):
+    """复核原窗口。准备自动输入时还须等用户松手，人工操作阶段仅观察窗口。"""
     if _selected is None:
         raise RuntimeError('游戏未绑定，未发送输入')
     _check_f10()
+    if native is not None:
+        # 等玩家走门时可以切走，但原窗口及 WGC 绑定不能换。最小化仍交给下方判断。
+        if native.identity != _selected or native.target != _selected.hwnd or native.hwnd_window.hwnd != native.target:
+            raise hard_stop('窗口、进程或客户区发生变化，已停止输入。')
+        try:
+            _check_capture_binding(native)
+        except RuntimeError as error:
+            raise hard_stop(str(error)) from error
     try:
         target = Window.identify(_selected.hwnd)
-    except RuntimeError as error:
-        return str(error)  # 最小化或暂时不可见
+    except RuntimeError:
+        if not win32gui.IsWindow(_selected.hwnd):
+            raise hard_stop('游戏窗口已关闭，停止输入。') from None
+        if win32gui.IsIconic(_selected.hwnd) or not win32gui.IsWindowVisible(_selected.hwnd):
+            return '游戏窗口已隐藏或最小化'
+        raise
     if target != _selected:
-        raise RuntimeError('窗口、进程或客户区发生变化，已停止输入。')
-    if win32gui.GetForegroundWindow() != _selected.hwnd:
+        raise hard_stop('窗口、进程或客户区发生变化，已停止输入。')
+    return _foreground_ready(_selected.hwnd, require_release=require_release)
+
+
+def _foreground_ready(hwnd, *, require_release=True):
+    if win32gui.GetForegroundWindow() != hwnd:
         return '游戏窗口不在前台'
     point = INTERRUPTIONS.blocked_point
     if point is not None:
-        pos = win32gui.ClientToScreen(_selected.hwnd, point)
-        if win32gui.WindowFromPoint(pos) != _selected.hwnd:
+        pos = win32gui.ClientToScreen(hwnd, point)
+        if win32gui.WindowFromPoint(pos) != hwnd:
             return '目标位置仍被其他窗口遮挡'
+    if require_release:
+        if any(win32api.GetAsyncKeyState(key) & 0x8000 for key in HOLDABLE):
+            return WAIT_RELEASE
+        # 相邻两次轮询之间已经松开的短按也会更新输入时刻。
+        if os.name == 'nt':
+            from src.daily_flow.player_input import last_input_tick
+            INTERRUPTIONS.input_tick = last_input_tick()
     return None
 
 
@@ -879,8 +911,17 @@ class LiveInput(PynputInteraction):
         self._check_binding()
         if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in MANUAL_KEYS):
             return False
-        if win32gui.GetForegroundWindow() == self.target and not force_top:
+        foreground = win32gui.GetForegroundWindow()
+        if foreground == self.target and not force_top:
             return True
+        # 即使开启了弹窗抢焦恢复，玩家切到同一远程桌面的助手时也要让出前台。
+        dm = getattr(self.hwnd_window, 'device_manager', None)
+        if foreground != self.target and getattr(dm, 'in_child_session', False):
+            try:
+                if not foreground or win32process.GetWindowThreadProcessId(foreground)[1] in (0, os.getpid()):
+                    return False
+            except pywintypes.error:
+                return False
         from src.game_start import focus_window
         focus_window(self.target)
         deadline = time.monotonic() + timeout
@@ -909,23 +950,26 @@ class LiveInput(PynputInteraction):
                 self._wait_pending_position()
             if home is not None:
                 self._check_home(home)
-        from ok import og
-        if not host_input_ready(getattr(og, 'device_manager', None)):
-            from src.daily_flow.actions import refused
-            raise refused('WGC 截图目标已切换，停止本次前台操作')
-        if getattr(self.capture, 'capture_hwnd', 0) not in (0, self.target):
-            raise RuntimeError('WGC 截图目标已切换，停止本次前台操作')
+        _check_capture_binding(self)
 
     def check(self):
         self._check_binding()
         if self.is_background:
             return
         if win32gui.GetForegroundWindow() != self.target:
-            if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in MANUAL_KEYS):
-                raise hard_stop('窗口失焦时检测到手动按键或鼠标，停止输入。')
-            # 不在持键路径内同步等待拉回焦点：先立即抛出 blocked 让外层松键，再由恢复阶段尝试拉回并走 2 秒新帧核对。
-            reclaim = self._reclaim_foreground if _reclaim_enabled() else None
-            raise blocked('所选窗口不在前台，已停止输入。', reclaim=reclaim)
+            # 切窗的 Alt、Win 和鼠标属于其他窗口。先退出持键栈，等待期间不移动光标。
+            reclaim = self._reclaim_foreground if _reclaim_enabled() and not self._any_input_held() else None
+            raise blocked('所选窗口不在前台，已停止输入。', reclaim=reclaim, probe=self._resume_probe)
+
+    def _resume_probe(self):
+        try:
+            self._check_binding()
+        except RuntimeError as error:
+            # 不能把失效的原绑定交回外层，再尝试一次窗口恢复或退回大世界。
+            if INTERRUPTIONS.hard_stop is not None:
+                raise
+            raise hard_stop(str(error)) from error
+        return None if self.is_background else _foreground_ready(self.target)
 
     def clickable(self):
         self.check()
@@ -949,7 +993,7 @@ class LiveInput(PynputInteraction):
                            if _reclaim_enabled() and not any(win32api.GetAsyncKeyState(k) & 0x8000 for k in MANUAL_KEYS)
                            else None)
                 # 先立即抛出 blocked 让外层松键，再由恢复阶段尝试置顶并重新识别新帧。
-                raise blocked('目标被遮挡，停止点击。', self.point, reclaim=reclaim)
+                raise blocked('目标被遮挡，停止点击。', self.point, reclaim=reclaim, probe=self._resume_probe)
         return True
 
     def _any_input_held(self, ours=None):
@@ -995,7 +1039,7 @@ class LiveInput(PynputInteraction):
         if tuple(self.capture.get_abs_cords(*client)) != target_screen:
             raise RuntimeError('坐标不一致')
         if win32gui.WindowFromPoint(target_screen) != self.target:
-            raise blocked('点击位置被遮挡，未点击。', client)
+            raise blocked('点击位置被遮挡，未点击。', client, probe=self._resume_probe)
         return target_screen
 
     def _cursor_near(self, target_screen, tol):
@@ -1789,7 +1833,7 @@ class LiveInput(PynputInteraction):
         if tuple(self.capture.get_abs_cords(*middle)) != home:
             raise RuntimeError('坐标不一致')
         if win32gui.WindowFromPoint(home) != self.target:
-            raise blocked('游戏画面中央被遮挡，未转动视角。', middle)
+            raise blocked('游戏画面中央被遮挡，未转动视角。', middle, probe=self._resume_probe)
         win32api.mouse_event(win32con.MOUSEEVENTF_MOVE, units, down, 0, 0)
         win32api.SetCursorPos(home)  # 游戏只认移动量；光标放回游戏中央，不留在别的窗口上
 

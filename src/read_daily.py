@@ -32,9 +32,10 @@ def analyze(frame, features, read):
     try:
         if features and features.check_size(frame):
             for key, (x, y, right, bottom) in REGIONS.items():
-                if not features.feature_exists(key):
+                feature = features.get_feature_by_name(frame, key)
+                if feature is None:
                     continue
-                template = features.feature_dict[key].mat
+                template = feature.mat
                 if (template.shape[0] > (bottom-y)*height or template.shape[1] > (right-x)*width
                         or max(s[0] for s in cv2.meanStdDev(template)[1]) < 5):
                     raise ValueError('模板过大或缺乏纹理')

@@ -317,7 +317,8 @@ class IdleTaskFlowTest(TestCase):
         task.next_frame = next_frame
         task._energy = energy
 
-        def claim(task_, *args):
+        def claim(task_, *args, retry):
+            self.assertTrue(callable(retry.remaining))
             task_._coffee_last_energy = Balance(task_._energy - coffee_reward.COST, 300)
             task_._energy -= coffee_reward.COST
             return coffee_reward.COST

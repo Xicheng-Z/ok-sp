@@ -44,7 +44,7 @@ class CoreTests(unittest.TestCase):
                                                    ['src.tasks.AssistTask', 'AxisTask'],
                                                    ['src.tasks.AssistTask', 'StoryAssist'],
                                                    ['src.tasks.AssistTask', 'TravelAssist']])
-        # #142：普通手动任务按首屏顺序；独立地产入口已移除。最后一项由「抽卡总结」页启动，不在列表里。
+        # #142：普通手动任务按首屏顺序；独立地产入口已移除。GachaTask 由「抽卡总结」页启动，不在列表里。
         self.assertEqual(config['onetime_tasks'], [
             ['src.tasks.DailyUnifiedTask', 'DailyUnifiedTask'],
             ['src.tasks.CombatTask', 'CombatTask'],
@@ -59,7 +59,8 @@ class CoreTests(unittest.TestCase):
             ['src.tasks.GatherTask', 'GatherTask'],
             ['src.tasks.HerdTask', 'HerdTask'],
             ['src.tasks.GachaTask', 'GachaTask'],
-            ['src.tasks.WorkshopRouteTask', 'WorkshopRouteTask']])
+            ['src.tasks.WorkshopRouteTask', 'WorkshopRouteTask'],
+            ['src.tasks.ExploreTask', 'ExploreTask']])
         self.assertEqual(build_config('test.exe', diagnostics=True)['onetime_tasks'], [
             ['src.tasks.ConnectionCheckTask', 'ConnectionCheckTask'],
             ['src.tasks.PreviewTask', 'PreviewTask'], ['src.tasks.ScreenReadTask', 'ScreenReadTask'],

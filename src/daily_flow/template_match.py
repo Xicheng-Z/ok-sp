@@ -17,12 +17,15 @@ def unique_hit(frame, features, spec, threshold=.92, *, gray=False, scale=1.0, b
     """Only existing OK FeatureSet; no OCR, image saves, or diagnostic output.
 
     below、trim_right：跳过被遮住的上面几行或右边几列，返回的仍是整个图标的中心。"""
-    if not features or not features.check_size(frame) or not features.feature_exists(spec.name):
+    if not features or not features.check_size(frame):
+        return None
+    feature = features.get_feature_by_name(frame, spec.name)
+    if feature is None:
         return None
     x, y, r, b = spec.region
     h, w = frame.shape[:2]
     import cv2
-    template = features.feature_dict[spec.name].mat
+    template = feature.mat
     options = {'use_gray_scale': True} if gray else {}
     if scale != 1.0:
         template = cv2.resize(template, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)

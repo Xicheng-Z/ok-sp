@@ -137,7 +137,8 @@ class CoffeeRunTests(unittest.TestCase):
         task = self.module.CoffeeTask()
         task.player, task.templates = Player, ()
         native = Native()
-        executor = NS(method=NS(hwnd_window=window), feature_set=NS(check_size=lambda f: True), _last_frame_time=0,
+        features = NS(check_size=lambda frame: True, get_feature_by_name=lambda frame, name: None)
+        executor = NS(method=NS(hwnd_window=window), feature_set=features, _last_frame_time=0,
                       check_enabled=lambda **k: None, exit_event=Event(), interaction=NS(foreground_input=lambda: native))
         task.executor = executor
 
@@ -303,7 +304,7 @@ class CoffeeRunTests(unittest.TestCase):
         self.assertEqual(self.clicks, [])
         self.assertIn('｜提交结果不明：领奖过程中断，无法确认是否已点击', line)
         self.assertNotIn('已提交', line)
-        self.assertIn('先在游戏内核对，再到主界面左侧「待核验记录」处理这一笔，核对前不要重复领取', line)
+        self.assertIn('游戏内核对', line)
 
     def test_record_kept_by_a_failed_journal_write_is_still_reported(self):
         def on_click(key):
@@ -437,14 +438,14 @@ class CoffeeRunTests(unittest.TestCase):
         self.assertIn('未提交', line)
         self.assertEqual(self.shown[-1].record, vine.path.name)
 
-    def test_existing_record_blocks_and_points_to_the_manager(self):
-        self.journal.coffee_reward().begin(ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim', '行程',
-                                                      mutating=True))
-        line = self.go(self.task([], {'领取次数': 1}), PendingOperationError)
-        self.assertIn('daily-pending-coffee.json', str(self.error))  # #143 靠原文定位，不改写
-        self.assertIn('· 启动阶段｜未提交：已有操作尚未核验', line)
-        self.assertIn('「待核验记录」', line)
-        self.assertNotIn(str(self.dir), line)
+    def test_existing_coffee_record_blocks_single_run(self):
+        coffee = self.journal.coffee_reward()
+        coffee.begin(ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim', '空闲行程 120 → 100，获得道具 20000', mutating=True))
+        task = self.task(self.paid_states(), {'领取次数': 1}, [self.READY] * 3 + [self.PAID])
+        original = coffee.path.read_bytes()
+        self.assertIn('游戏内核对', self.go(task, PendingOperationError))
+        self.assertEqual(coffee.path.read_bytes(), original)
+        self.assertFalse(self.clicks)
 
     def test_unknown_error_stays_unknown(self):
         def check():
@@ -532,7 +533,7 @@ class DailyTests(unittest.TestCase):
     def test_focus_lost_until_the_resume_limit(self):
         view = self.view(self.run_daily(*[self.popup] * 3))
         self.assertTrue(view.headline.startswith('一键日常 · 邮件｜窗口失焦：'), view.headline)
-        self.assertIn('窗口恢复后继续 2/2 次', view.headline)
+        self.assertIn('窗口恢复后连续重进 2/2 次', view.headline)
         self.assertEqual(view.note.count('被打断（'), 1)  # 两次打断合并成一条
         self.assertIn('首次原因：所选窗口不在前台', view.note)
 
@@ -540,7 +541,7 @@ class DailyTests(unittest.TestCase):
         def covered(gateway):
             return blocked('目标被遮挡，停止点击。')
         view = self.view(self.run_daily(self.popup, covered, ModuleStatus.COMPLETED))
-        self.assertIn('「邮件」被打断（首次原因：所选窗口不在前台，已停止输入；之后：目标被遮挡，停止点击），窗口恢复后继续 2/2 次。',
+        self.assertIn('「邮件」被打断（首次原因：所选窗口不在前台，已停止输入；之后：目标被遮挡，停止点击），窗口恢复后连续重进 2/2 次。',
                       view.note)
         self.assertIn('首次原因：窗口失焦：所选窗口不在前台，已停止输入；之后：目标被遮挡，停止点击', view.detail)
 
@@ -553,7 +554,7 @@ class DailyTests(unittest.TestCase):
         view = self.view(self.run_daily(self.popup, ModuleStatus.COMPLETED))
         self.assertIn('｜已核验：', view.headline)
         self.assertIn('首次原因：窗口失焦：所选窗口不在前台', view.detail)
-        self.assertIn('次数：窗口恢复后继续 1/2 次', view.detail)
+        self.assertIn('次数：窗口恢复后连续重进 1/2 次', view.detail)
 
     def test_takeover(self):
         view = self.view(self.run_daily(lambda g: hard_stop('按下 F10，停止本次前台操作')))
@@ -659,7 +660,7 @@ class DailyTests(unittest.TestCase):
     def test_a_cause_with_its_own_count_keeps_the_resume_count(self):
         note = '提交前复读与已确认页面不一致 3 次，未发送，本项已停止'
         line = self.view(self.run_daily(self.popup, outcome(ModuleStatus.FAILED, note))).headline
-        self.assertIn('（提交前复读 3 次；窗口恢复后继续 1/2 次）', line)
+        self.assertIn('（提交前复读 3 次；窗口恢复后连续重进 1/2 次）', line)
 
     def test_note_differing_only_by_a_full_stop_is_not_repeated(self):
         detail = self.view(self.run_daily(outcome(ModuleStatus.FAILED, '某种新的说明。'))).detail
@@ -826,8 +827,8 @@ class HaltPriorityTests(unittest.TestCase):
             return blocked('所选窗口不在前台，已停止输入。')
         report = self.run_round(estate=[popup, self.partial()], mail=[self.not_returned()], roam=[])
         view = self.check(report, '邮件', '页面未识别', '停止后续自动模块')
-        self.assertNotIn('窗口恢复后继续', view.headline)  # 那是城市地产的次数
-        self.assertIn('窗口恢复后继续 1/2 次', view.detail)
+        self.assertNotIn('窗口恢复后连续重进', view.headline)  # 那是城市地产的次数
+        self.assertIn('窗口恢复后连续重进 1/2 次', view.detail)
         report = self.run_round(estate=[self.partial()], mail=[popup], roam=[], ready=False)
         self.check(report, '邮件', '窗口失焦', '停止后续自动输入')
 

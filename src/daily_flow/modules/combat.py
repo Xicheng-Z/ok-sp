@@ -43,7 +43,9 @@ def _patch(frame, x, y, r):
 def _icon(frame, x, y, r):
     h, w = frame.shape[:2]
     if r <= x < w-r and r <= y < h-r:
-        return frame[y-r:y+r+1, x-r:x+r+1, :3].astype(np.float32)
+        patch = frame[y-r:y+r+1, x-r:x+r+1, :3]
+        # 取通道极值无需浮点副本。模糊和中位数仍沿用 float32。
+        return patch if patch.dtype == np.uint8 else patch.astype(np.float32, copy=False)
     return _patch(frame, x, y, r)
 
 
@@ -78,11 +80,12 @@ def any_ultimate(frame, dx, dy):
     low = _darkest(icon)
     glow = float(np.percentile(_ring_mean(high, _HALO)-_ring_mean(high, _OUTER), 20))
     vivid = float(np.percentile(_ring_mean(high-low, _HALO), 20))
-    disc = low[_FAR < 30]
+    disc = low[_DISC].astype(np.float32, copy=False)
     drawn = np.count_nonzero(disc > 180) >= 260 or np.count_nonzero(disc > np.median(disc)+60) >= 300
     return bool(drawn and (glow >= 22 or glow >= 15 and vivid >= 40)), glow < 10 and vivid < 60
 
 
+_DISC = _FAR < 30
 _EIGHTHS = [(_FAR[28:109, 28:109] < 27) & (_SECTOR[28:109, 28:109]//2 == k) for k in range(8)]
 
 
@@ -94,14 +97,19 @@ def any_skill(frame, dx, dy):
     背景里的一道光也会这么亮，但盖不住整个图标：把圆盘分成八块，取第三暗的一块。亮着时它是键帽字的
     1.29 倍以上、比圆盘边缘亮 58 以上；灰图标最接近的一张是 1.24 倍、亮 38。"""
     import cv2
-    low = _darkest(_icon(frame, 1805+dx, 882+dy, 40))
+    low = _darkest(_icon(frame, 1805+dx, 882+dy, 40)).astype(np.float32, copy=False)
     far, soft = _FAR[28:109, 28:109], cv2.blur(low, (3, 3))
-    edge = float(np.percentile(low[(far > 30) & (far < 36)], 75))
     light = float(np.sort(soft[far < 27])[-150:].mean())
-    key = np.sort(_darkest(_icon(frame, 1768+dx, 898+dy, 8)), axis=None)
-    letter, cap = float(key[-40:].mean()), float(key[len(key)//2])
-    stroke = sorted(float(np.sort(soft[part])[-19:].mean()) for part in _EIGHTHS)[2]
-    lit = light >= 180 or letter-cap >= 30 and stroke >= 1.15*letter and stroke-edge >= 50
+    lit = light >= 180
+    if not lit:
+        key = np.sort(_darkest(_icon(frame, 1768+dx, 898+dy, 8)), axis=None).astype(np.float32, copy=False)
+        letter, cap = float(key[-40:].mean()), float(key[len(key)//2])
+        if not letter-cap >= 30:
+            return False, light <= 175
+    edge = float(np.percentile(low[(far > 30) & (far < 36)], 75))
+    if not lit:
+        stroke = sorted(float(np.sort(soft[part])[-19:].mean()) for part in _EIGHTHS)[2]
+        lit = stroke >= 1.15*letter and stroke-edge >= 50
     return lit and edge < 170, not lit and light <= 175
 
 
@@ -564,9 +572,14 @@ class Decision:
             self.locked_until[flag] = now + RECEIPT_WINDOW
 
     def not_sent(self, action):
-        """遮挡使这次按键没有发出：开场锁敌和 Q/E 恢复为未派发。提示由 PROMPT_STALE 作废，无需处理。"""
+        """按下前放弃，撤销预占。已经送到驱动的操作不能走这里。"""
         if action == 'lock':
             self.opening = True
+        elif action == 'finish':
+            # 选中追击时旧冷却已结束。只作废这次红圈证据，不打断防御与技能的记录。
+            self.finish_after = self.until = 0
+            if self.previous is not None:
+                self.previous = dict(self.previous, finish=False)
         self.consumed.pop(action, None)
 
     def interrupt(self, now=None, sighted=(), offline=0.):
@@ -772,7 +785,11 @@ def _cursor_covered(native):
             and win32gui.WindowFromPoint(pos) != native.target)
 
 
-def _check_manual_skills(guard=None):
+class _StaleFinish(Exception):
+    """追击依据已过期，未按下 F。"""
+
+
+def _check_manual_skills(guard=None, *, finish=False):
     import win32api
     from time import monotonic, sleep
     # 实时辅助：玩家碰一下 Q/E 不停手，等松开再继续；按住不放时由 guard 判定为接管。
@@ -780,12 +797,14 @@ def _check_manual_skills(guard=None):
     while any(win32api.GetAsyncKeyState(k) & 0x8000 for k in (69, 81)):
         if monotonic() < end:
             guard()
+            if finish:
+                raise _StaleFinish
             sleep(.02)
             continue
         raise RuntimeError('检测到手动技能按键，停止战斗任务')
 
 
-def _controller(native, guard, on_attempt=None, *, own_left=False):
+def _controller(native, guard, on_attempt=None, *, own_left=False, finish=False):
     # OK 的 _key_controller('left') 表示键盘左方向，左右鼠标复用其鼠标映射。
     # The child-session adapter performs foreground, cursor and manual-key checks
     # inside the child session; host Win32 helpers must not be called for it.
@@ -794,7 +813,9 @@ def _controller(native, guard, on_attempt=None, *, own_left=False):
     if own_left:
         native._wait_keys_clear(guard, ours=1)
     elif hasattr(native, '_wait_keys_clear'):
-        native._wait_keys_clear(guard)
+        waited = native._wait_keys_clear(guard)
+        if finish and waited:
+            raise _StaleFinish
     else:
         native.clickable()
     # 子会话和后台都由驱动选择输入设备，不能碰宿主桌面的鼠标。
@@ -811,10 +832,10 @@ def _controller(native, guard, on_attempt=None, *, own_left=False):
         else:
             import win32gui
             if win32gui.GetForegroundWindow() == native.target:
-                _check_manual_skills(guard)
+                _check_manual_skills(guard, finish=finish)
         return driver_controller
     import win32api, win32gui
-    _check_manual_skills(guard)
+    _check_manual_skills(guard, finish=finish)
     def controller(button):
         if button not in ('left', 'right', 'middle'):
             if button.isdigit() and win32api.GetAsyncKeyState(ord(button)) & 0x8000:
@@ -866,7 +887,9 @@ class Attack(NamedTuple):
 def send_action(native, flag, guard, *, on_attempt=None):
     from src.daily_flow.key_runtime import hold_keys
     key, seconds = (flag.key, .05) if isinstance(flag, Attack) else KEYS[flag]
-    hold_keys(_controller(native, guard, on_attempt), (key,), seconds, guard)
+    controller = (_controller(native, guard, on_attempt, finish=True) if flag == 'finish'
+                  else _controller(native, guard, on_attempt))
+    hold_keys(controller, (key,), seconds, guard)
 
 
 class AttackHold:
@@ -1307,6 +1330,12 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
 
                 def attempted():
                     stamp = monotonic()
+                    # 三种模式都已取得控制器，尚未按下。F 也能交互，取帧到派发沿用战斗帧时限，
+                    # 识别完成后的等待另限制在一次提示配对间隔内。期间取过别的帧也要重认。
+                    if action == 'finish' and (
+                            stamp - recognition_start > frame_limit or stamp - now > PROMPT_PAIR
+                            or getattr(task.executor, '_last_frame_time', None) != gate._time):
+                        raise _StaleFinish
                     evidence.attempted(action, stamp)
                     decision.attempted(action, stamp)
 
@@ -1322,6 +1351,9 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                         send_action(native, action, guard, on_attempt=attempted)
                         if sender is not None and action in OPTIONAL:
                             sender.defended()
+                except _StaleFinish:
+                    decision.not_sent(action)
+                    continue
                 except CursorCovered as error:
                     decision.not_sent(action)
                     wait_cover(error)

@@ -37,6 +37,31 @@ CLUE_CLICKS = 30    # 找线索最多点几下
 BOARD_STEPS = 16    # 走向告示板最多几小步
 BOARD_TRIES = 3     # 「前往万事公契栏」连同没反应时的补点，最多点几次
 PICKS = 3           # 点开的海报和告示板上选中的对不上时，最多重挑几次
+LEAD_JITTER_PX = 8  # 前置目标头像半径 70–92 像素；霍夫圆心相邻帧抖动不超过此值仍视为同一头像
+
+
+def _same_leads(first, second) -> bool:
+    """两帧头像能一一配对，每对完成状态相同，圆心横纵偏移各不超过容差。"""
+    if len(first) != len(second):
+        return False
+    paired = {}
+
+    def match(i, visited):
+        (x, y), complete = first[i]
+        for j, ((ox, oy), other_complete) in enumerate(second):
+            if j in visited or complete != other_complete:
+                continue
+            dx, dy = abs(float(x) - float(ox)), abs(float(y) - float(oy))
+            if not (dx <= LEAD_JITTER_PX and dy <= LEAD_JITTER_PX):
+                continue
+            # 候选重叠时，先给占用这个位置的头像另找配对，避免遍历顺序影响结果。
+            visited.add(j)
+            if j not in paired or match(paired[j], visited):
+                paired[j] = i
+                return True
+        return False
+
+    return all(match(i, set()) for i in range(len(first)))
 
 
 @dataclass(frozen=True)
@@ -148,34 +173,60 @@ class BountyRun(PageRun):
         return self.act(lambda: self.click('portrait', point), lambda frame: self.sheet(frame) == SHUT,
                         lambda frame: ui.panel(frame, self.task), '没有打开目标说明')
 
-    def choose(self):
+    def choose(self, *, revealed=False):
         """点开下一个目标，停在它的说明上。悬赏目标解锁了就选它，否则挑一个没做的前置，先挑要打的。"""
         task = self.task
-        named = lambda frame: bool(ui.target(frame, task))
         self.close_panel()
-        found = self.wait(lambda frame: ui.leads(frame, task), 4) or ()     # 头像都摆好了，页面才算打开完
+        peak_leads = 0  # 本轮所有有效读帧的峰值，含恢复前的读数。揭晓后另起一轮。
+
+        def named(frame):
+            return bool(ui.target(frame, task))
+
+        def read_leads(frame):
+            nonlocal peak_leads
+            seen = ui.leads(frame, task)
+            if seen:
+                peak_leads = max(peak_leads, len(seen))
+            return seen
+
+        found = self.wait(read_leads, 4, same=_same_leads) or ()     # 头像都摆好了，页面才算打开完
         known = self.wait(named, 1.5)   # 有的悬赏目标起初是个问号，没有名字
+        big_ready = '未检查'
         if known:
             panel = self.look_at(ui.BIG)
+            big_ready = panel.ready
             if panel.ready:
                 return panel
             self.close_panel()
         left, talk = [point for point, complete in found if not complete], None
+        lead_locked = 0
         for point in left:
             panel = self.look_at(point)
             if panel.ready and not panel.fight:     # 敌人预览可能晚一点才显示
                 panel = self.wait(lambda frame: (seen := ui.panel(frame, task)) and seen.fight and seen, 1.5) or panel
             if panel.ready and (panel.fight or point == left[-1]):
                 return panel
-            talk = point if panel.ready else talk
+            if panel.ready:
+                talk = point
+            else:
+                lead_locked += 1
             self.close_panel()
         if talk:
             return self.look_at(talk)
-        if left or known or not found:
+        # 已确认揭晓后，即使名字暂时读不到，也不能再按问号目标补点。
+        if left or known or not found or revealed:
+            log = getattr(task, 'log_info', None)
+            if callable(log):
+                status = 'True' if known or revealed else '未确认'
+                log(
+                    f'悬赏缉录选目标诊断：目标已揭晓={status}，大头像可追踪={big_ready}，'
+                    f'稳定前置={len(found)}（未完成={len(left)}，不可追踪={lead_locked}），'
+                    f'瞬时最高前置={peak_leads}'
+                )
             raise RuntimeError('悬赏目标还没解锁，也没有能追踪的前置目标')
         # 问号目标的线索找齐了：点一下才揭晓，同时多出新的前置。
         self.act(lambda: self.click('portrait', ui.BIG), lambda frame: not named(frame), named, '线索找齐了，但没有揭晓悬赏目标')
-        return self.choose()
+        return self.choose(revealed=True)
 
     # ---- 路上 ----
     def travel(self, name, still):

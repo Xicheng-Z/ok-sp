@@ -1,5 +1,5 @@
 """跨模块提交记录。结果不明时保留记录，任何模块都不得自动清除。"""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 import fnmatch
 from functools import wraps
@@ -61,7 +61,7 @@ def _list_names(folder: Path) -> list[str]:
 
 def _matching(folder: Path, names: list[str], pattern: str) -> list[Path]:
     # fnmatch 按平台规则比较大小写，与 Path.glob 在 Windows 上不区分大小写一致。
-    return sorted(folder / name for name in names if fnmatch.fnmatch(name, pattern))
+    return sorted(folder / name for name in fnmatch.filter(names, pattern))
 
 
 class PendingOperationError(RuntimeError):
@@ -80,6 +80,7 @@ class ActionJournal:
                  kind=DAILY):
         self._root = Path(path)
         self.kind = kind
+        self._scope_paths = {}
         self.path = self._root if kind == DAILY else self._path(kind)
         self.legacy_path = Path(legacy_path)
         self._written = None
@@ -90,6 +91,90 @@ class ActionJournal:
     auto_file = False
     filed = False
     filed_result = None
+
+    def file_previous(self, lease, previous=None, *, shared_budget=None):
+        """只处理新一轮开始时已存在的快照。专用核对后传回原快照，不能重新选取。"""
+        lease.assert_valid()
+        if self.kind != DAILY or self._writing:
+            return []
+        from src.daily_flow.window_retry import INTERRUPTIONS
+
+        def clear():
+            return (INTERRUPTIONS.hard_stop is None and INTERRUPTIONS.blocked is None
+                    and _exists(self._root) is False and _exists(self.legacy_path) is False
+                    and not self.blocker_paths()
+                    and not any(blocks_all_inputs(r) for r in self.scoped_records().values()))
+
+        filed = []
+        for record in (self.scoped_records() if previous is None else previous).values():
+            if blocks_all_inputs(record) or record.kind == VINE_SHOP:
+                continue
+            if record.cost is None or (record.cost and shared_budget is None):
+                continue  # 未核对的消费只能由能预留对应点数的一键日常收起。
+            try:
+                if not clear():
+                    break
+                archive_checked_record(
+                    record, journal=self, lease=lease, can_release=clear,
+                    basis='重新开始前留存上轮记录，未确认游戏到账',
+                    note='没核对，按已经扣过算。不计入到账或已核验次数，不补领。',
+                    status=_UNCHECKED)
+            except (OSError, PendingOperationError, PendingArchiveError):
+                break  # 原件或事务保护继续生效，不在本轮重试。
+            filed.append(record)
+        return filed
+
+    def filed_today(self, today):
+        """今天重新开始时收起来、还没核对的付费记录，各带着可能花掉的点数。返回 (记录, 算不准的分项)。
+
+        原件移走后锁就没了，那些点数却可能真的花掉了，再次重新开始时仍要替它们留着上限。
+        today(时刻) 说明那一刻算不算今天。原件和结果成对核对，是哪一项看文件名，不看可能写坏的内容：
+        核对过的（含手动归档）和没归档成、原件还在原位的不用管；结果缺了、状态不认识或两边对不上，就是算不准。"""
+        folder, found = self._root.parent / ARCHIVE_DIR_NAME, {}
+        kinds = {path.stem: (kind, path) for kind, path in _record_paths(self) if kind in _ENERGY | _TRIPS}
+        names = set(_list_names(folder))
+        pairs = {m[0]: m for name in sorted(names) if (m := _ARCHIVED_NAME.match(name)) and m['stem'] in kinds}
+        originals, verified, uncertain, manual = {}, set(), set(), set()
+        for base, name in pairs.items():
+            kind, path = kinds[name['stem']]
+            if kind not in originals:
+                originals[kind] = _snapshot(kind, path)
+            original = originals[kind]
+            try:
+                meta = json.loads(_read_capped(folder / f'{base}.result.json') or b'')
+                status = meta['status'] if isinstance(meta['status'], str) else ''
+            except (OSError, ValueError, KeyError, TypeError, RecursionError):
+                meta, status = {}, ''
+            kept = next((n for n in (f'{base}.json', f'{base}.released.json') if n in names), None)
+            record = _snapshot(kind, folder / kept) if kept else None
+            # 摘要覆盖花费说明。旧结果没有单列点数，按配对原件解析。
+            key = (kind, record.digest if record else None)
+            paired = (record and record.archivable
+                      and meta.get('kind') == kind and meta.get('sha256') == record.digest
+                      and meta.get('created_at') == record.created_at and meta.get('operation') == record.operation
+                      and meta.get('cost', record.cost) == record.cost)
+            if original and original.digest and record and original.digest == record.digest:
+                continue  # 原位锁仍有效，本轮移出时才预留。
+            if paired and status == '已归档':
+                verified.add(key)
+                manual.add(key)
+                continue
+            if paired and status == _UNCHECKED and record.cost is not None:
+                verified.add(key)
+                if record.cost and today(datetime.fromisoformat(record.created_at)):
+                    found[key] = record
+                continue
+            # 对不上时，任一时间落在今天就不能退回额度。
+            times = [record.created_at if record else '', meta.get('created_at')]
+            try:
+                stamp = datetime.strptime(name['stamp'], '%Y%m%d-%H%M%S').astimezone()
+            except (ValueError, OverflowError, OSError):
+                uncertain.add(key)
+                continue
+            if today(stamp) or any(today(datetime.fromisoformat(t)) for t in times if _valid_time(t)):
+                uncertain.add(key)
+        # 中断留下的副本可能早于同一笔的完整归档，等全部核对后再判定。
+        return [record for key, record in found.items() if key not in manual], {kind for kind, _ in uncertain - verified}
 
     def file_unverified(self, lease, previous=None):
         """仅留档已知的非扣费分项；复用原归档保护，明确结果未核对。"""
@@ -139,7 +224,10 @@ class ActionJournal:
         return True
 
     def _path(self, kind):
-        return self._root.with_name(self._root.stem + '-' + kind.replace('_', '-') + '.json')
+        # 只复用路径对象。每次执行仍重新检查文件、保护标记与内容。
+        if kind not in self._scope_paths:
+            self._scope_paths[kind] = self._root.with_name(self._root.stem + '-' + kind.replace('_', '-') + '.json')
+        return self._scope_paths[kind]
 
     def for_module(self, module_id):
         if module_id not in _SCOPES or module_id == self.kind:
@@ -474,6 +562,9 @@ class ActionJournal:
 # 不是到账确认：不领取、不重跑、不增加已核验次数，也不清空其他记录。
 
 ARCHIVE_DIR_NAME = 'pending-archive'
+_UNCHECKED = '已归档，结果未核对'
+# 归档的副本、移出的原件和结果文件同名，只有后缀不同；时间戳的写法见 _new_stamp
+_ARCHIVED_NAME = re.compile(r'(?P<stem>.+)-(?P<stamp>\d{8}-\d{6})-\d{9}-[^.]+(?=\.)')
 _MAX_RECORD_BYTES = 64 * 1024
 _UNREADABLE_STATUS = '记录无法读取'
 _ENERGY = {'training', 'hotel', 'weekly_review'}
@@ -505,6 +596,25 @@ def lock_for(locks, scope):
 def added_since_start(record, initial_digests):
     return (getattr(record, 'kind', record) not in _IN_GAME_SCOPES
             and getattr(record, 'digest', None) not in initial_digests)
+
+
+_COSTS = re.compile(r'(?:精力|空闲行程) (?P<before>\d+) → (?P<after>\d+)|标价 (\d+)，|消耗 (\d+) 精力|空闲行程减少 (\d+)，')
+_OTHER_COSTS = {'gift:gift_buy', 'training:energy_potion'}
+
+
+def _possible_cost(record, effect):
+    """没看清的那一笔最多可能花掉多少精力或空闲行程。免费是 0，其他消费或读不出是 None。"""
+    if record.kind in _IN_GAME_SCOPES | {'hotel_perks'} or record.operation in _OTHER_COSTS:
+        return None
+    if record.kind not in _ENERGY | _TRIPS or record.operation == 'training:training_restart':
+        return 0
+    if not (match := _COSTS.search(effect)):
+        return None
+    if match['before']:
+        cost = int(match['before']) - int(match['after'])
+    else:
+        cost = int(next(n for n in match.groups()[2:] if n))
+    return cost if cost > 0 else None
 
 
 def blocks_all_inputs(record) -> bool:
@@ -594,6 +704,7 @@ class PendingRecord:
     status: str
     archivable: bool
     refusal: str = ''
+    cost: int | None = None  # 可预留的点数，免费为 0，不能自动处理为 None
 
     @property
     def title(self) -> str:
@@ -604,6 +715,11 @@ class PendingRecord:
         if self.kind in _SCOPES and not self.archivable:
             return '记录异常，阻止所有新的自动输入。'
         return _KIND_TEXT[self.kind][1]
+
+    @property
+    def restart_note(self):
+        spent = f'可能已经花了 {self.cost} 点{"精力" if self.kind in _ENERGY else "空闲行程"}，' if self.cost else ''
+        return f'上次{_SCOPES[self.kind]}那一笔没看清，{spent}已收起来，不计到账。'
 
     def check_hint(self) -> str:
         return _check_text(self.kind, self.operation) + '能确认结果后再归档；不能确认时保留记录。'
@@ -650,7 +766,13 @@ def _snapshot_with_data(kind: str, path: Path) -> tuple[PendingRecord | None, by
                              '记录文件异常过大，不能在助手内归档。'), None
     fields = _legacy_fields(data) if kind == LEGACY_ESTATE else _json_record_fields(kind, data)
     operation, created, status, refusal = fields
-    return PendingRecord(kind, path.name, _digest(data), operation, created, status, not refusal, refusal), data
+    record = PendingRecord(kind, path.name, _digest(data), operation, created, status, not refusal, refusal)
+    if record.archivable and kind in _SCOPES:
+        try:
+            record = replace(record, cost=_possible_cost(record, json.loads(data)['expected_effect']))
+        except ValueError:
+            pass  # 数字过长，不能预留。
+    return record, data
 
 
 def _record_paths(journal: 'ActionJournal') -> list[tuple[str, Path]]:
@@ -858,6 +980,7 @@ def archive_checked_record(record: PendingRecord, *, journal: ActionJournal, lea
             'archived_file': target.name,
             'kind': record.kind,
             'operation': current.operation,
+            'cost': current.cost,
             'created_at': current.created_at,
             'sha256': record.digest,
             'archived_at': _now(),

@@ -31,7 +31,8 @@ def recover_addin(frame, features, x):
     scores, boxes, templates = {}, {}, {}
     for key in BEANS + CUPS + EXTRAS:
         name = 'sp_auto_coffee_' + key
-        if not features.feature_exists(name):
+        feature = features.get_feature_by_name(frame, name)
+        if feature is None:
             return None, '缺少订单模板'
         # 在当前格内取每种候选的最高分，不与邻格已识别的牛奶、杯型等比较。
         hits = features.find_feature(frame, name, x=(x-49)/1920, y=208/1080,
@@ -45,7 +46,7 @@ def recover_addin(frame, features, x):
                 return None, '候选越界或无效'
             scores[key] = float(box.confidence)
             boxes[key] = box
-            templates[key] = features.feature_dict[name].mat
+            templates[key] = feature.mat
 
     note = '香草/榛果/焦糖 ' + '/'.join(f'{scores[k]:.3f}' if k in boxes else '<0.50' for k in SYRUPS)
     best, second = sorted(scores, key=scores.get, reverse=True)[:2]

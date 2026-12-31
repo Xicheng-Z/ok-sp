@@ -28,11 +28,9 @@ from src.daily_flow.contracts import ModuleResult, ModuleStatus
 from src.daily_flow.daily_checkpoint_runtime import create_recorder_for_task, plan_order_and_digest
 from src.daily_flow.report import (HEADLINE, PENDING_ROW, RESULT_COUNTS, RESULT_PREFIX, display_reason, insert_skipped,
                                    final_modules, report_failure, result_rows)
-from src.daily_flow.window_retry import INTERRUPTIONS
+from src.daily_flow.window_retry import INTERRUPTIONS, WindowRetry
 
 
-# 弹窗或失焦后等待窗口恢复的上限（秒）。超时则停止后续自动输入。
-RESUME_WAIT_SECONDS = 60
 TIMEOUT = '总超时（秒）'
 WEEKLY_TOGGLE = '自动重案回顾'
 
@@ -505,9 +503,7 @@ class DailyUnifiedTask(BaseSPTask):
 
     def wait_window_ready(self, lease, gateway):
         """弹窗或失焦后只读等待：不切前台、不发送输入。窗口连续 2 秒可用才继续。"""
-        from time import monotonic
         from src.estate_live import window_ready
-        from src.daily_flow.window_retry import wait_until_ready
 
         def check():
             self.check_runtime()
@@ -516,8 +512,7 @@ class DailyUnifiedTask(BaseSPTask):
                 raise RuntimeError('有待核验记录或已超时，不再等待')
 
         try:
-            return wait_until_ready(window_ready, check=check, sleep=self.sleep, clock=monotonic,
-                                    timeout=RESUME_WAIT_SECONDS)
+            return WindowRetry(self, check=check).wait(INTERRUPTIONS.probe or window_ready, gateway)
         except RuntimeError as error:
             self.info_set('窗口打断', f'停止等待：{error}')
             return False
@@ -565,6 +560,8 @@ class DailyUnifiedTask(BaseSPTask):
             nonlocal last_report
             last_report = rep
             if stage == 'acquired':
+                if self.shared_budget is not None:
+                    self.shared_budget.check_records(journal)
                 _started()
                 return
             if self.shared_budget is not None:
@@ -580,9 +577,8 @@ class DailyUnifiedTask(BaseSPTask):
             self._daily_simple_confirmed = False
             journal = ActionJournal()
             journal.auto_file = not weekly_only
-            if self.shared_budget is not None:
-                self.shared_budget.check_records(journal)
             gateway = ActionGateway(self, journal)
+            self._window_gateway = gateway
             self.clear_results()
             modules = self.build_modules()
             more = extras.chosen(config)
@@ -605,7 +601,7 @@ class DailyUnifiedTask(BaseSPTask):
             orchestrator = DailyOrchestrator(
                 self, modules, gateway, config=config,
                 propagate_exceptions=(FinishedException, TaskDisabledException),
-                on_progress=_on_progress, extra_schedule=schedule if more else None)
+                on_progress=_on_progress, new_round=True, extra_schedule=schedule if more else None)
             report = orchestrator.run()
             last_report = report
             orders = {module.module_id: getattr(module, 'order', 0) for module in modules}
@@ -647,6 +643,7 @@ class DailyUnifiedTask(BaseSPTask):
             self._result_frames = None
             self._started_extras = None
             self._extra_started = None
+            self._window_gateway = None
             self._checkpoint_progress = None
             self.checkpoint_journal = None
             recorder.close()
@@ -695,7 +692,7 @@ class DailyUnifiedTask(BaseSPTask):
         module = DailyTraining(target)
         with daily_order.aside(daily):
             run = DailyOrchestrator(daily, [module], ActionGateway(daily, self.checkpoint_journal),
-                                    config=settings, propagate_exceptions=(FinishedException, TaskDisabledException)).run()
+                                    config=settings, new_round=False, propagate_exceptions=(FinishedException, TaskDisabledException)).run()
         report.notes += run.notes
         for module_id in run.unconfirmed_modules:
             report.mark_unconfirmed(module_id)
@@ -728,7 +725,7 @@ class DailyUnifiedTask(BaseSPTask):
         # 补领沿用这轮的日常记录与留档模式，不能另开一套规则。
         journal = getattr(self, 'checkpoint_journal', None) or ActionJournal()
         with daily_order.aside(self):
-            again = DailyOrchestrator(self, modules, ActionGateway(self, journal), config=config,
+            again = DailyOrchestrator(self, modules, ActionGateway(self, journal), config=config, new_round=False,
                                       propagate_exceptions=(FinishedException, TaskDisabledException)).run()
         fine = ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_NO_WORK
         earlier = {module.module_id for module in report.modules if module.status in fine}

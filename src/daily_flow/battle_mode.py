@@ -260,7 +260,7 @@ def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None
             point = unique_hit(screen, features, spec, threshold)
             if not point and not recognize and key in ('settings_empty', 'settings_empty_lower'):
                 # 900p 放大后空圈会错半个像素，和键帽一样放大对齐，仍要认到空圈。
-                ring = features.feature_dict.get(spec.name)
+                ring = features.get_feature_by_name(screen, spec.name)
                 return ring and key_inside(screen, ring.mat, (x+10, y+7, r-10, b-7))
             if point:
                 seen.add(key)

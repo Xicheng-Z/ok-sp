@@ -14,7 +14,111 @@ from src import child_session_runtime as rt
 from tests.child_agent_fakes import FakeAgentClient, WireClient
 
 
+@unittest.skipUnless(importlib.util.find_spec("ok"), "需要 ok-script")
 class TrainingTurnTests(unittest.TestCase):
+    def test_sizing_during_aim_watch_keeps_first_stop_across_focus_changes(self):
+        from src import child_session_agent as agent
+        player = SimpleNamespace(touched=False)
+        owner = SimpleNamespace(_ok_aim_player=player)
+        result = dict(exists=True, foreground=False, down=[])
+        agent._latch_if_unsafe(owner, result, sizing=True)
+        self.assertTrue(result['aim_watched'])
+        self.assertFalse(result['safety_stop'])
+        player.touched = True
+        agent._latch_if_unsafe(owner, result, sizing=True)
+        self.assertTrue(result['safety_stop'])
+        self.assertEqual(result['stop_reason'], 'manual')
+        player.touched = False
+        result.update(foreground=True, down=[agent.F10_VK])
+        agent._latch_if_unsafe(owner, result)
+        self.assertEqual(result['stop_reason'], 'manual')
+        result.update(down=[])
+        agent._latch_if_unsafe(owner, result)
+        self.assertTrue(result['safety_stop'])
+
+    def test_agent_latches_real_motion_only_while_watching(self):
+        from src import child_session_agent as agent
+        player = Mock(touched=False)
+        player.listener.is_alive.return_value = False
+        context = Mock()
+        context.__enter__ = Mock(return_value=player)
+        player.__exit__ = Mock()
+        owner = SimpleNamespace()
+        with patch('src.daily_flow.player_input.PlayerInput', return_value=context):
+            agent._aim_watch(owner, True)
+            result = dict(exists=True, foreground=True)
+            agent._latch_if_unsafe(owner, result)
+            self.assertFalse(result['safety_stop'])
+            player.touched = True
+            agent._latch_if_unsafe(owner, result)
+            self.assertTrue(result['safety_stop'])
+            self.assertTrue(agent._manual_pressed(owner))
+            agent._aim_watch(owner, False)
+            player.__exit__.assert_called_once()
+            self.assertFalse(agent._aim_taken(owner))
+
+    def test_takeover_during_shutdown_is_latched_before_reenable(self):
+        from src import child_session_agent as agent
+        player = Mock(touched=False)
+        player.__exit__ = Mock()
+        player.listener.join.side_effect = lambda _: setattr(player, 'touched', True)
+        player.listener.is_alive.return_value = False
+        owner = SimpleNamespace(_ok_aim_player=player)
+        self.assertTrue(agent._aim_watch(owner, False)['safety_stop'])
+        self.assertIsNone(owner._ok_aim_player)
+        self.assertTrue(owner._ok_stop_latch)
+
+    def test_listener_timeout_never_installs_a_second_listener(self):
+        from src import child_session_agent as agent
+        player = Mock()
+        player.__exit__ = Mock()
+        player.listener.is_alive.return_value = True
+        owner = SimpleNamespace(_ok_aim_player=player)
+        with self.assertRaises(TimeoutError):
+            agent._aim_watch(owner, False)
+        self.assertTrue(agent._aim_watch(owner, True)['safety_stop'])
+        self.assertIs(owner._ok_aim_player, player)
+
+    def test_watch_agent_error_is_specific_and_final_takeover_stops(self):
+        from ok.child_session.protocol import AgentError
+        adapter, client, _ = make_adapter()
+        driver = adapter.foreground_input()
+        def sweep():
+            driver.training_aim_sweep('right', lambda: None, lambda: None, max_seconds=1.)
+        with patch.object(client, 'call', side_effect=AgentError('unknown command ok_aim_watch')):
+            with self.assertRaisesRegex(RuntimeError, '旧版本'):
+                sweep()
+        with patch.object(client, 'call', side_effect=AgentError('connection failed')):
+            with self.assertRaises(AgentError):
+                sweep()
+        with (patch.object(driver, '_watched_aim', return_value=None),
+              patch.object(client, 'try_call', return_value=dict(aim_watched=False, safety_stop=True))):
+            with self.assertRaisesRegex(RuntimeError, rt.MANUAL_INPUT):
+                sweep()
+
+    def test_stop_during_probe_suppresses_move_and_acceleration_uses_real_cursor(self):
+        for stop in (True, False):
+            adapter, client, _ = make_adapter()
+            with self.subTest(stop=stop), patch.object(rt, '_f10_pressed', return_value=False):
+                driver = adapter.foreground_input()
+                def cycle(*, stop_event, send_step, **kwargs):
+                    probe = driver._probe
+                    def sample(*args):
+                        reply = probe(*args)
+                        if stop:
+                            stop_event.set()
+                        elif 'move_relative' in client.names() and not args:
+                            reply['cursor_client'] = [driver.size[0] - 1, 300]
+                        return reply
+                    with patch.object(driver, '_probe', side_effect=sample):
+                        send_step(1)
+                with patch.object(rt, 'training_aim_cycle', side_effect=cycle):
+                    driver.training_aim_sweep('right', lambda: None, lambda: None, max_seconds=1.)
+                self.assertEqual(client.names().count('move_relative'), int(not stop))
+                self.assertEqual(client.names().count('move'), 1 if stop else 2)
+                self.assertFalse(client.aim_watched)
+
+
     def test_training_aim_worker_inherits_task_context(self):
         from contextvars import ContextVar
         from threading import current_thread

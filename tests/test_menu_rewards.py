@@ -308,7 +308,8 @@ class MenuVision(unittest.TestCase):
         native = FakeDriver()
         task.executor.method = SimpleNamespace(hwnd_window=native.hwnd_window)
         task.executor.interaction = SimpleNamespace(foreground_input=lambda: native)
-        task.executor.feature_set = SimpleNamespace(check_size=lambda _: True, feature_exists=lambda _: True)
+        task.executor.feature_set = SimpleNamespace(check_size=lambda _: True, feature_exists=lambda _: True,
+                                                    get_feature_by_name=lambda frame, name: None)
         task.executor._last_frame_time = 1
         task.ocr = self.task.ocr
         task.config['自动执行授权'] = True

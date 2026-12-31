@@ -188,6 +188,21 @@ class ClaimOnceTests(TestCase):
                     self.assertEqual(reward.decline(NS(sleep=lambda s: None), native, lambda: None, lambda: None), closed)
                 self.assertEqual(clicks, [('hotel_放弃', (620, 760))]*min(lost+1, 3))
 
+    def test_focus_lost_after_claim_cannot_resubmit(self):
+        from src.daily_flow.window_retry import WindowTemporarilyBlocked
+
+        def interrupted(*args):
+            self.click(*args)
+            raise WindowTemporarilyBlocked('领奖后失焦')
+
+        self.native.click_client.side_effect = interrupted
+        with self.assertRaisesRegex(RuntimeError, '结果不明，已保留记录，不重试'):
+            self.claim(*[offer()] * 4)
+        self.assertTrue(self.journal.has_pending())
+        with self.assertRaises(RuntimeError):
+            self.claim(*[offer()] * 4)
+        self.assertEqual(len(self.pressed), 1)
+
     def test_unclear_result_keeps_the_record_and_is_never_resent(self):
         ready = [offer()]*4
         for after, last, frames, cause in (

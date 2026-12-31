@@ -2,6 +2,9 @@
 from functools import lru_cache
 
 SYMBOLS = {
+    'zoom_in': '<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="10" cy="10" r="7"/><path d="M10 7v6M7 10h6M15 15l6 6"/></g>',
+    'mobile_view': '<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2"><rect x="5" y="1.5" width="14" height="21" rx="3"/><path d="M10 19h4"/></g>',
+    'copy': '<g fill="none" stroke="currentColor" stroke-width="2"><rect x="8" y="8" width="13" height="14" rx="3"/><path d="M5 17a3 3 0 0 1-3-3V5a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3"/></g>',
     'heart': '<path d="M12 21C10 19.3 2 14.2 2 8.3a5.4 5.4 0 0 1 10-2.8 5.4 5.4 0 0 1 10 2.8C22 14.2 14 19.3 12 21Z"/>',
     'grid': '<path d="M7 3.5h2.6c.8 0 1.4.6 1.4 1.4V11H3.5V7A3.5 3.5 0 0 1 7 3.5zM13 4.9c0-.8.6-1.4 1.4-1.4H17A3.5 3.5 0 0 1 20.500 7v4H13zM3.500 13H11v6.100c0 .8-.6 1.400-1.400 1.400H7A3.500 3.500 0 0 1 3.500 17zM13 13h7.500v4a3.500 3.500 0 0 1-3.500 3.500h-2.600c-.8 0-1.400-.6-1.400-1.400z"/>',
     'log': '<path fill-rule="evenodd" d="M8 3h8a4 4 0 0 1 4 4v10a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4V7a4 4 0 0 1 4-4zm.5 4.700a1 1 0 0 0 0 2h7a1 1 0 0 0 0-2zm0 3.800a1 1 0 0 0 0 2h7a1 1 0 0 0 0-2zm0 3.800a1 1 0 0 0 0 2h4a1 1 0 0 0 0-2z"/>',

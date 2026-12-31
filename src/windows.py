@@ -125,6 +125,20 @@ def configure(config):
         config['supported_resolution'] = dict(NATIVE_SUPPORTED_RESOLUTION)
 
 
+def respect_remote_desktop_focus(app) -> None:
+    """图形助手运行在远程桌面内时，允许玩家切窗。独立子会话由自己的 agent 管理。"""
+    dm = getattr(app, 'device_manager', None)
+    if not getattr(dm, 'in_child_session', False) or app.should_init_task_manager_headless():
+        return
+    from ok.device.capture_methods.hwnd_window import HwndWindow
+    window = dm.hwnd_window
+    if isinstance(window, HwndWindow) and window.device_manager is dm:
+        # OK 3.0.26 在空闲时也会轮询置前。仅关闭此跟踪实例的自动置前，
+        # 不改会话标记、实际前台检测或任务启动时显式调用的 bring_to_front。
+        window._should_keep_on_top = lambda: False
+        _log('远程桌面窗口允许手动切换，已关闭游戏窗口的周期性置前')
+
+
 def connect_child_session():
     """普通窗口提供原生子会话页。OK 会把 ChildSession 列在 WGC 之后供切换。"""
     from src.config import child_session_config
@@ -155,7 +169,7 @@ def game_config(*, diagnostics=False):
     config = build_config(GAME_EXE, GAME_CLASS, GAME_TITLE_RE, diagnostics=diagnostics)
     if not diagnostics:
         config['windows'].update(capture_method=['WGC'], interaction=[地产前台键鼠, 后台PostMessage, 后台WindowPos])
-        config.update(game_name='白银之城', start_timeout=120, oksp_start_from_ui=True)
+        config.update(game_name='白银之城', start_timeout=300, oksp_start_from_ui=True)
     return config
 
 

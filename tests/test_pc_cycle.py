@@ -1073,7 +1073,7 @@ class OverlayCloseOcrFallbackTests(unittest.TestCase):
             return None
 
         with patch.object(pc_ui, 'unique_hit', fake_hit):
-            return pc_ui.read_pc(frame, task, object(), 'mail')
+            return pc_ui.read_pc(frame, task, None, 'mail')
 
     def test_title_with_close_ocr_fallback_detects_overlay(self):
         snap = self._read_overlay(True, '点击空白区域关闭')

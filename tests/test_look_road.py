@@ -95,6 +95,92 @@ class RouteClicks(TestCase):
         self.g.config['采集路线'] = ['采集测试']
         self.g.show_routes()
 
+    def add_explore(self):
+        from src import task_registry
+
+        task, = self.load([task_registry.manual('ExploreTask').entry])
+        self.daily.executor.onetime_tasks.append(task)
+        self.page.refresh_tasks()
+        return task
+
+    def test_exploration_settings_persist_without_start(self):
+        from src.tasks import ExploreTask as explore
+
+        with patch.object(explore, 'REGIONS', ('全部已支持区域', '测试区域')), \
+                patch.object(explore, 'availability', return_value='测试区域已核实'):
+            task = self.add_explore()
+            shelf = self.routes()
+            self.assertEqual([t.task for t in shelf.tiles], [self.h, self.g, task, None])
+            self.tap(shelf, shelf.explore.rect().center())
+            self.assertIs(self.desk.task, task)
+            fields = {field.key: field for field in self.desk.cards.body.fields}
+            self.assertNotIn('进度核对码', fields)
+            self.assertIn('测试区域已核实', fields[explore.REGION].text)
+            self.assertEqual(fields[explore.CONTENT].choices, ['普通宝箱'])
+            fields[explore.REGION].control.picked.emit(1)
+            fields[explore.LIMIT].control.changed.emit(3)
+            fields[explore.MINUTES].control.changed.emit(15)
+            fields[explore.RESUME].control.click()
+            other = explore.ExploreTask(executor=self.daily.executor, app=None)
+            other.load_config()
+            self.assertEqual(other.exploration_summary(), '测试区域 · 普通宝箱 · 最多 3 箱 · 15 分钟')
+            self.assertIs(other.config[explore.RESUME], False)
+            self.started.assert_not_called()
+
+    def test_exploration_review_requires_a_current_dialog_and_never_saves_the_code(self):
+        from ok.ui.qt.kit import Dialog
+
+        task = self.add_explore()
+        shelf = self.routes()
+        tile = shelf.explore
+        task.review_request = ('只核对当前进度', '本次确认')
+        shelf.refresh()
+        with patch.object(Dialog, 'exec', return_value=False):
+            self.tap(tile.switch)
+        self.started.assert_not_called()
+        self.assertFalse(task.approved_review)
+
+        def changed():
+            task.review_request = ('新范围', '新确认')
+            return True
+
+        with patch.object(Dialog, 'exec', side_effect=changed):
+            self.tap(tile.switch)
+        self.started.assert_not_called()
+        with patch.object(Dialog, 'exec', return_value=True):
+            self.tap(tile.switch)
+        self.started.assert_called_once_with(task, self.desk)
+        self.assertEqual(task.approved_review, '新确认')
+        self.assertNotIn('进度核对码', task.config)
+        self.tap(tile.switch)
+        self.assertFalse(task.approved_review)
+
+    def test_exploration_uses_native_start_progress_and_stop(self):
+        task = self.add_explore()
+        shelf = self.routes()
+        tile = shelf.explore
+        self.tap(tile.switch)
+        self.started.assert_called_once_with(task, self.desk)
+        self.assertIs(shelf.active(), tile)
+        self.assertFalse(shelf.rec.switch.isEnabled())
+        self.assertFalse(any(row.switch.isEnabled() for row in shelf.runs.values()))
+        task.info['探索进度'] = '测试区域 · 第二箱 · 复核提示'
+        shelf.refresh()
+        self.assertEqual(tile.say.text, task.info['探索进度'])
+        self.tap(tile.switch)
+        self.assertFalse(task.enabled)
+        self.started.assert_called_once()
+        task.info['探索统计'] = '已确认第一箱'
+        shelf.refresh()
+        self.assertEqual(tile.say.text, task.info['探索统计'])
+        task.info['结果'] = '开箱 1 个，待核验 1 个'
+        shelf.refresh()
+        self.assertEqual(tile.say.text, task.info['结果'])
+        self.assertIn(task.info['探索统计'], tile.switch.toolTip())
+        self.assertTrue(shelf.rec.switch.isEnabled())
+        self.tap(shelf.runs['hunt'].switch)
+        self.assertFalse(tile.switch.isEnabled())
+
     def test_existing(self):
         b = self.routes()
         self.assertEqual([t.name for t in b.tiles], ['刷怪物材料', '采集材料', '录一条新路'])

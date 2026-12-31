@@ -1515,8 +1515,14 @@ class Field(QWidget):
         if kind == 'multi_selection':
             self.choices = list(spec['options'])
             self.below = True
-            control = Chips([tr(str(o)) for o in self.choices], [tr(str(o)) for o in value or ()], height=30 if line else 34)
-            control.changed.connect(lambda _: self._write([o for o in self.choices if control.on[tr(str(o))].to]))
+            labels = [tr(str(o)) for o in self.choices]
+            control = Chips(labels, [tr(str(o)) for o in value or ()], height=30 if line else 34)
+
+            def save_selection(chosen):
+                selected = set(chosen)
+                self._write([o for o, label in zip(self.choices, labels, strict=True) if label in selected])
+
+            control.changed.connect(save_selection)
             return control
         if not kind and isinstance(default, bool):
             control = Toggle(bool(value))

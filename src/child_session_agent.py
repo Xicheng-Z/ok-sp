@@ -248,17 +248,53 @@ def _vks_for(agent, key):
         return set()
 
 
+_AIM_LOCK = threading.Lock()
+
+
+def _aim_watch(agent, enabled):
+    """原始输入注册属于整个进程，旧监听退出后才能安装下一次监听。"""
+    with _AIM_LOCK:
+        player = getattr(agent, '_ok_aim_player', None)
+        if enabled and player is None:
+            from src.daily_flow.player_input import PlayerInput
+            agent._ok_aim_player = PlayerInput().__enter__()
+        elif not enabled and player is not None:
+            try:
+                player.__exit__(None, None, None)
+                player.listener.join(2)
+                if player.listener.is_alive():
+                    raise TimeoutError('aim listener still active')
+            except Exception:
+                agent._ok_stop_latch = True
+                raise
+            # 最后一次探测和监听线程退出之间仍可能收到真实输入。
+            if player.touched:
+                agent._ok_stop_latch = True
+            agent._ok_aim_player = None
+        return {'ok': True, 'aim_watched': getattr(agent, '_ok_aim_player', None) is not None,
+                'safety_stop': bool(getattr(agent, '_ok_stop_latch', False))}
+
+
+def _aim_taken(agent):
+    player = getattr(agent, '_ok_aim_player', None)
+    return player is not None and player.touched
+
+
 def _manual_pressed(agent, extra=()):
+    if _aim_taken(agent):
+        return True
     return _pressed_vks() - set(getattr(agent, "_ok_owned_vk", set())) - set(extra)
 
 
 def _latch_if_unsafe(agent, result, *, sizing=False):
     down = set(result.get("down") or [])
+    result['aim_watched'] = getattr(agent, '_ok_aim_player', None) is not None
+    manual = _aim_taken(agent) or (sizing and bool(down))
     # 刚启动时启动器可能还在前面。调窗探测不发送输入，也不能清除已有停止记录。
     lost_focus = not result.get("exists") or not result.get("foreground")
-    if F10_VK in down or (sizing and down) or (not sizing and lost_focus):
+    if F10_VK in down or manual or (not sizing and lost_focus):
         if not getattr(agent, '_ok_stop_latch', False):
-            agent._ok_stop_reason = ('F10' if F10_VK in down else 'manual' if sizing else
+            agent._ok_stop_reason = ('F10' if F10_VK in down else 'manual' if manual else
                                      'missing' if not result.get('exists') else 'focus')
         agent._ok_stop_latch = True
     result["safety_stop"] = bool(getattr(agent, "_ok_stop_latch", False))
@@ -1047,6 +1083,7 @@ def _install():
         try:
             return original_serve(self)
         finally:
+            _aim_watch(self, False)
             if getattr(self, "_ok_guard_state", None) is not None:
                 from src import child_session_guard as guard
                 guard.stop_startup_cleanup(self)
@@ -1072,7 +1109,10 @@ def _install():
             if edition is None and hwnd is None:
                 return _launcher_control(invoke=True), None
             return _launcher_control(invoke=True, expected_edition=edition, expected_hwnd=hwnd), None
+        if cmd == "ok_aim_watch":
+            return _aim_watch(self, req.get("enabled") is True), None
         if cmd == "ok_clear_stop":
+            _aim_watch(self, False)
             # Only a fresh task may clear the latch. If a manual key or F10 is
             # still down, the very next probe/input re-latches it.
             self._ok_stop_latch = False

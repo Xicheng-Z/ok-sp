@@ -140,6 +140,22 @@ class NavigationTests(unittest.TestCase):
             status = nav.navigate(mode, events[0], task, native, Mock(assert_clear=Mock()), Mock(), Mock(), Mock())
         return native, status
 
+    def test_vine_lost_focus_during_interact_keeps_sent_f(self):
+        from src.daily_flow.window_retry import WindowTemporarilyBlocked
+        native, task = Mock(), Mock()
+        key = ('interact', 'f')
+        error = WindowTemporarilyBlocked('切窗')
+        error.pressed_keys = ('f',)
+        error.probe = Mock()
+        native.activity_keys.side_effect = error
+        pause = Mock(return_value=None)
+        with patch.object(nav, 'observe', side_effect=[key, key, key, ('ready', None)]):
+            status = nav.navigate('vine', key, task, native, Mock(assert_clear=Mock()), Mock(), Mock(), Mock(),
+                                  pause_window=pause)
+        self.assertIsNone(status)
+        self.assertEqual(native.activity_keys.call_count, 1)
+        pause.assert_called_once_with(error)
+
     def test_world_or_open_menu_and_no_reentry_after_fast_travel(self):
         for world in (True, False):
             frames = ([('menu','esc')]*3 if world else []) + [
@@ -226,7 +242,7 @@ class BrightSkyTests(unittest.TestCase):
         keys = {'sp_auto_'+name: NS(mat=template(name)) for name in ('hud_h', 'hud_tab')}
         from tests.test_combat_task_entry import load_entry
         task = load_entry().BaseSPTask()
-        task.executor.feature_set = NS(feature_dict=keys)
+        task.executor.feature_set = NS(feature_dict=keys, get_feature_by_name=lambda frame, name: keys.get(name))
         frame = np.zeros((1080, 1920, 3), np.uint8)
         for name, x, y in (('hud_h', 322, 41), ('hud_tab', 1822, 1026)):
             key = keys['sp_auto_'+name].mat
@@ -276,8 +292,9 @@ class BrightSkyTests(unittest.TestCase):
         window, task = NS(hwnd=1), load_entry().BaseSPTask()
         task.sleep = Mock()
         task.check_exit_policy = Mock()
+        keys = {'sp_auto_hud_h': NS(mat=key)}
         features = NS(check_size=lambda frame: True, feature_exists=lambda name: True,
-                      feature_dict={'sp_auto_hud_h': NS(mat=key)})
+                      feature_dict=keys, get_feature_by_name=lambda frame, name: keys.get(name))
         task.executor = NS(method=NS(hwnd_window=window), feature_set=features, _last_frame_time=0)
         task.config = {'总超时（秒）': 60, '末关额外次数': 0, '当前关为末关': False, '通关后进入下一关': False, '领取次数': 0}
         task.ocr = Mock(return_value=[])

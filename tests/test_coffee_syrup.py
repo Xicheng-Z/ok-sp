@@ -14,11 +14,11 @@ except ImportError:
 @skipIf(np is None, '需要 NumPy 与 OpenCV')
 class SyrupTests(TestCase):
     def setUp(self):
-        from src.daily_flow.modules import coffee
+        from src.daily_flow.modules import coffee, coffee_order
         self.player = coffee.Player()
         root = Path(__file__).resolve().parents[1] / 'assets/templates'
         self.icons = {}
-        for key in ('vanilla', 'nut', 'sugar'):
+        for key in coffee_order.BEANS + coffee_order.CUPS + coffee_order.EXTRAS:
             path = next(root.glob(f'sp_auto_coffee_{key}_*.png'))
             self.icons['sp_auto_coffee_' + key] = SimpleNamespace(
                 mat=cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_COLOR))
@@ -26,7 +26,7 @@ class SyrupTests(TestCase):
         self.frame = np.zeros((1080, 1920, 3), np.uint8)
         self.frame[337:352, 1446:1471] = 220
         self.panel, self.x, self.cup = 'beans', 404, True
-        self.features = SimpleNamespace(feature_exists=lambda name: True, feature_dict=self.icons,
+        self.features = SimpleNamespace(get_feature_by_name=lambda frame, name: self.icons.get(name),
                                         find_feature=Mock(side_effect=self.candidates))
         self.task = SimpleNamespace(executor=SimpleNamespace(feature_set=self.features), info_set=Mock())
 

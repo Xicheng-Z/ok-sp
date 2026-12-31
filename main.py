@@ -11,7 +11,7 @@ def create_app(config, close=None):
     if (not is_package_install() and not Path('.git').exists()
             and not os.getenv('PYAPPIFY_VERSION') and not os.getenv('PYAPPIFY_APP_VERSION')):
         os.environ.setdefault('OK_DISABLE_PYAPPIFY', '1')
-    from src.windows import configure
+    from src.windows import configure, respect_remote_desktop_focus
     from ok import OK, ConfigOption
     from ok.util.GlobalConfig import basic_options, CREATE_DESKTOP_SHORTCUT, CREATE_START_MENU_SHORTCUT
     from ok.ui.qt.common.config import cfg, Language
@@ -27,6 +27,8 @@ def create_app(config, close=None):
     install_template_scale()
     from src.ocr_button import install as install_ocr_button
     install_ocr_button()
+    from src.ocr_threads import install_executor as install_ocr_threads
+    install_ocr_threads()
     from src.log_export import install as install_log_export
     install_log_export()
     config['global_configs'] = [look.option(), ConfigOption(
@@ -59,6 +61,7 @@ def create_app(config, close=None):
     else:
         from src.startup import create
         app = create(OK, config, close)
+    respect_remote_desktop_focus(app)
     if config.get('oksp_start_from_ui') and app.should_init_task_manager_headless():
         # 无界面模式不会触发 Preview.on_show_main_window。
         from src.windows import install_game_start

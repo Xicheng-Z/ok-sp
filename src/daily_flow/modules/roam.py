@@ -63,7 +63,7 @@ class RoamModule(RewardModule):
     def check_pending(self, task, lease, gateway, record, add_note):
         """只核对开跑前留下的一笔礼盒领取：重新打开漫游页，看同一天、同一账号的这一档是已领还是仍可领。"""
         def keep(reason):
-            add_note(f'足迹旧记录没有自动核对：{reason}。记录保留，请人工核对。')
+            add_note(f'足迹旧记录没有自动核对：{reason}。')
             return False
 
         journal = gateway.journal
@@ -185,7 +185,10 @@ class LeaveReader:
             return None
         for name, area in self.HEADERS.items():
             if point := hit(name, *area):
-                mark = task.executor.feature_set.feature_dict['sp_auto_' + name].mat
+                feature = task.executor.feature_set.get_feature_by_name(frame, 'sp_auto_' + name)
+                if feature is None:
+                    return Snapshot()
+                mark = feature.mat
                 (h, w), (x, y) = mark.shape[:2], point
                 shown = frame[max(0, y-h//2):y+h//2, max(0, x-w//2):x+w//2, :3]
                 covered = shown.mean() < mark.mean() * .85 or dialog_buttons(frame)

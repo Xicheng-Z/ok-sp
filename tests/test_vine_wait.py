@@ -55,6 +55,25 @@ class WaitTests(unittest.TestCase):
                 self.assertEqual(game.run(), result)
                 self.check_trace(game, [SUBMIT, click] if click else [SUBMIT], elapsed, statuses)
 
+    def test_foreground_recovery_keeps_submitted_hand_and_discards_old_frame(self):
+        self.enterContext(patch('src.daily_flow.activities.unique_hit', new=lambda *a: None))
+        self.enterContext(patch.object(window_retry, 'INTERRUPTIONS', window_retry.InterruptionLog()))
+        game = Loop(lambda t: NEW_HAND if t >= 30 else ROUND_WIN)
+        self.watch_keys(game)
+        interrupted = False
+
+        def check():
+            nonlocal interrupted
+            if game.submitted_at is not None and not interrupted:
+                interrupted = True
+                raise window_retry.blocked('切窗', probe=lambda: '失焦' if game.elapsed() < 30 else None)
+
+        game.native.check = check
+        self.assertEqual(game.run(), '已继续')
+        self.assertEqual(game.inputs, [SUBMIT, SELECT_FIRST])
+        self.assertGreaterEqual(game.elapsed(), 32.)
+        self.assertTrue(any('已暂停，等待游戏窗口恢复' in item for item in game.infos('窗口遮挡复核')))
+
     def test_interrupted(self):
         self.enterContext(patch('src.daily_flow.activities.unique_hit', new=lambda *a: None))
         self.enterContext(patch.object(window_retry, 'INTERRUPTIONS', window_retry.InterruptionLog()))

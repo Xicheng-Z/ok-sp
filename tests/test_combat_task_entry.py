@@ -62,7 +62,7 @@ class CombatEntryTests(unittest.TestCase):
                 self.assertIsNone(task.main_page(frame))
 
     def test_simple_attack_default_and_exit_modes_refused_before_lease(self):
-        from src.daily_flow.modules.combat import ATTACK, LOCK_ONCE, OPTIONAL, SINGLE
+        from src.daily_flow.modules.combat import ATTACK, FINISH, LOCK_ONCE, OPTIONAL, SINGLE
         module = load_entry()
         for source in ('native', 'task', 'config'):
             with self.subTest(source=source):
@@ -71,7 +71,7 @@ class CombatEntryTests(unittest.TestCase):
                 task.shared_preferences = prefs.DEFAULTS.copy()
                 self.assertTrue(task.default_config.keys().isdisjoint(prefs.DEFAULTS))
                 effective = prefs.effective(task)
-                for key in (ATTACK, *OPTIONAL.values(), SINGLE, '大招 Q', '技能 E'):
+                for key in (ATTACK, *OPTIONAL.values(), FINISH, SINGLE, '大招 Q', '技能 E'):
                     self.assertIs(effective[key], True)
                 self.assertIs(effective[LOCK_ONCE], False)
                 if source == 'native':

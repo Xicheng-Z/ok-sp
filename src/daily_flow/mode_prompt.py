@@ -27,9 +27,11 @@ def dialog_buttons(frame, row=ROW):
     实测：黑底最亮 26，光标停在上面时变成约 41；金底上有一道光来回走，最暗时 172。"""
     k = frame.shape[0] / BASE[1]
 
+    top, bottom = round((row-4)*k), round((row+4)*k)
+
     def spot(x):
-        return frame[round((row-4)*k):round((row+4)*k), round((x-4)*k):round((x+4)*k), :3].max(axis=2)
-    return all(spot(x).max() < 90 for x in DARK) and all(spot(x).min() > 130 for x in GOLD)
+        return frame[top:bottom, round((x-4)*k):round((x+4)*k), :3]
+    return all(spot(x).max() < 90 for x in DARK) and all(spot(x).max(axis=2).min() > 130 for x in GOLD)
 
 
 def cancel_button(frame, task):

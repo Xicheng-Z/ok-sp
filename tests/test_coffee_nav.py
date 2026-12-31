@@ -116,8 +116,12 @@ class CoffeeNavTests(unittest.TestCase):
             return point if score >= threshold else None
 
         def pages(frame, words):
-            task = NS(executor=NS(feature_set=NS(feature_dict={'sp_auto_coffee_enter_key': NS(mat=key)})),
-                      ocr=lambda **_: [NS(name=words)])
+            def lookup(image, name):
+                self.assertIs(image, frame)
+                self.assertEqual(name, 'sp_auto_coffee_enter_key')
+                return NS(mat=key)
+
+            task = NS(executor=NS(feature_set=NS(get_feature_by_name=lookup)), ocr=lambda **_: [NS(name=words)])
             player = Player()
             return nav.step(frame, task, hit), [player.step(frame, task, hit)['page'] for _ in range(3)]
 

@@ -949,10 +949,10 @@ class TrainingRunTest(unittest.TestCase):
         tmpl[10:24, 10:22] = (240, 240, 240)
         tmpl[10:24, 30:42] = (240, 240, 240)
         tmpl[28:, :] = (50, 200, 230)  # 底部金边装饰不参与匹配
-        features = SimpleNamespace(
-            feature_exists=lambda name: name == 'sp_auto_training_double',
-            feature_dict={'sp_auto_training_double': SimpleNamespace(mat=tmpl)},
-        )
+        def lookup(frame, name):
+            self.assertEqual(frame.shape[:2], (1080, 1920))
+            return SimpleNamespace(mat=tmpl) if name == 'sp_auto_training_double' else None
+        features = SimpleNamespace(get_feature_by_name=lookup)
 
         # 1) 居中纯橙色模板命中（x=890..933，落在旧 ROI 575..687 之外）
         frame_tmpl = np.zeros((1080, 1920, 3), dtype=np.uint8)
@@ -968,7 +968,7 @@ class TrainingRunTest(unittest.TestCase):
         frame_ocr = np.zeros((1080, 1920, 3), dtype=np.uint8)
         frame_ocr[480:504, 900:950] = (40, 110, 220)
         ocr_task = SimpleNamespace(ocr=lambda **kw: [SimpleNamespace(name='双倍')])
-        no_feat = SimpleNamespace(feature_exists=lambda name: False, feature_dict={})
+        no_feat = SimpleNamespace(get_feature_by_name=lambda frame, name: None)
         self.assertTrue(tr.recognize(frame_ocr, ocr_task, hit_result, features=no_feat).double_badge)
 
         # 3) 无橙色角标的灰/金边物品不会误报为双倍

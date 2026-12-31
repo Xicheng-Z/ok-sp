@@ -491,6 +491,30 @@ class Pages(PageCase):
         view = sheet.scroll.viewport()
         self.assertTrue(view.rect().contains(cells[-1].mapTo(view, cells[-1].rect().bottomRight())))
 
+    def test_preview_repaints_only_exposed_steps_and_keeps_wrapped_links(self):
+        from PySide6.QtCore import QRect
+        from PySide6.QtWidgets import QScrollArea
+        from src import axis_cells
+        from src.look import axis_preview
+
+        found = axis.parse('队伍: 灰姑娘, 汀思黎\n' + '+灰姑娘 技能, 绝技?\n+汀思黎 技能, 闪避\n'*4)
+        scroll = QScrollArea()
+        self.addCleanup(scroll.deleteLater)
+        preview = axis_preview.build(found, scroll, found.name)
+        self.addCleanup(preview.deleteLater)
+        preview.resize(3*(axis_cells.TILE+axis_cells.GAP)+2*axis_cells.EDGE, 900)
+        preview.show()
+        self.app.processEvents()
+        board = preview.cells[0].parentWidget()
+        self.assertEqual(preview.cells[3].y(), axis_cells.TILE+axis_cells.GAP)
+        with patch.object(axis_cells, 'draw', wraps=axis_cells.draw) as draw:
+            board.grab(preview.cells[4].geometry())
+            self.assertEqual(draw.call_count, 1)
+        for cell, expected in ((preview.cells[0], {0, 3}), (preview.cells[3], {3, 6}), (preview.cells[-1], {21, 0})):
+            with patch.object(axis_cells, 'link', wraps=axis_cells.link) as link:
+                board.grab(QRect(0, cell.y(), board.width(), cell.height()))
+                self.assertEqual({call.args[3] for call in link.call_args_list}, expected)
+
     def test_short_share_fits_both_rows_and_original_still_shows_text(self):
         from ok.ui.qt.kit import Dialog
         from PySide6.QtWidgets import QScrollArea

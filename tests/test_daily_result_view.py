@@ -364,7 +364,7 @@ class DailyTaskDisplayTests(unittest.TestCase):
         report = DailyReport.create().finish('completed')
         again = DailyReport.create().finish('uncertain')
         again.modules.append(ModuleResult('detective', ModuleStatus.UNCERTAIN, '侦探行令'))
-        again.locked([SimpleNamespace(file_name='daily-pending-detective.json', title='侦探行令记录')])
+        again.locked([SimpleNamespace(file_name='daily-pending-detective.json', title='侦探行令记录', cost=0)])
         again.review_later()
         with patch.object(self.module.DailyOrchestrator, 'run', return_value=again):
             self.task.claim_again({'侦探行令': True}, report)

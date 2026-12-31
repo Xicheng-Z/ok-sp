@@ -38,8 +38,8 @@ def _title_score(frame, template):
 
 
 def _list_title(frame, features, hit):
-    name = 'sp_auto_todo_training'
-    return (features.feature_exists(name) and _title_score(frame, features.feature_dict[name].mat) >= .90
+    title = features.get_feature_by_name(frame, 'sp_auto_todo_training')
+    return (title is not None and _title_score(frame, title.mat) >= .90
             or hit('todo_training', 26, 24, 222, 110))
 
 

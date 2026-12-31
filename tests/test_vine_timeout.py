@@ -698,7 +698,8 @@ class LimitReportTests(StateCase):
         game.native.activity_keys = lambda keys, seconds, guard, **k: key_runtime.hold_keys(
             lambda key: (control, key), keys, seconds, guard)
 
-        def navigate(mode, first, task, native, journal, guard, read_frame, matcher):
+        def navigate(mode, first, task, native, journal, guard, read_frame, matcher, *, pause_window):
+            self.assertTrue(callable(pause_window))
             game.clock.now = 59.95
             native.activity_keys(('w',), .12, lambda: guard(holding=True))
             raise AssertionError('不应走到这里')

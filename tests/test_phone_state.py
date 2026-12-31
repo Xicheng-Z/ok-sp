@@ -292,6 +292,36 @@ class RetryTests(unittest.TestCase):
 
 
 class FeedTests(unittest.TestCase):
+    def test_wake_during_snapshot_invalidates_the_result_for_the_next_reader(self):
+        state = {'n': 1}
+
+        def build():
+            snapshot = dict(state)
+            if state['n'] == 1:
+                state.update(n=2)
+                feed.wake()
+            return snapshot
+
+        feed = StateFeed(build, again=60)
+        rev, first = feed.current()
+        self.assertEqual(first, {'n': 1})
+        after, second = feed.current()
+        self.assertNotEqual(after, rev)
+        self.assertEqual(second, {'n': 2})
+
+    def test_wake_between_revision_check_and_sleep_is_not_lost(self):
+        state = {'n': 1}
+        feed = StateFeed(lambda: dict(state), again=60)
+        rev, _ = feed.current()
+
+        def closing():
+            state.update(n=2)
+            feed.wake()
+            return False
+
+        with patch.object(feed._changed, 'wait', side_effect=AssertionError('不应再等待轮询')):
+            self.assertEqual(feed.wait(rev, 5, closing)[1], {'n': 2})
+
     def test_waiting_ends_with_the_next_change(self):
         state = {'n': 1}
         feed = StateFeed(lambda: dict(state), again=.05)

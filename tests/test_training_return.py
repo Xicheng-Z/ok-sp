@@ -52,7 +52,7 @@ class ReturnTests(TestCase):
         from pathlib import Path
         path = next((Path(__file__).resolve().parents[1]/'assets/templates').glob('sp_auto_todo_training_*.png'))
         title = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
-        features = NS(feature_exists=lambda name: True, feature_dict={'sp_auto_todo_training': NS(mat=title)})
+        features = NS(get_feature_by_name=lambda frame, name: NS(mat=title) if name == 'sp_auto_todo_training' else None)
         frame = np.zeros((1080, 1920, 3), np.uint8)
         frame[225:255, 540:600] = 200
         frame[38:95, 47:108] = title[:, :61]

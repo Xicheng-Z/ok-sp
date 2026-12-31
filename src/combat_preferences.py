@@ -12,10 +12,13 @@ SINGLE = '允许无计时单目标（0/1）'
 HOTEL_DODGE = 'Shift 闪避（时缓中央提示）'
 OLD_DODGE = 'Shift 闪避（需本地预警模板）'
 ALIASES = {OLD_DODGE: DODGE, HOTEL_DODGE: DODGE}
+# 一次性修正 #904 合并配置后错误关闭的格挡、闪避、追击；下划线开头由 OK 保留落盘且不在界面显示。
+DEFENSE_CHECKED = '_默认防御和追击已检查'
+DEFENSE_KEYS = (PARRY, DODGE, FINISH)
 
 DEFAULTS = {
     ATTACK: True, PARRY: True, DODGE: True, ULTIMATE: True, SKILL: True,
-    FINISH: False, LOCK_ONCE: False, SINGLE: True, RESTORE: False,
+    FINISH: True, LOCK_ONCE: False, SINGLE: True, RESTORE: False,
 }
 
 TASKS = (
@@ -25,7 +28,7 @@ TASKS = (
 
 
 def migrate(saved: dict, legacy: dict[str, dict]) -> dict[str, bool]:
-    """已有全局选择优先。升级时不把单个任务的授权扩展到别的任务。"""
+    """已有全局选择优先。升级时不把单个任务的设置扩展到别的任务。"""
     choices = {key: [] for key in DEFAULTS}
     for name in TASKS:
         raw = legacy.get(name)
@@ -41,14 +44,17 @@ def migrate(saved: dict, legacy: dict[str, dict]) -> dict[str, bool]:
     for key, previous in choices.items():
         if isinstance(saved.get(key), bool):
             values[key] = saved[key]
-        elif key in (SKILL, ULTIMATE, SINGLE):
+        elif key in (SKILL, ULTIMATE, SINGLE, FINISH):
             # 旧任务自动保存的关闭与手动关闭无法区分。首次迁移用新默认，此后以全局选择为准。
             continue
+        elif key in (PARRY, DODGE):
+            # 仅在所有适用任务都明确关闭时沿用关闭，避免单个任务的关闭影响全局。
+            values[key] = not (previous and all(v is False for v in previous))
         elif DEFAULTS[key]:
-            # 普攻、格挡和闪避原本默认开启，关闭是可识别的自选。
+            # 普攻原本默认开启，关闭是可识别的自选。
             values[key] = not any(v is False for v in previous)
         elif previous:
-            # 追击、锁敌和战后切回经典模式要求所有适用入口都曾明确开启。
+            # 锁敌和战后切回经典模式要求所有适用入口都曾明确开启。
             values[key] = all(v is True for v in previous)
     return values
 

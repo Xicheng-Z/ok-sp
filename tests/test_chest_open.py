@@ -795,10 +795,12 @@ class NotWiredTests(unittest.TestCase):
         files = [ROOT / 'main.py', *(ROOT / 'src').rglob('*.py')]
         return {path.name for path in files if word in path.read_text(encoding='utf8')} - {word + '.py'}
 
-    def test_nothing_in_the_app_refers_to_the_module(self):
+    def test_only_exploration_uses_open_and_progress(self):
         self.assertIn('pc_cycle.py', self.mentions('roam_paging'))  # 对照：同样的查找能发现已接入的模块
-        self.assertEqual(self.mentions('chest_open'), {'chest_view.py', 'chest_progress.py'})
-        self.assertEqual(self.mentions('chest_progress'), set())
+        self.assertEqual(self.mentions('chest_open'), {
+            'chest_view.py', 'chest_progress.py', 'chest_station.py', 'explore_run.py', 'chest_visual.py',
+        })
+        self.assertEqual(self.mentions('chest_progress'), {'explore_run.py'})
 
 
 if __name__ == '__main__':

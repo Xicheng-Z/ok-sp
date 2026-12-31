@@ -57,6 +57,8 @@ class Reader(QThread):
     def read(self, image):
         if self.engine is None:
             from onnxocr.onnx_paddleocr import ONNXPaddleOcr
+            from src.ocr_threads import install
+            install()
             self.engine = ONNXPaddleOcr(use_angle_cls=False, use_npu=True, use_openvino=True)
         for pts, (text, score) in self.engine.ocr(image)[0] or ():
             if score >= self.threshold:

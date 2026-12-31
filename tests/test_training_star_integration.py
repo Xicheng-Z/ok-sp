@@ -719,6 +719,29 @@ class StarGuidanceAndCapabilityTests(unittest.TestCase):
         self.assertFalse(record['walks'] or record['taps'] or record.get('sidesteps'))
         self.assertEqual(record['clicks'], ['training_enter'])
 
+    def test_sweep_allows_recognized_off_center_directions(self):
+        state = {'current': None, 'settle': []}
+
+        def sweep(direction, guard, observe, **kw):
+            for page in ('reward_right_small', 'reward_right_far', 'reward_search_world'):
+                state['current'] = tr.replace(self._star(1200), page=page)
+                self.assertIsNone(observe())
+            raise RuntimeError('directions checked')
+
+        with self.assertRaisesRegex(RuntimeError, 'directions checked'):
+            self._flow(reward_world=self._star(1200), state=state, sweep=sweep)
+
+    def test_sweep_stops_on_unknown_page_even_without_a_star(self):
+        state = {'current': None, 'settle': []}
+
+        def sweep(direction, guard, observe, **kw):
+            state['current'] = tr.Scene('unknown', reward_star_checked=True)
+            observe()
+            self.fail('continued sweeping after losing the field')
+
+        with self.assertRaisesRegex(RuntimeError, '画面不明'):
+            self._flow(reward_world=self._star(1200), state=state, sweep=sweep)
+
     def test_physical_mouse_motion_stops_star_navigation(self):
         from contextlib import nullcontext
         from src.daily_flow.player_input import PlayerInput
@@ -930,9 +953,8 @@ class WalkRewardUiTests(unittest.TestCase):
         names = ("sp_auto_training_reward_f", "sp_auto_training_take",
                  "sp_auto_training_interact", "sp_auto_training_reward_f",
                  "sp_auto_training_payout")
-        self.features = SimpleNamespace(
-            feature_exists=lambda name: name in names,
-            feature_dict={name: SimpleNamespace(mat=name) for name in names})
+        marks = {name: SimpleNamespace(mat=name) for name in names}
+        self.features = SimpleNamespace(get_feature_by_name=lambda frame, name: marks.get(name))
         self.frame = object()
 
     def test_plain_key_with_take_text_fallback_returns_prompt(self):

@@ -279,6 +279,19 @@ class SettingsTests(TestCase):
         settings.restore(self.root)
         self.assertEqual(self.ini.read_bytes(), config((1600, 900)))
 
+    def test_manual_window_size_survives_logout_after_same_session_restart(self):
+        self.ini.write_bytes(config((1920, 1080)))
+        self.begin()
+        self.ini.write_bytes(config())
+        self.begin()
+        # 游戏只改当前和上次确认的分辨率，期望尺寸仍为 1920×1080。
+        edited = config((1920, 1080)).replace(b'SizeX=1920', b'SizeX=1600').replace(
+            b'SizeY=1080', b'SizeY=900')
+        self.ini.write_bytes(edited)
+        settings.restore(self.root)
+        self.assertEqual(self.ini.read_bytes(), edited)
+        self.assertFalse((self.root / 'game-size.json').exists())
+
     def test_edit_after_disconnect(self):
         self.begin()
         self.ini.write_bytes(config((2560, 1440)))

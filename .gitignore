@@ -26,7 +26,7 @@ build/
 plugins/
 ok_import/
 custom_tasks/
-/assets/templates/*.png
+/assets/templates/**/*.png
 /estate-replay/
 /pyappify_dist/
 /pyappify_release_notes.md

@@ -28,6 +28,7 @@ class StepTest(TestCase):
         self.now = 1.
         self.epoch = 0
         self.held = set()
+        self.allowed_during_capture = set()
         self.events = []
         self.current = None
         self.scene = []
@@ -37,6 +38,7 @@ class StepTest(TestCase):
         for module, name in ((walk, 'time'), (walk, 'monotonic'), (key_runtime, 'monotonic')):
             self.enterContext(patch.object(module, name, lambda: self.now))
         self.enterContext(patch.object(key_runtime, 'sleep', self.sleep))
+        self.enterContext(patch.object(walk, 'sleep', self.sleep))
 
         window = SimpleNamespace(hwnd=111, hwnds=[(111,)])
         capture = SimpleNamespace(hwnd_window=window)
@@ -58,14 +60,14 @@ class StepTest(TestCase):
             self.interrupt()
 
     def capture(self, time_out):
-        self.assertFalse(self.held, '任何取帧都必须在松键后')
+        self.assertFalse(self.held - self.allowed_during_capture, '取帧前必须松开方向键')
         self.assertTrue(0 < time_out <= .4)
         self.now += .05
         self.task.executor._last_frame_time = self.now
         return SimpleNamespace(shape=(1080, 1920, 3), view=self.scene.pop(0))
 
     def observe(self, crop, stamp, floor):
-        self.assertFalse(self.held)
+        self.assertFalse(self.held - self.allowed_during_capture)
         if crop is None:
             self.epoch += 1
             return SyntheticFix(False, 'ambiguous', stamp, self.epoch, candidate=(108, 100))
@@ -94,6 +96,217 @@ class StepTest(TestCase):
         return walk.walk_segment(self.task, self.native, self.lease, path or route((100, 100), (108, 100)),
                                  'leg', self.tracker, lambda frame: frame.view, ready=ready, **limits)
 
+    def camera(self, heading=10.):
+        self.tracker.matcher.spec.scale = 1.368
+        self.tracker.matcher.spec.rotates = True
+        device = SimpleNamespace(_post=self.native._post, _is_mouse=True, press=self.press, release=self.release)
+        self.native._key_controller = Mock(return_value=(device, 'right'))
+        self.enterContext(patch.object(walk.step_turn, 'monotonic', lambda: self.now))
+        self.enterContext(patch.object(walk.step_turn, 'sleep', self.sleep))
+        self.allowed_during_capture = {'right'}
+
+        def pulse(keys, duration, guard, release_when):
+            from src.daily_flow.camera_turn import check_run
+            check_run(keys, duration, release_when)
+            self.assertTrue(0 < duration <= 1.35)
+            if not self.held:
+                self.assertIn(keys, (('a',), ('d',)))
+            key_runtime.hold_keys(lambda k: (self, k), keys, duration, guard, release_when)
+
+        def observation(frame):
+            self.assertEqual(self.held, {'right'})
+            return frame.view
+
+        self.native.run = pulse
+        spot = RouteStop('view', '空地', 'observe', 100, 100, 'leg', 1, heading)
+        self.path = replace(route((99, 100), (100, 100)), stops=(spot,))
+        self.turn = walk.step_turn.BackgroundTurn(Mock(return_value=True), observation)
+
+    def turn_at_end(self, *poses, **limits):
+        return self.follow(*poses, path=self.path, turn=self.turn, **limits)
+
+    def test_both_directions_across_north_and_return_to_stop(self):
+        for sign, side, reverse in ((1, 'd', 'a'), (-1, 'a', 'd')):
+            with self.subTest(sign=sign):
+                self.camera(9 * sign)
+                self.events.clear()
+                start = (100, 100, -sign % 360)
+                offset = (100 - 5 * sign, 100, start[-1])
+                after = (100 + 4 * sign, 100, 9 * sign % 360)
+                end = (100, 100, after[-1])
+                arrival = self.turn_at_end(start, start, offset, offset, after, after, end, end)
+                back = ['+right', '+' + reverse, '-' + reverse, '-right']
+                self.assertEqual(self.events, back + ['+' + side, '-' + side] + back)
+                self.assertEqual((arrival.position, arrival.steps, arrival.stop), (end[:2], 5, self.path.stops[0]))
+                self.turn.clear.assert_called_with(MAP, (100., 100.), 40.)
+                self.assertFalse(self.held)
+
+    def test_heading_alone_never_authorizes_turn_and_already_aligned_needs_no_input(self):
+        self.camera()
+        self.follow(START, path=self.path)
+        self.turn_at_end((100, 100, 12))
+        self.assertFalse(self.events)
+        self.native._key_controller.assert_not_called()
+
+    def test_turn_needs_explicit_calibration_and_observation_stop(self):
+        self.camera()
+        for changes in ({'action': 'chest_interact'}, {'heading': None}):
+            stop = replace(self.path.stops[0], **changes)
+            with self.assertRaises(ValueError):
+                self.follow(START, path=replace(self.path, stops=(stop,)), turn=self.turn)
+        self.tracker.matcher.spec.scale = 2.
+        with self.assertRaises(ValueError):
+            self.turn_at_end(START)
+        self.tracker.matcher.spec.scale = 1.368
+        self.foreground()
+        with self.assertRaises(ValueError):
+            self.turn_at_end(START, foreground=True)
+        self.assertFalse(self.events)
+
+    def test_missing_clearance_prompt_or_unbound_observation_device(self):
+        self.camera()
+        self.turn.clear.return_value = 1
+        with self.assertRaisesRegex(RuntimeError, '区域未核实'):
+            self.turn_at_end(START)
+        self.turn.clear.return_value = True
+        with self.assertRaisesRegex(RuntimeError, '交互提示'):
+            self.turn_at_end(scene(START, target='view'))
+        self.native._key_controller.return_value[0]._post = None
+        with self.assertRaisesRegex(RuntimeError, '观察键设备'):
+            self.turn_at_end(START)
+        self.assertFalse(self.events)
+
+    def test_repeated_turn_uses_observed_yaw_before_returning(self):
+        self.camera(20.)
+        first, second = (95, 100, 0), (95, 100, 10)
+        after = (104, 100, 10)
+        end = (100, 100, 19)
+        result = self.turn_at_end(START, START, first, first, after, after, second, second, end)
+        self.assertEqual((result.steps, result.position), (6, end[:2]))
+        self.assertEqual(self.events.count('+d'), 2)
+        self.assertFalse(self.held)
+
+    def test_clearance_revoked_during_strafe_stops_before_another_capture(self):
+        self.camera()
+        self.turn.clear.side_effect = lambda *args: 'd' not in self.held
+        offset = (95, 100, 0)
+        with self.assertRaisesRegex(RuntimeError, '区域未核实'):
+            self.turn_at_end(START, START, offset, offset)
+        self.assertEqual(self.events[-2:], ['+d', '-d'])
+        self.assertFalse(self.held)
+
+    def test_measured_small_area_limits_both_strafe_and_recovery(self):
+        self.camera()
+        self.turn = replace(self.turn, radius_px=15.)
+        self.native.run = Mock(wraps=self.native.run)
+        after = (106, 100, 9)
+        end = (100.9, 100, 9)
+        result = self.turn_at_end(START, START, START, after, after, end, end)
+        self.assertEqual(result.position, end[:2])
+        self.turn.clear.assert_called_with(MAP, (100., 100.), 15.)
+        self.assertEqual(self.events, ['+right', '-right', '+d', '-d', '+right', '+a', '-a', '-right'])
+        durations = [c.args[1] for c in self.native.run.call_args_list]
+        self.assertEqual(durations, [.571, .857])
+        self.assertLessEqual(21 * durations[0] + 3, 15)
+        self.assertLessEqual(6 + 7 * durations[1] + 3, 15)
+        self.assertFalse(self.held)
+
+    def test_short_strafes_with_measured_slow_follow_keep_making_progress(self):
+        self.camera(11.)
+        self.turn = replace(self.turn, radius_px=14.)
+        poses = [START, START, START]
+        for heading in (1.7, 3.4, 5.1):
+            away, returned = (105, 100, heading), (100, 100, heading)
+            poses.extend((away, away, returned, returned))
+        result = self.turn_at_end(*poses)
+        self.assertEqual(result.position, (100, 100))
+        self.assertEqual(self.events.count('+d'), 3)
+        self.assertFalse(self.held)
+
+    def test_small_area_failure_never_replays_an_unverified_move(self):
+        self.camera()
+        self.turn = replace(self.turn, radius_px=14.)
+        for pose in ((111, 100, 10), (114.1, 100, 10)):
+            self.events.clear()
+            with self.assertRaisesRegex(RuntimeError, '余量不足|位移异常'):
+                self.turn_at_end(START, START, START, pose, pose)
+            self.assertEqual(self.events.count('+d'), 1)
+            self.assertNotIn('+a', self.events)
+            self.assertFalse(self.held)
+        self.events.clear()
+        with self.assertRaisesRegex(RuntimeError, '场景'):
+            self.turn_at_end(START, scene(START, clear=False))
+        self.assertEqual(self.events, ['+right', '-right'])
+
+    def test_unsupported_area_never_authorizes_input(self):
+        self.camera()
+        for size in (None, False, '14', 13.99, 40.01, float('inf'), float('nan')):
+            with self.assertRaises(ValueError):
+                replace(self.turn, radius_px=size)
+        self.assertFalse(self.events)
+
+    def test_no_follow_and_obstructed_movement_stop(self):
+        self.camera()
+        offset = (95, 100, 0)
+        with self.assertRaisesRegex(RuntimeError, '镜头没有稳定跟随'):
+            self.turn_at_end(START, START, offset, offset, START, START, offset, offset, START)
+        self.assertEqual(self.events.count('+d'), 2)
+        self.assertFalse(self.held)
+        self.events.clear()
+        with self.assertRaisesRegex(RuntimeError, '受阻'):
+            self.turn_at_end(START, START, START)
+        self.assertEqual(self.events, ['+right', '+a', '-a', '-right'])
+
+    def test_first_bad_turn_frame_cannot_be_hidden_by_later_arrival(self):
+        self.camera()
+        a = (95, 100, 0)
+        for bad, reason in (((100, 100, -10), '反向'), ((100, 100, 50), '朝向突变'),
+                            ((92, 100, 10), '位移方向'), ((120, 100, 10), '位移异常')):
+            with self.subTest(bad=bad):
+                self.events.clear()
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    self.follow_frames(START, START, START, START, a, a, a, a, bad, (100, 100, 10),
+                                       path=self.path, turn=self.turn)
+                self.assertEqual(self.events, ['+right', '+a', '-a', '-right', '+d', '-d'])
+                self.assertFalse(self.held)
+
+    def test_observation_failure_releases_right_before_propagating(self):
+        self.camera()
+        for bad in (scene(START, clear=False), scene(START, floor='upper'), scene(START, target='view'),
+                    scene((100, 100, 6)), scene((105, 100, 0))):
+            with self.subTest(bad=bad):
+                self.events.clear()
+                with self.assertRaises(RuntimeError):
+                    self.turn_at_end(START, bad)
+                self.assertEqual(self.events, ['+right', '-right'])
+                self.assertFalse(self.held)
+
+    def test_takeover_while_observing_releases_direction_and_right(self):
+        self.camera()
+
+        def take_over():
+            if 'a' in self.held:
+                self.front = 111
+
+        self.interrupt = take_over
+        with self.assertRaisesRegex(RuntimeError, '焦点'):
+            self.turn_at_end(START, START)
+        self.assertEqual(self.events, ['+right', '+a', '-a', '-right'])
+        self.assertFalse(self.held)
+        self.tracker.lose.assert_called_once()
+
+    def test_turn_respects_shared_budget_and_double_frame_heading(self):
+        self.camera()
+        with self.assertRaisesRegex(RuntimeError, '步数'):
+            self.turn_at_end(START, START, max_steps=1)
+        self.assertEqual(self.events, ['+right', '-right'])
+        self.events.clear()
+        with self.assertRaisesRegex(RuntimeError, '时间不足'):
+            self.turn_at_end(START, timeout=.5)
+        with self.assertRaisesRegex(RuntimeError, '稳定跟随'):
+            self.follow_frames((100, 100, 3), (100, 100, 8), path=self.path, turn=self.turn)
+        self.assertFalse(self.events)
+
     def test_mirror_and_calibrated_camera(self):
         for x, heading, key in ((108, 0, 'd'), (92, 0, 'a'), (108, 90, 'w'), (108, 270, 's')):
             with self.subTest(x=x, heading=heading):
@@ -112,10 +325,80 @@ class StepTest(TestCase):
         self.assertEqual(result.stop, stop)
         self.assertEqual(self.events, ['+d', '-d', '+w', '-w'])
 
+    def test_small_last_step_reaches_the_chest_without_an_extra_key(self):
+        path = route((100, 100), (108, 100))
+        stop = RouteStop('box', '测试箱', 'chest_interact', 108, 100, 'leg', 1)
+        end = scene((106, 100, 0), target='box')
+        result = self.follow(START, (105.3, 100, 0), (105.7, 100, 0), end,
+                             path=replace(path, stops=(stop,)))
+        self.assertEqual((result.stop, result.steps), (stop, 3))
+        self.assertEqual(self.events, ['+d', '-d'] * 3)
+        self.assertFalse(self.held)
+
+    def test_small_step_still_requires_both_fixes_inside_endpoint(self):
+        a, b = (105.3, 100, 0), (105.7, 100, 0)
+        with self.assertRaisesRegex(RuntimeError, '终点位置未稳定'):
+            self.follow_frames(START, START, a, a, b, b, (105.9, 100, 0), (106, 100, 0))
+        self.assertEqual(self.events, ['+d', '-d'] * 3)
+
     def test_loss_waits_for_relock_without_moving_on_candidate(self):
         result = self.follow(START, None, (104, 100, 0), (108, 100, 0))
         self.assertEqual(result.steps, 2)
         self.assertEqual(self.events, ['+d', '-d']*2)
+
+    def test_delayed_motion_after_release_does_not_trigger_a_second_step(self):
+        capture = self.capture
+        released = []
+
+        def delayed(time_out):
+            frame = capture(time_out)
+            if released and self.now - released[-1] < .65:
+                frame.view = scene(START)
+            return frame
+
+        release = self.release
+
+        def mark(key):
+            release(key)
+            released.append(self.now)
+
+        self.release = mark
+        self.task.executor.next_frame = delayed
+        result = self.follow(START, (105, 100, 0), path=route((100, 100), (105, 100)))
+        self.assertEqual((result.steps, self.events), (1, ['+d', '-d']))
+
+    def test_stopping_while_settling_never_represses_or_reads(self):
+        def stop():
+            self.assertFalse(self.held)
+            self.front = self.native.target
+
+        with patch.object(walk, 'sleep', side_effect=lambda _: stop()), self.assertRaisesRegex(RuntimeError, '焦点'):
+            self.follow(START)
+        self.assertEqual(self.events, ['+d', '-d'])
+
+    def test_not_enough_fresh_time_for_a_single_step(self):
+        self.tracker.is_current = lambda f, now: 0 <= now - f.stamp <= .08
+        with self.assertRaisesRegex(RuntimeError, '定位剩余时间'):
+            self.follow_frames(*([START] * 5))
+        self.assertEqual(self.events, [])
+
+    def test_slow_frame_is_replaced_before_first_input(self):
+        observe = self.tracker.observe
+        count = 0
+
+        def slow(*args, **kwargs):
+            nonlocal count
+            result = observe(*args, **kwargs)
+            count += 1
+            if count == 2:
+                self.now += .44
+            if count <= 3:
+                self.assertEqual(self.events, [])
+            return result
+
+        self.tracker.observe = slow
+        self.follow_frames(START, START, START, (108, 100, 0), (108, 100, 0))
+        self.assertEqual(self.events, ['+d', '-d'])
 
     def test_permanent_loss_does_not_retry_motion(self):
         with self.assertRaisesRegex(RuntimeError, '重新确认'):
