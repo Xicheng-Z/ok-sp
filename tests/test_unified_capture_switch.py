@@ -114,7 +114,6 @@ class UnifiedCaptureTests(unittest.TestCase):
         windows.install_game_start(SimpleNamespace(config=windows.connect_child_session(),
                                                    start_controller=controller))
         self.assertFalse(controller.start_exe)
-        self.assertIs(controller.start_device, native)
         self.assertEqual(controller._do_start(), 'child')
         native.assert_called_once_with(initial_refresh_done=True)
         with patch('src.tasks.LauncherTask._start_game_device') as host:
@@ -125,7 +124,11 @@ class UnifiedCaptureTests(unittest.TestCase):
         self.assertRaisesRegex(RuntimeError, 'cancelled', controller._do_start)
         self.assertFalse(controller.start_exe)
         dm.config['capture'] = 'WGC'
-        self.assertEqual(controller._do_start(), 'host')
+        with patch.object(windows, '_start_game_device', return_value='desktop') as host:
+            self.assertEqual(controller._do_start(), 'host')
+            host.assert_not_called()
+            self.assertEqual(controller.start_device(initial_refresh_done=True), 'desktop')
+            host.assert_called_once_with(controller, initial_refresh_done=True)
         resize.assert_not_called()
         self.assertIs(controller._oksp_resize, resize)
         self.assertFalse(controller.start_exe)

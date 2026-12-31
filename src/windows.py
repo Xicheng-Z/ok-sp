@@ -1181,6 +1181,16 @@ def install_game_start(app):
     controller.start_exe = False
     from src.start_queue import install_full_start
     if app.config.get('child_session'):
+        # 直接调用 start_device 的入口也要按当前截图方式分流，保留宿主标题识别和调窗保护。
+        native_start = controller.start_device
+
+        def start_device(initial_refresh_done=False):
+            from ok import og
+            if _use_child_backend(og.device_manager):
+                return native_start(initial_refresh_done=initial_refresh_done)
+            return _start_game_device(controller, initial_refresh_done=initial_refresh_done)
+
+        controller.start_device = start_device
         install_full_start(controller, _use_child_backend)
     else:
         install_full_start(controller)
