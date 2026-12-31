@@ -879,8 +879,17 @@ class LiveInput(PynputInteraction):
         self._check_binding()
         if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in MANUAL_KEYS):
             return False
-        if win32gui.GetForegroundWindow() == self.target and not force_top:
+        foreground = win32gui.GetForegroundWindow()
+        if foreground == self.target and not force_top:
             return True
+        # 即使开启了弹窗抢焦恢复，玩家切到同一远程桌面的助手时也要让出前台。
+        dm = getattr(self.hwnd_window, 'device_manager', None)
+        if foreground != self.target and getattr(dm, 'in_child_session', False):
+            try:
+                if not foreground or win32process.GetWindowThreadProcessId(foreground)[1] in (0, os.getpid()):
+                    return False
+            except pywintypes.error:
+                return False
         from src.game_start import focus_window
         focus_window(self.target)
         deadline = time.monotonic() + timeout
