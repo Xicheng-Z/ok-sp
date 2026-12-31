@@ -67,7 +67,9 @@ class _Path(Detour):
     def steer(self, pose, now):
         aim = super().steer(pose, now)
         # 只有正照小地图走时才画规划路径，换边和直走时不画。
-        self.plan = world_path(*self.sketch) if aim and aim is self.intermediate else ()
+        if not aim or aim is not self.intermediate:
+            self.sketch = None      # 直走过就不再画旧路，等下次认小地图
+        self.plan = world_path(*self.sketch) if self.sketch else ()
         return aim
 
     def blocked(self, pose, heading, now, detect_sway=False):

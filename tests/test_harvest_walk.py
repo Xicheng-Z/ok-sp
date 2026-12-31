@@ -210,6 +210,16 @@ class SharedDetourTest(TestCase):
                                city.say, frame, on_plan)
             return walker.follow(points, target, 1.1) if points else walker.go(target, 1.1)
 
+    def test_drawn_path_is_not_brought_back_by_position_jitter(self):
+        """直走过一次后，定位在 3 米线上来回，没有重新认小地图就不再画旧路。"""
+        with patch.object(hw.street_map, 'read', return_value=self.grid()):
+            path = hw._Path((0, 3.2), object)
+            drawn = []
+            for y, now in ((0., 0.), (.3, .2), (.1, .3)):
+                path.steer((0., y, 0.), now)
+                drawn.append(bool(path.plan))
+        self.assertEqual(drawn, [True, False, False])
+
     def test_drawn_path_stays_until_the_planned_step_is_over(self):
         reads = []
 
