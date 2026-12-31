@@ -394,6 +394,19 @@ class StepTest(TestCase):
                 self.assertLess(max(min(walk._deviation((100, 100), (100, 84), p),
                                         walk._deviation((100, 84), (116, 84), p)) for p in spots), walk.MAX_DRIFT)
 
+    def test_passing_a_waypoint_by_a_little_goes_on_along_the_next_leg(self):
+        """走过路标不到 4 像素、又在下一段 2 像素以内，接着走下一段。原来会往回走，以「往返」或「偏离」停下。"""
+        straight = route((100, 100), (108, 100), (120, 100))
+        poses = [(x, 100, 0) for x in (100, 105.5, 110.5, 114, 118.5)]
+        self.assertEqual(self.follow(*poses, path=straight).steps, 4)
+        corner = route((100, 100), (100, 88), (112, 88))
+        self.assertEqual(self.follow((100, 100, 20), (100, 94, 20), (102.5, 87.5, 20), (107, 88, 20), (111, 88, 20),
+                                     path=corner).steps, 4)
+        self.setUp()
+        with self.assertRaisesRegex(RuntimeError, '偏离'):    # 离已核实的路超过 3 像素仍停
+            self.follow((100, 100, 0), (100, 94, 0), (100, 90.5, 0), (100, 84.8, 0), path=corner)
+        self.assertFalse(self.held)
+
     def test_start_anywhere_inside_the_radius_is_accepted(self):
         for x, y in ((98.1, 100), (101.9, 100), (100, 101.9), (100, 98.1)):
             with self.subTest(at=(x, y)):
