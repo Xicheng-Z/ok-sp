@@ -4,7 +4,7 @@ import unittest
 import cv2
 import numpy as np
 
-from src.daily_flow.modules.hotel_gate import Gates
+from src.daily_flow.modules.hotel_gate import COLS, MOVED, ROWS, Gates, _moved
 from src.resolution import normalize_frame
 
 GOLD, BLUE, SILVER = (90, 190, 255), (255, 200, 120), (225, 225, 230)
@@ -63,6 +63,18 @@ class GatesTest(unittest.TestCase):
         self.assertEqual(len(found), 2)
         for gate, box in zip(found, (near, far)):
             self.assertGate(gate, box)
+
+    def test_motion_requires_two_pixels_over_threshold_in_the_same_cell(self):
+        dark = np.zeros((4*ROWS, 4*COLS, 3), np.uint8)
+        lit = dark.copy()
+        lit[:4, :4] = MOVED
+        lit[3, 3] = MOVED+1                    # 三通道变化仍只算一个像素
+        lit[3, 4, 0] = MOVED+1                  # 横跨相邻格不能合并
+        lit[-4, -4, 1] = MOVED+1
+        lit[-1, -1, 2] = MOVED+1
+        expected = np.zeros((ROWS, COLS), bool)
+        expected[-1, -1] = True
+        np.testing.assert_array_equal(_moved((dark,)*3, (lit,)*3), expected)
 
     def test_nothing_moves_means_no_door(self):
         """关着的门、窗、画、前台和电话都不动：第二张就知道，不用多看。"""

@@ -45,7 +45,11 @@ def _moved(one, two):
     """两张画面里哪几格在动：挪一个像素就能解释的不算。"""
     (a, low, high), (b, dark, light) = one, two
     change = cv2.max(cv2.max(cv2.subtract(a, light), cv2.subtract(dark, a)), cv2.max(cv2.subtract(b, high), cv2.subtract(low, b)))
-    return (change.max(axis=2) > MOVED).reshape(ROWS, 4, COLS, 4).sum(axis=(1, 3)) >= 2
+    if change.dtype != np.uint8:
+        return (change.max(axis=2) > MOVED).reshape(ROWS, 4, COLS, 4).sum(axis=(1, 3)) >= 2
+    # 每格 4×4 个点，没动的记 255。动 1 个时均值约 239，动 2 个时约 223，取中点避开舍入误差。
+    still = cv2.inRange(change, (0, 0, 0), (MOVED, MOVED, MOVED))
+    return cv2.resize(still, (COLS, ROWS), interpolation=cv2.INTER_AREA) < 231
 
 
 def _loose(cells, known):
@@ -65,6 +69,9 @@ def _frames(cells, known, steps=()):
     """各种大小、各处的长方形里最像门洞的：(分数, 左, 上, 右, 下)，按格算，好的在前。
 
     左、右、下三条边都在动，外面一圈不动，里面动不动都行。有一条边看不到时，另外两条要更像。"""
+    # _lively 要求每对相邻画面都有变化，全静止的一步即可排除全部尺寸。
+    if any(not step.any() for step in steps):
+        return []
     cells = cells.astype(np.uint8)
 
     def spread(w, h, x, y):
@@ -82,27 +89,32 @@ def _frames(cells, known, steps=()):
     for w, h in SIZES:
         n = 1 if w < 8 else 2 if w < 18 else 3                              # 边上看几格宽
         right, left, up, below = edges[n]                                   # 从这一格往右、往左、往上、往下 n 格里动没动
-        b = np.arange(max(h+2, int(np.ceil(HORIZON[0]+h/TALL[1]))), min(110, int(HORIZON[1]+h/TALL[0]))+1)
-        t, x = b-h, np.arange(4, COLS-w-4)
-        r = x+w
+        # 各尺寸下的候选位置是连续矩形。直接切片取前缀和，避免逐行、逐列索引复制。
+        start = max(h+2, int(np.ceil(HORIZON[0]+h/TALL[1])))
+        stop = min(110, int(HORIZON[1]+h/TALL[0]))+1
+        end = COLS-w-4
+        top, bottom = slice(start-h, stop-h), slice(start, stop)
+        x, r = slice(4, end), slice(4+w, end+w)
 
-        def side(moved, at):
-            seen = seen_down[b][:, at]-seen_down[t][:, at]
-            return np.where(seen > .5*h, (moved[b][:, at]-moved[t][:, at])/np.maximum(seen, 1), np.nan)
+        def side(moved, offset):
+            at = slice(4+offset, end+offset)
+            seen = seen_down[bottom, at]-seen_down[top, at]
+            return np.where(seen > .5*h, (moved[bottom, at]-moved[top, at])/np.maximum(seen, 1), np.nan)
 
-        def flat(moved, at, unseen):
-            seen = seen_along[at][:, r]-seen_along[at][:, x]
-            return np.where(seen > .5*w, (moved[at][:, r]-moved[at][:, x])/np.maximum(seen, 1), unseen)
-        three = np.stack([side(right, x), side(left, r-1), flat(up, b-1, np.nan)])
+        def flat(moved, offset, unseen):
+            at = slice(start+offset, stop+offset)
+            seen = seen_along[at, r]-seen_along[at, x]
+            return np.where(seen > .5*w, (moved[at, r]-moved[at, x])/np.maximum(seen, 1), unseen)
+        three = np.stack([side(right, 0), side(left, w-1), flat(up, -1, np.nan)])
         count = np.isfinite(three).sum(axis=0)
         mean, least = np.nansum(three, axis=0)/np.maximum(count, 1), np.nan_to_num(three, nan=9).min(axis=0)
-        outside = np.maximum(np.nan_to_num(side(left, x-2)), np.nan_to_num(side(right, r+1)))
-        outside = np.maximum(outside, .7*flat(up, np.maximum(t-2, 0), 0))
+        outside = np.maximum(np.nan_to_num(side(left, -2)), np.nan_to_num(side(right, w+1)))
+        outside = np.maximum(outside, .7*flat(up, -h-2, 0))
         score = np.where(count == 3, np.minimum(mean, least+.2), np.where((count == 2) & (least >= .75), mean-.1, -1))
-        score = score+.1*flat(below, t, .5)-.7*outside+.002*h               # 上边也在动更像；一样像时要大的
+        score = score+.1*flat(below, -h, .5)-.7*outside+.002*h               # 上边也在动更像；一样像时要大的
         for i in np.argpartition(-score, 9, axis=None)[:9].tolist():
             row, col = divmod(i, score.shape[1])
-            box = int(x[col]), int(t[row]), int(r[col]), int(b[row])
+            box = 4+col, start+row-h, 4+col+w, start+row
             if score[row, col] > MAYBE and _lively(steps, known, *box):
                 found.append((float(score[row, col]), *box))
     return sorted(found, reverse=True)
