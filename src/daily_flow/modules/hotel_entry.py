@@ -226,6 +226,8 @@ def _tier_title(frame, task, selected):
         if not difficulty.two_bars(ink.sum(axis=0)):
             return None
         title = _text(frame,task,(1420,130,1540,180))
+        if title == '难度III':  # 1080p 扩大后仍会多读一条，收窄再读一次
+            title = _text(frame,task,(1430,136,1524,169))
     # 缩放后宽裁区会把 III 读为 IIII/IIIII，或截掉竖线。只对 I 系列补读，
     # 最终仍要求 OCR、逐列笔画以及唯一高亮档三者一致。
     if (selected == 'III' and title != '难度III'

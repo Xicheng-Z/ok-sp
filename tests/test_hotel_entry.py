@@ -321,6 +321,31 @@ class HotelEntryTests(unittest.TestCase):
         self.frame[146:162,1508:1511] = 170  # 标题确有第三条竖线
         self.assertIsNone(self.read())
 
+    def test_ii_still_read_as_iii_gets_one_narrow_reread(self):
+        """1080p 实报（#903）：扩大范围后仍读成「难度III」，窄裁区能读准。登记页和续订页同一处标题。"""
+        self.task.config = {difficulty.MODE:'最高-X'}
+        first, wide, narrow = (1430,132,1565,174), (1420,130,1540,180), (1430,136,1524,169)
+        for button, expected in (('登记入住','登记入住难度II'), ('配置阵容','配置阵容·难度II')):
+            with self.subTest(button):
+                self.registration(1)
+                self.words.update({first:'难度III', wide:'难度III', narrow:'难度II', (1539,953,1742,1026):button})
+                self.assertEqual(self.read(),(expected,(1518,988)))
+        self.assertTrue(entry._tier_title(self.frame,self.task,'II'))
+        for text in ('难度III','难度I','难度','','难度IV'):  # 窄裁区也没读准，仍停手
+            with self.subTest(narrow=text):
+                self.words[narrow] = text
+                self.assertIsNone(self.read())
+        self.words[narrow] = '难度II'
+        for text in ('难度I','难度IV',''):  # 扩大范围读成别的，不再补读
+            with self.subTest(wide=text):
+                self.words[wide] = text
+                self.assertIsNone(self.read())
+        self.words[wide] = '难度III'
+        self.assertIsNone(entry._tier_title(self.frame,self.task,'I'))  # 选中档与标题冲突
+        self.assertIsNone(entry._tier_title(self.frame,self.task,'III'))
+        self.frame[146:162,1508:1511] = 170  # 标题确有第三条竖线
+        self.assertIsNone(self.read())
+
     def test_renewing_a_kept_run_rechecks_ii_misread_as_iii(self):
         """保留进度后再进，续订页的难度标题和登记页在同一处，2K 下同样会多读一条。"""
         self.registration(1)
