@@ -65,19 +65,32 @@ class Canvas(QWidget):
         p.drawText(21,hgt-18,text)
         p.end()
 
+    def _visible_bounds(self):
+        # 反投影一次，给最大的选中标记、描边和抗锯齿留出 12 个逻辑像素。
+        x, y = self.owner.center
+        dx = (self.width() / 2 + 12) / self.owner.zoom
+        dy = (self.height() / 2 + 12) / self.owner.zoom
+        return x - dx, x + dx, y - dy, y + dy
+
     def paint_points(self, p):
         m = self.owner
+        left, right, top, bottom = self._visible_bounds()
+        p.setBrush(QColor('#67b9ff'))
+        p.setPen(QPen(QColor('#10243e'), 2))
         for key,point in m.ports:
+            if not (left <= point[0] <= right and top <= point[1] <= bottom):
+                continue
             at = self.xy(point)
             size = 9 if key==m.selected else 6
-            p.setBrush(QColor('#67b9ff'))
-            p.setPen(QPen(QColor('#10243e'),2))
             p.drawPolygon(QPolygonF([at+QPointF(a*size,b*size) for a,b in [(0,-1),(1,0),(0,1),(-1,0)]]))
+        p.setPen(QPen(QColor('#4d3514'), 1.6))
+        nearby, distant = QColor('#ffce60'), QColor('#bda575')
         for point in m.points:
+            if not (left <= point[0] <= right and top <= point[1] <= bottom):
+                continue
             at = self.xy(point)
             near = dist(point,m.focus)*m.unit <= m.reach
-            p.setPen(QPen(QColor('#4d3514'),1.6))
-            p.setBrush(QColor('#ffce60' if near else '#bda575'))
+            p.setBrush(nearby if near else distant)
             r = 5 if near else 3
             p.drawEllipse(at,r,r)
 
@@ -423,12 +436,18 @@ class ClueCanvas(Canvas):
 
     def paint_points(self, painter):
         m = self.owner
+        left, right, top, bottom = self._visible_bounds()
+        completed, pending, highlight = QColor('#89a0a7'), QColor('#ffd164'), QColor('#63ecd3')
+        regular_pen = QPen(QColor('#062833'), 1)
+        selected_pen = QPen(QColor('#062833'), 2)
         for point in m.matches:
+            if not (left <= point.uv[0] <= right and top <= point.uv[1] <= bottom):
+                continue
             pos = self.xy(point.uv)
             selected = m.current == point
-            color = '#89a0a7' if point.key in m.catalog.completed else '#ffd164'
-            painter.setBrush(QColor('#63ecd3' if selected else color))
-            painter.setPen(QPen(QColor('#062833'), 2 if selected else 1))
+            color = completed if point.key in m.catalog.completed else pending
+            painter.setBrush(highlight if selected else color)
+            painter.setPen(selected_pen if selected else regular_pen)
             radius = 8 if selected else 4
             painter.drawEllipse(pos, radius, radius)
 
