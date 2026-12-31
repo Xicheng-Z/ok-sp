@@ -18,7 +18,7 @@ class SettingsTests(TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve(strict=True)
         from src.config import GAME_EXE
         self.ini = self.root / 'Saved/Config/WindowsClient/GameUserSettings.ini'
         self.exe = self.root / 'Binaries/Win64' / GAME_EXE
@@ -73,6 +73,37 @@ class SettingsTests(TestCase):
         settings.os.environ['OK_SP_CHILD_GAME_PATH'] = str(self.exe)
         settings.restore(self.root)
         self.assertEqual(self.ini.read_bytes(), config((1920, 1080)))
+
+    def test_hardlinked_ini_is_rejected(self):
+        (self.root / 'second.ini').hardlink_to(self.ini)
+        with self.assertRaisesRegex(ValueError, '链接数'):
+            self.begin()
+        self.assertFalse((self.root / 'game-size.json').exists())
+
+    def test_redirected_directory_is_rejected_before_resolution(self):
+        import stat
+        original = Path.lstat
+
+        def redirected(path):
+            if path == self.ini.parent:
+                return SimpleNamespace(st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+            return original(path)
+
+        with patch.object(Path, 'lstat', redirected):
+            with self.assertRaisesRegex(ValueError, '重解析点'):
+                self.begin()
+
+    def test_missing_ini_has_a_distinct_error(self):
+        self.ini.unlink()
+        with self.assertRaisesRegex(ValueError, '不存在'):
+            self.begin()
+
+    def test_resolved_name_needs_same_file_identity(self):
+        other = self.root / 'different.ini'
+        other.write_bytes(config())
+        with patch.object(Path, 'resolve', return_value=other):
+            with self.assertRaisesRegex(ValueError, '身份'):
+                self.begin()
 
     def test_disabled_does_not_back_up(self):
         self.options['backup_resolution'] = False

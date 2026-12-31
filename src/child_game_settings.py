@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import re
+import stat
 import tempfile
 
 from src import child_msix_lab as guard
@@ -21,9 +22,19 @@ def paths(game):
             or not exe.is_file() or exe.parent.name.lower() != 'win64' or len(exe.parents) < 3):
         raise ValueError('游戏路径无法核实')
     ini = exe.parents[2] / 'Saved/Config/WindowsClient/GameUserSettings.ini'
-    if not ini.is_file() or ini.resolve() != ini.absolute() or ini.stat().st_nlink != 1:
-        raise ValueError('配置文件不存在或为链接')
-    return exe, ini
+    # Windows 临时目录可能采用 8.3 短名。先拒绝路径中所有重解析点，
+    # 再按文件身份比对规范路径，不能仅凭路径字符串不同就判定为链接。
+    if not ini.is_file():
+        raise ValueError('游戏分辨率配置文件不存在')
+    if '..' in ini.parts or any(getattr(part.lstat(), 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                               or part.is_symlink() for part in (ini, *ini.parents)):
+        raise ValueError('配置路径含链接或重解析点')
+    canonical = ini.resolve(strict=True)
+    if not ini.samefile(canonical):
+        raise ValueError('配置文件身份不一致')
+    if canonical.stat().st_nlink != 1:
+        raise ValueError('配置文件链接数异常')
+    return exe, canonical
 
 
 def _identity(exe):
