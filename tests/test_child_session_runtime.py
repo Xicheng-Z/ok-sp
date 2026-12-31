@@ -1631,6 +1631,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
             rt.install()
             from ok.ui.qt.child_session.child_session_tab import ChildSessionTab
             tab = ChildSessionTab.__new__(ChildSessionTab)
+            tab.device_manager = fake_manager({"child_session": child_session_config()})
             tab.view = SimpleNamespace(is_connected=False)
             tab._starting = False
             tab._launch_generation = 0
@@ -1642,8 +1643,13 @@ class ChildSessionRuntimeTests(unittest.TestCase):
                 confirm.return_value = False
                 tab.toggle_session()
                 connect.assert_not_called()
+                self.assertEqual(tab.device_manager.config["capture"], "WGC")
                 confirm.return_value = True
+                with patch.object(tab.device_manager, "set_capture"):
+                    tab.toggle_session()
+                    connect.assert_not_called()
                 tab.toggle_session()
+                self.assertEqual(tab.device_manager.config["capture"], "ChildSession")
                 connect.assert_called_once_with(tab, False)
                 self.assertFalse(tab._manual_button)
 
@@ -1654,6 +1660,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         rt.install()
         cls=ui.ChildSessionTab
         tab=cls.__new__(cls)
+        tab.device_manager = fake_manager({"child_session": child_session_config()})
         tab.view=SimpleNamespace(is_connected=False)
         tab._starting=False
         tab._launch_generation=0
@@ -1676,6 +1683,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         rt.install()
         from ok.ui.qt.child_session.child_session_tab import ChildSessionTab
         tab = ChildSessionTab.__new__(ChildSessionTab)
+        tab.device_manager = fake_manager({"child_session": child_session_config()})
         with (patch.object(isolation, 'LAB', True), patch.object(rt, '_switch_user_message') as notice,
               patch.object(ChildSessionTab.__base__, 'start_session') as connect):
             for password in (False, True):
@@ -1741,6 +1749,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         # Calling the installed explicit Start/Stop hooks records consent for the
         # actual new launch generation and clears it on Stop or a disconnect.
         class FakeTab:
+            _select_child_capture = ChildSessionTab._select_child_capture
             _error_toast = None; _startup_guard = None; _asking_password = False
             _used_saved_password = False; _tried_passwordless = False; _logged_in = False
             settings_group = SimpleNamespace(setVisible=lambda visible: None)
@@ -1750,7 +1759,8 @@ class ChildSessionRuntimeTests(unittest.TestCase):
                 self._launch_generation = 3; self._starting = False
                 self._ok_user_connect = False; self._ok_consent_generation = None
                 self.view = SimpleNamespace(is_connected=False, connect_session=Mock())
-                self.device_manager = SimpleNamespace(mark_child_session_started=Mock())
+                self.device_manager = fake_manager({"child_session": child_session_config()})
+                self.device_manager.mark_child_session_started = Mock()
                 self.settings = {'view_only': True}
             def window(self): return SimpleNamespace()
             def _clear_error_toast(self): self._error_toast = None
@@ -1936,6 +1946,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
                 self.task_executor = object.__new__(TaskExecutor)
                 self.app = SimpleNamespace(start_controller=object.__new__(StartController))
                 self.device_manager = fake_manager(config)
+                self.device_manager.config["capture"] = "ChildSession"
                 self.global_config = SimpleNamespace(get_config=lambda options: {"Start/Stop": "None"},
                                                      config_options={"ok-sp": SimpleNamespace(config_type={})})
         def fake_ok(config):
@@ -1955,17 +1966,17 @@ class ChildSessionRuntimeTests(unittest.TestCase):
             app = main.create_app(build_config("x.exe", child_session=child_session_config()))
         self.assertTrue(seen["agent"].endswith("child_session_agent.py"))
         # The saved mode is switched through the guarded setter, never forced for the whole run.
-        self.assertEqual(app.device_manager.config["capture"], "ChildSession")
+        self.assertEqual(app.device_manager.config["capture"], "WGC")
         self.assertIsNone(app.device_manager._temp_capture)
         self.assertEqual(app.device_manager._ok_switch_seq, 1)
         # 尺寸不对时一律自动改，框架自己的开关不再起作用，不显示。
         self.assertEqual(app.global_config.config_options["ok-sp"].config_type,
                          {"Auto Resize Game Window": {"hidden": True}})
 
-    def test_main_child_session_flag_skips_host_window_discovery(self):
+    def test_main_normal_gui_skips_host_window_discovery(self):
         import importlib
         main = importlib.import_module("main")
-        argv = ["main.py", "--child-session", "--activities"]
+        argv = ["main.py"]
         launched = {}
         class FakeApp:
             def start(self):

@@ -1,4 +1,4 @@
-"""--child-session 与默认启动的配置、输入互斥和「开始」分流。用真实的 OK 设备管理器，不连接窗口。"""
+"""普通窗口和纯宿主入口的配置、输入互斥和「开始」分流。用真实的 OK 设备管理器，不连接窗口。"""
 import sys
 from types import SimpleNamespace
 import unittest
@@ -51,8 +51,8 @@ class UnifiedCaptureTests(unittest.TestCase):
         dm.set_capture('WGC')
         self.assertIs(dm.win_interaction_class, windows.地产前台键鼠)
 
-    def test_default_launch_never_shows_or_loads_the_child_session(self):
-        """包括上次用 --child-session 时保存了 ChildSession 的情况。"""
+    def test_explicit_host_only_never_shows_or_loads_the_child_session(self):
+        """包括上次退出时保存了 ChildSession 的情况。"""
         with patch.dict(sys.modules, {'src.child_session_runtime': None}):  # 导入会失败
             config = windows.game_config()
             windows.configure(config)

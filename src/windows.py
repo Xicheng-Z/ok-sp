@@ -126,7 +126,7 @@ def configure(config):
 
 
 def connect_child_session():
-    """--child-session：与普通入口相同的配置，另加子会话。OK 会把 ChildSession 列在 WGC 之后供切换。"""
+    """普通窗口提供原生子会话页。OK 会把 ChildSession 列在 WGC 之后供切换。"""
     from src.config import child_session_config
     config = game_config()
     config['child_session'] = child_session_config()

@@ -89,31 +89,26 @@ class MainCliRoutingTest(unittest.TestCase):
                 self.assertEqual(self.run_main(['-t', str(number)])[:3],
                                  ('game_config', ['LauncherTask', *MANUAL], ['--task', name]))
 
-    def test_child_session_route_never_elevates_the_host(self):
-        for args, tasks, rest in (([], MANUAL, []), (['--activities'], ['CoffeeTask', 'CoffeeIdleTask', 'VineTask', 'GachaTask'], []),
-                                  (['-t', '6'], MANUAL, ['--task', 'CombatTask'])):
-            with self.subTest(args=args):
-                *result, admin = self.run_main(['--child-session', *args], platform='win32')
-                self.assertEqual(result, ['connect_child_session', tasks, rest])
-                admin.assert_not_called()
+    def test_windows_gui_has_child_page_and_normal_tasks(self):
+        for args, factory in (([], 'connect_child_session'), (['--no-child-session'], 'game_config'),
+                              (['--headless'], 'game_config')):
+            route, tasks, _, admin = self.run_main(args, platform='win32')
+            self.assertEqual((route, tasks), (factory, ['LauncherTask', *MANUAL]))
+            admin.assert_not_called()
 
     def test_refused_before_any_route_or_elevation(self):
         for args, message in (
                 (['-t', '2'], '独立地产入口已移除'), (['-t', '5'], '骑术任务已移除'),
                 (['--no-child-session', '-t', '2'], '独立地产入口已移除'),
                 (['--activities', '-t', '3'], '骑术任务已移除'),
-                (['--child-session', '-t', 'GameEstateTask'], '独立地产入口已移除'),
-                (['--child-session', '--no-child-session'], '不能同时使用'),
-                (['--no-child-session', '-t', '1', '--child-session'], '不能同时使用'),
-                (['--child-session', '--tools'], '只读诊断入口'),
-                (['--child-session', '-h'], '需要图形界面'), (['--child-session', '--headless'], '需要图形界面')):
+                (['--child-session'], '已移除'), (['--child-session', '-t', '6'], '已移除')):
             admin = Mock()
             with self.subTest(args=args), self.assertRaisesRegex(RuntimeError, message):
                 self.run_main(args, platform='win32', admin=admin)
             admin.assert_not_called()
             for factory in (getattr(self.windows, name) for name in FACTORIES):
                 factory.assert_not_called()
-        with self.assertRaisesRegex(RuntimeError, '只读诊断入口'):
+        with self.assertRaisesRegex(RuntimeError, '已移除'):
             self.run_main(['--child-session'], env='x.exe')
 
     def test_only_tasks_elevate(self):

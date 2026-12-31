@@ -2074,7 +2074,7 @@ def _run_auto_launch_game(tab, session_id, client, device, game_path):
 def maybe_auto_start_child_game(tab, status):
     """Start the game once per ready child session after the user starts the child session or task.
 
-    Merely opening ok-sp with --child-session must not sign in a child session.
+    Merely opening ok-sp must not sign in a child session.
     A user who explicitly connects the Child Session page (or explicitly starts
     a foreground task, which asks the Child Session page to connect) expects the
     game to run there too. Once the agent is ready and no game window exists,
@@ -2528,6 +2528,12 @@ def install():
             # Opening or refreshing the page must not log in to Windows.
             self._auto_start_checked = True
 
+        def _select_child_capture(self):
+            dm = self.device_manager
+            if not child_selected(dm):
+                dm.set_capture(CHILD_SESSION)
+            return child_selected(dm) and getattr(dm, "_ok_switch_failed", False) is not True
+
         def start_session(self, ask_password=False):
             from src import child_startup_isolation as isolation
             if isolation.LAB:
@@ -2552,6 +2558,8 @@ def install():
                                 '尚未选择启动项，本次不会禁用任何入口。')
                         if not _confirm_child_start(self, rows, note):
                             return
+                        if not self._select_child_capture():
+                            return
                         self._takeover = child_takeover.begin(rows, self)
                     except Exception as exc:
                         _switch_user_message('启动项接管失败，未登录。请检查管理启动项与备份。' + str(exc))
@@ -2562,6 +2570,8 @@ def install():
                                  '启动项方案仅供预览。Clash、TranslucentTB 等仍可能启动，影响主桌面。',
                                  ok_text='继续启动'):
                     return
+            if not (isolation.LAB and isolation.TAKEOVER) and not self._select_child_capture():
+                return
             self._ok_user_connect = True
             try:
                 result = NativeTab.start_session(self, ask_password)
@@ -2860,9 +2870,9 @@ def _install_switch_guards(dm):
 
 
 def activate_initial_capture(device_manager):
-    """--child-session 启动时选中 ChildSession，与用户在界面上选择相同，之后可以切换。"""
-    if device_manager.get_preferred_capture() != CHILD_SESSION:
-        device_manager.set_capture(CHILD_SESSION)
+    """普通启动始终使用宿主截图，避免沿用上次退出时的子会话。"""
+    if device_manager.get_preferred_capture() == CHILD_SESSION:
+        device_manager.set_capture("WGC")
 
 
 def prepare_device_manager(device_manager):

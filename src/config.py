@@ -101,13 +101,13 @@ def child_session_config(resolution=(1920, 1080)) -> dict:
 
 
 def child_selected(device_manager) -> bool:
-    """当前截图方式是否为子会话。默认启动没有子会话配置，总是 False。"""
+    """当前截图方式是否为子会话。仅提供子会话页不代表已切换。"""
     return (bool(getattr(device_manager, 'child_session_config', None))
             and device_manager._active_capture() == 'ChildSession')
 
 
 def host_input_ready(device_manager) -> bool:
-    """宿主键鼠是否可用：没有选中子会话，切换没有失败，也没有切换在排队。默认启动总是 True。"""
+    """宿主键鼠是否可用：没有选中子会话，切换没有失败，也没有切换在排队。"""
     return (not child_selected(device_manager) and getattr(device_manager, '_ok_switch_failed', False) is not True
             and getattr(device_manager, '_ok_switch_seq', 0) == getattr(device_manager, '_ok_switch_applied_seq', 0))
 

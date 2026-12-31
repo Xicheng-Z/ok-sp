@@ -30,13 +30,8 @@ GROUPS = [('日常', ['DailyUnifiedTask']), ('角色培养', ['WeeklyReviewTask'
 ROUTES = [
     ([], ['LauncherTask', *ONETIME], ASSIST,
      ['LauncherTask', None, 'CoffeeTask', 'VineTask', None, 'CombatTask', 'TrainingTask', 'HotelTask']),
-    (['--child-session'], ONETIME, ASSIST,
-     ['DailyUnifiedTask', None, 'CoffeeTask', 'VineTask', None, 'CombatTask', 'TrainingTask', 'HotelTask']),
     (['--combat'], ['CombatTask', 'GachaTask', 'LauncherTask'], [], ['CombatTask']),
     (['--activities'], ['CoffeeTask', 'CoffeeIdleTask', 'VineTask', 'GachaTask', 'LauncherTask'], [],
-     ['CoffeeTask', 'VineTask', None]),
-    (['--child-session', '--combat'], ['CombatTask', 'GachaTask'], [], ['CombatTask']),
-    (['--child-session', '--activities'], ['CoffeeTask', 'CoffeeIdleTask', 'VineTask', 'GachaTask'], [],
      ['CoffeeTask', 'VineTask', None]),
     (['--tools'], TOOLS, [], TOOLS),
 ]
@@ -58,7 +53,7 @@ def start(args, exe=''):
 class EntryTests(unittest.TestCase):
     def test_registration_and_effective_numbers(self):
         for flags, once, live, numbers in ROUTES:
-            for mode in ([], ['--headless']) if '--child-session' not in flags else ([],):
+            for mode in ([], ['--headless']):
                 with self.subTest(flags=flags, mode=mode):
                     config, rest = start(flags + mode)
                     self.assertEqual(rest, mode)
@@ -181,8 +176,6 @@ class PageTests(unittest.TestCase):
         from ok import OK
         app = object.__new__(OK)
         for flags, _, _, _ in ROUTES:
-            if '--child-session' in flags:
-                continue
             app.task_executor = executor = self.executor(flags)
             for live, tasks in ((False, executor.onetime_tasks), (True, executor.trigger_tasks)):
                 for task in tasks:
@@ -498,7 +491,7 @@ class PageTests(unittest.TestCase):
 
     def test_original_combat_window_starts_single_fight(self):
         from ok import og
-        for flags in (['--combat'], ['--child-session', '--combat']):
+        for flags in (['--combat'], ['--no-child-session', '--combat']):
             with self.subTest(flags=flags):
                 page, _, once, _ = self.combat_page(original=True, flags=flags)
                 self.assertEqual(page.onetime_tasks, [once])
@@ -510,7 +503,7 @@ class PageTests(unittest.TestCase):
 
     def test_new_combat_window_starts_single_fight(self):
         from ok import og
-        for flags in (['--combat'], ['--child-session', '--combat']):
+        for flags in (['--combat'], ['--no-child-session', '--combat']):
             with self.subTest(flags=flags):
                 page, _, once, _ = self.combat_page(flags=flags)
                 view = page.desk
@@ -615,7 +608,7 @@ class PageTests(unittest.TestCase):
         for flags, once, triggers, _ in ROUTES:
             if 'CombatTask' not in once:
                 continue
-            for mode in ([], ['--headless']) if '--child-session' not in flags else ([],):
+            for mode in ([], ['--headless']):
                 app.task_executor = self.executor(flags + mode)
                 number = '1' if '--combat' in flags else '6'
                 for value in (number, '自动战斗（单场测试）', 'CombatTask'):
