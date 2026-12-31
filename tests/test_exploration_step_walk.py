@@ -112,6 +112,22 @@ class StepTest(TestCase):
         self.assertEqual(result.stop, stop)
         self.assertEqual(self.events, ['+d', '-d', '+w', '-w'])
 
+    def test_small_last_step_reaches_the_chest_without_an_extra_key(self):
+        path = route((100, 100), (108, 100))
+        stop = RouteStop('box', '测试箱', 'chest_interact', 108, 100, 'leg', 1)
+        end = scene((106, 100, 0), target='box')
+        result = self.follow(START, (105.3, 100, 0), (105.7, 100, 0), end,
+                             path=replace(path, stops=(stop,)))
+        self.assertEqual((result.stop, result.steps), (stop, 3))
+        self.assertEqual(self.events, ['+d', '-d'] * 3)
+        self.assertFalse(self.held)
+
+    def test_small_step_still_requires_both_fixes_inside_endpoint(self):
+        a, b = (105.3, 100, 0), (105.7, 100, 0)
+        with self.assertRaisesRegex(RuntimeError, '终点位置未稳定'):
+            self.follow_frames(START, START, a, a, b, b, (105.9, 100, 0), (106, 100, 0))
+        self.assertEqual(self.events, ['+d', '-d'] * 3)
+
     def test_loss_waits_for_relock_without_moving_on_candidate(self):
         result = self.follow(START, None, (104, 100, 0), (108, 100, 0))
         self.assertEqual(result.steps, 2)

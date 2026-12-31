@@ -240,7 +240,8 @@ def walk_segment(task, native, lease, route, segment_id, tracker, inspect, *,
                 fix = pair[-1]
                 left = dist(fix.position, goal)
                 stalled = stalled + 1 if distance-left < .5 else 0
-                if stalled >= 2:
+                # 末步可能只前进零点几像素就进圈。先交给下方双帧终点校验，不补走一步。
+                if stalled >= 2 and (b is not points[-1] or left > RADIUS):
                     raise RuntimeError('连续两步未接近路标，可能受阻')
                 last_direction = direction
         guard()
