@@ -29,6 +29,19 @@ DAY_STAR_REGION = (40, 120, 1880, 760)
 DAY_STAR_HUD_EXCLUSION = (40, 120, 330, 330)
 
 
+def _candidate_mask(hsv, region, exclusion, lower, upper, min_area):
+    """只在搜索区筛颜色。保留全图坐标，避免改变质心舍入和跨边界的亮度复核。"""
+    x0, y0, x1, y1 = region
+    selected = cv2.inRange(hsv[y0:y1, x0:x1], lower, upper)
+    hx0, hy0, hx1, hy1 = exclusion
+    selected[hy0-y0:hy1-y0, hx0-x0:hx1-x0] = 0
+    if cv2.countNonZero(selected) < min_area:
+        return None
+    mask = np.zeros(hsv.shape[:2], np.uint8)
+    mask[y0:y1, x0:x1] = selected
+    return mask
+
+
 def daylight_star_point(frame):
     """返回白昼场地内唯一的冷白星芒中心 (x,y)；无候选或方向不唯一返回 None。
 
@@ -41,15 +54,12 @@ def daylight_star_point(frame):
         return None
     roi = frame[:1080, :1920, :3]
     hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
-    h, s, v = cv2.split(hsv)
-    mask = ((h >= 82) & (h <= 160) & (s <= 34) & (v >= 230)).astype('uint8')
+    mask = _candidate_mask(hsv, DAY_STAR_REGION, DAY_STAR_HUD_EXCLUSION,
+                           (82, 0, 230), (160, 34, 255), DAY_STAR_MIN_AREA)
+    if mask is None:
+        return None
+    v = hsv[:, :, 2]
     x0, y0, x1, y1 = DAY_STAR_REGION
-    mask[:y0] = 0
-    mask[y1:] = 0
-    mask[:, :x0] = 0
-    mask[:, x1:] = 0
-    hx0, hy0, hx1, hy1 = DAY_STAR_HUD_EXCLUSION
-    mask[hy0:hy1, hx0:hx1] = 0
     count, labels, stats, centers = cv2.connectedComponentsWithStats(mask, 8)
     best = None
     for index in range(1, count):
@@ -112,16 +122,11 @@ def eternal_glow_point(frame):
             or tuple(frame.shape) != (1080, 1920, 3)):
         return None
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-    hue, saturation, value = cv2.split(hsv)
-    mask = ((value > 190) & (saturation < 90)
-            & (hue >= 90) & (hue <= 170)).astype(np.uint8)
-    x0, y0, x1, y1 = GLOW_REGION
-    mask[:y0, :] = 0
-    mask[y1:, :] = 0
-    mask[:, :x0] = 0
-    mask[:, x1:] = 0
-    hx0, hy0, hx1, hy1 = GLOW_HUD_EXCLUSION
-    mask[hy0:hy1, hx0:hx1] = 0
+    mask = _candidate_mask(hsv, GLOW_REGION, GLOW_HUD_EXCLUSION,
+                           (90, 0, 191), (170, 89, 255), ETERNAL_GLOW_MIN_AREA)
+    if mask is None:
+        return None
+    saturation, value = hsv[:, :, 1], hsv[:, :, 2]
     count, labels, stats, centroids = cv2.connectedComponentsWithStats(mask, 8)
     best = None
     for index in range(1, count):

@@ -43,6 +43,28 @@ def _synthetic_night_glow(shaft=True, center=(1000, 350)):
 
 
 class TrainingRewardStarTests(unittest.TestCase):
+    def test_mask_keeps_thresholds_and_excludes_hud_before_area_check(self):
+        for region, hud, low, high, minimum in (
+            (star.DAY_STAR_REGION, star.DAY_STAR_HUD_EXCLUSION, (82, 0, 230), (160, 34, 255), 280),
+            (star.GLOW_REGION, star.GLOW_HUD_EXCLUSION, (90, 0, 191), (170, 89, 255), 1400),
+        ):
+            hsv = np.zeros((1080, 1920, 3), np.uint8)
+            x0, y0, x1, y1 = region
+            hsv[y0, x0] = high
+            hsv[y0-1, x1-1] = high
+            hsv[y1-1, x1-minimum:x1] = low
+            hsv[y1-1, x1-1] = high
+            mask = star._candidate_mask(hsv, region, hud, low, high, minimum)
+            self.assertEqual(cv2.countNonZero(mask), minimum)
+            self.assertTrue(mask[y1-1, x1-1])
+            hsv[y1-1, x1-1, 1] += 1
+            self.assertIsNone(star._candidate_mask(hsv, region, hud, low, high, minimum))
+
+    def test_dark_frame_without_candidates_skips_component_labelling(self):
+        with patch.object(cv2, 'connectedComponentsWithStats') as label:
+            self.assertIsNone(daily_star_point(np.zeros((1080, 1920, 3), np.uint8)))
+            label.assert_not_called()
+
     def test_glare_with_neighbouring_white_line_cannot_steal_direction(self):
         for thickness, width in ((17, 0), (25, 1), (31, 5), (35, 13), (61, 0)):
             with self.subTest(height=thickness, shaft=width):
