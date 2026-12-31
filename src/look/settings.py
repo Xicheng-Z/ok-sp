@@ -39,8 +39,8 @@ class Mark:
 class Side(Drawn, QWidget):
     """「设置」左边那一列：大标题下面一行一页，点一下就换。亮块像最左边的导航那样滑过去，颜色比它浅一档。"""
     WIDE, SLIM, HIGH, STEP, TOP, LOW = 168, 118, 48, 54, 80, 58     # 一行多宽、窗口窄时多宽、多高、隔多远、第一行多低、右边让多少
-    ORDER = '设置', '高级设置', '通知', '日志', *DEEP, '待核验', '关于'
-    ICON = dict(zip(ORDER, ('gear', 'bars', 'mail', 'log', 'search', 'bang', 'info')))
+    ORDER = '设置', '高级设置', '系统', '通知', '日志', *DEEP, '待核验', '关于'
+    ICON = dict(zip(ORDER, ('gear', 'bars', 'grid', 'mail', 'log', 'search', 'bang', 'info')))
 
     def __init__(self, win):
         super().__init__(win)

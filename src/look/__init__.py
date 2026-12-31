@@ -130,6 +130,9 @@ def install():
             advanced = Advanced(win)
             win.add_page(advanced, 'settings', '高级设置', 'run')
             restore(win, lambda: win.remove_page(advanced))
+            system = Advanced(win, system=True)
+            win.add_page(system, 'settings', '系统', 'run')
+            restore(win, lambda: win.remove_page(system))
             win.side = settings.Side(win)
             QTimer.singleShot(0, win, lambda: win in _wins and _using.append(win))
 

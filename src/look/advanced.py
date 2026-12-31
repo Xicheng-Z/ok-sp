@@ -16,7 +16,7 @@ from src.look.controls import Chips, Field, Pill, Segments, font, tone
 from src.look.desk_meta import short, shown
 from src.task_registry import MAP_ACCESS
 
-CATEGORIES = ('战斗', '日常', '旅馆', '活动', '路线', '系统')
+CATEGORIES = ('战斗', '日常', '旅馆', '活动', '路线')
 TIME = '总超时（秒）'
 ACTIONS = {
     prefs.ATTACK: '普攻', prefs.SKILL: '技能 E', prefs.ULTIMATE: '大招 Q',
@@ -87,7 +87,7 @@ def sections(category, tasks):
         yield '小地图 · 仅勾选的任务可以改为锁定玩家视角', global_settings(task_settings.MAP_SECTION), [MAP_ACCESS]
         yield '刷怪物材料', tasks.get('HerdTask'), ['一二号位都力竭时停止', TIME]
         yield '自动采集', tasks.get('GatherTask'), [TIME]
-    else:
+    elif category == '系统':
         general = global_settings('高级')
         yield '启动和结束', general, ['启动助手后自动运行一键日常', '一键日常完成后关闭游戏和助手', '游戏关闭后关闭启动器']
         yield '显示和快捷键', general, ['日志小窗', '分辨率不对时自动改', 'F10 快捷开关常驻战斗']
@@ -165,20 +165,22 @@ class Contents(QWidget):
 
 
 class Advanced(QWidget):
-    def __init__(self, win):
+    def __init__(self, win, *, system=False):
         super().__init__()
         self.win = win
-        self.setObjectName('AdvancedSettings')
+        self.setObjectName('SystemSettings' if system else 'AdvancedSettings')
         theme.install(self)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 12, 0, 0)
         layout.setSpacing(8)
         header = QHBoxLayout()
         header.setContentsMargins(28, 0, 28, 0)
-        self.tabs = Segments(CATEGORIES, 0, 40)
-        self.tabs.setAccessibleName('设置分类')
-        self.tabs.picked.connect(self.open)
-        header.addWidget(self.tabs)
+        self.tabs = None
+        if not system:
+            self.tabs = Segments(CATEGORIES, 0, 40)
+            self.tabs.setAccessibleName('设置分类')
+            self.tabs.picked.connect(self.open)
+            header.addWidget(self.tabs)
         header.addStretch()
         back = Pill('back', '返回', 'back')
         back.clicked.connect(lambda: win.dock.go('设置', win.dock.pages['设置']))
@@ -201,18 +203,21 @@ class Advanced(QWidget):
         layout.addWidget(self.scroll)
 
     def showEvent(self, event):
-        self.open(self.tabs.current)
+        self.open(self.tabs.current if self.tabs else 0)
 
     def open(self, index, *, keep_scroll=False):
         previous = self.scroll.verticalScrollBar().value() if keep_scroll else 0
-        self.tabs.set_current(index)
-        tasks = {type(t).__name__: t for t in [*og.executor.onetime_tasks, *og.executor.trigger_tasks]}
+        category, tasks = '系统', {}
+        if self.tabs:
+            self.tabs.set_current(index)
+            category = CATEGORIES[index]
+            tasks = {type(t).__name__: t for t in [*og.executor.onetime_tasks, *og.executor.trigger_tasks]}
         body = Contents()
         body.setObjectName('advancedContents')
         column = QVBoxLayout(body)
         column.setContentsMargins(28, 4, 28, 32)
         column.setSpacing(8)
-        for title, task, keys in sections(CATEGORIES[index], tasks):
+        for title, task, keys in sections(category, tasks):
             if task is None or not (visible := shown(task, keys)):
                 continue
             heading = Label(title, 'section')
@@ -233,5 +238,5 @@ class Advanced(QWidget):
             desk.edited(self)
         elif desk and desk.board:
             desk.board.words()
-        if key in (reward_budget.ENABLED, '当前关为末关'):
+        if self.tabs and key in (reward_budget.ENABLED, '当前关为末关'):
             self.open(self.tabs.current, keep_scroll=True)
