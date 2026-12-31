@@ -28,25 +28,41 @@ class City:
 
     unit = UNIT
 
-    def __init__(self, walls=(), *, at=(0., 0.), yaw=0., speed=4.4, noise=0., seed=1, see=False):
+    def __init__(self, walls=(), *, at=(0., 0.), yaw=0., speed=4.4, noise=0., seed=1, see=False,
+                 age=0., repeat=0.):
         self.walls, self.x, self.y, self.yaw = walls, *at, yaw
         self.speed, self.noise, self.luck, self.see = speed, noise, Random(seed), see
         self.now, self.steps, self.track = 100., [], [at]
         self.fault = lambda fix: fix
         self.grids = 0
+        self.age, self.repeat, self.old, self.spots, self.held = age, repeat, None, [(100., *at)], 0.
 
     def open(self, x, y):
         return not any(a <= x <= c and b <= y <= d for a, b, c, d in self.walls)
 
     def move(self, heading, seconds):
-        self.now += seconds
+        self.spots.append((self.now, self.x, self.y))
+        self.now, self.held = self.now+seconds, self.held+seconds
         x = self.x+self.speed*seconds*sin(radians(heading))
         y = self.y+self.speed*seconds*cos(radians(heading))
         self.x = x if self.open(x, self.y) else self.x
         self.y = y if self.open(self.x, y) else self.y
         self.track.append((self.x, self.y))
+        self.spots.append((self.now, self.x, self.y))
+
+    def shot(self):
+        """画面送到时已经旧了 age 秒，位置是拍的时候的。偶尔又送来上一张。"""
+        if self.old and self.luck.random() < self.repeat:
+            return self.old
+        times, xs, ys = zip(*self.spots[-40:])
+        stamp = self.now-self.age
+        x, y = (float(np.interp(stamp, times, n))+self.luck.uniform(-self.noise, self.noise) for n in (xs, ys))
+        self.old = nav.Fix(stamp, px(x, y), self.yaw, PLACE)
+        return self.old
 
     def fix(self, **change):
+        if self.age or self.repeat:
+            return self.shot()
         x, y = (n+self.luck.uniform(-self.noise, self.noise) for n in (self.x, self.y))
         same = dict(stamp=self.now, position=px(x, y), heading=self.yaw, place=PLACE)
         return self.fault(nav.Fix(**{**same, **change}))
@@ -66,8 +82,8 @@ class City:
         """只有六个方向键组合，与实际按键一样会偏一点。"""
         return self.yaw+min(KEYS, key=lambda k: abs(nav.wrap(step.heading-self.yaw-k)))
 
-    def hold(self, walk, limit=6000):
-        """按住走，每 .08 秒看一张。只听 watch 的，自己不限时。"""
+    def hold(self, walk, limit=6000, every=.08, rest=.02):
+        """按住走，每 every 秒看一张。只听 watch 的，自己不限时。"""
         for _ in range(limit):
             said = walk.decide(self.now, self.fix(), self.view if self.see else None)
             if isinstance(said, nav.Result):
@@ -78,11 +94,11 @@ class City:
             self.steps.append(said)
             pushed, at = self.key(said), (self.x, self.y)
             while True:
-                self.move(pushed, .08)
+                self.move(pushed, every)
                 if walk.watch(self.now, self.fix(), pushed) is not None:
                     break
-                assert dist(at, (self.x, self.y)) < said.distance*self.unit+.36+2*self.noise, '走过了这一步的长度'
-            self.now += .02
+                assert dist(at, (self.x, self.y)) < said.distance*self.unit+4.5*every+2*self.noise, '走过了这一步的长度'
+            self.now += rest
         raise AssertionError('没有结束')
 
     def tap(self, walk, limit=6000, longest=.12):
@@ -583,7 +599,7 @@ class EvidenceTest(TestCase):
         while walk.watch(city.now, city.fix(), 40.) is None:
             city.move(40., .08)
         self.assertLess(city.x, 3*UNIT)         # 再走一张画面就出去了，此时还在路上
-        self.assertGreater(city.x, 1.5*UNIT)
+        self.assertGreater(city.x, UNIT)
         city.now += .1
         self.assertEqual(walk.decide(city.now, city.fix()).evidence, nav.SURVEYED)
         city.x = 3*UNIT+.1                      # 真的出了路就没有依据
@@ -595,12 +611,16 @@ class EvidenceTest(TestCase):
         while walk.watch(city.now, city.fix(), 90.) is None:
             city.move(90., .08)
         self.assertTrue(.8 < city.x < 3*UNIT)
+        city, step = self.begin(walk := plan((0, 200), route=[(0, 0), (0, 200)]), City(at=(.3, 0.)))
+        while walk.watch(city.now, city.fix(), 90.) is None:
+            city.move(90., .08)
+        self.assertLess(city.x, .7)     # 再走一张还在路上，但离路边已经太近
         walk = plan((9, 9), route=[(0, 0), (0, 9), (9, 9)])
         walk.index = 1
         walk.detour.retarget(walk.goals[1])
         city, step = self.begin(walk, City(at=(0., 8.)))
         self.assertEqual(step.evidence, nav.SURVEYED)
-        for y, said in ((8.3, None), (8.6, nav.LOOK)):      # 离下一段路 .4 米，还没走够这一步
+        for y, said in ((8.05, None), (8.1, nav.LOOK)):      # 下一次来看时就到下一段路了
             city.now, city.y = city.now+.08, y
             self.assertEqual(walk.watch(city.now, city.fix(), 0.), said)
 
@@ -623,7 +643,7 @@ class EvidenceTest(TestCase):
                             self.assertEqual({s.evidence for s in city.steps}, {nav.SURVEYED})
                             length = sum(map(dist, route, route[1:]))
                             if way is City.hold or kwargs:
-                                self.assertLess(len(city.steps), 2.2*length/(drift*UNIT))
+                                self.assertLess(len(city.steps), 2.4*length/(drift*UNIT))
 
     def test_long_surveyed_road_is_kept_with_keys_that_never_point_along_it(self):
         for way in ('hold', 'tap'):
@@ -634,7 +654,7 @@ class EvidenceTest(TestCase):
                 self.assertLess(max(abs(x) for x, _ in city.track), 3*UNIT)
 
     def test_released_time_is_not_evidence(self):
-        road = dict(route=[(0, 0), (0, 200)], max_step=300., drift=9.)
+        road = dict(max_step=300.)
         for pause, coast in ((.8, 0.), (30., 0.), (.8, -3.4)):      # 松键后被推回去也不算
             city, _ = self.begin(walk := plan((0, 200), **road))
             for _ in range(8):
@@ -672,7 +692,7 @@ class EvidenceTest(TestCase):
         self.assertFalse(walk.detour.way.walls)
 
     def test_long_gap_while_holding_is_a_lost_fix(self):
-        city, _ = self.begin(walk := plan((0, 200), route=[(0, 0), (0, 200)], max_step=300.))
+        city, _ = self.begin(walk := plan((0, 200), max_step=300.))
         city.move(0., .08)
         self.assertIsNone(walk.watch(city.now, city.fix(), 0.))
         held = walk.held
@@ -725,6 +745,86 @@ class EvidenceTest(TestCase):
                 self.assertEqual(said.status, nav.BLOCKED)
                 self.assertEqual(bool(walk.detour.way.walls), not lose and gap < .5)
 
+    def test_old_and_repeated_frames_do_not_stop_an_open_road(self):
+        line, square = [(0, 0), (0, 30)], [(0, 0), (0, 12), (12, 12), (12, 0), (1, 0)]
+        for age in (0., .05, .1, .2, .35):
+            for every in (.05, .1, .2, None):       # None 为短步走
+                for repeat in (0., .15):
+                    for i, yaw in enumerate((0, 18, 69, 135, 200, 290)):
+                        route, drift = (line, square)[i % 2], (3., 1/UNIT)[i//2 % 2]
+                        with self.subTest(age=age, every=every, repeat=repeat, yaw=yaw):
+                            city = City(yaw=yaw, noise=.1, seed=yaw, age=age, repeat=repeat)
+                            walk = nav.Nav(px(*route[-1]), PLACE, 2, 400., drift=drift, route=[px(*p) for p in route])
+                            result = city.hold(walk, every=every, rest=every) if every else city.tap(walk, longest=9.)
+                            self.assertEqual(result.status, nav.ARRIVED, result.reason)
+                            self.assertLess(max(min(dist(nav._foot(a, b, p), p) for a, b in zip(route, route[1:]))
+                                                for p in city.track), drift*UNIT)
+
+    def test_stuck_with_old_and_repeated_frames_is_bounded(self):
+        for age in (0., .05, .1, .2, .35):
+            for every in (.05, .1, .2, None):
+                for repeat in (0., .15):
+                    for at in (0., .5, .97, -1.1):
+                        with self.subTest(age=age, every=every, repeat=repeat, at=at):
+                            city = City(speed=0., at=(at, 0.), age=age, repeat=repeat)
+                            walk = nav.Nav(px(0, 30), PLACE, 2, 400., route=[px(0, 0), px(0, 30)])
+                            result = city.hold(walk, every=every, rest=every) if every else city.tap(walk)
+                            self.assertEqual(result.status, nav.BLOCKED, result.reason)
+                            self.assertLess(city.held, 6.5)
+
+    def test_holding_is_refused_when_looks_are_too_far_apart(self):
+        for every, status in ((.2, nav.ARRIVED), (.25, nav.ABORTED), (.4, nav.ABORTED), (.6, nav.ABORTED)):
+            city = City(age=.1)
+            result = city.hold(nav.Nav(px(0, 30), PLACE, 2, 400., route=[px(0, 0), px(0, 30)]), every=every)
+            self.assertEqual(result.status, status)
+            self.assertEqual('隔得太久' in result.reason, status == nav.ABORTED)
+            self.assertLess(abs(city.x), 3*UNIT)
+
+    def test_a_frame_from_before_the_release_is_neither_lost_nor_evidence(self):
+        city, _ = self.begin(walk := plan((0, 200), route=[(0, 0), (0, 200)]))
+        city.move(0., .16)
+        self.assertIsNone(walk.watch(city.now-.08, city.fix(stamp=city.now-.13, position=px(0, .13)), 0.))
+        self.assertEqual(walk.watch(city.now, city.fix(stamp=city.now-.05, position=px(0, .5)), 0.), nav.LOOK)
+        released, last = city.now, walk.last
+        for wait, stamp in ((.05, -.05), (.1, 0.), (.2, 0.)):
+            self.assertEqual(walk.decide(released+wait, city.fix(stamp=released+stamp)), nav.LOOK)
+            self.assertEqual((walk.last, walk.lost), (last, None))
+        self.assertEqual(walk.decide(released+.6, city.fix(stamp=released)), nav.LOOK)
+        self.assertIsNotNone(walk.lost)         # 一直没有新画面仍按断开处理
+        self.assertEqual(walk.decide(released+2.7, city.fix(stamp=released)).status, nav.LOST)
+
+    def test_old_frames_are_placed_at_the_time_they_were_taken(self):
+        for road in (False, True):
+            city = City(age=.35)
+            walk = plan((0, 200), max_step=300., route=[(0, 0), (0, 200)] if road else ())
+            for _ in range(2):
+                city.now += .1
+                said = walk.decide(city.now, city.fix())
+            self.assertIsInstance(said, nav.Step)
+            city.move(0., .05)
+            self.assertIsNone(walk.watch(city.now, city.fix(), 0.))     # 按键前的那段时间没有在走
+            self.assertEqual([t for t, *_ in walk.detour.way.path], [0.])
+            for _ in range(10*(not road)):
+                city.move(0., .05)
+                self.assertIsNone(walk.watch(city.now, city.fix(), 0.))
+            city.now += .5
+            self.assertIsInstance(walk.decide(city.now, city.fix()), nav.Step)
+            # 最后一张之后走的不留空档。已核实的路上每步重新算。
+            path = walk.detour.way.path
+            if road:
+                self.assertFalse(path)
+            else:
+                self.assertGreater(len(path), 3)
+                self.assertAlmostEqual(path[-1][0], walk.held)
+                self.assertAlmostEqual(path[-1][2]-path[0][2], 4.4*(path[-1][0]-path[0][0]), delta=.01)
+
+    def test_a_surveyed_road_without_progress_while_holding_is_refuted(self):
+        for age in (0., .35):       # 画面旧时每次按得短，看不出位移，按够 patience 才知道
+            city = City([(-3, 6, 3, 7)], see=True, age=age)
+            walk = plan((0, 24), route=[(0, 0), (0, 24)])
+            self.assertEqual(city.hold(walk).status, nav.ARRIVED)
+            self.assertEqual(walk.refuted, 1)
+
     def test_losses_after_real_movement_do_not_change_sides(self):
         walk, city = plan((0, 60), seconds=9999), City()
         for _ in range(100):
@@ -738,11 +838,16 @@ class EvidenceTest(TestCase):
 
     def test_frame_taken_before_the_press_is_not_a_stall(self):
         city, _ = self.begin(walk := plan())
-        for i in range(6):          # 每张都比上一张新，但都是按键前拍的
-            city.now += .3
-            walk.decide(city.now, city.fix(stamp=city.now-(.31 if i else .25)), pressed=(0., .12) if i else None)
-            self.assertIsNone(walk.lost)
-        self.assertFalse(walk.detour.way.walls)
+        for _ in range(6):
+            down = city.now
+            city.move(0., .12)
+            city.now += .2
+            shot = city.fix(stamp=down+.05, position=px(0, city.y-.52))
+            self.assertEqual(walk.decide(city.now, shot, pressed=(0., .12)), nav.LOOK)
+            city.now += .1
+            self.assertIsInstance(walk.decide(city.now, city.fix()), nav.Step)
+        self.assertEqual((walk.detour.way.walls, walk.stalls), ([], 0))
+        self.assertAlmostEqual(walk.held, 6*.12)
 
     def test_invalid_press_is_refused(self):
         city, _ = self.begin(walk := plan())
@@ -817,7 +922,7 @@ class EvidenceTest(TestCase):
                         self.assertEqual(said.status, status)
                     else:
                         self.assertEqual(said, nav.LOOK)
-                        self.assertIsNotNone(walk.lost)
+                        self.assertEqual(walk.lost is not None, hold)       # 停下后只当作旧画面，不算断开
 
     def test_next_leg_reads_the_minimap_again(self):
         detour = nav.Detour((0., 9.), lambda: np.full((2*street_map.RADIUS+1,)*2, street_map.FREE, np.uint8))
