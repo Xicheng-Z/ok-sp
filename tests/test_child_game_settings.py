@@ -162,6 +162,23 @@ class SettingsTests(TestCase):
                     settings.save_before(self.root, self.exe, self.options, 4)
                 old.replace(path)
 
+    def test_ini_replaced_after_restart_preflight_blocks_resize(self):
+        self.ini.write_bytes(config((1920, 1080)))
+        self.begin()
+        self.ini.write_bytes(config())
+        settings.save_before(self.root, self.exe, self.options, 4)
+        pending = self.root/'game-size.json'
+        confirmed = pending.read_bytes()
+        self.ini.rename(self.ini.with_suffix('.old'))
+        self.ini.write_bytes(config())
+        with self.assertRaisesRegex(ValueError, '身份'):
+            settings.mark(self.root, self.probe)
+        self.assertEqual(pending.read_bytes(), confirmed)
+        with self.assertRaisesRegex(ValueError, '身份'):
+            settings.restore(self.root)
+        self.assertEqual(self.ini.read_bytes(), config())
+        self.assertEqual(pending.read_bytes(), confirmed)
+
     def test_restart_requires_confirmation_and_no_prior_conflict(self):
         from ok.child_session import protocol
         self.begin()

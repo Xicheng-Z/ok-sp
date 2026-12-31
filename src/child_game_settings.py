@@ -48,6 +48,8 @@ def _backup_paths(record):
     exe, ini = paths(game)
     if str(ini) != record['path'] or ('game' in record and _identity(exe) != record.get('identity')):
         raise ValueError('备份对应的游戏或配置路径已变化')
+    if 'ini_identity' in record and _identity(ini) != record['ini_identity']:
+        raise ValueError('备份对应的配置文件身份已变化')
     return exe, ini
 
 
@@ -157,6 +159,7 @@ def restore(root):
                 if not guard.idle() or game_running(exe) or ini.read_bytes() != data:
                     result = '检测到并发修改，保留当前值'
                 else:
+                    _backup_paths(record)  # 临时文件写入期间目标可能被同名替换。
                     os.replace(tmp, ini)
                     if ini.read_bytes() != updated:
                         raise ValueError('写入后核验失败')
