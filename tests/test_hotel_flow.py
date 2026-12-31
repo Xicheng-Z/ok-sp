@@ -1584,6 +1584,28 @@ class HotelFlowTests(unittest.TestCase):
                 self.assertIn('地狱厨神', message)
                 self.assertFalse(self.shown or self.told('旅馆重进'))
 
+    def test_existing_chef_replies_survive_the_first_room_read_without_a_phone_key(self):
+        special = hotel.hotel_special
+        replies = ('答复', '备餐', '用餐')
+
+        def dialogue(frame, *args, **kwargs):
+            name = frame[0]
+            if name == 'meal':
+                return '电话对白·食肉者狂欢', (1430, 521)
+            if name in replies or name == '午餐介绍':
+                return '电话对白·' + name, special.EVENT_DIALOGUE_ADVANCE
+            if name == 'other':
+                return '事件对白·推进(其他)', special.EVENT_DIALOGUE_ADVANCE
+
+        with self.at_event(), patch.object(special, 'phone_dialogue', new=dialogue):
+            pages = [scene('meal'), scene('答复', (7, 8), 'I'), scene('备餐'), scene('用餐', (7, 8), 'I')]
+            # 没有从接电话开始，不能顺带放行无关对白、回退到套餐介绍或再次选餐。
+            pages += [scene(k, (7, 8), 'I') for k in ('other', '午餐介绍', 'meal')]
+            message, actions = self.simulate(pages + [scene('unknown')] * 60)
+        self.assertEqual(actions, ['hotel_电话对白·' + name for name in ('食肉者狂欢', *replies)])
+        self.assertIn('地狱厨神', message)
+        self.assertFalse(self.shown or self.told('旅馆重进'))
+
     def test_unconfirmed_fight_does_not_forget_the_meal(self):
         with (self.at_event(), patch.object(hotel.battle_mode, 'classify', return_value=None),
               patch.object(hotel.hotel_special, 'phone_dialogue', new=lambda f, *a, **kw:

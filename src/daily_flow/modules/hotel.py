@@ -296,7 +296,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
     pause = None
     speedrun_confirmed = False
     event_room = None  # 随机事件的对白已经开始过的房间
-    chef_meal = None  # 已发送的套餐点击，仅用于等待和停手说明，不作为识别依据
+    chef_meal = None  # 已发送的套餐点击，后续对白仍须逐帧核对
     dialogue_state = None  # (房间, 说话人, 台词)：识别对白推进是否卡在原地（如选项漏读）
     dialogue_same = dialogue_streak = 0
     in_shop_room = False
@@ -942,20 +942,17 @@ def run_hotel(task, native, lease, journal, receipt=None):
         if not authorized:
             diagnose('难度或接手状态未确认', raw)
             return None
+        # 对白可能盖住常规房号。phone_dialogue 另核对小裁区房号、说话人、台词和消费拦截。
+        answered = '电话开启随机事件' in run.sent
+        if (not reason and not run.door_walked and not run.pending_card and '确认纪念品' not in run.sent
+                and (answered or chef_meal == '食肉者狂欢')):
+            dialogue = hotel_special.phone_dialogue(frame, task, run.room, begun=answered and event_room == run.room)
+            # 套餐页接手时没有发过电话 F。只接着处理原有的三句精确对白，不放行通用推进或选项。
+            if dialogue and (answered or dialogue[0] in ('电话对白·答复', '电话对白·备餐', '电话对白·用餐')):
+                return dialogue
         if raw is None:
-            if (not reason and not run.door_walked and not run.pending_card
-                    and '电话开启随机事件' in run.sent and '确认纪念品' not in run.sent):
-                dialogue = hotel_special.phone_dialogue(frame, task, run.room, begun=event_room == run.room)
-                if dialogue:
-                    return dialogue
             diagnose('本帧房号未读到', raw)
         if raw == run.room:
-            if (not reason and not run.door_walked and not run.pending_card
-                    and '电话开启随机事件' in run.sent and '确认纪念品' not in run.sent):
-                # 部分事件（女仆/客人/对话页）在显示对话时仍保留左上角房号进度。
-                dialogue = hotel_special.phone_dialogue(frame, task, run.room, begun=event_room == run.room)
-                if dialogue:
-                    return dialogue
             if (claim_on and raw in receipt.won and not reward_done and not run.provisional and not reason
                     and not run.door_walked and not run.pending_card):
                 chest = hotel_special.reward_interact_action(frame, task)
@@ -1000,7 +997,6 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     and step_time()-last_sent.get('开启旅馆战斗', float('-inf')) > FIGHT_WAIT
                     and hotel_entry.start_waiting(frame, task, not walked_in and step_time()-changed > 2)):
                 return '走向开战点', 'start'
-            answered = '电话开启随机事件' in run.sent
             # F 没被收到时，对白没开始，F 提示还在，或者人滑过了头、标记还在。
             if (not chef_meal and not run.door_walked and not reason and (not answered or event_room != run.room
                     and step_time()-last_sent.get('电话开启随机事件', 0.) > KEY_WAIT)):
