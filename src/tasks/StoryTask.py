@@ -15,6 +15,8 @@ from src.daily_flow.window_retry import WindowTemporarilyBlocked
 
 MODE = '模式'
 SKIP, AUTO = '跳过', '自动播放'
+STORY_OVER = 2.  # 与常驻入口一致，人物恢复可操作满 2 秒才算结束
+CONTROL_GAP = .5  # 两张可操作画面间隔过长则从头计时
 # 实机：过场式剧情里游戏不响应模拟点击（跳过、自动、记录按钮都点不动，键盘 Esc/Alt 和模拟移动也不行），
 # 玩家亲手碰一下鼠标后才恢复。连点这么多次剧情还在，就停手等玩家碰鼠标，不再空点。
 NUDGE_AFTER = 3
@@ -67,6 +69,8 @@ class StoryTask(BaseSPTask):
         grace_until = 0.
         notified = False
         story_seen = monotonic()
+        control_since = None
+        control_last = 0.
 
         def wait_for_motion(action):
             nonlocal pending, waiting
@@ -100,17 +104,18 @@ class StoryTask(BaseSPTask):
                 guard()
                 frame = read_frame(gate, self, native, guard)
                 if gate.resumed:
-                    pending = None
+                    pending = control_since = None
                 if frame.shape[:2] != (1080, 1920):
                     raise RuntimeError('画面不是受支持的 16:9 尺寸，已停止')
                 if qte.unfinished(frame):  # 留给玩家按，圆盘消失前什么都不做
                     if lost_after:
                         return skips
-                    pending = None
+                    pending = control_since = None
                     self.sleep(.1)
                     continue
                 spot = qte.find(frame)
                 if spot:
+                    control_since = None
                     note = qte.play(self, native, lambda: read_frame(gate, self, native, guard), guard, spot)
                     if note:
                         self.info_set('状态', note)
@@ -123,6 +128,19 @@ class StoryTask(BaseSPTask):
                     story_seen = now
                 elif lost_after and now - story_seen > lost_after:
                     return skips
+                # 独立入口不退出循环。上一段自然结束后，下一段的同名按钮不能被旧提示挡住。
+                if lost_after is None and waiting is not None and not in_story and story.in_control(frame):
+                    if control_since is None or now - control_last > CONTROL_GAP:
+                        control_since = now
+                    control_last = now
+                    if now - control_since >= STORY_OVER:
+                        waiting = pending = control_since = None
+                        quiet_until = grace_until = 0.
+                        tries, notified = 0, False
+                        player.ignore_motion = False
+                        self.info_set('状态', '运行中')
+                else:
+                    control_since = None
                 if not in_story and tries and waiting is None:
                     tries, notified = 0, False
                     self.info_set('状态', '运行中')
@@ -207,6 +225,6 @@ class StoryTask(BaseSPTask):
             except WindowTemporarilyBlocked as blocked:
                 if lost_after:
                     raise
-                pending = None
+                pending = control_since = None
                 self.info_set('状态', f'等待游戏窗口回到前台：{blocked}')
                 self.sleep(1)

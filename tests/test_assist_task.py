@@ -1,6 +1,6 @@
 import sys
 import unittest
-from functools import partial
+from contextlib import suppress
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -361,7 +361,7 @@ class StoryNudgeTests(unittest.TestCase):
     """使用真实剧情循环和 Raw Input 判定，取帧、时间、按键与点击均为替身。"""
 
     def simulate(self, events=(), *, mode='跳过', fail_cursor=0, before=False, duration=1.6, blink=False,
-                 settle=0., standalone=None):
+                 settle=0., standalone=None, scene=None):
         from src.tasks import StoryTask as story_task
 
         class Story(Probe, module.StoryAssist):
@@ -375,7 +375,11 @@ class StoryNudgeTests(unittest.TestCase):
                 if (value == module.NUDGE or (standalone == '子会话' and '没点上' in str(value))) and not prompted:
                     prompted.append(now[0])
 
+        class EndOfFrames(Exception):
+            pass
+
         task, player = Story(), player_input.PlayerInput()
+        task.notification = MagicMock()
         now, tick, prompted, attempts, clicks = [100.], [10], [], [], []
         queue = list(events)
         f10 = False
@@ -415,10 +419,18 @@ class StoryNudgeTests(unittest.TestCase):
             if f10:
                 raise RuntimeError('按下 F10，停止本次前台操作')
 
-        def frame(_gate, _task, _native, guard):
+        def frame(gate, _task, _native, guard):
             advance(.04)
             guard()
-            return SimpleNamespace(shape=(1080, 1920, 3))
+            if standalone and elapsed() >= duration:
+                raise EndOfFrames  # 独立入口不设 lost_after，输入画面用完才结束模拟
+            page = scene(elapsed()) if scene else 'story'
+            if page == 'away':
+                raise story_task.WindowTemporarilyBlocked('游戏切到后台')
+            if page == 'gap':
+                advance(1.)
+            gate.resumed = page == 'resumed'
+            return SimpleNamespace(shape=(1080, 1920, 3), page=page)
 
         def click(action, point, guard):
             guard()
@@ -430,8 +442,8 @@ class StoryNudgeTests(unittest.TestCase):
                 raise RuntimeError('连续多次尝试归位光标仍发生偏移，停止点击。')
             clicks.append((action, elapsed()))
 
-        def button(_):
-            if blink and .5 < elapsed() < .8:
+        def button(image):
+            if image.page != 'story' or (blink and .5 < elapsed() < .8):
                 return 0., None
             return (1., (1840, 78)) if elapsed() < duration else (0., None)
 
@@ -447,6 +459,7 @@ class StoryNudgeTests(unittest.TestCase):
               patch.object(player_input, 'time', SimpleNamespace(monotonic=lambda: now[0])),
               patch.object(story_task, 'read_frame', frame),
               patch.object(story_task.story, 'skip_button', button),
+              patch.object(story_task.story, 'in_control', lambda image: image.page in ('control', 'gap', 'resumed')),
               patch.object(story_task.story, 'auto_button', return_value=('off', (1735, 78))),
               patch.object(story_task.story, 'option_key', return_value=(0., None)),
               patch.object(story_task.story, 'summary_skip', return_value=None),
@@ -456,7 +469,6 @@ class StoryNudgeTests(unittest.TestCase):
                 native.target = 8
                 native.is_background = standalone == '后台'
                 native.is_child_session = standalone == '子会话'
-                task.run_loop = partial(task.run_loop, lost_after=.2)  # 只跑一个片段
 
                 def enter(watch):
                     nonlocal player
@@ -465,13 +477,45 @@ class StoryNudgeTests(unittest.TestCase):
                     return watch
 
                 with (patch.object(player_input.PlayerInput, '__enter__', enter),
-                      patch.object(player_input.PlayerInput, '__exit__', return_value=False)):
+                      patch.object(player_input.PlayerInput, '__exit__', return_value=False),
+                      suppress(EndOfFrames)):
                     story_task.StoryTask.run(task)
             else:
                 listen.return_value.__enter__.return_value = player
                 task.run()
                 task.run()
         return task, attempts, clicks
+
+    def test_standalone_natural_end_allows_next_story_without_mouse_input(self):
+        def scene(t):
+            return 'control' if .1 <= t < 2.5 else 'story'
+
+        for mode in ('跳过', '自动播放'):
+            with self.subTest(mode=mode):
+                task, _, clicks = self.simulate(standalone='前台', mode=mode, duration=8., scene=scene)
+                self.assertEqual(len(clicks), 6)
+                self.assertGreater(clicks[3][1], 2.5)
+                self.assertEqual(task.notification.call_count, 2)
+
+    def test_standalone_wait_survives_incomplete_or_interrupted_control(self):
+        for interruption in ('cutscene', 'brief', 'black', 'story', 'away', 'gap', 'resumed'):
+            def scene(t):
+                if t < .1 or t >= 3.:
+                    return 'story'
+                if interruption == 'cutscene':
+                    return 'black'
+                if interruption == 'brief':
+                    return 'control' if t < 2. else 'story'
+                return interruption if 1.25 <= t < 1.5 else 'control'
+
+            with self.subTest(interruption=interruption):
+                _, attempts, _ = self.simulate(standalone='前台', duration=4., scene=scene)
+                self.assertEqual(attempts, ['story_skip'] * 3)
+
+    def test_standalone_end_restores_regular_motion_takeover(self):
+        moves = [(2.5 + i / 10, 'move') for i in range(7)]
+        with self.assertRaisesRegex(RuntimeError, '手动操作'):
+            self.simulate(moves, standalone='前台', duration=3.5, scene=lambda t: 'control' if t >= .1 else 'story')
 
     def test_standalone_waits_for_real_motion_in_the_game(self):
         for mode in ('前台', '后台'):
