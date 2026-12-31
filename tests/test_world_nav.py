@@ -6,14 +6,15 @@ from random import Random
 from unittest import TestCase, defaultTestLoader
 from unittest.mock import patch
 
+import cv2
 import numpy as np
 
-from src.daily_flow.modules import harvest_walk, street_map, world_nav as nav
-from tests import test_harvest_walk
+from src.daily_flow.modules import harvest_walk, street_map, street_way, world_nav as nav
+from tests import test_harvest_walk, test_street_map
 
 PLACE = nav.Place('map-a', 'v1', 'north', nav.GROUND, 39.0625)
 UNIT = PLACE.units_per_px/100
-ALL = nav.SURVEYED, nav.STREET, nav.GUESS
+ALL = nav.SURVEYED, nav.INFERRED, nav.GUESS
 KEYS = 0, 45, 90, 180, -90, -45
 
 
@@ -24,6 +25,8 @@ def px(x, y):
 
 class City:
     """墙是 (左, 下, 右, 上)，单位米。导航只能从定位和小地图知道它们。"""
+
+    unit = UNIT
 
     def __init__(self, walls=(), *, at=(0., 0.), yaw=0., speed=4.4, noise=0., seed=1, see=False):
         self.walls, self.x, self.y, self.yaw = walls, *at, yaw
@@ -64,7 +67,7 @@ class City:
         return self.yaw+min(KEYS, key=lambda k: abs(nav.wrap(step.heading-self.yaw-k)))
 
     def hold(self, walk, limit=6000):
-        """按住走，每 .08 秒看一张。"""
+        """按住走，每 .08 秒看一张。只听 watch 的，自己不限时。"""
         for _ in range(limit):
             said = walk.decide(self.now, self.fix(), self.view if self.see else None)
             if isinstance(said, nav.Result):
@@ -73,28 +76,29 @@ class City:
                 self.now += .06
                 continue
             self.steps.append(said)
-            pushed, until = self.key(said), self.now+.65
-            while self.now < until:
+            pushed, at = self.key(said), (self.x, self.y)
+            while True:
                 self.move(pushed, .08)
                 if walk.watch(self.now, self.fix(), pushed) is not None:
                     break
+                assert dist(at, (self.x, self.y)) < said.distance*self.unit+.36+2*self.noise, '走过了这一步的长度'
             self.now += .02
         raise AssertionError('没有结束')
 
     def tap(self, walk, limit=6000):
         """短按一下，停稳再看。"""
-        pushed = None
+        pressed = None
         for _ in range(limit):
-            said = walk.decide(self.now, self.fix(), self.view if self.see else None, pushed=pushed)
-            pushed = None
+            said = walk.decide(self.now, self.fix(), self.view if self.see else None, pressed=pressed)
+            pressed = None
             if isinstance(said, nav.Result):
                 return said
             if said == nav.LOOK:
                 self.now += .11
                 continue
             self.steps.append(said)
-            pushed = self.key(said)
-            self.move(pushed, min(.12, said.distance*UNIT/abs(self.speed)) if self.speed else .12)
+            pressed = self.key(said), min(.12, said.distance*self.unit/abs(self.speed)) if self.speed else .12
+            self.move(*pressed)
             self.now += .5
         raise AssertionError('没有结束')
 
@@ -153,9 +157,9 @@ class NavTest(TestCase):
             for walls in ([(-3, 5, 3, 10)], [(-15, 8, 4, 11)], [(-4, 6, 14, 9)]):
                 with self.subTest(way=way, walls=walls):
                     city = City(walls, see=True, yaw=30)
-                    walk = plan(allowed=(nav.STREET,), patience=40.)
+                    walk = plan(allowed=(nav.INFERRED,), patience=40.)
                     self.check(city, self.go(city, walk, way))
-                    self.assertEqual({s.evidence for s in city.steps}, {nav.STREET})
+                    self.assertEqual({s.evidence for s in city.steps}, {nav.INFERRED})
                     self.assertFalse(walk.detour.way.stops)
 
     def test_narrow_door(self):
@@ -163,7 +167,7 @@ class NavTest(TestCase):
         for way in ('hold', 'tap'):
             with self.subTest(way=way):
                 city = City(walls, at=(-6., 0.), see=True)
-                self.check(city, self.go(city, plan(allowed=(nav.STREET,), patience=40.), way))
+                self.check(city, self.go(city, plan(allowed=(nav.INFERRED,), patience=40.), way))
                 through = [x for x, y in city.track if 8 <= y <= 11]
                 self.assertTrue(through and all(abs(x) < 1.6 for x in through))
 
@@ -185,7 +189,7 @@ class NavTest(TestCase):
         for way in ('hold', 'tap'):
             city = City(speed=0.)
             self.assertEqual(self.go(city, plan(), way).status, nav.BLOCKED)
-            self.assertLess(city.now, 130)
+            self.assertLess(city.now, 130 if way == 'hold' else 230)     # 短步走大半时间松着键
             turns = {round(nav.wrap(s.heading)/105) for s in city.steps}
             self.assertLessEqual({-1, 1}, turns)
 
@@ -198,17 +202,17 @@ class NavTest(TestCase):
         self.assertLess(city.now, 140)
 
     def test_unknown_ground_is_not_walked_by_default(self):
-        self.assertEqual(nav.Nav(px(0, 9), PLACE, 2, 200).allowed, (nav.SURVEYED, nav.STREET))
+        self.assertEqual(nav.Nav(px(0, 9), PLACE, 2, 200).allowed, (nav.SURVEYED,))
         for unknown in (None, np.full((2*street_map.RADIUS+1,)*2, street_map.UNKNOWN, np.uint8)):
             city = City(see=True)
             city.view = lambda: unknown
-            result = city.hold(plan(allowed=(nav.SURVEYED, nav.STREET)))
+            result = city.hold(plan(allowed=(nav.SURVEYED, nav.INFERRED)))
             self.assertEqual((result.status, city.steps), (nav.ABORTED, []))
         # 只看漏一张时原地再看，不丢掉整趟。
         city = City(see=True)
         real, seen = city.view, []
         city.view = lambda: seen.append(1) or (None if len(seen) == 1 else real())
-        self.assertEqual(city.hold(plan(allowed=(nav.STREET,))).status, nav.ARRIVED)
+        self.assertEqual(city.hold(plan(allowed=(nav.INFERRED,))).status, nav.ARRIVED)
 
     def test_partly_unknown_step_is_a_guess(self):
         city = City(see=True)
@@ -223,14 +227,14 @@ class NavTest(TestCase):
         walk.decide(100., city.fix())
         self.assertEqual(walk.decide(100.1, city.fix(stamp=100.1), city.view).evidence, nav.GUESS)
 
-    def test_step_through_a_place_already_hit_is_not_street(self):
+    def test_step_through_a_place_already_hit_is_not_inferred(self):
         city, walk = City(see=True), plan()
         walk.decide(100., city.fix())
         walk.decide(100.1, city.fix(stamp=100.1), city.view)
-        self.assertTrue(walk._street(city.view(), (0., 0., 0.), (0., 4.)))
+        self.assertTrue(walk._inferred(city.view(), (0., 0., 0.), (0., 4.)))
         walk.detour.hit((0., 0., 0.), 0.)
-        self.assertFalse(walk._street(city.view(), (0., 0., 0.), (0., 4.)))
-        self.assertTrue(walk._street(city.view(), (0., 0., 0.), (0., -4.)))
+        self.assertFalse(walk._inferred(city.view(), (0., 0., 0.), (0., 4.)))
+        self.assertTrue(walk._inferred(city.view(), (0., 0., 0.), (0., -4.)))
 
     def test_surveyed_route_is_followed_in_order(self):
         route = [(0, 0), (0, 9), (8, 9), (8, .4), (.5, .4)]     # 起点就在终点半径内，也要走完
@@ -261,9 +265,9 @@ class NavTest(TestCase):
         self.check(city, self.go(city, plan((0, 24), route=[(0, 0), (0, 12), (0, 24)])), (0, 24))
         self.assertEqual({s.evidence for s in city.steps[-3:]}, {nav.SURVEYED})
         city = City([(-3, 6, 3, 7)], see=True)
-        walk = plan((0, 24), route=[(0, 0), (0, 24)], allowed=(nav.SURVEYED, nav.STREET), patience=20.)
+        walk = plan((0, 24), route=[(0, 0), (0, 24)], allowed=(nav.SURVEYED, nav.INFERRED), patience=20.)
         self.check(city, self.go(city, walk, 'tap'), (0, 24))
-        self.assertEqual({s.evidence for s in city.steps}, {nav.SURVEYED, nav.STREET})
+        self.assertEqual({s.evidence for s in city.steps}, {nav.SURVEYED, nav.INFERRED})
 
     def test_surveyed_road_without_progress_does_not_become_a_detour(self):
         city = City()       # 每步都有位移，但来回抵消
@@ -284,11 +288,11 @@ class NavTest(TestCase):
         look(0, 0)
         for x in (.8, 1.6):
             look(x, 1)
-        self.assertEqual(look(1.6, 1).evidence, nav.STREET)
+        self.assertEqual(look(1.6, 1).evidence, nav.INFERRED)
         self.assertEqual(look(.5, 1).evidence, nav.SURVEYED)
         look(1.6, 1)
-        look(1.6, 1, pushed=90.)
-        look(1.6, 1, pushed=90.)
+        look(1.6, 1, pressed=(90., .12))
+        look(1.6, 1, pressed=(90., .12))
         self.assertTrue(walk.detour.way.walls)
         for y in (5, 9, 13):
             said = look(0, y)
@@ -296,17 +300,18 @@ class NavTest(TestCase):
 
     def test_minimap_plans_the_way_round_after_a_surveyed_road_is_blocked(self):
         city = City([(-3, .5, 3, 2)], see=True)
-        walk = plan((0, 24), route=[(0, 0), (0, 24)], allowed=(nav.SURVEYED, nav.STREET))
-        for pushed in (None, None, 0., 0.):
-            self.assertFalse(walk.detour.plan)
+        walk = plan((0, 24), route=[(0, 0), (0, 24)], allowed=(nav.SURVEYED, nav.INFERRED))
+        for pressed in (None, None, (0., .12), (0., .12)):
+            self.assertIsNone(walk.detour.intermediate)
             city.now += .5
-            said = walk.decide(city.now, city.fix(), city.view, pushed=pushed)
-        self.assertEqual(said.evidence, nav.STREET)
-        self.assertGreater(len(walk.detour.plan), 2)
+            said = walk.decide(city.now, city.fix(), city.view, pressed=pressed)
+        self.assertEqual(said.evidence, nav.INFERRED)
+        self.assertGreater(abs(nav.wrap(said.heading)), 20)
+        self.assertIsNotNone(walk.detour.intermediate)
 
     def test_replans_when_the_minimap_comes_back(self):
         city = City([(-3, 3, 3, 5)], see=True)
-        walk = plan(allowed=(nav.STREET,))
+        walk = plan(allowed=(nav.INFERRED,))
         walk.decide(100., city.fix())
         self.assertEqual(walk.decide(100.1, city.fix(stamp=100.1), lambda: None), nav.LOOK)
         self.assertIsInstance(walk.decide(100.2, city.fix(stamp=100.2), city.view), nav.Step)
@@ -335,14 +340,14 @@ class NavTest(TestCase):
         say()
         for _ in range(4):
             self.assertIsInstance(say(), nav.Step)      # 没有按，不能算没走动
-        say(pushed=0.)
+        say(pressed=(0., .12))
         self.assertFalse(walk.detour.way.walls)
         city.y += .5
-        say(pushed=0.)
-        say(pushed=0.)
+        say(pressed=(0., .12))
+        say(pressed=(0., .12))
         self.assertFalse(walk.detour.way.walls)
         city.x += .5                                    # 贴墙横滑
-        say(pushed=0.)
+        say(pressed=(0., .12))
         (x, y, u, v), = walk.detour.way.walls
         self.assertEqual((round(u, 6), round(v, 6)), (0, 1))
 
@@ -422,13 +427,13 @@ class FixTest(TestCase):
     def test_lost_between_short_steps_does_not_count_as_a_stall(self):
         for _ in range(6):
             self.city.now += .3
-            self.walk.decide(self.city.now, self.city.fix(position=None), pushed=0.)
+            self.walk.decide(self.city.now, self.city.fix(position=None), pressed=(0., .12))
             self.look()
             self.look()
         self.assertFalse(self.walk.detour.way.walls)
         for _ in range(2):          # 断开前后各一步没走动，不能接起来算
             self.city.now += .3
-            self.walk.decide(self.city.now, self.city.fix(), pushed=0.)
+            self.walk.decide(self.city.now, self.city.fix(), pressed=(0., .12))
             self.look(position=None)
             self.look()
             self.look()
@@ -531,6 +536,194 @@ class FixTest(TestCase):
                 nav.Nav(*args, **kwargs)
 
 
+class EvidenceTest(TestCase):
+    """审查时复现过的问题：依据、一步的长度、松键和断帧的时间。"""
+
+    def begin(self, walk, city=None):
+        city = city or City()
+        walk.decide(city.now, city.fix())
+        city.now += .1
+        return city, walk.decide(city.now, city.fix(), city.view if city.see else None)
+
+    def test_roof_hidden_under_the_arrow_is_only_inferred(self):
+        def paint(roof):
+            image = np.zeros((420, 420, 3), np.uint8)
+            cv2.circle(image, (202, 205), 162, (49, 45, 44), -1)
+            cv2.circle(image, (202, 205), 162, (126, 164, 186), 4)
+            if roof:    # 正前方 2.5 到 5.9 米，宽 5.6 米
+                cv2.rectangle(image, (192, 184), (212, 196), (68, 95, 111), -1)
+            test_street_map.arrow(image)
+            return street_map.read(image)
+        r = street_map.RADIUS
+        for roof in (False, True):
+            grid = paint(roof)
+            self.assertTrue((grid[r-10:r+1, r] == street_map.FREE).all())       # 读图看不出有没有屋顶
+            city = City(see=True)
+            city.view = lambda: grid
+            _, step = self.begin(plan(allowed=ALL), city)
+            self.assertEqual(step.evidence, nav.INFERRED)
+            result = city.hold(nav.Nav(px(0, 21), PLACE, 2, 400))
+            self.assertEqual((result.status, city.steps), (nav.ABORTED, []))
+        self.assertFalse(hasattr(nav, 'STREET'))
+
+    def test_step_ends_after_its_own_length_whatever_was_pushed(self):
+        for off in (0, 22.5, 45, 90):
+            for turning in (0, 9):      # 边走边转镜头会走成弧线
+                city, step = self.begin(walk := plan((0, 200)))
+                gone, pushed = 0., off
+                while walk.watch(city.now, city.fix(), pushed) is None:
+                    city.move(pushed, .08)
+                    gone, pushed = gone+4.4*.08, pushed+turning
+                    self.assertLess(gone, step.distance*UNIT+.36)
+                self.assertGreater(gone, step.distance*UNIT-.56-.36)
+
+    def test_leaving_the_surveyed_road_releases(self):
+        city, step = self.begin(walk := plan((0, 200), route=[(0, 0), (0, 200)], max_step=300.))
+        self.assertEqual(step.evidence, nav.SURVEYED)
+        while walk.watch(city.now, city.fix(), 40.) is None:
+            city.move(40., .08)
+            self.assertLess(city.x, 3*UNIT+.36)
+        self.assertGreater(city.x, 3*UNIT)
+
+    def test_long_surveyed_road_is_kept_with_keys_that_never_point_along_it(self):
+        for way in ('hold', 'tap'):
+            for yaw in (20, -15, 22):
+                city = City(yaw=yaw)
+                walk = nav.Nav(px(0, 60), PLACE, 2, 400., route=[px(0, 0), px(0, 60)])
+                self.assertEqual(getattr(city, way)(walk).status, nav.ARRIVED)
+                self.assertLess(max(abs(x) for x, _ in city.track), 3*UNIT)
+
+    def test_released_time_is_not_evidence(self):
+        road = dict(route=[(0, 0), (0, 200)], max_step=300., drift=9.)
+        for pause, coast in ((.8, 0.), (30., 0.), (.8, -3.4)):      # 松键后被推回去也不算
+            city, _ = self.begin(walk := plan((0, 200), **road))
+            for _ in range(8):
+                city.move(0., .08)
+                self.assertIsNone(walk.watch(city.now, city.fix(), 0.))
+            city.now += pause
+            city.y += coast
+            self.assertIsInstance(walk.decide(city.now, city.fix()), nav.Step)
+            for metres in (.2, .3, .3):
+                city.now += .08
+                city.y += metres
+                self.assertIsNone(walk.watch(city.now, city.fix(), 0.))
+            self.assertEqual((walk.detour.way.walls, walk.refuted), ([], -1))
+
+    def test_waiting_without_pressing_never_blocks(self):
+        city, _ = self.begin(walk := plan((0, 200), seconds=9999))
+        for _ in range(12):
+            city.now += 30
+            self.assertIsInstance(walk.decide(city.now, city.fix()), nav.Step)
+        for _ in range(12):     # 每次只按一下，按键之外的时间不算
+            city.now += 30
+            city.y += .25
+            self.assertIsInstance(walk.decide(city.now, city.fix(), pressed=(0., .12)), nav.Step)
+        self.assertEqual((walk.detour.attempt, walk.detour.way.walls), (0, []))
+        self.assertAlmostEqual(walk.held, 12*.12)
+        walk.decide(city.now+.1, city.fix(stamp=city.now+.1), pressed=(0., 60.))        # 不会比实际过去的时间长
+        self.assertAlmostEqual(walk.held, 12*.12+.1)
+
+    def test_a_tap_too_short_to_move_is_not_a_stall(self):
+        city, _ = self.begin(walk := plan())
+        for seconds, metres in ((0., -.05), (0., -.05), (.02, .05), (.02, .05), (.02, .05), (.02, .05)):
+            city.now += .5
+            city.y += metres
+            walk.decide(city.now, city.fix(), pressed=(0., seconds))
+        self.assertFalse(walk.detour.way.walls)
+
+    def test_long_gap_while_holding_is_a_lost_fix(self):
+        city, _ = self.begin(walk := plan((0, 200), route=[(0, 0), (0, 200)], max_step=300.))
+        city.move(0., .08)
+        self.assertIsNone(walk.watch(city.now, city.fix(), 0.))
+        held = walk.held
+        city.now += 3
+        self.assertEqual(walk.watch(city.now, city.fix(), 0.), nav.LOOK)
+        self.assertIsNotNone(walk.lost)
+        city.now += .1
+        self.assertEqual(walk.decide(city.now, city.fix()), nav.LOOK)
+        city.now += .1
+        self.assertIsInstance(walk.decide(city.now, city.fix()), nav.Step)
+        self.assertEqual((walk.detour.way.walls, walk.refuted, walk.held), ([], -1, held))
+
+    def test_delay_in_delivering_a_frame_is_not_a_stall(self):
+        city, _ = self.begin(walk := plan((0, 200), max_step=300.))
+        began = city.now
+        for shot, late in ((.28, 0), (.32, 0), (.36, 0), (.4, 0), (.41, .47)):      # 一直在走，最后一张送晚了
+            fix = nav.Fix(began+shot, px(0, 4.4*shot), 0., PLACE)
+            self.assertIsNone(walk.watch(began+shot+late, fix, 0.))
+        self.assertFalse(walk.detour.way.walls)
+
+    def test_blocked_needs_evidence_near_here_on_this_leg(self):
+        def end(at, hit, route=(), leg=None):
+            walk = plan((0, 60), route=route, allowed=(nav.INFERRED,), seconds=999)
+            city = City(at=at, see=True)
+            city.view = lambda: None
+            if leg is not None:
+                walk.index = leg
+                walk.detour.retarget(walk.goals[leg])
+            walk.detour.hit((*hit, 0.), 0.)
+            if leg is not None:
+                walk.index += 1
+                walk.detour.retarget(walk.goals[leg+1])
+            result = city.hold(walk)
+            self.assertFalse(city.steps)
+            return result.status
+        x, y = px(0, 0)
+        origin = x*UNIT, -y*UNIT
+        self.assertEqual(end((0, 29), origin), nav.ABORTED)
+        self.assertEqual(end((0, 1), origin), nav.BLOCKED)
+        self.assertEqual(end((0, 1), origin, [(0, -9), (0, 0), (0, 30), (0, 60)], 1), nav.ABORTED)
+
+    def test_large_radius_only_counts_at_the_final_target(self):
+        for metres, units in ((2., 39.0625), (1.1, 10.), (6., 39.0625)):
+            place = nav.Place(**{**vars(PLACE), 'units_per_px': units})
+            unit = units/100
+
+            class Small(City):
+                def fix(self, **change):
+                    return super().fix(**{**dict(position=(self.x/unit, -self.y/unit), place=place), **change})
+            route = [(x/unit, -y/unit) for x, y in ((0, 0), (0, 9), (9, 9))]
+            for off in (0, 20):
+                walk = nav.Nav(route[-1], place, metres/unit, 400., route=route)
+                city = Small(yaw=off)
+                city.unit = unit
+                result = city.tap(walk)
+                self.assertEqual(result.status, nav.ARRIVED, (metres, units, off, result.reason))
+                self.assertLess(min(dist(p, (0, 9)) for p in city.track), walk.drift)
+
+    def test_corner_is_passed_only_on_the_next_road(self):
+        walk = plan((9, 9), route=[(0, 0), (0, 9), (9, 9)], radius=6.)
+        origin = px(0, 0)[0]*UNIT, -px(0, 0)[1]*UNIT
+        walk.index = 1
+        for spot, passed in (((0, 7.9), False), ((0, 8.5), True), ((1.1, 9), True), ((0, 9.8), False), ((3, 9), False)):
+            self.assertEqual(walk._passed((origin[0]+spot[0], origin[1]+spot[1])), passed, spot)
+
+    def test_same_stamp_with_other_content_is_not_a_repeat(self):
+        roof = nav.Place(**{**vars(PLACE), 'floor': 'roof'})
+        for change, status in ((dict(place=roof), nav.ABORTED), (dict(epoch=1), None), (dict(position=None), None),
+                               (dict(position=px(0, .3)), None)):
+            for hold in (True, False):
+                with self.subTest(change=change, hold=hold):
+                    city, _ = self.begin(walk := plan())
+                    args = city.now+.05, city.fix(**change)
+                    said = walk.watch(*args, 0.) if hold else walk.decide(*args)
+                    if status:
+                        self.assertEqual(said.status, status)
+                    else:
+                        self.assertEqual(said, nav.LOOK)
+                        self.assertIsNotNone(walk.lost)
+
+    def test_next_leg_reads_the_minimap_again(self):
+        detour = nav.Detour((0., 9.), lambda: np.full((2*street_map.RADIUS+1,)*2, street_map.FREE, np.uint8))
+        detour.way.unsure = detour.way.bend = 0., 8.
+        detour.steer((0., 8., 0.), 0.)
+        self.assertIsNone(detour.intermediate)
+        detour.retarget((20., 9.))
+        self.assertIsNone(detour.way.bend)
+        detour.steer((0., 8., 0.), 0.)
+        self.assertIsNotNone(detour.intermediate)
+
+
 class RandomTest(TestCase):
     def test_random_blocks_always_end_and_arrival_is_true(self):
         ends = []
@@ -578,7 +771,20 @@ class GatheringTest(TestCase):
 
     class Path(nav.Detour):
         def __init__(self, target, frame):
-            super().__init__(target, None if frame is None else lambda: street_map.read(frame()))
+            super().__init__(target, None if frame is None else lambda: street_map.read(frame()),
+                             harvest_walk.SIDE_SECONDS)
+
+        def steer(self, pose, now):
+            """采集的画线要整条规划路径，由适配处自己留。"""
+            self.plan = ()
+            find = self.way._route
+
+            def route(*args):
+                found = find(*args)
+                self.plan = harvest_walk.world_path(pose, found.path) if found else ()
+                return found
+            with patch.object(self.way, '_route', route):
+                return super().steer(pose, now)
 
         def blocked(self, pose, heading, now, detect_sway=False):
             if detect_sway and harvest_walk.lateral_stall(self.way.path, now, pose[:2], heading):
@@ -597,17 +803,18 @@ class GatheringTest(TestCase):
     @staticmethod
     def through_nav(city, target, view):
         """采集 go() 的按键循环，改由 Nav 决定。"""
-        walk = nav.Nav((target[0]/UNIT, -target[1]/UNIT), PLACE, 1.1/UNIT, 240., max_step=200., allowed=ALL)
+        walk = nav.Nav((target[0]/UNIT, -target[1]/UNIT), PLACE, 1.1/UNIT, 240., max_step=200., allowed=ALL,
+                       patience=harvest_walk.SIDE_SECONDS)
         count = 0
 
-        def fix():
+        def seen():
             nonlocal count
             count += 1      # 每次取样都是新画面，虚拟时钟不走时也一样
-            x, y = city.point
-            return nav.Fix(city.now-1e-3+count*1e-9, (x/UNIT, -y/UNIT), city.heading, PLACE)
+            (x, y), now = city.point, city.now+count*1e-12
+            return now, nav.Fix(now, (x/UNIT, -y/UNIT), city.heading, PLACE)
 
         def release():
-            if walk.watch(city.now, fix(), city.heading+harvest_walk.gather_walk.DIRECTIONS[held]) is not None:
+            if walk.watch(*seen(), city.heading+harvest_walk.gather_walk.DIRECTIONS[held]) is not None:
                 return True
             return key(held) != held
 
@@ -616,7 +823,7 @@ class GatheringTest(TestCase):
             return harvest_walk.gather_walk._direction(nav.bearing(city.point, aim)-city.heading, old)
 
         while True:
-            step = walk.decide(city.now, fix(), view)
+            step = walk.decide(*seen(), view)
             if isinstance(step, nav.Result):
                 return step.status == nav.ARRIVED
             if step == nav.LOOK:
@@ -642,7 +849,10 @@ class GatheringTest(TestCase):
         for walls in ([], [(-3, 5, 3, 10)], [(-6, 5, 4, 8), (1, 13, 10, 15)], pocket):
             for yaw, see, target in ((0, False, (0., 21.)), (70, False, (5., 30.)), (130, True, (0., 21.)),
                                      (0, True, (5., 30.))):
-                with self.subTest(walls=walls, yaw=yaw, see=see):
+                # .08 秒一帧时，.8 秒、6 秒和少走一半都正好压线，舍入会决定早一帧还是晚一帧。两边都错开一点再比。
+                with (self.subTest(walls=walls, yaw=yaw, see=see),
+                      patch.multiple(street_way, WATCH=.79, SHORT=.49),
+                      patch.object(harvest_walk, 'SIDE_SECONDS', 5.99)):
                     now = track(harvest_walk._Path, walls, yaw, see, target)
                     self.assertEqual(track(self.Path, walls, yaw, see, target), now)
                     self.assertEqual(track(None, walls, yaw, see, target), now)
@@ -653,5 +863,5 @@ class BoundaryTest(TestCase):
         tree = ast.parse(Path(nav.__file__).read_text(encoding='utf-8'))
         names = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
         names |= {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
-        self.assertLessEqual(names, {'collections.abc', 'dataclasses', 'math'} | {
+        self.assertLessEqual(names, {'collections.abc', 'dataclasses', 'functools', 'math'} | {
             'src.daily_flow.modules'+n for n in ('', '.marker_walk', '.street_routes', '.street_way')})
