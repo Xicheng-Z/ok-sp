@@ -303,6 +303,10 @@ class StarRewardFlowTests(unittest.TestCase):
                     self.setUp()
                     self._panel_during_walk(2, 1, fading=fading, direct_only=direct_only)
 
+    def test_slow_panel_is_still_seen_within_the_time_limit(self):
+        """#926 的日志里第 12 帧才认出窗口，正好是原来的最后一帧。"""
+        self._panel_during_walk(2, 1, drift=(1021, 1021), delay=15, ticks=.05)
+
     def test_panel_that_never_shows_the_double_row_is_not_clicked(self):
         half = tr.Scene("single", (1132, 762), 240, detail="未确认双倍消耗60精力")
         self.clicks = []
@@ -311,7 +315,7 @@ class StarRewardFlowTests(unittest.TestCase):
         self.assertEqual(self.clicks, ["training_enter"])
         self.assertFalse(self.journal.has_pending())
 
-    def _panel_during_walk(self, panel_at, expected_taps, drift=(), delay=0, direct_only=False, fading=()):
+    def _panel_during_walk(self, panel_at, expected_taps, drift=(), delay=0, direct_only=False, fading=(), ticks=1):
         offsets = iter(drift)
         delayed = iter(['reward_walk'] * delay)
         faded = iter(fading)
@@ -388,8 +392,8 @@ class StarRewardFlowTests(unittest.TestCase):
                 return next(faded, state[0])
             return state[0]
 
-        ticks = iter(range(1, 10000))
-        with patch.object(time, "monotonic", side_effect=lambda: next(ticks)):
+        clock = iter(range(1, 10000))
+        with patch.object(time, "monotonic", side_effect=lambda: next(clock)*ticks):
             with patch.object(tr.combat, "run_combat", side_effect=combat):
                 message = tr.execute(self.task, native, Mock(), self.journal,
                                      sample, lambda: None, auto_rate=True,
@@ -405,7 +409,7 @@ class StarRewardFlowTests(unittest.TestCase):
         self.assertFalse(self.journal.has_pending())
         logs = " ".join(str(call.args) for call in self.task.info_set.call_args_list)
         if delay:
-            self.assertIn("松键后第 4 帧 single", logs)
+            self.assertIn(f"松键后第 {delay+1} 帧 single", logs)
             self.assertIn("星芒已偏离中线", logs)
         else:
             self.assertIn("提前松开：新帧确认单倍/双倍面板已出现", logs)

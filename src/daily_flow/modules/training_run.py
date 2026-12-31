@@ -51,6 +51,7 @@ NEAR_SECONDS = 60.          # 每个阶段（开始对齐、近点补位）在�
 NEAR_LOST = 5.              # 单次丢标原地复核时长
 NEAR_WIDE_PX = 130          # 横移跨过目标后，正前方容差放宽到此值
 NEAR_GROW_PX = 20           # 横移后同侧偏差增大超过此值，不再重复该方向
+PANEL_FRAMES = 24           # 冲刺松键后最多看几帧。实测每帧约 0.33 秒，8 秒内看得完；12 帧只有 4 秒，窗口来得慢会错过
 PANEL_REREADS = 3           # 要选双倍而那一行还没认出时，领奖窗口最多再看几次
 ENTRANCE_WAIT = 5           # 续战退出后等入口提示的秒数；4K 录像里比大世界画面晚约 1 秒
 NEAR_STALL_PX = 4           # 动作后标记位移不超过此值且距离不变，记一次无进展
@@ -1115,7 +1116,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         """领奖窗口。淡入时双倍那行可能还认不出，连续两帧一样也未必显示全，要选双倍时多看几次。只读，不点。"""
         view = wait({'single', 'double'})
         for _ in range(PANEL_REREADS):
-            if view.page != 'single' or view.alternate or (limit == 30 and not auto_rate):
+            if (view.page != 'single' or view.alternate or single_only or charge_limit == 30
+                    or (limit == 30 and not auto_rate)):
                 break
             task.sleep(.15)
             view = wait({'single', 'double'})
@@ -2291,7 +2293,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         until = clock() + 8.0
         last = None
         # 放开按键后只观察，既限制墙钟时间也限制采样次数。
-        for index in range(12):
+        for index in range(PANEL_FRAMES):
             if clock() >= until:
                 break
             guard()
@@ -2303,7 +2305,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 return seen
             if seen.page == 'reward_prompt':
                 return seen
-            if index < 11:
+            if index < PANEL_FRAMES-1:
                 task.sleep(.15)
         if last in ('reward_walk', 'reward_adjacent'):
             raise hard_stop(f'一次 {walked:.1f} 秒长按后仍在战后移动页，F 连点 {taps[0]} 次；未确认领奖页，未重复按 F 或领取')
