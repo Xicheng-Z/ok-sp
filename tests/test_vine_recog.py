@@ -51,6 +51,27 @@ def _state(cards, selected, choice, click):
 
 
 class RecognitionTests(unittest.TestCase):
+    def test_rank_scores_reuse_only_identical_binary_input_and_templates(self):
+        import cv2
+
+        recog._binary_scores.cache_clear()
+        self.addCleanup(recog._binary_scores.cache_clear)
+        gray = np.full((57, 65), 240, np.uint8)
+        glyphs = {rank: t.copy() for rank, t in recog._templates()['r'].items()}
+        gray[5:36, 3:35] = 240 - 210 * glyphs['a']
+        with patch.object(cv2, 'matchTemplate', wraps=cv2.matchTemplate) as match:
+            first = recog._rank_scores(gray, glyphs)
+            self.assertEqual(first[0][1], 'a')
+            gray[0, 0] = 110
+            self.assertEqual(recog._rank_scores(gray, glyphs), first)
+            self.assertEqual(match.call_count, len(glyphs))
+            gray[0, 0] = 109
+            recog._rank_scores(gray, glyphs)
+            self.assertEqual(match.call_count, 2 * len(glyphs))
+            glyphs['a'], glyphs['k'] = glyphs['k'], glyphs['a']
+            self.assertEqual(recog._rank_scores(gray, glyphs)[0][1], 'k')
+            self.assertEqual(match.call_count, 3 * len(glyphs))
+
     def test_eight_nine_and_both_sizes_of_rank_templates(self):
         for cards, selected in ((CARDS[:8], ()), (CARDS, (0, 2, 4, 6, 8))):
             with self.subTest(size=len(cards)):
