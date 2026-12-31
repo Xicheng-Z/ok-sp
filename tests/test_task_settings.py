@@ -345,9 +345,12 @@ class SavedConfigTests(unittest.TestCase):
         self.assertEqual({k: config[k] for k in saved}, saved)
 
     def test_shared_combat_precedes_old_task_settings_and_persists_after_restart(self):
+        updated = dict.fromkeys((prefs.SKILL, prefs.ULTIMATE, prefs.SINGLE), False)
+        self.write('CombatTask', updated)
         self.write('TrainingTask', {prefs.PARRY: False, prefs.SKILL: False, tr.ALLOW: False})
         self.write('HotelTask', {hotel_fight.DODGE: False})
         daily = self.load('DailyUnifiedTask')
+        self.assertTrue(all(daily.shared_preferences[k] for k in updated))
         from src.tasks.TrainingTask import TrainingTask
         training = TrainingTask(executor=daily.executor, app=None)
         training.load_config()
@@ -355,16 +358,19 @@ class SavedConfigTests(unittest.TestCase):
         for task in (daily, training):
             self.assertFalse(prefs.effective(task)[prefs.PARRY])
             self.assertFalse(prefs.effective(task)[prefs.DODGE])
-            self.assertFalse(prefs.effective(task)[prefs.SKILL])
+            self.assertTrue(prefs.effective(task)[prefs.SKILL])
+            self.assertTrue(prefs.effective(task)[prefs.ULTIMATE])
             self.assertFalse(task.config[tr.ALLOW])
         daily.shared_preferences[prefs.PARRY] = True
-        daily.shared_preferences[prefs.SKILL] = True
+        for key in updated:
+            daily.shared_preferences[key] = False
         self.assertTrue(prefs.effective(training)[prefs.PARRY])
-        self.assertTrue(prefs.effective(training)[prefs.SKILL])
-        self.write('TrainingTask', {prefs.PARRY: False, prefs.SKILL: False, tr.ALLOW: False})
+        self.assertFalse(prefs.effective(training)[prefs.SKILL])
+        self.write('TrainingTask', {prefs.PARRY: False, prefs.SKILL: True, tr.ALLOW: False})
         restored = self.load('TrainingTask')
         self.assertTrue(prefs.effective(restored)[prefs.PARRY])
-        self.assertTrue(prefs.effective(restored)[prefs.SKILL])
+        self.assertEqual({k: restored.shared_preferences[k] for k in updated}, updated)
+        self.assertFalse(prefs.effective(restored)[prefs.SKILL])
         disk = json.loads(self.path('TrainingTask').read_text(encoding='utf-8'))
         self.assertTrue(disk.keys().isdisjoint(prefs.DEFAULTS))
         self.assertFalse(disk[tr.ALLOW])

@@ -41,8 +41,11 @@ def migrate(saved: dict, legacy: dict[str, dict]) -> dict[str, bool]:
     for key, previous in choices.items():
         if isinstance(saved.get(key), bool):
             values[key] = saved[key]
+        elif key in (SKILL, ULTIMATE, SINGLE):
+            # 旧任务自动保存的关闭与手动关闭无法区分。首次迁移用新默认，此后以全局选择为准。
+            continue
         elif DEFAULTS[key]:
-            # 自动保存的关闭和手动关闭无法区分。只有未设置的项使用新默认。
+            # 普攻、格挡和闪避原本默认开启，关闭是可识别的自选。
             values[key] = not any(v is False for v in previous)
         elif previous:
             # 追击、锁敌和战后切回经典模式要求所有适用入口都曾明确开启。
