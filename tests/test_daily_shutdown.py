@@ -16,6 +16,19 @@ class DailyStartupTests(TestCase):
         self.key_state = hotkey.start()
         self.addCleanup(hotkey.stop)
 
+    def test_child_page_only_allows_daily_start_on_ready_host(self):
+        cfg = dict(oksp_start_from_ui=True, child_session={'resolution': (1920, 1080)},
+                   onetime_tasks=[('daily', 'DailyUnifiedTask')])
+        options = {'启动助手后自动运行一键日常': True}
+        for capture, seq, failed, expected in [('WGC', 0, False, 'DailyUnifiedTask'),
+                                               ('ChildSession', 0, False, None),
+                                               ('WGC', 1, False, None), ('WGC', 0, True, None)]:
+            dm = NS(child_session_config=cfg['child_session'], _active_capture=lambda c=capture: c,
+                    _ok_switch_seq=seq, _ok_switch_applied_seq=0, _ok_switch_failed=failed)
+            app = NS(global_config=NS(get_config=lambda name: options), args={}, device_manager=dm)
+            apply_daily_startup(app, cfg)
+            self.assertEqual(app.args.get('task'), expected)
+
     def test_normal_gui_only(self):
         options = {'启动助手后自动运行一键日常': True}
         app = NS(global_config=NS(get_config=lambda name: options))

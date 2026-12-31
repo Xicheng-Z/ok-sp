@@ -14,6 +14,11 @@ class LauncherTask(BaseSPTask):
         self.enable_after_start = True
 
     def run(self):
+        from ok import og
+        from src.config import child_selected
+        # 子会话已由 OK 的 start_device 连接，不能再次启动宿主游戏。
+        if child_selected(getattr(og, 'device_manager', None)):
+            return
         try:
             if not _start_game_device(self._app.start_controller, task=self):
                 raise TaskDisabledException('游戏启动已取消或超时')

@@ -130,7 +130,6 @@ def connect_child_session():
     from src.config import child_session_config
     config = game_config()
     config['child_session'] = child_session_config()
-    config['windows']['start_exe'] = True
     return config
 
 
@@ -1176,23 +1175,15 @@ def install_game_start(app):
     controller = app.start_controller
     if getattr(controller, '_oksp_ui_start', False):
         return
-    if app.config.get('child_session'):
-        native_start = controller.start_device
-
-        def start_device(initial_refresh_done=False):
-            from ok import og
-            if _use_child_backend(og.device_manager):
-                return native_start(initial_refresh_done=initial_refresh_done)
-            return _start_game_device(controller, initial_refresh_done=initial_refresh_done)
-
-        controller.start_device = start_device
-    else:
-        # OK 3.0.26 在启动任务入队前就会执行 --resize。留给核实过窗口和画面的启动任务调用。
-        controller._oksp_resize = controller.resize_to_requested_size
-        controller.resize_to_requested_size = lambda: None
-    controller.start_exe = bool(app.config.get('child_session'))
+    # 桌面由 LauncherTask 在核实窗口和画面后调窗，不能让 OK 在入队前执行 --resize。
+    controller._oksp_resize = controller.resize_to_requested_size
+    controller.resize_to_requested_size = lambda: None
+    controller.start_exe = False
     from src.start_queue import install_full_start
-    install_full_start(controller)
+    if app.config.get('child_session'):
+        install_full_start(controller, _use_child_backend)
+    else:
+        install_full_start(controller)
     controller._oksp_ui_start = True
 
 

@@ -84,6 +84,11 @@ def create_app(config, close=None):
 
 
 def apply_daily_startup(app, config):
+    if config.get('child_session'):
+        from src.config import host_input_ready
+        dm = getattr(app, 'device_manager', None)
+        if dm is None or not host_input_ready(dm):
+            return
     if (config.get('oksp_start_from_ui')
             and not app.args.get('task') and not app.args.get('headless')
             and any(name == 'DailyUnifiedTask' for _, name in config.get('onetime_tasks', ()))

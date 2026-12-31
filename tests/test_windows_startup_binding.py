@@ -49,6 +49,7 @@ class WindowsStartupBindingTest(unittest.TestCase):
             self.assertEqual(config["windows"]["capture_method"], ["WGC"])
             self.assertEqual(config["windows"]["interaction"], [windows.地产前台键鼠, windows.后台PostMessage, windows.后台WindowPos])
             self.assertFalse(config["windows"]["start_exe"])
+            self.assertTrue(config["child_session"])
             self.assertTrue(config["oksp_start_from_ui"])
             self.assertIn(["src.tasks.TrainingTask", "TrainingTask"], config["onetime_tasks"])
         finally:

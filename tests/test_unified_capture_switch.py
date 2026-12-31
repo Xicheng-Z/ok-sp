@@ -99,19 +99,39 @@ class UnifiedCaptureTests(unittest.TestCase):
 
     def test_start_follows_the_current_capture(self):
         dm = self.use(self.manager(windows.connect_child_session(), capture='ChildSession'))
+        from src.tasks.LauncherTask import LauncherTask
         native = Mock(return_value='child')
-        controller = SimpleNamespace(start_device=native, start_exe=False, _do_start=Mock())
-        with patch.object(windows, '_start_game_device', return_value='host') as host:
-            windows.install_game_start(SimpleNamespace(config=windows.connect_child_session(),
-                                                       start_controller=controller))
-            self.assertEqual(controller.start_device(initial_refresh_done=True), 'child')
-            native.assert_called_once_with(initial_refresh_done=True)
-            dm.config['capture'] = 'WGC'
-            self.assertEqual(controller.start_device(initial_refresh_done=True), 'host')
-            host.assert_called_once_with(controller, initial_refresh_done=True)
-            dm._ok_switch_failed = True
-            self.assertRaisesRegex(RuntimeError, '点刷新重试', controller.start_device)
-        self.assertEqual((native.call_count, host.call_count), (1, 1))
+        resize = Mock()
+        controller = SimpleNamespace(start_device=native, start_exe=False, resize_to_requested_size=resize)
+
+        def start(task, exit_after):
+            if controller.start_exe:
+                return controller.start_device(initial_refresh_done=True)
+            controller.resize_to_requested_size()
+            return 'host'
+
+        controller._do_start = start
+        windows.install_game_start(SimpleNamespace(config=windows.connect_child_session(),
+                                                   start_controller=controller))
+        self.assertFalse(controller.start_exe)
+        self.assertIs(controller.start_device, native)
+        self.assertEqual(controller._do_start(), 'child')
+        native.assert_called_once_with(initial_refresh_done=True)
+        with patch('src.tasks.LauncherTask._start_game_device') as host:
+            LauncherTask.run(SimpleNamespace())
+            host.assert_not_called()
+        self.assertFalse(controller.start_exe)
+        native.side_effect = RuntimeError('cancelled')
+        self.assertRaisesRegex(RuntimeError, 'cancelled', controller._do_start)
+        self.assertFalse(controller.start_exe)
+        dm.config['capture'] = 'WGC'
+        self.assertEqual(controller._do_start(), 'host')
+        resize.assert_not_called()
+        self.assertIs(controller._oksp_resize, resize)
+        self.assertFalse(controller.start_exe)
+        dm._ok_switch_failed = True
+        self.assertRaisesRegex(RuntimeError, '点刷新重试', controller._do_start)
+        self.assertEqual(native.call_count, 2)
 
     def test_window_events_do_not_reconnect_the_host_during_child_use(self):
         dm = self.use(self.manager(windows.connect_child_session(), capture='ChildSession'))
