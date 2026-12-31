@@ -343,6 +343,8 @@ class HotelEntryTests(unittest.TestCase):
         self.words[wide] = '难度III'
         self.assertIsNone(entry._tier_title(self.frame,self.task,'I'))  # 选中档与标题冲突
         self.assertIsNone(entry._tier_title(self.frame,self.task,'III'))
+        self.frame[146:153,1508:1511] = 170  # 第三条竖线只露出一半，由 two_bars 拦下
+        self.assertIsNone(self.read())
         self.frame[146:162,1508:1511] = 170  # 标题确有第三条竖线
         self.assertIsNone(self.read())
 
