@@ -173,12 +173,13 @@ class DeskTests(unittest.TestCase):
         self.assertIs(self.page.selected_task, task)
         self.assertIs(self.desk.list.chosen, task)
 
-    def click(self, widget, at, *, double=False):
+    def click(self, widget, at, *, double=False, release_at=None):
         from PySide6.QtCore import QEvent, Qt
         from PySide6.QtGui import QMouseEvent
         first = QEvent.MouseButtonDblClick if double else QEvent.MouseButtonPress
-        for kind, down in (first, Qt.LeftButton), (QEvent.MouseButtonRelease, Qt.NoButton):
-            self.app.sendEvent(widget, QMouseEvent(kind, at, widget.mapToGlobal(at), Qt.LeftButton, down, Qt.NoModifier))
+        end = at if release_at is None else release_at
+        for kind, pos, down in ((first, at, Qt.LeftButton), (QEvent.MouseButtonRelease, end, Qt.NoButton)):
+            self.app.sendEvent(widget, QMouseEvent(kind, pos, widget.mapToGlobal(pos), Qt.LeftButton, down, Qt.NoModifier))
 
     @staticmethod
     def minus(tile):
@@ -1184,7 +1185,7 @@ class DeskTests(unittest.TestCase):
             clock.settle()
         self.assertEqual(shown(), [])
 
-    def test_daily_body_and_near_misses_keep_the_card(self):
+    def test_daily_only_a_click_inside_the_minus_removes_the_card(self):
         from PySide6.QtCore import QPointF
         d, b = self.desk, self.desk.board
         mail = next(t for t in b.tiles if t.key == '邮件')
@@ -1196,10 +1197,16 @@ class DeskTests(unittest.TestCase):
         clock.settle()
         for at in (rect.center(), QPointF(rect.right() - 48, icon.y()),
                    icon + QPointF(21, 0), icon + QPointF(0, 21)):
-            self.click(b, at)
-            self.assertTrue(b.picked(mail))
-            self.assertFalse(d.sheet or d.came)
-            self.assertTrue(mail.guide.to)
+            with self.subTest(at=at):
+                self.click(b, at)
+                self.assertTrue(b.picked(mail))
+                self.assertFalse(d.sheet or d.came)
+                self.assertTrue(mail.guide.to)
+        inside, outside = (icon + QPointF(x, 0) for x in (19, 21))
+        for start, end in ((inside, outside), (outside, inside)):
+            with self.subTest(start=start, end=end):
+                self.click(b, start, release_at=end)
+                self.assertTrue(b.picked(mail))
         b.hover(None)
         clock.settle()
         self.assertFalse(mail.guide.x or mail.minus.x)
@@ -1207,41 +1214,26 @@ class DeskTests(unittest.TestCase):
         self.click(b, icon + QPointF(19, 19))
         self.assertFalse(b.picked(mail))
 
-    def test_daily_double_click_does_not_remove_the_next_card(self):
+    def test_daily_cards_moving_into_place_do_not_take_the_click(self):
         b = self.desk.board
-        first, second, third, *_ = [t for t in b.line() if b.picked(t)]
+        first, second, *_ = [t for t in b.line() if b.picked(t)]
         at = self.minus(first)
-        self.click(b, at)
-        self.click(b, at, double=True)  # 原卡还没飞走，也不能把它又加回来
-        clock.settle()
-        self.assertFalse(b.picked(first))
-        self.assertIs(b.hit(at), second)
-        self.click(b, at)
-        self.assertTrue(b.picked(second))
-        self.click(b, self.minus(third))  # 换一个位置可以立刻移除
-        self.assertFalse(b.picked(third))
-
-    def test_daily_crossing_card_cannot_take_the_click(self):
-        b = self.desk.board
-        front, passing, *_ = [t for t in b.tiles if b.picked(t)]
-        passing.x.jump(front.x.x)
-        passing.y.jump(front.y.x)
-        passing.dive.jump(.5)
-        self.click(b, self.minus(front))
-        self.assertTrue(b.picked(passing))
-        self.assertFalse(b.picked(front))
-
-    def test_daily_remove_requires_press_and_release_inside_icon(self):
-        from PySide6.QtCore import QEvent, QPointF, Qt
-        from PySide6.QtGui import QMouseEvent
-        b = self.desk.board
-        t = next(t for t in b.tiles if b.picked(t))
-        inside, outside = (self.minus(t) + QPointF(x, 0) for x in (19, 21))
-        for start, end in ((inside, outside), (outside, inside)):
-            for event, pos, buttons in ((QEvent.MouseButtonPress, start, Qt.LeftButton),
-                                        (QEvent.MouseButtonRelease, end, Qt.NoButton)):
-                self.app.sendEvent(b, QMouseEvent(event, pos, b.mapToGlobal(pos), Qt.LeftButton, buttons, Qt.NoModifier))
-            self.assertTrue(b.picked(t))
+        with patch('src.look.today.monotonic', return_value=1.):
+            self.click(b, at)
+            self.click(b, at, double=True)  # 原卡还没飞走，也不能把它又加回来
+            clock.settle()
+            self.assertFalse(b.picked(first))
+            self.assertIs(b.hit(at), second)
+            self.click(b, at)
+            self.assertTrue(b.picked(second))
+            # 换个位置可以立刻移除，即使此时有另一张卡片从下方经过。
+            front, passing, *_ = [t for t in b.tiles if b.picked(t) and t is not second]
+            passing.x.jump(front.x.x)
+            passing.y.jump(front.y.x)
+            passing.dive.jump(.5)
+            self.click(b, self.minus(front))
+            self.assertTrue(b.picked(passing))
+            self.assertFalse(b.picked(front))
 
     def test_today_add_remove_and_sizes(self):
         from src.look.today import TIGHT, LOOSE
