@@ -1261,6 +1261,14 @@ class TargetTests(unittest.TestCase):
         noise = ('口', 1450, 544, 18, 20, .89)
         self.assertEqual((self.target(PROMPT, noise)[0], self.target(noise)[0]), ('confirm', None))
 
+    def test_taptap_bottom_left_version_still_requires_a_complete_title(self):
+        version = ('版本号：1.0.0.46', 36, 1011, 172, 25)
+        self.assertEqual(self.target(version, base=TITLE[:-1]), ('wake', WAKE_POINT))
+        self.assertEqual(self.target(version, base=TITLE[1:-1]), (None, None))
+        self.assertEqual(self.target(('版本号：1.0.0.46更新', *version[1:])), (None, None))
+        self.assertEqual(self.target(('版本号：1.0.0.46', 36, 608, 172, 25)), (None, None))
+        self.assertEqual(self.target(version, ('提示', 880, 650, 90, 32)), (None, None))
+
     def test_unusable_prompt_blocks_both_clicks(self):
         for prompt in (('点击开始', 760, 745, 400, 36), ('CLICK TO START NOW', 760, 745, 400, 36),
                        ('CLICK TO START', 760, 745, 400, 36, .89), ('CLICK TO START', 760, 745, 400, 36, float('nan')),

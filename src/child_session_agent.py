@@ -19,25 +19,20 @@ import threading
 import time
 from contextlib import ExitStack, suppress
 
-# Host imports this as src.child_session_agent; the child also executes it by path.
-if __package__:
-    from .launcher_readonly import (
-        LAUNCHER_EXES, LAUNCHER_TITLE,
-        launcher_edition as _launcher_edition,
-        launcher_edition_conflict as _launcher_edition_conflict,
-        launcher_button_status as _launcher_button_status,
-        launcher_button_center as _launcher_button_center,
-    )
-else:
-    from launcher_readonly import (
-        LAUNCHER_EXES, LAUNCHER_TITLE,
-        launcher_edition as _launcher_edition,
-        launcher_edition_conflict as _launcher_edition_conflict,
-        launcher_button_status as _launcher_button_status,
-        launcher_button_center as _launcher_button_center,
-    )
-
 _SCRIPT = os.path.realpath(os.path.abspath(__file__))
+# 便携包使用隔离的 Python，直接执行脚本时 sys.path 不一定含脚本目录。
+# 仅从当前安装目录加载项目模块，与宿主按包导入时保持一致。
+if not __package__:
+    sys.path.insert(0, os.path.dirname(os.path.dirname(_SCRIPT)))
+
+from src.launcher_readonly import (
+    LAUNCHER_EXES, LAUNCHER_TITLE,
+    launcher_edition as _launcher_edition,
+    launcher_edition_conflict as _launcher_edition_conflict,
+    launcher_button_status as _launcher_button_status,
+    launcher_button_center as _launcher_button_center,
+)
+
 _PATCHED = False
 F10_VK = 0x79
 LAUNCHER_CLASS = "Qt693QWindowOwnDCIcon"
