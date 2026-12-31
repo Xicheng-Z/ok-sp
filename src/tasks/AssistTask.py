@@ -511,28 +511,35 @@ class NearbyAssist(Assist, BaseSPTask):
         self.config_description[NEARBY_KINDS] = '现在只支持普通宝箱，另外两项勾了也没有作用'
         self.trigger_interval = .2
         self._nearby = Nearby(self)  # 答过哪里只记在它里面，切换开关和勾选时都不重建
+        self._due = False  # 该提醒了，还没显示出来
 
     def find(self, frame) -> str | None:
-        """眼前这只箱子在随包数据里的编号，对不上或不能确定时为 None。箱子数据还没合入，所以一直是 None。"""
+        """眼前这只箱子在随包数据里的编号，对不上或不能确定时为 None。箱子数据已随包（chest_data），
+        还缺定位用的灰度底图，所以现在一直是 None。"""
         return None
 
     def seen(self, frame):
         # 提醒不碰键鼠，所以不等玩家松手，也不占窗口；查不到编号时返回 False，不会进入 engage。
         if NEARBY_CHEST not in (self.config.get(NEARBY_KINDS) or ()):
-            if self.info.get('状态') != NEARBY_PICK:
-                self._tell(NEARBY_PICK)
+            if self._status(NEARBY_PICK) and not log_overlay.alerting():
+                log_overlay.alert([(log_overlay.INFO, NEARBY_PICK)], 4.)
             return False
-        if self.info.get('状态') == NEARBY_PICK:
-            self.info_set('状态', NEARBY_WATCH)
-        if not self._nearby.look(frame, monotonic()).stopped_at_chest_price_unknown:
-            return False
-        self._tell(NEARBY_HINT)
-        return self.find(frame) is not None
+        ready = self._nearby.look(frame, monotonic()).stopped_at_chest_price_unknown
+        here = self._nearby.answered
+        self._due = here and (ready or self._due)
+        self._status(NEARBY_HINT if here else NEARBY_WATCH)
+        # 不盖掉分辨率、旅馆等更要紧的大字提示。游戏在后台时玩家看不到，等切回来再说。
+        if self._due and not log_overlay.alerting() and self.on_foreground():
+            self._due = False
+            log_overlay.alert([(log_overlay.INFO, NEARBY_HINT)], 4.)
+        return ready and self.find(frame) is not None
 
-    def _tell(self, text):
+    def _status(self, text):
+        """状态有变才写，返回是否写了。暂停后继续、玩家走开时都会换掉旧的一句。"""
+        if self.info.get('状态') == text:
+            return False
         self.info_set('状态', text)
-        if not log_overlay.alerting():  # 不盖掉分辨率、旅馆等更要紧的大字提示
-            log_overlay.alert([(log_overlay.INFO, text)], 4.)
+        return True
 
     def engage(self, native, lease):
         """还不按键。要接的步骤见 tasks/875-nearby-entry/HANDOFF.md。"""

@@ -25,10 +25,11 @@ class NearbyAssistTests(unittest.TestCase):
         self.task.config = {**self.task.default_config, module.NEARBY_KINDS: [module.NEARBY_CHEST]}
         self.eyes = Scene()
         self.task._nearby = Nearby(self.eyes)  # 大世界判断走真实代码，文字由用例给出
-        self.now, self.count, self.idle, self.f10 = 100., 0, WALKING, False
+        self.now, self.count, self.idle, self.f10, self.front = 100., 0, WALKING, False, True
         for target, name, new in (
                 (module, 'player_idle', lambda: self.idle), (module, 'f10_down', lambda: self.f10),
-                (module, 'monotonic', lambda: self.now), (self.task, 'can_run_window', lambda: True)):
+                (module, 'monotonic', lambda: self.now), (self.task, 'can_run_window', lambda: True),
+                (self.task, 'on_foreground', lambda: self.front)):
             self.enterContext(patch.object(target, name, new))
         self.lease = self.enterContext(patch.object(module, 'acquire_window_lease'))
         self.alert = self.enterContext(patch.object(log_overlay, 'alert'))
@@ -67,6 +68,38 @@ class NearbyAssistTests(unittest.TestCase):
         self.run_frames(8, pose=THERE)
         self.assertEqual(self.hints(), 2)
         self.untouched()
+
+    def test_hint_waits_for_other_notices_and_for_the_game_window(self):
+        for wait in ('notice', 'window'):
+            with self.subTest(wait=wait):
+                self.task._nearby = Nearby(self.eyes)
+                self.alert.reset_mock()
+                self.alerting.return_value, self.front = (['别的提示'], True) if wait == 'notice' else ((), False)
+                self.run_frames(8)
+                self.assertEqual(self.hints(), 0)
+                self.alerting.return_value, self.front = (), True
+                self.run_frames(4)
+                self.assertEqual(self.hints(), 1)
+
+    def test_hint_that_could_not_be_shown_is_dropped_after_leaving(self):
+        self.front = False
+        self.run_frames(8)
+        self.run_frames(6, shown=False, pose=THERE)
+        self.front = True
+        self.run_frames(4, shown=False, pose=THERE)
+        self.assertEqual(self.hints(), 0)
+
+    def test_status_follows_the_player_and_recovers_after_f10(self):
+        self.run_frames(8)
+        self.assertEqual(self.task.info['状态'], module.NEARBY_HINT)
+        self.run_frames(6, shown=False, pose=THERE)
+        self.assertEqual(self.task.info['状态'], module.NEARBY_WATCH)
+        self.f10 = True
+        self.run_frames(1, shown=False, pose=THERE)
+        self.assertIn('F10', self.task.info['状态'])
+        self.f10 = False
+        self.run_frames(1, shown=False, pose=THERE)
+        self.assertEqual(self.task.info['状态'], module.NEARBY_WATCH)
 
     def test_a_resting_player_gets_no_key_press_either(self):
         self.idle = RESTING
