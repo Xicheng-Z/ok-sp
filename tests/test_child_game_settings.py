@@ -179,6 +179,71 @@ class SettingsTests(TestCase):
         self.assertEqual(self.ini.read_bytes(), config())
         self.assertEqual(pending.read_bytes(), confirmed)
 
+    def test_retry_after_restore_replace_only_finishes_cleanup(self):
+        original = config((1920, 1080))
+        self.ini.write_bytes(original)
+        self.begin()
+        self.ini.write_bytes(config())
+        save = settings.guard.save
+
+        def fail_result(path, data):
+            if path.name == 'game-size-result.json':
+                raise OSError('result write failed')
+            save(path, data)
+
+        with patch.object(settings.guard, 'save', fail_result), self.assertRaises(OSError):
+            settings.restore(self.root)
+        self.assertEqual(self.ini.read_bytes(), original)
+        identity = settings._identity(self.ini)
+        settings.restore(self.root)
+        self.assertEqual(settings._identity(self.ini), identity)
+        self.assertFalse((self.root/'game-size.json').exists())
+
+    def test_retry_before_restore_replace_still_accepts_original_file(self):
+        original = config((1920, 1080))
+        self.ini.write_bytes(original)
+        self.begin()
+        self.ini.write_bytes(config())
+        replace = settings.os.replace
+
+        def interrupt(src, dst):
+            if Path(dst) == self.ini:
+                raise OSError('interrupted')
+            return replace(src, dst)
+
+        with patch.object(settings.os, 'replace', interrupt), self.assertRaises(OSError):
+            settings.restore(self.root)
+        self.assertEqual(self.ini.read_bytes(), config())
+        settings.restore(self.root)
+        self.assertEqual(self.ini.read_bytes(), original)
+        self.assertFalse((self.root/'game-size.json').exists())
+
+    def test_restore_retry_rejects_subsequent_edit_or_replacement(self):
+        original = config((1920, 1080))
+        self.ini.write_bytes(original)
+        self.begin()
+        self.ini.write_bytes(config())
+        pending = self.root/'game-size.json'
+        unlink = Path.unlink
+
+        def interrupt(path, *args, **kwargs):
+            if path == pending:
+                raise OSError('cleanup failed')
+            return unlink(path, *args, **kwargs)
+
+        with patch.object(Path, 'unlink', interrupt), self.assertRaises(OSError):
+            settings.restore(self.root)
+        self.assertEqual(self.ini.read_bytes(), original)
+        self.ini.write_bytes(config((1600, 900)))
+        with self.assertRaises(ValueError):
+            settings.restore(self.root)
+        self.assertEqual(self.ini.read_bytes(), config((1600, 900)))
+        self.ini.rename(self.ini.with_suffix('.other'))
+        self.ini.write_bytes(original)
+        with self.assertRaises(ValueError):
+            settings.restore(self.root)
+        self.assertTrue(pending.exists())
+
     def test_restart_requires_confirmation_and_no_prior_conflict(self):
         from ok.child_session import protocol
         self.begin()

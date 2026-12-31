@@ -1,4 +1,5 @@
 """独立版：只管理本次游戏的分辨率字段，注销后由现有恢复进程处理。"""
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -42,14 +43,17 @@ def _identity(path):
     return [info.st_dev, info.st_ino]
 
 
-def _backup_paths(record):
+def _backup_paths(record, *, retry_restore=False):
     # 旧版记录没有可执行文件路径，只允许用旧环境变量并匹配原配置文件。
     game = record['game'] if 'game' in record else os.getenv('OK_SP_CHILD_GAME_PATH')
     exe, ini = paths(game)
     if str(ini) != record['path'] or ('game' in record and _identity(exe) != record.get('identity')):
         raise ValueError('备份对应的游戏或配置路径已变化')
     if 'ini_identity' in record and _identity(ini) != record['ini_identity']:
-        raise ValueError('备份对应的配置文件身份已变化')
+        # 只在恢复重试时认可自己已提交的文件，启动和调窗仍要求原文件。
+        if (not retry_restore or _identity(ini) != record.get('restore_identity')
+                or hashlib.sha256(ini.read_bytes()).hexdigest() != record.get('restore_digest')):
+            raise ValueError('备份对应的配置文件身份已变化')
     return exe, ini
 
 
@@ -140,7 +144,7 @@ def restore(root):
     record = protocol.read_json(pending)
     result = '未确认启动，跳过'
     if record['armed']:
-        exe, ini = _backup_paths(record)
+        exe, ini = _backup_paths(record, retry_restore=True)
         if not guard.idle():
             raise ValueError('路径或会话已变化')
         data = ini.read_bytes()
@@ -156,6 +160,9 @@ def restore(root):
                 tmp = Path(out.name)
                 out.write(updated)
             try:
+                # os.replace 会改变文件身份。在替换前落盘，任一步中断后都能识别提交进度。
+                record.update(restore_identity=_identity(tmp), restore_digest=hashlib.sha256(updated).hexdigest())
+                guard.save(pending, record)
                 if not guard.idle() or game_running(exe) or ini.read_bytes() != data:
                     result = '检测到并发修改，保留当前值'
                 else:
