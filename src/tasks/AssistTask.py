@@ -20,7 +20,7 @@ from src.start_queue import onetime_active
 from src.tasks.AxisTask import AxisAssist
 from src.tasks.BaseSPTask import BaseSPTask, background_clicks
 from src.tasks.CombatTask import CombatTask
-from src.tasks.StoryTask import NUDGE, StoryTask
+from src.tasks.StoryTask import MODE, NUDGE, SKIP, StoryTask
 
 QUIET = 1.         # 玩家松手多少秒后才接手
 BG_INPUT = '优先后台输入（PostMessage，实验）'
@@ -29,6 +29,7 @@ FIGHT_LOST = 8.    # 战斗画面消失多少秒算打完；大招演出实测�
 STORY_LOST = 2.    # 剧情按钮消失多少秒就松手，让自动战斗能接手；这时还不算剧情结束
 FOLLOW = 1.        # 传送点完一下后，再盯多少秒看有没有下一个按钮
 STORY_OVER = 2.    # 回到能操作的画面满多少秒才算剧情真的结束
+SUMMARY_CHECK = .5  # 非可操作态下检查「剧情梗概」确认框的最小间隔（秒），避免黑屏或加载页高频 OCR
 NEARBY_KINDS, NEARBY_CHEST = '留意哪些', '普通宝箱'
 NEARBY_OPTIONS = [NEARBY_CHEST, '墙壁迷宫（未支持）', '觅闻锁箱（未支持）']
 NEARBY_HINT = '旁边有普通宝箱，请自己按 F 打开'
@@ -331,6 +332,8 @@ class _ForegroundPlayer:
 
 
 class StoryAssist(Assist, StoryTask):
+    _summary_at = None
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = '自动剧情'
@@ -338,15 +341,30 @@ class StoryAssist(Assist, StoryTask):
         self._stuck_tick = None  # 没点上时的最后输入时刻；玩家动过键鼠才再试
         self._skips = None  # 还没宣布结束的这段剧情跳过了几次；None 表示没有剧情在等结束
         self._control_since = None
+        self._summary_at = None
 
     def seen(self, frame):
         in_story = story.skip_button(frame)[0] >= story.SKIP_SCORE
+        control = None
         if self._skips is not None:
-            self.watch_ending(not in_story and story.in_control(frame))
-        if not in_story and qte.find(frame):
+            control = False if in_story else story.in_control(frame)
+            self.watch_ending(control)
+        if in_story:
+            return True
+        if qte.find(frame):
             self._hits = 1  # QTE 时间短，看到一次就接手；圆盘判断够严
             return True
-        return in_story
+        if getattr(self, 'config', {}).get(MODE) != SKIP:
+            return False
+        if control is None:
+            control = story.in_control(frame)
+        if control:
+            return False
+        now = monotonic()
+        if not self._hits and self._summary_at is not None and now - self._summary_at < SUMMARY_CHECK:
+            return False
+        self._summary_at = now
+        return bool(story.summary_skip(frame, self))
 
     def watch_ending(self, control):
         """按钮变淡、过场不显示按钮、中间黑一下都不算结束，人物能操作了才算。"""

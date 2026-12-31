@@ -251,6 +251,113 @@ class AssistTests(unittest.TestCase):
             watch(False, True, 10)
             self.assertNotIn('状态', task.info)  # 只说一次
 
+    def test_skip_mode_takes_over_and_clicks_summary_confirm_without_skip_button(self):
+        """跳过模式下即使右上角跳过按钮不可见，只要出现「剧情梗概」确认框也能接手并点击确认。"""
+        from src.tasks import StoryTask as story_task
+        now, confirmed, clicked = [0.], [False], []
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+
+        class Story(Probe, module.StoryAssist):
+            _skips = _control_since = _stuck_tick = None
+            config = {story_task.MODE: story_task.SKIP}
+            seen, engage, run_loop = module.StoryAssist.seen, module.StoryAssist.engage, story_task.StoryTask.run_loop
+
+            def picture(self):
+                return frame
+
+            def sleep(self, seconds):
+                now[0] += seconds
+
+            def notification(self, *a, **k):
+                return None
+
+            def next_frame(self):
+                now[0] += .1
+                return frame
+
+        def click_client(name, point, guard):
+            guard()
+            clicked.append((name, point))
+            confirmed[0] = True
+
+        task = Story()
+        native = SimpleNamespace(size=(1920, 1080), check=lambda: None, click_client=click_client,
+                                 hwnd_window=SimpleNamespace(visible_monitors=[]))
+        task.executor.interaction.foreground_input = lambda: native
+        watch = SimpleNamespace(touched=False)
+        with (patch.object(module, 'monotonic', lambda: now[0]),
+              patch.object(story_task, 'monotonic', lambda: now[0]),
+              patch.object(story_task, 'check_task_runtime'),
+              patch.object(story_task, 'FrameGate') as gate,
+              patch.object(module, 'PlayerInput') as listener,
+              patch.object(module.story, 'skip_button', return_value=(0., None)),
+              patch.object(module.story, 'in_control', return_value=False),
+              patch.object(module.story, 'option_key', return_value=(0., None)),
+              patch.object(module.story, 'summary_skip',
+                           side_effect=lambda f, t: None if confirmed[0] else (1254, 844)),
+              patch.object(module.qte, 'find', return_value=None),
+              patch.object(module.qte, 'unfinished', return_value=False),
+              patch.object(module.reconnect, 'is_reconnecting', return_value=False),
+              patch.object(module, 'player_idle', return_value=5),
+              patch.object(module, 'f10_down', return_value=False)):
+            gate.return_value.accept = lambda img, *a, **k: img
+            listener.return_value.__enter__.return_value = watch
+            self.assertFalse(task.run())
+            self.assertEqual(task._hits, 1)
+            now[0] += .15  # 连续第二帧确认不受待机节流阻塞
+            self.assertTrue(task.run())
+        self.assertEqual(clicked, [('story_confirm', (1254, 844))])
+
+    def test_auto_mode_ignores_summary_confirm_dialog(self):
+        """自动播放模式下即使出现「剧情梗概」确认框也不接手，不触发确认框 OCR。"""
+        from src.tasks import StoryTask as story_task
+
+        class Story(Probe, module.StoryAssist):
+            _skips = _control_since = _stuck_tick = None
+            config = {story_task.MODE: story_task.AUTO}
+            seen = module.StoryAssist.seen
+
+        task = Story()
+        with (patch.object(module.story, 'skip_button', return_value=(0., None)),
+              patch.object(module.story, 'in_control', return_value=False),
+              patch.object(module.story, 'summary_skip', return_value=(1254, 844)) as summary,
+              patch.object(module.qte, 'find', return_value=None)):
+            self.assertFalse(task.seen(None))
+            self.assertFalse(task.seen(None))
+        summary.assert_not_called()
+
+    def test_free_world_skips_summary_ocr_and_non_control_is_throttled(self):
+        """大世界自由操作态零待机 OCR；非可操作态未命中时按最小间隔节流。"""
+        from src.tasks import StoryTask as story_task
+        now = [0.]
+
+        class Story(Probe, module.StoryAssist):
+            _skips = _control_since = _stuck_tick = None
+            config = {story_task.MODE: story_task.SKIP}
+            seen = module.StoryAssist.seen
+
+        task = Story()
+        with (patch.object(module, 'monotonic', lambda: now[0]),
+              patch.object(module.story, 'skip_button', return_value=(0., None)),
+              patch.object(module.story, 'in_control', return_value=True) as control,
+              patch.object(module.story, 'summary_skip', return_value=None) as summary,
+              patch.object(module.qte, 'find', return_value=None)):
+            for _ in range(5):
+                self.assertFalse(task.seen(None))
+                now[0] += .15
+            summary.assert_not_called()
+            control.return_value = False
+            self.assertFalse(task.seen(None))
+            self.assertEqual(summary.call_count, 1)
+            now[0] += .15
+            self.assertFalse(task.seen(None))
+            now[0] += .15
+            self.assertFalse(task.seen(None))
+            self.assertEqual(summary.call_count, 1)
+            now[0] += module.SUMMARY_CHECK
+            self.assertFalse(task.seen(None))
+            self.assertEqual(summary.call_count, 2)
+
     def test_resident_fight_closes_the_mode_question_and_goes_on_waiting(self):
         """打完后弹出「模式切换」：没有战斗画面也要接手，点掉「取消」就接着等，不当成开打。"""
         shown, asked, fights = [True], [], []
