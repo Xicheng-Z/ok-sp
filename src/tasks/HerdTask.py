@@ -5,7 +5,7 @@ from src import task_settings
 from src.daily_flow.journal import DEFAULT_PENDING_PATH
 from src.tasks import route_actions as page
 from src.daily_flow import minimap_lock, stop_outcome
-from src.daily_flow.modules import combat, herd, herd_goal, herd_routes, street_hunt
+from src.daily_flow.modules import herd, herd_goal, herd_routes, street_hunt
 from src.daily_flow.modules.herd import RoundOver
 from src.daily_flow.player_input import PlayerInput
 from src.daily_flow.reconnect import monotonic
@@ -74,22 +74,18 @@ class HerdTask(page.RouteActions, CombatTask):
                              '想换一处，落地后离落点不到 3 米时短按 F10，下次录路就会跳过这里。'
                              '刷的时候从同一个落点照着走，打完换下一处，每处一轮打一次。打过的地方要过很久才会再有怪。'
                              '只统计右侧看清的掉落，不花精力和空闲行程。只能在前台运行，持续操作键鼠或按住 F10 会停止。')
-        self.default_config.pop(combat.SINGLE)
         common = {herd.MATERIAL: herd_goal.AUTO, herd.LIMIT: 5, herd.RECORD: False,
-                  TIMEOUT: 900, minimap_lock.ALLOW: False}
+                  TIMEOUT: 900}
         self.default_config[herd.STOP_EXHAUSTED] = False
         self.default_config.update(common)
         self.config_type[herd.LIMIT] = {'min': 1}
         self.config_type[TIMEOUT] = {'min': 10}
-        fighting = [key for key in self.default_config if key not in common and not key.startswith('_')]
-        task_settings.arrange(self, common, fighting, descriptions={
-            **combat.DESCRIPTIONS, herd.MATERIAL: '按培养目标从上往下打，或填列表里的怪物名，如狼人。',
+        task_settings.arrange(self, common, [herd.STOP_EXHAUSTED], descriptions={
+            herd.MATERIAL: '按培养目标从上往下打，或填列表里的怪物名，如狼人。',
             herd.LIMIT: '打完这么多处就停，走不到或没人不算。',
             herd.RECORD: '传送到还没录过的一处，走到怪跟前按 F10，打起来也算。',
             herd.STOP_EXHAUSTED: '换点前两人都力竭或看不清就停，保留掉落统计，不用道具。',
-            TIMEOUT: '看目标、赶路和战斗合计的最长时间。',
-            minimap_lock.ALLOW: minimap_lock.DESCRIPTION},
-            tips={**combat.TIPS, minimap_lock.ALLOW: minimap_lock.TIP})
+            TIMEOUT: '看目标、赶路和战斗合计的最长时间。'})
 
     def check_exit_policy(self):
         super().check_exit_policy()

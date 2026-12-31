@@ -72,7 +72,7 @@ class RosterDecision:
 def configure(task) -> None:
     """为旅馆任务注册可选的选人排位配置项（不影响原有配置键）。"""
     task.default_config.update({
-        CFG_AUTO_ROSTER: False,
+        CFG_AUTO_ROSTER: True,
         CFG_LEAD: FOLLOW,
         CFG_LINEUP: '',
         CFG_AUTO_REGISTER: True,

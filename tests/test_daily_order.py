@@ -52,7 +52,8 @@ def run(task, modules, errors=()):
                              lease_manager=WindowLeaseManager(), propagate_exceptions=errors).run()
 
 
-MORE = [*order.EXTRAS.values()]     # 日常做完接着跑的，总排在最后
+MORE = [*order.EXTRAS.values()]
+IDLE, HOTEL = order.EXTRAS['extra_idle'], order.EXTRAS['extra_hotel']
 
 
 def setUpModule():
@@ -100,6 +101,18 @@ class OrderTests(unittest.TestCase):
         self.assertEqual(order.arranged(saved), wanted)
         order.save(saved, order.DAILY)
         self.assertEqual(saved[order.KEY], [])
+
+    def test_extras_can_lead_and_split_the_daily_order(self):
+        for first, middle in ((IDLE, HOTEL), (HOTEL, IDLE)):
+            with self.subTest(first=first):
+                saved = {}
+                wanted = [first, LETTER, middle, *(k for k in order.DEFAULT if k not in (first, LETTER, middle))]
+                self.assertEqual(order.save(saved, wanted), wanted)
+                self.assertEqual(order.arranged(saved), wanted)
+                self.assertEqual(order.place(LETTER, saved, 30), 20)
+                with patch.object(order, 'shown', False):
+                    self.assertEqual(order.arranged(saved), list(order.DEFAULT))
+                    self.assertEqual(order.stored_order(saved), wanted)
 
     def test_modules_run_in_the_saved_order(self):
         for wanted in (list(reversed(order.DAILY)), [ROAM, ESTATE, BADGE, LETTER, REP, ACH, WEEK, PRESENT, HELP, TRAIN]):
@@ -149,6 +162,17 @@ class ProgressTests(unittest.TestCase):
     def task(self, **more):
         saved = config(**{HELP: False}, **more)
         return SimpleNamespace(config=saved, manual_daily=True, running=True, info={})
+
+    def test_progress_plan_follows_interleaved_selection(self):
+        wanted = [HOTEL, LETTER, IDLE, ESTATE]
+        task = self.task(**{order.KEY: [*wanted, *order.DEFAULT], IDLE: True, HOTEL: True})
+        modules = [step for step in steps([]) if step.module_id in ('mail', 'estate')]
+        order.follow(task, DailyReport.create(), modules)
+        self.assertEqual(task.daily_round.plan, wanted)
+        order.begin(task, 'extra_hotel')
+        shown = order.progress(task)
+        self.assertEqual(list(shown), wanted)
+        self.assertEqual(shown[HOTEL][0], 'now')
 
     def test_every_stage_is_visible_while_running(self):
         task, seen, log = self.task(), {}, []

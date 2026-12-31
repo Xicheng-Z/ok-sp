@@ -31,7 +31,6 @@ for path in ('client.exe', 'D:/SilverPalaceLauncherGlobal/Silver Palace/client.e
         launcher.enter_game(NS(foreground_input=lambda: driver), task, already_running=True)
         gate.assert_called_once()
     assert not driver.hwnd_window.visible_monitors
-assert launcher._global_title_point(()) is None
 blocked = {'src.child_session_agent', 'src.child_session_runtime', 'src.child_title'}
 assert not blocked.intersection(sys.modules), sorted(blocked.intersection(sys.modules))
 """)
@@ -70,9 +69,8 @@ class GlobalTargetTests(unittest.TestCase):
         self.prompt = self.box('Click to Start', 744, 742, 432, 40, .90)
 
     def check(self, boxes, kind=None, point=None):
-        from src import launcher, title_readonly
+        from src import title_readonly
         self.assertEqual(title_readonly.global_title_target(boxes), (kind, point))
-        self.assertEqual(launcher._global_title_point(boxes), point)
 
     def test_server_required_for_wake_but_optional_for_visible_prompt(self):
         self.check(self.title)
@@ -90,6 +88,18 @@ class GlobalTargetTests(unittest.TestCase):
                 self.check(boxes[:i] + boxes[i + 1:])
             self.check(boxes + [self.box('停服维护公告', 820, 300, 280, 40)])
             self.check(boxes + [self.server])
+
+    def test_logo_ocr_variant_requires_server_prompt_and_full_sidebar(self):
+        logo = self.box('日银之城', 735, 427, 426, 138, .8435)
+        title = [logo, *self.title[1:]]
+        self.check(title + [self.server, self.prompt], 'confirm', (960, 762))
+        self.check(title + [self.server])
+        self.check(title + [self.prompt])
+        self.check(title[:-1] + [self.server, self.prompt])
+        self.check(title + [self.server, self.prompt, self.box('确认', 820, 710)])
+        self.check(title + [self.server, self.prompt, self.title[0]])
+        for name in ('日银之城', '更新提示'):
+            self.check([self.box(name, 900, 450), *title[1:], self.server, self.prompt])
 
     def test_prompt_must_be_unique_confident_and_inside_the_strict_bounds(self):
         boxes = self.title + [self.server]

@@ -2,11 +2,12 @@
 from unicodedata import normalize
 
 import numpy as np
+from src import combat_preferences as prefs
 from src.daily_flow.modules import combat, fight_icon, finisher, hotel_door, hotel_special, hotel_support
 from src.daily_flow.ocr import read_region_words as _read
 from src.resolution import source_size
 
-DODGE = 'Shift 闪避（时缓中央提示）'
+DODGE = prefs.HOTEL_DODGE
 HUD_TIMEOUT = '旅馆战斗画面未恢复，已松键，未确认战斗结果'
 
 
@@ -51,7 +52,7 @@ class RoomPlayer(combat.Player):
         prompts, self.boss, self.dodge = {}, boss, False
         self.support = None
         if task is not None:
-            config, features = task.config, task.executor.feature_set
+            config, features = prefs.effective(task), task.executor.feature_set
             self.support = support or hotel_support.Support(config)
             if not all(features.feature_exists('sp_auto_'+k) for k in combat.HUD_NEEDS):
                 raise RuntimeError('缺少本地限时战斗模板')

@@ -620,6 +620,8 @@ class ReleaseCheckTests(TestCase):
         self.assertIsNone(self.verify.private_reason('ok-sp/data/apps/ok-sp/python/Lib/site-packages/certifi/cacert.pem'))
         self.assertIsNone(self.verify.private_reason('ok-sp/data/apps/ok-sp/working/tests/test_pending_records.py'))
         self.assertIsNone(self.verify.private_reason('ok-sp/data/apps/ok-sp/working/assets/ok-sp.png'))
+        self.assertIsNone(self.verify.private_reason(self.verify.WORKING + 'assets/gacha/mpcode.png'))
+        self.assertTrue(self.verify.private_reason(self.verify.WORKING + 'assets/gacha/other.png'))
 
     # ---- 运行要求 ----
 

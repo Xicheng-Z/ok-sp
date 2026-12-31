@@ -87,14 +87,14 @@ class Interface(unittest.TestCase):
         from PySide6.QtWidgets import QApplication
         from src.party_advice_ui import create_advice_dialog
         from src.daily_flow.modules.hotel_roster import parse_lineup_spec
-        from src.look.desk_meta import groups
+        from src.look.advanced import sections
         from tests.test_task_settings import make
         app = QApplication.instance() or QApplication([])
         task = make('HotelTask')
         task.config = dict(task.default_config)
         task.config['旅馆目标阵容'] = '侦探,考狄莱,红蔷薇,法索'
         original = task.config.copy()
-        keys = [k for label, _, ks, _ in groups(task) if label == '选人和选卡' for k in ks]
+        keys = [k for label, _, ks in sections('旅馆', {'HotelTask': task}) if label == '选人和登记' for k in ks]
         self.assertIn('配队推荐', keys)
         with patch('src.party_advice_ui.show_advice') as show:
             task.config_type['配队推荐']['buttons'][0]['callback']()

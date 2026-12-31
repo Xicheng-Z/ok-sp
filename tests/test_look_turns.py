@@ -285,6 +285,41 @@ class TurnTests(unittest.TestCase):
         win.side = Side(win)
         return win, win.side
 
+    def test_system_settings_have_their_own_page(self):
+        from ok import og
+        from ok.ui.qt.MainWindow import MainWindow
+        from src.look.advanced import Advanced, CATEGORIES, Group, sections
+
+        self.assertNotIn('系统', CATEGORIES)
+        win, side = self.settings()
+        win._pages['任务'].desk.daily_task = object()
+        win._pages['任务'].desk.board = None
+        config = {'日志小窗': False}
+        option = SimpleNamespace(default_config=config.copy(), config_type={}, config_description={})
+        store = SimpleNamespace(config_options={'高级': option}, get_config={'高级': config}.__getitem__)
+        self.enterContext(patch.object(og, 'executor', SimpleNamespace(global_config=store)))
+        groups = list(sections('系统', {}))
+        self.assertEqual([title for title, _, _ in groups], ['启动和结束', '显示和快捷键', '窗口和输入'])
+        system = Advanced(win, system=True)
+        MainWindow.add_page(win, system, 'settings', '系统', 'run')
+        win.dock.sync()
+        self.click(win.dock, '设置')
+        self.rest(win)
+        self.press(side, '系统')
+        self.rest(win)
+        self.assertIs(win.stack.currentWidget(), system)
+        self.assertIsNone(system.tabs)
+        field, = system.scroll.widget().findChild(Group).fields
+        field.control.click()
+        self.rest(win)
+        self.assertTrue(config['日志小窗'])
+        self.press(side, '设置')
+        self.rest(win)
+        self.press(side, '系统')
+        self.rest(win)
+        field, = system.scroll.widget().findChild(Group).fields
+        self.assertTrue(field.control.isChecked())
+
     def test_the_pages_of_settings_stand_in_one_column(self):
         from src.look.settings import PAD
         win, side = self.settings()

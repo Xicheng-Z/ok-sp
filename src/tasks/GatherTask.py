@@ -4,7 +4,7 @@ from pathlib import Path
 
 from src import task_settings
 from src.daily_flow import minimap_lock, stop_outcome
-from src.daily_flow.modules import combat, gather, gather_routes, street_hunt
+from src.daily_flow.modules import gather, gather_routes, street_hunt
 from src.daily_flow.player_input import PlayerInput
 from src.tasks import route_actions as page
 from src.tasks.CombatTask import TIMEOUT, CombatTask
@@ -39,11 +39,11 @@ LIBRARY = '材料路线'
 PATROL_FILES = '巡逻点文件'
 JSON_ROUTES = 'JSON路线'
 JSON_PICK = '选择JSON路线'
-FIELDS = {AUTO:[MAP_SETUP,MATERIAL,MAP_VIEW,LIBRARY,minimap_lock.ALLOW],
-          JSON_MODE:[MAP_SETUP,MATERIAL,MAP_VIEW,JSON_PICK,LIBRARY,minimap_lock.ALLOW],
-          GUIDE:[MAP_SETUP,RECORD_CATEGORY,SHORT,MAP_VIEW,LIBRARY,minimap_lock.ALLOW],
-          PRESET:[MAP_SETUP,LINES,minimap_lock.ALLOW],
-          PATROL:[gather.START,gather.RECORD,gather.ROADS,gather.ROUNDS,PATROL_FILES,minimap_lock.ALLOW]}
+FIELDS = {AUTO:[MAP_SETUP,MATERIAL,MAP_VIEW,LIBRARY],
+          JSON_MODE:[MAP_SETUP,MATERIAL,MAP_VIEW,JSON_PICK,LIBRARY],
+          GUIDE:[MAP_SETUP,RECORD_CATEGORY,SHORT,MAP_VIEW,LIBRARY],
+          PRESET:[MAP_SETUP,LINES],
+          PATROL:[gather.START,gather.RECORD,gather.ROADS,gather.ROUNDS,PATROL_FILES]}
 
 
 def open_routes(action, task=None):
@@ -291,8 +291,6 @@ class GatherTask(page.RouteActions, CombatTask):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.default_config.pop(combat.SINGLE)
-        fighting = list(self.default_config)
         self.name = '自动采集（实验）'
         self.icon = icon('scan')
         self.description = '社区路线按住 F7 保存，巡逻点录制按 F10 保存'
@@ -363,24 +361,22 @@ class GatherTask(page.RouteActions, CombatTask):
         self.config_description.update({MODE:self.description, MAP_VIEW:'地图可以独立置顶，录制时可切换小窗并跟随人物。'+RECORD_TIP})
 
         common = {gather.START: next(iter(gather_routes.SPOT)), gather.RECORD: False, gather.ROADS: [],
-                  gather.ROUNDS: 1, minimap_lock.ALLOW: False, JSON_ROUTES: []}
+                  gather.ROUNDS: 1, JSON_ROUTES: []}
         self.default_config.update(common)
         self.config_type.update({gather.START: {'options': sorted(gather_routes.SPOT)},
                                  gather.ROADS: {'type': 'multi_selection', 'options': []},
                                  gather.ROUNDS: {'min': 1}})
-        task_settings.arrange(self, [MODE], fighting, descriptions={
+        task_settings.arrange(self, [MODE], [TIMEOUT], descriptions={
             LINES: '组合和单线可混选，重复只跑一次。地图推算，未实跑；靠近不代表拾取。',
             RECORD_CATEGORY: '通用路线由你手动走。选材料可在地图上标出对应点位，不影响原采集设置。',
             SHORT: '仅选具体材料时可开启。助手从当前室外图钉试走一段，可能自动拾取。',
-            **combat.DESCRIPTIONS, TIMEOUT: '遇袭时一场战斗最多打多久。',
+            TIMEOUT: '遇袭时一场战斗最多打多久。',
             JSON_PICK: '为当前所选材料勾选本地/社区 JSON 路线（可多选），按勾选顺序逐条传送回放。',
             AVOID: '已录路线目标周围跳过的半径（米）；想重采已录区域设为 0。',
             gather.START: '录制时从这里出发。回走时按各自的起点传送。',
             gather.RECORD: '打开后只录一条。等小窗提示再走，按 F10 保存。',
             gather.ROADS: '可多选。在任务说明里看每条路线的上次走完时间。',
-            gather.ROUNDS: '每轮按顺序走完勾选的路线。',
-            minimap_lock.ALLOW: minimap_lock.DESCRIPTION},
-            tips={**combat.TIPS, minimap_lock.ALLOW: minimap_lock.TIP})
+            gather.ROUNDS: '每轮按顺序走完勾选的路线。'})
 
     def migrate_config(self, raw, config):
         notes = super().migrate_config(raw, config)

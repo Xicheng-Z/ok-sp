@@ -51,6 +51,13 @@ class MemoryPlans:
     def restore(self):
         self.switch(self.active)
 
+    def borrow_selection(self, key):
+        from src.daily_flow.daily_order import DEFAULT
+        config = self.task.config
+        before = {k: config[k] for k in DEFAULT}
+        config.update({k: k == key for k in DEFAULT})
+        return lambda: config.update(before)
+
     def add(self, name):
         self.active, self.cleared = name, False
         self.touched()
@@ -126,6 +133,11 @@ class DeskTests(unittest.TestCase):
             task.load_config()
             task._enabled = False
         self.daily, self.training, self.hotel, self.story = tasks
+        from src.tasks.CombatTask import CombatTask
+        self.single = CombatTask(executor=executor, app=None)
+        self.single.load_config()
+        self.single._enabled = False
+        executor.onetime_tasks.append(self.single)
 
         class Window(QWidget):
             def look_paint(self, p):
@@ -166,11 +178,20 @@ class DeskTests(unittest.TestCase):
         self.assertIs(self.page.selected_task, task)
         self.assertIs(self.desk.list.chosen, task)
 
-    def click(self, widget, at):
+    def click(self, widget, at, *, double=False, release_at=None):
         from PySide6.QtCore import QEvent, Qt
         from PySide6.QtGui import QMouseEvent
-        for kind, down in (QEvent.MouseButtonPress, Qt.LeftButton), (QEvent.MouseButtonRelease, Qt.NoButton):
-            self.app.sendEvent(widget, QMouseEvent(kind, at, widget.mapToGlobal(at), Qt.LeftButton, down, Qt.NoModifier))
+        first = QEvent.MouseButtonDblClick if double else QEvent.MouseButtonPress
+        end = at if release_at is None else release_at
+        for kind, pos, down in ((first, at, Qt.LeftButton), (QEvent.MouseButtonRelease, end, Qt.NoButton)):
+            self.app.sendEvent(widget, QMouseEvent(kind, pos, widget.mapToGlobal(pos), Qt.LeftButton, down, Qt.NoModifier))
+
+    @staticmethod
+    def minus(tile):
+        rect = tile.rect()
+        center = rect.center()
+        center.setX(rect.left() + 39)
+        return center
 
     def tab(self, n):
         from PySide6.QtCore import QPointF
@@ -208,7 +229,6 @@ class DeskTests(unittest.TestCase):
         d.counted()
         d.arrange()
         clock.settle()
-        # 第 17 张「时间上限和报告」已收进菜单，定时入口测试核对其去向。
         self.assertGreaterEqual(len(d.board.tiles), 16)
         self.assertTrue(all(t.key is not None for t in d.board.tiles))
         return d.board
@@ -457,7 +477,7 @@ class DeskTests(unittest.TestCase):
                 self.assertEqual(header, self.win.grab(area).toImage())
                 tile = next(t for t in b.tiles if t.key == '自动悬赏')
                 was = b.picked(tile)
-                self.click(b, tile.rect().center())
+                self.click(b, self.minus(tile) if was else tile.rect().center())
                 clock.settle()
                 self.assertNotEqual(was, b.picked(tile))
                 self.assertTrue(self.desk.tabs.isHidden())
@@ -506,15 +526,17 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(b.order, order)
         self.assertEqual(b.offset, 0)
         b.bar.setValue(b.bar.maximum())
-        mouse(QEvent.MouseButtonPress, last.rect().center())
-        at = QPointF(first.rect().center().x(), 2)
+        mouse(QEvent.MouseButtonPress, self.minus(last))
+        at = QPointF(self.minus(first).x(), 2)
         mouse(QEvent.MouseMove, at)
         clock.settle()
         mouse(QEvent.MouseButtonRelease, at)
         clock.settle()
         self.assertEqual(b.offset, 0)
-        self.assertEqual(last.no, 11)  # 接续任务仍排在十项日常之后
+        self.assertEqual(last.no, 1)
+        self.assertEqual(b.order[0], last.key)
         self.assertIsNone(b.held)
+        self.assertTrue(b.picked(last))
 
     def test_daily_board_partial_sheet_and_return(self):
         from PySide6.QtCore import QRectF
@@ -554,13 +576,13 @@ class DeskTests(unittest.TestCase):
         from ok import og
         d = self.desk
         with (patch.object(og, 'my_app', MagicMock(last=True), create=True) as app,
-              patch.object(d, 'open_presets') as presets, patch.object(d, 'open_resume_preview') as resume,
-              patch.object(d, 'open_limits') as limits):
-            for name, action in (('恢复预览', resume),
-                                 ('时间上限和报告', limits), ('详细结果', app.show_last)):
+              patch.object(d, 'open_resume_preview') as resume):
+            for name, action in (('恢复预览', resume), ('详细结果', app.show_last)):
                 d.dots.click()
                 clock.settle()
-                d.menu._choose([label for label, _ in d.menu.items].index(name))
+                labels = [label for label, _ in d.menu.items]
+                self.assertNotIn('时间上限和报告', labels)
+                d.menu._choose(labels.index(name))
                 clock.settle()
                 action.assert_called_once_with()
         self.pick(self.training)
@@ -600,15 +622,20 @@ class DeskTests(unittest.TestCase):
         self.assertIs(d.cards.body.task, self.hotel)
 
     def test_hotel_advanced_groups_match_live_card_and_combat_settings(self):
-        from src.look.desk import groups
-
-        grouped = {name: keys for name, _, keys, _ in groups(self.hotel)}
-        self.assertEqual(grouped['选人和选卡'], ['旅馆目标阵容', '配队推荐', '选人后自动登记', '旅馆智能选卡',
-                                                '自动刷新三选一', '伤害类型偏向', '优先牌名'])
-        for key in ('大招 Q', '技能 E', '自动放支援技', '支援技顺序'):
-            self.assertIn(key, grouped['战斗'])
+        from src.look.advanced import sections
+        from src.look.desk_meta import regular
+        grouped = {}
+        for name, task, keys in sections('旅馆', {'HotelTask': self.hotel}):
+            self.assertIs(task, self.hotel)
+            grouped[name] = keys
+        self.assertEqual(grouped['选人和登记'], ['旅馆自动选人', '旅馆目标阵容', '配队推荐', '选人后自动登记'])
+        self.assertEqual(grouped['选牌和支援'], ['旅馆智能选卡', '自动刷新三选一', '伤害类型偏向', '优先牌名',
+                                                '自动放支援技', '支援技顺序'])
         actual = [key for keys in grouped.values() for key in keys]
-        self.assertCountEqual(actual, self.hotel.advanced_keys)
+        self.assertFalse(set(actual).intersection(regular(self.hotel)))
+        self.assertCountEqual(actual + regular(self.hotel), [
+            *[k for k in self.hotel.default_config if not k.startswith('_') and k not in ('高级设置', 'X（降低档数）')],
+            '配队推荐'])
 
     def test_replacing_a_partial_page_and_rolling_back_cancel_work(self):
         from shiboken6 import isValid
@@ -665,10 +692,11 @@ class DeskTests(unittest.TestCase):
                 self.assertEqual(self.desk.daily, name == 'DailyUnifiedTask')
                 if not self.desk.daily:
                     keys = [f.key for f in self.desk.cards.body.fields]
-                    self.assertTrue(keys)
+                    self.assertEqual(bool(keys), name != 'CombatTask')
                     self.assertLessEqual(set(keys), {*task.config, *task.config_type})
-                    self.assertEqual('允许自动修改小地图锁定' in keys, name in (
-                        'StreetHuntTask', 'BountyTask', 'GatherTask', 'HerdTask', 'WorkshopRouteTask'))
+                    self.assertNotIn('允许自动修改小地图锁定', keys)
+                    self.assertNotIn('总超时（秒）', keys)
+                    self.assertFalse(set(keys).intersection(('技能 E', '大招 Q', '左键长按普攻')))
 
     def test_weekly_review_page_shows_its_own_settings(self):
         from src.daily_flow import consumption_plan as cp
@@ -681,23 +709,33 @@ class DeskTests(unittest.TestCase):
         self.pick(task)
         clock.settle()
         self.assertEqual(self.desk.words, ['设置', '本次进度'])
-        self.assertLessEqual({cp.WEEK_MODE_KEY, *cp.WEEK_COUNT_KEYS.values(), weekly_review_runner.STAGE_KEY},
-                             {f.key for f in self.desk.cards.body.fields})
+        from src.look.weekly import Allocation
+        fields = self.desk.cards.body.fields
+        panel, = [field for field in fields if isinstance(field, Allocation)]
+        self.assertLessEqual({cp.WEEK_MODE_KEY, weekly_review_runner.STAGE_KEY}, {f.key for f in fields})
+        # 两关仍是原生次数控件，现在同属一块分配面板。
+        self.assertEqual([f.key for f in panel.fields], list(cp.WEEK_COUNT_KEYS.values()))
+        self.assertTrue(all(f.control.isVisibleTo(self.desk.cards.body) for f in panel.fields))
+        for field in panel.fields:
+            field.control.turn(1)
+            self.assertEqual(task.config[field.key], 1)
+        self.assertEqual(panel.cost, '最多 120 精力')
 
     def test_recent_pages_refresh_settings_and_daily_choices(self):
         d, board = self.desk, self.desk.board
         self.pick(self.hotel)
         clock.settle()
         cards = d.cards
-        field = next(f for f in cards.body.fields if f.key == '旅馆自动选人')
+        field = next(f for f in cards.body.fields if f.key == '自动领取宝箱奖励')
         self.pick(self.training)
         clock.settle()
         self.hotel.config[field.key] = True
         self.pick(self.hotel)
+        clock.settle()
         self.assertIs(d.cards, cards)
         self.assertIn(field, d.cards.body.fields)
         self.assertTrue(field.control.isChecked())
-        clock.settle()
+        self.assertIn('领奖倍率', [f.key for f in d.cards.body.fields])
         self.daily.config['邮件'] = False
         self.pick(self.daily)
         clock.settle()
@@ -797,6 +835,14 @@ class DeskTests(unittest.TestCase):
                     d.board.setFocus()
                     self.assertEqual(original, pixels())
 
+    def test_multi_selection_keeps_original_values_in_option_order(self):
+        from src.look.controls import Field
+        spec = {'type': 'multi_selection', 'options': [4, '1', 1]}
+        task = SimpleNamespace(config={'选项': []}, default_config={'选项': []}, config_type={'选项': spec})
+        field = Field(task, '选项', parent=self.win)
+        field.control.changed.emit(['1', '4'])
+        self.assertEqual(task.config['选项'], [4, '1', 1])
+
     def test_list_editors_keep_names_and_modify_button_on_one_line(self):
         from src.daily_flow.modules import gift_plan as gift
         from src.daily_flow.modules import training_queue as queue
@@ -811,7 +857,14 @@ class DeskTests(unittest.TestCase):
         clock.settle()
         fields = {f.key: f for f in self.desk.cards.body.fields}
         names = ['阿斯特丽德', '馨西亚二世', '咯噔队长', '汀思黎']
+        from src.look.advanced import Group, sections
+        self.assertNotIn(gift.SKIP, fields)
+        _, owner, keys = next(row for row in sections('日常', {'DailyUnifiedTask': self.daily}) if gift.SKIP in row[2])
+        group = Group(owner, keys, lambda _: None, self.win)
+        group.show()
         for key in (gift.ONLY, gift.SKIP):
+            if key == gift.SKIP:
+                fields = {f.key: f for f in group.fields}
             field = fields[key]
             editor = field.editor
             editor.options_available = names
@@ -821,13 +874,14 @@ class DeskTests(unittest.TestCase):
                     with self.subTest(key=key, count=count, size=size):
                         self.win.resize(*size)
                         self.page.setGeometry(self.win.rect().adjusted(100, 60, 0, 0))
+                        group.resize(self.win.width() - 320, group.height())
                         self.app.processEvents()
                         clock.settle()
                         label, button = editor.list_label, editor.modify_button
                         self.assertGreaterEqual(label.width(), label.fontMetrics().horizontalAdvance(names[0]))
                         self.assertGreaterEqual(button.width(), button.sizeHint().width())
                         self.assertEqual(button.mapTo(field, button.rect().topRight()).x(),
-                                         fields[gift.ANY].control.geometry().right())
+                                         fields[gift.ANY if key == gift.SKIP else gift.BUY].control.geometry().right())
                         self.assertFalse(label.wordWrap())
                         self.assertTrue(label.text().startswith(names[0]))
                         self.assertTrue(label.text().endswith((names[count - 1], '…')))
@@ -892,7 +946,8 @@ class DeskTests(unittest.TestCase):
         board = self.desk.board
         tile = next(t for t in board.tiles if t.key == '希尔伯特旅馆')
         for keys in (tile.keys, tile.every):
-            self.assertEqual(keys[keys.index('旅馆自动选人') + 1], '主 C')
+            self.assertIn('主 C', keys)
+            self.assertNotIn('旅馆自动选人', keys)
         board.open(tile)
         field = next(f for f in self.desk.cards.body.fields if f.key == '主 C')
         field.control.picked.emit(field.choices.index('侦探'))
@@ -901,7 +956,8 @@ class DeskTests(unittest.TestCase):
         self.pick(self.hotel)
         clock.settle()
         keys = [f.key for f in self.desk.cards.body.fields]
-        self.assertEqual(keys[keys.index('旅馆自动选人') + 1], '主 C')
+        self.assertIn('主 C', keys)
+        self.assertNotIn('旅馆自动选人', keys)
 
     def test_daily_training_goal_in_quick_and_full_settings(self):
         from src.daily_flow import consumption_plan as cp
@@ -918,12 +974,17 @@ class DeskTests(unittest.TestCase):
         self.assertIn('按培养目标', tile.words())
         self.daily.config[cp.ALLOW] = False
         self.assertIs(self.daily.config[cp.ONLY], True)
+        from src import daily_extended_ui
+        from src.look.advanced import sections
+        advanced = [k for _, task, group in sections('日常', {'DailyUnifiedTask': self.daily})
+                    if task is self.daily for k in group]
+        self.assertIn(cp.ONLY, advanced)
+        self.assertIn(cp.TRAIN_PREVIEW_KEY, advanced)
         for keys in (tile.keys, tile.every):
-            self.assertIn(cp.GOAL, desk.shown(self.daily, keys))
-            self.assertIn(cp.ONLY, desk.shown(self.daily, keys))
-        self.daily.config[cp.GOAL] = False
-        for keys in (tile.keys, tile.every):
-            self.assertNotIn(cp.ONLY, desk.shown(self.daily, keys))
+            shown = daily_extended_ui.sheet_field_keys(self.daily, desk.shown(self.daily, keys))
+            self.assertIn(cp.GOAL, shown)
+            self.assertNotIn(cp.ONLY, shown)
+            self.assertNotIn(cp.ALLOW, shown)
         self.assertIs(self.daily.config[cp.ALLOW], False)
 
     def test_cached_settings_add_or_remove_only_the_dependent_row(self):
@@ -952,7 +1013,7 @@ class DeskTests(unittest.TestCase):
         self.pick(self.hotel)
         clock.settle()
         self.assertIsNotNone(d.stage.last)
-        next(f for f in d.cards.body.fields if f.key == '旅馆自动选人').control.click()
+        next(f for f in d.cards.body.fields if f.key == '自动领取宝箱奖励').control.click()
         self.assertIsNone(d.stage.last)
 
     def test_only_a_few_pages_without_running_timers_are_kept(self):
@@ -1041,7 +1102,7 @@ class DeskTests(unittest.TestCase):
             if board.picked(t):
                 self.assertEqual((t.x.x, t.y.x), t.slot)
         tile = next(t for t in board.tiles if t.key == '邮件')
-        self.click(board, tile.rect().center())
+        self.click(board, self.minus(tile))
         self.assertFalse(board.picked(tile))
         self.assertTrue(d.stage.isHidden())
         clock.settle()
@@ -1061,7 +1122,7 @@ class DeskTests(unittest.TestCase):
             before = d.stage.grab().toImage()
             self.tab(n)
             self.assertEqual(before, d.stage.grab().toImage())
-        field = next(f for f in d.cards.body.fields if f.key == '旅馆自动选人')
+        field = next(f for f in d.cards.body.fields if f.key == '自动领取宝箱奖励')
         field.control.click()
         self.assertTrue(self.hotel.config[field.key])
         self.assertTrue(d.stage.isHidden())
@@ -1102,12 +1163,8 @@ class DeskTests(unittest.TestCase):
                 self.assertEqual(d.info.isVisible(), n == len(d.words) - 1)
 
     def test_trigger_task_help_button_is_not_covered_by_power_toggle(self):
-        from src.tasks.AssistTask import AxisTask
         d = self.desk
-        axis_task = AxisTask(executor=self.daily.executor, app=None)
-        axis_task.load_config()
-        axis_task._enabled = False
-        d.show_task(axis_task, True)
+        d.show_task(self.story, True)
         clock.settle()
         self.app.processEvents()
         self.assertTrue(d.power.isVisible() and d.dots.isVisible())
@@ -1120,7 +1177,7 @@ class DeskTests(unittest.TestCase):
         clock.settle()
         self.assertIsNotNone(d.note)
         self.assertTrue(d.note.isVisible())
-        self.assertIn('有倒计时的战斗', d.note.text.text())
+        self.assertIn('剧情和街头', d.note.text.text())
         d.note.close_popover()
         clock.settle()
 
@@ -1140,14 +1197,14 @@ class DeskTests(unittest.TestCase):
         shown = lambda: [name for name, _, seen in b.parts if seen.to]
         self.assertEqual(shown(), [])
         vine, mail = (next(t for t in b.tiles if t.key == key) for key in ('红藤秘弈', '邮件'))
-        self.click(b, vine.rect().center())
+        self.click(b, self.minus(vine))
         self.assertEqual(shown(), [names[last]])
         self.assertEqual(b.parts[last][1].x, b.parts[last][1].to)
         clock.settle()
         self.assertLess(b.parts[last][1].x, vine.slot[1])
         b.reveal(mail)
         clock.settle()
-        self.click(b, mail.rect().center())
+        self.click(b, self.minus(mail))
         clock.settle()
         self.assertEqual(shown(), [names[mail.group], names[last]])
         self.assertLess(mail.slot[1], b.parts[last][1].x)
@@ -1158,6 +1215,56 @@ class DeskTests(unittest.TestCase):
             clock.settle()
         self.assertEqual(shown(), [])
 
+    def test_daily_only_a_click_inside_the_minus_removes_the_card(self):
+        from PySide6.QtCore import QPointF
+        d, b = self.desk, self.desk.board
+        mail = next(t for t in b.tiles if t.key == '邮件')
+        rect, icon = mail.rect(), self.minus(mail)
+        before = dict(d.plans.data[d.plans.active])
+        self.click(b, rect.center())
+        self.assertTrue(b.picked(mail))
+        self.click(b, rect.center(), double=True)
+        clock.settle()
+        for at in (rect.center(), QPointF(rect.right() - 48, icon.y()),
+                   icon + QPointF(21, 0), icon + QPointF(0, 21)):
+            with self.subTest(at=at):
+                self.click(b, at)
+                self.assertTrue(b.picked(mail))
+                self.assertFalse(d.sheet or d.came)
+                self.assertTrue(mail.guide.to)
+        inside, outside = (icon + QPointF(x, 0) for x in (19, 21))
+        for start, end in ((inside, outside), (outside, inside)):
+            with self.subTest(start=start, end=end):
+                self.click(b, start, release_at=end)
+                self.assertTrue(b.picked(mail))
+        b.hover(None)
+        clock.settle()
+        self.assertFalse(mail.guide.x or mail.minus.x)
+        self.assertEqual(d.plans.data[d.plans.active], before)
+        self.click(b, icon + QPointF(19, 19))
+        self.assertFalse(b.picked(mail))
+
+    def test_daily_cards_moving_into_place_do_not_take_the_click(self):
+        b = self.desk.board
+        first, second, *_ = [t for t in b.line() if b.picked(t)]
+        at = self.minus(first)
+        with patch('src.look.today.monotonic', return_value=1.):
+            self.click(b, at)
+            self.click(b, at, double=True)  # 原卡还没飞走，也不能把它又加回来
+            clock.settle()
+            self.assertFalse(b.picked(first))
+            self.assertIs(b.hit(at), second)
+            self.click(b, at)
+            self.assertTrue(b.picked(second))
+            # 换个位置可以立刻移除，即使此时有另一张卡片从下方经过。
+            front, passing, *_ = [t for t in b.tiles if b.picked(t) and t is not second]
+            passing.x.jump(front.x.x)
+            passing.y.jump(front.y.x)
+            passing.dive.jump(.5)
+            self.click(b, self.minus(front))
+            self.assertTrue(b.picked(passing))
+            self.assertFalse(b.picked(front))
+
     def test_today_add_remove_and_sizes(self):
         from src.look.today import TIGHT, LOOSE
         b = self.desk.board
@@ -1167,9 +1274,10 @@ class DeskTests(unittest.TestCase):
             for on in (False, True):
                 b.reveal(mail)
                 clock.settle()
-                self.click(b, mail.rect().center())
+                self.click(b, mail.rect().center() if on else self.minus(mail))
                 clock.settle()
                 self.assertIs(self.daily.config['邮件'], on)
+                self.assertFalse(mail.minus.x or mail.guide.x)
                 self.assertEqual(mail.seat[0], int(not on))
                 i = int(not on)
                 self.assertLessEqual(TIGHT[i], mail.rect().height())
@@ -1187,9 +1295,30 @@ class DeskTests(unittest.TestCase):
         self.assertTrue(b.picked(review) and review.needs)
         b.reveal(review)
         clock.settle()
-        self.click(b, review.rect().center())
+        self.click(b, self.minus(review))
         clock.settle()
         self.assertFalse(b.picked(review) or self.desk.came or self.desk.sheet)
+
+    def test_weekly_counts_authorize_only_the_requested_weekly_runs(self):
+        from src.daily_flow import consumption_plan as cp
+        from src.look.weekly import Allocation
+        board = self.desk.board
+        tile = next(t for t in board.tiles if t.name == '重案回顾')
+        board.open(tile)
+        clock.settle()
+        panel, = [f for f in self.desk.sheet.fields if isinstance(f, Allocation)]
+        self.assertEqual(panel.counts, (0, 0))
+        self.assertFalse(board.picked(tile))
+        self.assertFalse(cp.weekly_plan(self.daily.config).ok)
+        self.assertFalse(self.desk.sheet.once.isEnabled())
+        panel.fields[0].control.turn(1)
+        clock.settle()
+        self.assertTrue(self.desk.sheet.once.isEnabled())
+        self.assertEqual(panel.cost, '最多 60 精力')
+        first, second = cp.WEEK_COUNT_KEYS
+        self.assertEqual(cp.weekly_plan(self.daily.config).allocations, ((first, 1), (second, 0)))
+        self.assertFalse(self.daily.config[cp.ALLOW])
+        self.assertFalse(board.picked(tile))
 
     def test_today_energy(self):
         from src.daily_flow import consumption_plan as cp
@@ -1201,15 +1330,26 @@ class DeskTests(unittest.TestCase):
             body = self.desk.cards.body
             field = body.fields[0]
             self.assertEqual(field.control.accessibleName(), '花多少精力')
-            self.assertIn(cp.TRAIN_PREVIEW_KEY, [f.key for f in body.fields])
+            if i:
+                self.assertFalse(self.desk.once.isEnabled())
+            self.assertNotIn(cp.TRAIN_PREVIEW_KEY, [f.key for f in body.fields])
             field.control.picked.emit(field.choices.index(mode))
             self.assertIs(self.daily.config[cp.ALLOW], True)
             self.assertEqual(self.daily.config[cp.TRAIN_MODE_KEY], mode)
+            if mode == cp.MODE_ALL:
+                self.assertTrue(self.desk.once.isEnabled())
             if i:
                 self.assertIsNotNone(body.plan)
+                body.plan.add_button.click()
+                clock.settle()
+                self.assertTrue(self.desk.once.isEnabled())
+                self.assertLess(body.plan.geometry().bottom(), body.fields[body.plan_after].y())
+                body.plan.widgets[0]['remove'].click()
+                clock.settle()
+                self.assertFalse(self.desk.once.isEnabled())
                 self.desk.fold()
                 clock.settle()
-                self.click(b, train.rect().center())
+                self.click(b, self.minus(train))
                 clock.settle()
                 self.assertFalse(b.picked(train))
 
@@ -1226,6 +1366,7 @@ class DeskTests(unittest.TestCase):
         b.follow(True)
         self.assertTrue(mail.live and mail.glow.to)
         self.click(b, mail.rect().center())
+        self.click(b, self.minus(mail))
         self.assertTrue(b.picked(mail))
         self.daily.running = False
         b.follow(False)
@@ -1249,7 +1390,7 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(self.desk.sheet.ask.accessibleName(), '去游戏里看一眼有没有到账。')
         self.desk.close_sheet()
         clock.settle()
-        self.click(b, mail.rect().center())
+        self.click(b, self.minus(mail))
         clock.settle()
         self.assertFalse(b.picked(mail))
 
@@ -1301,7 +1442,9 @@ class DeskTests(unittest.TestCase):
         from src.look.desk_meta import adopt_training
         old, config = self.training.config, self.daily.config
         keys = (combat.LOCK_ONCE, '大招 Q', '技能 E')
-        self.assertFalse(any(config[k] for k in keys))
+        self.assertFalse(set(keys).intersection(config))
+        shared = self.daily.shared_preferences
+        self.assertEqual([shared[k] for k in keys], [False, True, True])
         targets = [k for k in cp.TRAIN_TARGETS if any(name == k for _, name, _ in queue.OPTIONS.values())][:2]
         visits = list(zip(targets, [3, 2]))
         self.assertEqual(len(visits), 2)
@@ -1318,8 +1461,9 @@ class DeskTests(unittest.TestCase):
         d.board.open(tile)
         clock.settle()
         body = d.cards.body
-        body.fight.changed.emit(list(body.combat_keys.values()))
-        self.assertTrue(all(config[k] for k in keys))
+        self.assertFalse(set(keys).intersection(f.key for f in body.fields))
+        self.assertIs(shared, self.training.shared_preferences)
+        self.assertEqual([shared[k] for k in keys], [False, True, True])
         self.assertEqual(body.fields[0].control.accessibleName(), '花多少精力')
 
     def test_settings_open_from_the_arrow_without_adding_the_card(self):
@@ -1349,13 +1493,95 @@ class DeskTests(unittest.TestCase):
             self.assertIsNone(d.came)
             self.assertFalse(b.picked(tile))
         plain = next(t for t in b.tiles if t.name == '邮件')
-        self.assertFalse(plain.keys)        # 没有设置的卡片，最右边不放「›」
+        self.assertFalse(plain.keys)
         point = plain.rect().center()
         point.setX(plain.rect().right() - 24)
-        self.assertIsNot(b.zone(plain, point), 'set')
+        self.assertEqual(b.zone(plain, point), 'set')
+
+    def test_daily_two_clicks_run_just_one_card(self):
+        from src.daily_flow import consumption_plan as cp, plain
+        from src.look.desk import base
+        d, b = self.desk, self.full_board()
+        self.size_window(900, 600)
+        plain.answer(self.daily, cp.AUTO, 'all')
+        self.daily.config[next(iter(cp.WEEK_COUNT_KEYS.values()))] = 1
+        self.daily.config[cp.WEEK_MODE_KEY] = cp.MODE_ALL
+        b.change(next(t for t in b.tiles if t.name == '邮件'))
+        clock.settle()
+        before = dict(self.daily.config)
+        saved = dict(d.plans.data[d.plans.active])
+        positions = [(t.key, t.slot, t.no) for t in b.line() if b.picked(t)]
+        calls = []
+
+        def start(task, parent):
+            self.assertEqual([(t.key, t.slot, t.no) for t in b.line() if b.picked(t)], positions)
+            calls.append((task, [t.key for t in b.tiles if self.daily.config[t.key]]))
+
+        self.enterContext(patch.object(base, 'start_task', start))
+        for tile in b.tiles:
+            with self.subTest(name=tile.name):
+                b.reveal(tile)
+                clock.settle()
+                at = tile.rect().center()
+                at.setX(tile.rect().right() - 24)
+                self.click(b, at)
+                clock.settle()
+                self.assertFalse(calls)
+                self.assertEqual(self.daily.config, before)
+                if tile.full_page():
+                    self.assertIs(d.came, tile)
+                    self.assertLess(d.back.height(), d.once.height())
+                    self.assertLess(d.back.geometry().right(), d.once.x())
+                    button = d.once
+                else:
+                    self.assertIs(d.sheet.tile, tile)
+                    self.assertEqual(bool(d.sheet.fields), bool(tile.keys))
+                    button = d.sheet.once
+                self.assertTrue(button.isVisible() and button.isEnabled())
+                self.assertEqual(button.accessibleName(), '单次运行')
+                self.assertIs(self.win.childAt(button.mapTo(self.win, button.rect().center())), button)
+                self.click(button, button.rect().center())
+                clock.settle()
+                self.assertEqual(len(calls), 1)
+                target, picked = calls.pop()
+                self.assertIs(target, tile.task)
+                if target is self.daily:
+                    self.assertEqual(picked, [tile.key])
+                self.assertEqual(self.daily.config, before)
+                self.assertEqual(d.plans.data[d.plans.active], saved)
+                self.assertFalse(d.plans.cleared)
+                self.assertIsNone(d.sheet)
+                if d.came:
+                    d.back.click()
+                    clock.settle()
+
+    def test_card_does_not_start_over_queued_task_or_stop_another(self):
+        from src.look.desk import base
+        d, task = self.desk, self.hotel
+        tile = next(t for t in d.board.tiles if t.task is task)
+        d.board.open(tile)
+        clock.settle()
+        start = self.enterContext(patch.object(base, 'start_task'))
+        stop = self.enterContext(patch.object(base, 'stop_task'))
+        task.executor.onetime_task_queue.append(self.training)
+        d.once.click()
+        start.assert_not_called()
+        task.executor.onetime_task_queue.clear()
+        d.refresh()
+        start.side_effect = lambda target, parent: setattr(target, '_enabled', True)
+        d.once.click()
+        start.assert_called_once_with(task, d)
+        self.assertTrue(d.once.isHidden())
+        self.assertEqual(d.go.accessibleName(), '停止')
+        d.go.click()
+        stop.assert_called_once_with(task)
+        task._enabled = False
+        d.go.click()
+        start.assert_called_once()
+        self.assertTrue(d.once.isVisible())
 
     def test_plan_actions_and_one_at_a_time(self):
-        from src.daily_flow import daily_order
+        from src.daily_flow import consumption_plan as cp, daily_order
         from src.look.desk import base
         from src.look.today import DO
         from src.tasks.ActivityTask import CoffeeTask, CoffeeIdleTask, VineTask
@@ -1388,7 +1614,7 @@ class DeskTests(unittest.TestCase):
         calls = []
 
         def start(task, parent):
-            calls.append((task, [t.key for t in b.line() if b.picked(t)], dict(task.config)))
+            calls.append((task, [t.key for t in b.line() if self.daily.config[t.key]], dict(task.config)))
 
         with patch.object(base, 'start_task', start):
             for tile in b.tiles:
@@ -1402,6 +1628,24 @@ class DeskTests(unittest.TestCase):
                 self.assertTrue(button.isEnabled())
                 self.click(b, point)
                 clock.settle()
+                if tile.key in (cp.AUTO, daily_order.KEYS['weekly_review']):
+                    self.assertFalse(calls)
+                    if tile.key == cp.AUTO:
+                        self.assertIs(d.came, tile)
+                        field = d.cards.body.fields[0]
+                        field.control.picked.emit(field.choices.index(cp.MODE_ALL))
+                        run = d.once
+                    else:
+                        self.assertIs(d.sheet.tile, tile)
+                        d.sheet.fields[0].fields[0].control.turn(1)
+                        run = d.sheet.once
+                    clock.settle()
+                    settings = {k: tile.task.config[k] for k in tile.settings() if k in tile.task.config}
+                    run.click()
+                    clock.settle()
+                    if d.came:
+                        d.back.click()
+                        clock.settle()
                 self.assertEqual(len(calls), 1, tile.name)
                 task, picks, config = calls.pop()
                 self.assertIs(task, tile.task)
@@ -1431,13 +1675,47 @@ class DeskTests(unittest.TestCase):
         self.daily.config['城市地产'] = True
         before = dict(self.daily.config)
         controller = SimpleNamespace(starting=True)
-        with patch.object(og, 'app', SimpleNamespace(start_controller=controller)), patch.object(base, 'start_task'):
+        with patch.object(og, 'app', SimpleNamespace(start_controller=controller)), patch.object(base, 'start_task') as start:
             d.run_one(mail)
+            start.assert_not_called()
+            self.assertEqual(dict(self.daily.config), before)
+            controller.starting = False
+            start.side_effect = lambda *_: setattr(controller, 'starting', True)
+            d.run_one(mail)
+            start.assert_called_once_with(self.daily, d)
             d.refresh()
-            self.assertEqual([t.key for t in b.tiles if b.picked(t)], ['邮件'])
+            clock.settle()
+            self.assertEqual([t.key for t in b.tiles if self.daily.config[t.key]], ['邮件'])
+            self.assertEqual([t.key for t in b.tiles if b.picked(t)], [t.key for t in b.tiles if before[t.key]])
             controller.starting = False
             d.refresh()
         self.assertEqual(dict(self.daily.config), before)
+
+    def test_cancelled_single_returns_selection_after_start_without_another_refresh(self):
+        from ok import og
+        from PySide6.QtCore import QEventLoop, QTimer
+        from src.look.desk import base
+        d, b = self.desk, self.desk.board
+        mail = next(t for t in b.tiles if t.key == '邮件')
+        self.daily.config['城市地产'] = True
+        before = dict(self.daily.config)
+        controller = SimpleNamespace(starting=False, is_task_pending=lambda task: controller.pending, pending=False)
+
+        def start(*_):
+            controller.starting = controller.pending = True
+
+        with patch.object(og, 'app', SimpleNamespace(start_controller=controller)), patch.object(base, 'start_task', start):
+            d.run_one(mail)
+            controller.pending = False
+            d.refresh()  # 取消先通知任务页，启动线程稍后才退出，不会再发任务通知。
+            self.assertIsNotNone(d.temporary)
+            d.hide()
+            controller.starting = False
+            loop = QEventLoop()
+            QTimer.singleShot(600, loop.quit)
+            loop.exec()
+            self.assertIsNone(d.temporary)
+            self.assertEqual(dict(self.daily.config), before)
 
     def test_switching_cards_does_not_render_every_few_pixels(self):
         """按双倍像素画切页快照，限制重复绘制次数，不用机器快慢判定。"""
@@ -1536,7 +1814,7 @@ class DeskTests(unittest.TestCase):
         self.assertEqual([t.task for t in b.tiles], [self.routes[1], gather, None])
         self.assertFalse(pickup.switch.isEnabled())
         self.assertTrue(pickup.bar.isHidden())
-        self.assertEqual(pickup.say.text, '还没有路，先在下面录一条')
+        self.assertEqual(pickup.say.text, '点卡片按材料找路，或在下面录一条')
         with patch.object(base, 'start_task') as start, patch.object(base, 'stop_task') as stop:
             hunt.switch.click()
             start.assert_called_once_with(hunt.task, d)
@@ -1597,7 +1875,8 @@ class DeskTests(unittest.TestCase):
         fight = tiles['CombatAssist']
         fight.click(fight.rect().center())
         clock.settle()
-        self.assertIs(self.desk.task, fight.task)
+        self.assertIsNone(self.desk.task)
+        self.assertTrue(self.desk.shelf.isVisible())
 
     def test_helpers_switch(self):
         rows = self.helpers()
@@ -1611,18 +1890,52 @@ class DeskTests(unittest.TestCase):
                 for row, on in zip((fight, axis), expected):
                     self.assertEqual((row.task.enabled, row.switch.isChecked(), row.on.x), (on, on, float(on)))
 
+    def test_choose_axis_before_disabling_combat(self):
+        rows = self.helpers()
+        fight, axis = rows['CombatAssist'], rows['AxisTask']
+        fight.task.enable()
+        self.selected.return_value = ''
+        with patch.object(self.desk, 'open_page') as opened:
+            axis.switch.click()
+            clock.settle()
+            opened.assert_called_once_with('打轴')
+        self.assertTrue(fight.task.enabled and fight.switch.isChecked())
+        self.assertFalse(axis.task.enabled or axis.switch.isChecked())
+
     def test_helpers_options(self):
         rows = self.helpers()
         fight = rows['CombatAssist']
-        chips, = fight.options
-        self.assertEqual(chips.options, ['普攻', '格挡', '闪避'])
-        for rect, key in zip(chips.spots, ('左键长按普攻', '右键格挡（时缓中央化解提示）', 'Shift 闪避（时缓中央闪避提示）'), strict=True):
-            config = fight.task.config
-            expected = dict(config)
+        from src.look.advanced import ACTIONS, Actions, sections
+        from src.look.desk import base
+        button, = fight.options
+        self.assertEqual(button.accessibleName(), '只打一场')
+        with patch.object(base, 'start_task') as start, patch.object(base, 'stop_task') as stop:
+            button.click()
+            start.assert_called_once_with(self.single, self.desk)
+            self.single._enabled, self.single._paused = True, False
+            self.desk.refresh()
+            clock.settle()
+            self.assertEqual(button.accessibleName(), '停止')
+            button.click()
+            stop.assert_called_once_with(self.single)
+            self.single._enabled = False
+        _, owner, _ = next(sections('战斗', {name: row.task for name, row in rows.items()}))
+        field = Actions(owner, self.win)
+        field.resize(680, 104)
+        field.show()
+        self.app.processEvents()
+        chips = field.control
+        self.assertEqual(chips.options, ['普攻', '技能 E', '大招 Q', '格挡', '闪避', '追击 F'])
+        self.assertIs(owner.config, fight.task.shared_preferences)
+        self.assertIs(owner.config, self.hotel.shared_preferences)
+        axis = dict(rows['AxisTask'].task.config)
+        for rect, key in zip(chips.spots, ACTIONS, strict=True):
+            expected = dict(owner.config)
             expected[key] = not expected[key]
             self.click(chips, rect.center())
             clock.settle()
-            self.assertEqual(dict(config), expected)
+            self.assertEqual(dict(owner.config), expected)
+            self.assertEqual(dict(rows['AxisTask'].task.config), axis)
         for kind, key, labels, values in (
                 ('AxisTask', '谁来打', ['只提醒我', '替我打'], ['只提醒，我自己打', '程序打']),
                 ('StoryAssist', '模式', ['跳过', '自动播放'], ['跳过', '自动播放'])):

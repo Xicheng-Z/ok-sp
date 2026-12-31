@@ -50,11 +50,23 @@ def training_summary(task, *_args) -> str:
 def sheet_field_keys(task, keys):
     """新界面 Sheet 要显示的键：普通字段走原生 Field，内嵌清单编辑器由 Sheet 自己放进卡片。"""
     result = list(keys)
+    if type(task).__name__ == 'HotelTask':
+        if not task.config.get('自动领取宝箱奖励'):
+            result = [key for key in result if key != '领奖倍率']
     if not _daily(task):
         return result
     mode = task.config.get(cp.TRAIN_MODE_KEY)
+    from src.daily_flow.modules import gift_plan as gift
+    if gift.BUY in result:
+        moved = {gift.RESERVE, gift.ORDER} if task.config.get(gift.BUY) else {gift.RESERVE, gift.ORDER, gift.LIMIT}
+        result = [key for key in result if key not in moved]
     if cp.TRAIN_MODE_KEY in result:
-        if mode in (cp.MODE_COUNT, cp.MODE_ALL):
+        result = [key for key in result if key != cp.ONLY]
+        if mode != cp.MODE_LEGACY:
+            result = [key for key in result if key != cp.ALLOW]
+        if mode not in (cp.MODE_COUNT, cp.MODE_LEGACY):
+            result = [key for key in result if key != cp.RATE_KEY]
+        if mode == cp.MODE_COUNT or (mode == cp.MODE_ALL and not task.config.get(cp.GOAL)):
             if cp.EDIT_TRAIN_PLAN_KEY not in result:
                 at = result.index(cp.TRAIN_MODE_KEY) + 1
                 result.insert(at, cp.EDIT_TRAIN_PLAN_KEY)
@@ -84,12 +96,15 @@ def weekly_summary(task, *_args) -> str:
         return '已开启 · 还没选消耗方式'
     plan = cp.weekly_plan(config)
     if plan.ok:
-        return plan.text.splitlines()[0]
+        count = sum(n for _, n in plan.allocations)
+        return f'计划 {count} 次 · 最多 {count * cp.WEEKLY_COST} 精力'
     return '已开启 · 次数或方式还要调整'
 
 
 def sheet_width(task, tile) -> int:
     """初始宽度；清单行建好后会按实际控件宽度再收紧或加宽。"""
+    if _daily(task) and getattr(tile, 'key', None) == AUTO_WEEKLY:
+        return 364
     if _daily(task) and getattr(tile, 'key', None) == AUTO_TRAINING:
         return 430 if task.config.get(cp.TRAIN_MODE_KEY) == cp.MODE_COUNT else 316
     return 316

@@ -77,18 +77,17 @@ assert desk_meta.symbol_of(daily) == 'dots'
 assert desk_meta.summary(daily) == '原始说明'
 assert desk_meta.summary(daily, lambda s: f'TR:{s}') == 'TR:原始说明'
 assert desk_meta.summary(coffee) != ''
-assert desk_meta.fighting()
-assert desk_meta.fight_text(SimpleNamespace(config={'左键长按普攻': True, '大招 Q': False}), ['左键长按普攻', '大招 Q']) == '普攻'
-assert desk_meta.fight_text(SimpleNamespace(config={}), ['大招 Q']) == '全部关闭'
+assert desk_meta.regular(coffee) == ['领取次数', '通关后进入下一关']
+assert desk_meta.regular(type('CombatAssist', (), {})()) == []
+assert desk_meta.regular(type('CombatTask', (), {})()) == []
 assert desk_meta.minutes(daily, ['总超时（秒）']) == '最长 10 分钟'
 assert desk_meta.times(coffee, ['领取次数']) == '领 2 次'
 assert desk_meta.times(SimpleNamespace(config={'领取次数': 0}), ['领取次数']) == '不领奖'
 assert desk_meta.setting_keys(coffee, ['领取次数'], coffee.default_config) == ['领取次数']
-assert [g[0] for g in desk_meta.groups(daily)] == ['其他']
 after = desk_meta.after_items(daily)
 assert len(after) == 1 and after[0][0] == '咖啡工坊' and after[0][2] == 'cup'
 items = desk_meta.daily_items(daily)
-assert [group for group, _ in items] == ['每日领取', '消耗精力', '其他玩法', '更多设置']
+assert [group for group, _ in items] == ['每日领取', '消耗精力', '其他玩法']
 print('OK')
 '''
 
@@ -183,13 +182,12 @@ class DeskControlsDedupTests(unittest.TestCase):
     def test_shared_identity_and_non_colliding_short(self):
         from src.look import controls, desk, tasklist
         self.assertIs(desk.font, controls.font)
-        self.assertIs(desk.blend, controls.blend)
         self.assertIs(desk.Roll, controls.Roll)
-        self.assertIs(desk.elide, controls.short)
+        self.assertIsNot(desk.short, controls.short)
         self.assertIs(desk.short, desk_meta.short)
         self.assertIs(desk.shown, desk_meta.shown)
         self.assertIs(desk.common, desk_meta.common)
-        self.assertIs(desk.groups, desk_meta.groups)
+        self.assertIs(desk.regular, desk_meta.regular)
         self.assertIs(desk.setting_keys, desk_meta.setting_keys)
         self.assertIs(desk.after_items, desk_meta.after_items)
         self.assertIs(desk.daily_items, desk_meta.daily_items)

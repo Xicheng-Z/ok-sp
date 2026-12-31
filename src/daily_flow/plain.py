@@ -32,12 +32,9 @@ def answer(task, key, choice):
     elif key == _WEEK and choice is None:
         if not cp.weekly_plan({**config, cp.WEEK_MODE_KEY: cp.MODE_ALL}).ok:
             return
-        # OK 每写一个键就可能保存。必须先关掉未确认的默认历练，再允许消耗。
-        if config.get(cp.ALLOW) is not True:
-            config[cp.TRAIN_MODE_KEY] = cp.MODE_NONE
-            if config.get(cp.TRAIN_MODE_KEY) != cp.MODE_NONE:
-                return
-        field, mode = cp.WEEK_MODE_KEY, cp.MODE_ALL
+        # Weekly rewards have their own count-based consent. Do not touch training.
+        config[cp.WEEK_MODE_KEY] = cp.MODE_ALL
+        return
     else:
         return
     config[field] = mode

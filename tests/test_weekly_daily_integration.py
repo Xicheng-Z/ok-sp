@@ -77,7 +77,7 @@ class DailyUnifiedWeeklyWiringTests(unittest.TestCase):
         self.assertEqual(defaults[cp.WEEK_MODE_KEY], cp.MODE_NONE)
         self.assertEqual([defaults[key] for key in cp.WEEK_COUNT_KEYS.values()], [0, 0])
         self.assertEqual(defaults['重案回顾阶段'], '最高已解锁')
-        self.assertIs(defaults[weekly_review_runner.ASSEMBLE_KEY], False)
+        self.assertNotIn(weekly_review_runner.ASSEMBLE_KEY, defaults)
         self.assertIn(weekly_review.LEDGER_UI_KEY, self.task.advanced_keys)
         self.assertNotIn(weekly_review.LEDGER_UI_KEY, defaults)
         self.assertNotIn(cp.WEEK_MODE_KEY, self.task.advanced_keys)
@@ -137,13 +137,15 @@ class DailyUnifiedWeeklyWiringTests(unittest.TestCase):
             cp.LEGACY_WEEK_MODE_KEY: cp.MODE_COUNT,
             self.D0 + '次数': 2, self.D1 + '次数': 1,
             weekly_review_runner.LEGACY_ASSEMBLE_KEY: True,
+            weekly_review_runner.ASSEMBLE_KEY: True,
             weekly_review.LEGACY_LEDGER_UI_KEY: '旧按钮项',
             cp.LEGACY_WEEK_PREVIEW_KEY: True,
         }
         config = {**self.task.default_config, **raw}
         notes = migrate(raw, config)
-        self.assertEqual(config[cp.WEEK_MODE_KEY], cp.MODE_COUNT)
-        self.assertIs(config[weekly_review_runner.ASSEMBLE_KEY], True)
+        self.assertEqual(config[cp.WEEK_MODE_KEY], cp.MODE_NONE)
+        self.assertFalse(cp.weekly_plan(config).ok)
+        self.assertNotIn(weekly_review_runner.ASSEMBLE_KEY, config)
         self.assertEqual([config[self.D0 + '次数'], config[self.D1 + '次数']], [2, 1])
         for old in (cp.LEGACY_WEEK_MODE_KEY, weekly_review_runner.LEGACY_ASSEMBLE_KEY,
                     weekly_review.LEGACY_LEDGER_UI_KEY, cp.LEGACY_WEEK_PREVIEW_KEY):
@@ -220,13 +222,22 @@ class WeeklyReviewTaskEntryTests(unittest.TestCase):
         self.assertNotIn('自动重案回顾', defaults)  # 单独入口本身就是开关
 
     def test_manual_entry_fights_like_the_daily_one(self):
-        parry, dodge = combat.OPTIONAL['parry'], combat.OPTIONAL['dodge']
-        fight = [combat.ATTACK, parry, dodge, combat.FINISH]
-        daily = type(self.task).__mro__[1]().default_config
-        self.assertEqual({key: self.task.default_config[key] for key in fight}, {key: daily[key] for key in fight})
-        self.assertEqual(self.task.advanced_keys[:4], tuple(fight))
-        options = weekly_review_runner.WeeklyPlayer.options(None, self.task)
-        self.assertTrue(options[parry] and options[dodge])  # 以前没有这两项，看到提示也不按
+        from src import combat_preferences as prefs
+
+        daily = type(self.task).__mro__[1]()
+        daily.config = dict(daily.default_config)
+        player = object.__new__(weekly_review_runner.WeeklyPlayer)
+        shared = prefs.DEFAULTS.copy()
+        for task in (self.task, daily):
+            self.assertTrue(set(prefs.DEFAULTS).isdisjoint(task.default_config))
+            self.assertTrue(set(prefs.DEFAULTS).isdisjoint(task.advanced_keys))
+            task.shared_preferences = shared
+            for key in (prefs.ATTACK, prefs.PARRY, prefs.DODGE, prefs.SKILL, prefs.ULTIMATE):
+                self.assertTrue(player.options(task)[key])
+        shared[prefs.ATTACK] = shared[prefs.PARRY] = False
+        for task in (self.task, daily):
+            self.assertFalse(player.options(task)[prefs.ATTACK])
+            self.assertFalse(player.options(task)[prefs.PARRY])
 
     def test_saved_settings_are_not_read_as_an_old_training_file(self):
         migrate = type(self.task).load_config.__globals__['migrate_config']

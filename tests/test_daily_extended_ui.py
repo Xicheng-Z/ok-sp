@@ -113,11 +113,12 @@ class SheetAdaptationTests(unittest.TestCase):
                 task = daily({cp.TRAIN_MODE_KEY: mode})
                 self.assertEqual(
                     extended.sheet_field_keys(task, self.KEYS),
-                    [AUTO, cp.TRAIN_MODE_KEY, cp.EDIT_TRAIN_PLAN_KEY, cp.RATE_KEY, tr.ALLOW,
-                     cp.TRAIN_PREVIEW_KEY])
+                    [AUTO, cp.TRAIN_MODE_KEY, cp.EDIT_TRAIN_PLAN_KEY,
+                     *([cp.RATE_KEY] if mode == cp.MODE_COUNT else []), cp.TRAIN_PREVIEW_KEY])
         for mode in (cp.MODE_NONE, cp.MODE_LEGACY, None):
             task = daily({cp.TRAIN_MODE_KEY: mode} if mode else {})
-            self.assertEqual(extended.sheet_field_keys(task, self.KEYS), self.KEYS)
+            expected = self.KEYS if mode == cp.MODE_LEGACY else [AUTO, cp.TRAIN_MODE_KEY, cp.TRAIN_PREVIEW_KEY]
+            self.assertEqual(extended.sheet_field_keys(task, self.KEYS), expected)
         # 不是一键日常、没有消耗方式键、编辑器已经在列表里时都不改动。
         self.assertEqual(extended.sheet_field_keys(other({cp.TRAIN_MODE_KEY: cp.MODE_COUNT}),
                                                    self.KEYS), self.KEYS)
@@ -152,14 +153,13 @@ class SheetAdaptationTests(unittest.TestCase):
     def test_full_page_hides_legacy_budget_unless_legacy_mode(self):
         raw = [cp.TRAIN_MODE_KEY, cp.EDIT_TRAIN_PLAN_KEY, cp.RATE_KEY, tr.ALLOW,
                tr.BUDGET, tr.RESERVE]
-        new = [cp.TRAIN_MODE_KEY, cp.EDIT_TRAIN_PLAN_KEY, cp.RATE_KEY, tr.ALLOW]
+        new = [cp.TRAIN_MODE_KEY, cp.EDIT_TRAIN_PLAN_KEY]
         for mode in (cp.MODE_COUNT, cp.MODE_ALL):
             with self.subTest(mode=mode):
                 task = daily({cp.TRAIN_MODE_KEY: mode})
-                self.assertEqual(extended.sheet_field_keys(task, raw), new)
+                self.assertEqual(extended.sheet_field_keys(task, raw), new + ([cp.RATE_KEY] if mode == cp.MODE_COUNT else []))
         none = daily({cp.TRAIN_MODE_KEY: cp.MODE_NONE})
-        self.assertEqual(extended.sheet_field_keys(none, raw),
-                         [cp.TRAIN_MODE_KEY, cp.RATE_KEY, tr.ALLOW])
+        self.assertEqual(extended.sheet_field_keys(none, raw), [cp.TRAIN_MODE_KEY])
         legacy = daily({cp.TRAIN_MODE_KEY: cp.MODE_LEGACY})
         self.assertEqual(extended.sheet_field_keys(legacy, raw),
                          [cp.TRAIN_MODE_KEY, cp.RATE_KEY, tr.ALLOW, tr.BUDGET, tr.RESERVE])

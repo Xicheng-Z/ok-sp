@@ -859,6 +859,62 @@ class GlobalLauncherTests(unittest.TestCase):
                       *(self.box(name, 1836, 258 + 100*i)
                         for i, name in enumerate(("公告", "设置", "登出", "修复")))]
 
+    def test_blink_after_wake_recovers_start_without_another_wake(self):
+        h = TitleHarness(home_at=30)
+        h.driver.identity.path = "D:/SilverPalaceLauncherGlobal/Silver Palace/client.exe"
+        wake = ("other", self.title)
+        start = ("other", self.title + [self.box("CLICK TO START", 744, 742, 432, 40)])
+        # 每 4 秒亮 2 秒。只按整秒重试时，等待 3 秒后的复核会一直撞上暗帧。
+        def blinking(frame, task):
+            return start if 1 <= h.now() % 4 < 3 else wake
+
+        with patch("src.title_readonly.title_screen", side_effect=blinking):
+            self.assertIsNone(h.run())
+        self.assertEqual([c.args[1] for c in h.driver.click_client.call_args_list], [(960, 660), (960, 762)])
+        self.assertGreaterEqual(h.clicks[1] - h.clicks[0], 10)
+        self.assertEqual(h.pages[-2:], ["reward_home", "reward_home"])
+
+    def test_prompt_appearing_during_delay_needs_stable_new_point_and_guard(self):
+        wake = ("other", self.title)
+        start = ("other", self.title + [self.box("CLICK TO START", 744, 742, 432, 40)])
+        moved = ("other", self.title + [self.box("CLICK TO START", 724, 742, 432, 40)])
+        dialog = ("other", start[1] + [self.box("确认", 800, 710)])
+        for frames, expected in (
+            ([wake, start, start, start], (960, 762)),
+            ([wake, start, wake, start, start], (960, 762)),
+            ([wake, start, moved], None),
+            ([wake, start, start, dialog], None),
+            ([start, wake, dialog], None),
+            ([start, wake, wake, wake, wake], None),
+        ):
+            with self.subTest(frames=frames):
+                h = TitleHarness(home_at=8)
+                h.driver.identity.path = "D:/SilverPalaceLauncherGlobal/Silver Palace/client.exe"
+                with patch("src.title_readonly.title_screen", side_effect=chain(frames, repeat(("other", [])))):
+                    self.assertIsNone(h.run())
+                self.assertEqual(len(h.clicks), 1 if expected else 0)
+                if expected is not None:
+                    self.assertEqual(h.driver.click_client.call_args.args[1], expected)
+
+    def test_focus_lost_during_blink_restarts_checks_before_click(self):
+        h = TitleHarness()
+        h.driver.identity.path = "D:/SilverPalaceLauncherGlobal/Silver Palace/client.exe"
+        h.blocked_between = (3.2, 5)
+        start = ("other", self.title + [self.box("CLICK TO START", 744, 742, 432, 40)])
+        frames = chain([start, ("other", self.title)], repeat(start))
+        with patch("src.title_readonly.title_screen", side_effect=frames):
+            self.assertIsNone(h.run())
+        self.assertEqual(len(h.clicks), 1)
+        self.assertGreaterEqual(h.clicks[0], 10)
+        self.assertEqual(h.driver.click_client.call_args.args[1], (960, 762))
+
+    def test_stuck_wake_does_not_spend_second_click(self):
+        h = TitleHarness(home_at=35)
+        h.driver.identity.path = "D:/SilverPalaceLauncherGlobal/Silver Palace/client.exe"
+        with patch("src.title_readonly.title_screen", return_value=("other", self.title)):
+            self.assertIsNone(h.run())
+        self.assertEqual(len(h.clicks), 1)
+
     def test_global_uses_normal_title_handoff_after_transient_ocr_miss(self):
         harness = TitleHarness()
         harness.driver.identity.path = "D:/SilverPalaceLauncherGlobal/Silver Palace/client.exe"
@@ -884,9 +940,11 @@ class GlobalLauncherTests(unittest.TestCase):
         self.assertEqual(harness.pages[-2:], ["reward_home", "reward_home"])
 
     def test_global_title_without_prompt_requires_one_server_and_no_dialog(self):
+        from src.title_readonly import global_title_target
+
         self.title[1].name = "其他区服"
-        self.assertEqual(launcher._global_title_point(self.title), (960, 660))
+        self.assertEqual(global_title_target(self.title), ("wake", (960, 660)))
         for i in range(len(self.title)):
-            self.assertIsNone(launcher._global_title_point(self.title[:i] + self.title[i+1:]))
+            self.assertEqual(global_title_target(self.title[:i] + self.title[i+1:]), (None, None))
         for extra in (self.box("确认", 800, 710), self.box("Europe", 910, 871)):
-            self.assertIsNone(launcher._global_title_point(self.title + [extra]))
+            self.assertEqual(global_title_target(self.title + [extra]), (None, None))

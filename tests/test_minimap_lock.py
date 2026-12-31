@@ -88,7 +88,8 @@ class EntryTests(unittest.TestCase):
                        for _, name in runtime_imports(tree, package)):
                     callers.add(path.stem)
         self.assertEqual(callers, {'BountyTask', 'StreetHuntTask', 'GatherTask', 'HerdTask',
-                                   'WorkshopRouteTask', 'harvest_run'})
+                                   'harvest_run'})
+        self.assertEqual(set(lock.MAP_TASKS), (callers - {'harvest_run'}) | {'WorkshopRouteTask'})
 
 
 class SettingsTests(unittest.TestCase):
@@ -451,6 +452,7 @@ class SettingsTests(unittest.TestCase):
         from src.daily_flow.roam_runner import Topup
 
         street, _ = self.entries()
+        street.map_permissions = {ALLOW: []}
         daily = self.daily()
         daily.config.update({'城中漫游/足迹': True, top.ENABLED_KEY: True, top.WOLF: True})
         report = DailyReport.create().finish('partial')
@@ -462,10 +464,12 @@ class SettingsTests(unittest.TestCase):
         self.assertIn(PATH, report.notes[-1])
         self.assertEqual(self.actions[3:], ['e', 'esc', 'esc'])
         self.assertFalse(report.round_stopped)
-        self.assertIs(street.config[ALLOW], False)
+        self.assertNotIn(ALLOW, street.config)
+        self.assertFalse(lock.authorized(street))
 
         self.actions.clear()
-        street.config[ALLOW], daily.config[ALLOW] = True, False
+        street.map_permissions[ALLOW] = [lock.MAP_TASKS['StreetHuntTask']]
+        daily.config[ALLOW] = False
         step = runner.steps[top.WOLF]
         settings, reason = runner.prepare(step)
         self.assertEqual(reason, '')

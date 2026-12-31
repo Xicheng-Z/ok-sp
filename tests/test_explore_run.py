@@ -1,5 +1,6 @@
 """#871 合成两站。保留选站、逐段走位、网关、落盘、开箱核验和续跑，替换游戏设备及视觉。"""
 from contextlib import nullcontext
+from dataclasses import replace
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -115,6 +116,16 @@ class PatrolTests(TestCase):
     def start(self, limit=2, resume=True, region=run.ALL, review=''):
         return run.run_exploration(self.task, region=region, content='普通宝箱', limit=limit, minutes=1,
                                    resume=resume, review=review)
+
+    def test_chest_headings_do_not_enable_observation_turns(self):
+        self.data.routes = tuple(
+            replace(route, stops=(replace(route.stops[0], heading=90.),))
+            for route in self.data.routes
+        )
+        with patch.object(step_walk.step_turn, 'align') as align:
+            self.assertIn('本轮确认开箱 2', self.start())
+        align.assert_not_called()
+        self.assertEqual(self.events, ['d', 'f-a', 'd', 'f-b'])
 
     def test_two_independent_chests(self):
         result = self.start()

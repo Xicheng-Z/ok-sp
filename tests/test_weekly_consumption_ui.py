@@ -40,6 +40,7 @@ class WeeklyConsumptionConfigTests(unittest.TestCase):
         expect = [*cp.WEEK_COUNT_KEYS.values()]
         self.assertEqual(task.config_type[cp.WEEK_MODE_KEY]['sub_configs'][cp.MODE_COUNT], expect)
         self.assertEqual(task.config_type[cp.WEEK_MODE_KEY]['sub_configs'][cp.MODE_ALL], expect)
+        self.assertEqual(task.config_type[cp.WEEK_MODE_KEY]['options'], [cp.MODE_NONE, cp.MODE_COUNT, cp.MODE_ALL])
         self.assertNotIn(cp.WEEK_PREVIEW_KEY, expect)
         self.assertEqual([task.default_config[k] for k in cp.WEEK_COUNT_KEYS.values()], [0, 0])
         self.assertEqual(task.default_config[cp.WEEK_MODE_KEY], cp.MODE_NONE)
@@ -108,6 +109,21 @@ class WeeklyTotalGuardTests(unittest.TestCase):
     def tearDown(self):
         _dispose_widgets(*reversed(self._widgets))
 
+    def test_closed_form_cancels_scheduled_weekly_guard(self):
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QWidget
+        from src import consumption_ui
+
+        closed, open_form = QWidget(), QWidget()
+        self._widgets.extend((closed, open_form))
+        key = next(iter(cp.WEEK_COUNT_KEYS.values()))
+        with patch.object(consumption_ui, 'install_weekly_total_guard') as install:
+            consumption_ui.create_inline_widget(closed, key)
+            consumption_ui.create_inline_widget(open_form, key)
+            _dispose_widgets(closed)
+            self.app.processEvents()
+            install.assert_called_once_with(open_form)
+
     def test_weekly_two_numbers_share_one_hard_total_of_three(self):
         from PySide6.QtCore import QObject, Signal
         from ok.ui.qt.kit.inputs import NumberBox
@@ -153,7 +169,7 @@ class WeeklyLedgerDeskButtonTests(unittest.TestCase):
     def test_ledger_button_is_an_advanced_item_without_becoming_a_saved_setting(self):
         """原生按钮没有默认值，但属于高级设置；新界面必须列出/显示它，不能当作保存项。"""
         from types import SimpleNamespace
-        from src.look import desk
+        from src.look import advanced, desk_meta
 
         key = '重案回顾耗尽记录'
         task = SimpleNamespace(
@@ -166,10 +182,11 @@ class WeeklyLedgerDeskButtonTests(unittest.TestCase):
             advanced_keys=('次数', key),
         )
         self.assertNotIn(key, task.default_config)
-        self.assertEqual(desk.common(task), ['开关'])
-        groups = desk.groups(task)
-        self.assertEqual([*(k for g in groups for k in g[2])], ['次数', key])
-        self.assertEqual([*desk.shown(task, ['次数', key])], ['次数', key])
+        self.assertEqual(desk_meta.common(task), ['开关'])
+        groups = advanced.sections('日常', {'DailyUnifiedTask': task})
+        fields, = [keys for _, owner, keys in groups if owner is task and key in keys]
+        self.assertEqual(desk_meta.shown(task, fields), [key])
+        self.assertNotIn(key, task.config)
 
 
 if __name__ == '__main__':
