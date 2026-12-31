@@ -19,6 +19,7 @@ class FocusReclaimTests(unittest.TestCase):
         self.addCleanup(INTERRUPTIONS.clear)
         self.now = 0.
         self.enterContext(patch('src.daily_flow.window_retry.monotonic', lambda: self.now))
+        self.enterContext(patch('src.daily_flow.player_input.last_input_tick', return_value=0))
 
     def advance(self, seconds):
         self.now += seconds

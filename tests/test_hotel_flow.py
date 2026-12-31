@@ -48,7 +48,8 @@ class HotelFlowTests(unittest.TestCase):
     def simulate(self, scenes, *, count=5, lose_on_move=False, config=None, battle_result="返回观察", courtesy_slot=2, screenshot=None,
                  evidence=lambda f, *a: f[1:], on_battle=lambda *a, **kw: None, on_check=lambda now: None,
                  receipt=None, prompt_fn=None, simple=True, card_names=None, auto_simple=True, home_error=None,
-                 journal=None, on_input=lambda target: None, executor=None, hwnd=17, pid=21, started=1, match=None, stamp=None):
+                 journal=None, on_input=lambda target: None, executor=None, hwnd=17, pid=21, started=1, match=None, stamp=None,
+                 live_window=None, hotel_deadline=None):
         """动作里的 'w' 表示走了一趟门。走门和认门都是替身，真的那两份各有自己的测试。"""
         frames = iter(frame for stage in scenes for frame in [stage] * count)
         now = [0]
@@ -72,7 +73,7 @@ class HotelFlowTests(unittest.TestCase):
             return frame
         self.logs = []
         task = SimpleNamespace(
-            config=config or {}, executor=executor,
+            config=config or {}, executor=executor, _hotel_deadline=hotel_deadline,
             next_frame=next_frame,
             show_hotel_handoff=lambda *, waiting: self.shown.append((now[0], waiting)),
             sleep=lambda n: now.__setitem__(0, now[0]+n),
@@ -169,6 +170,8 @@ class HotelFlowTests(unittest.TestCase):
                                  center_cursor=lambda units, check: check(),
                                  activity_keys=keys, view_turn=lambda units, check: record(('turn', units), check),
                                  run=lambda keys, seconds, check, release_when: record(keys, check))
+        if live_window is not None:
+            native.identity, native.capture = live_window
         if journal is None:
             journal = SimpleNamespace(assert_clear=lambda: None)
         lease = SimpleNamespace(assert_valid=lambda: None)
@@ -208,9 +211,7 @@ class HotelFlowTests(unittest.TestCase):
                          SimpleNamespace(accept=lambda frame,*a,**kw:frame)),
             patch.object(hotel, 'monotonic', side_effect=lambda: now[0]),
             patch.object(hotel, 'check_key_runtime', side_effect=lambda task: on_check(now[0])),
-            patch.object(hotel, 'player_pressing', side_effect=lambda: self.holding(now[0])),
             patch.object(hotel.player_input, 'last_input_tick', new=lambda: self.last_input(now[0])),
-            patch.object(hotel, 'window_away', side_effect=lambda: self.away(now[0])),
             patch.object(hotel, 'sleep', side_effect=task.sleep),
             patch.object(hotel, 'DoorEyes', autospec=True, side_effect=eyes),
             patch.object(hotel, 'walk_through', autospec=True, side_effect=walk),
@@ -252,12 +253,18 @@ class HotelFlowTests(unittest.TestCase):
             patch.object(hotel.combat, 'run_combat', autospec=True, side_effect=battle),
             patch.object(hotel.fight_icon, 'visible', new=lambda f: f[0] in ('soon', 'counter', 'done')),
         ]
+        if live_window is None:
+            patches.extend([
+                patch.object(hotel, 'player_pressing', side_effect=lambda: self.holding(now[0])),
+                patch.object(hotel, 'window_away', side_effect=lambda native: self.away(now[0])),
+            ])
         for item in patches:
             item.start()
         try:
             message = (hotel.run_hotel(task,native,lease,journal) if receipt is None
                        else hotel.run_hotel(task,native,lease,journal,receipt=receipt))
         finally:
+            self.ended_at = now[0]
             for item in reversed(patches):
                 item.stop()
         if battle.called:
@@ -2038,6 +2045,88 @@ class HotelFlowTests(unittest.TestCase):
         with patch.object(self, 'holding', lambda now: True):
             msg, actions = self.by_hand(*[door]*5, *[room]*2000)
         self.assertEqual((msg, actions), (hotel.TAKEN_OVER, []))
+
+    def manual_switch(self, *, during_sample=False, change_capture=False):
+        """只替换 Windows 接口。实际调用 window_away、window_ready、player_pressing。"""
+        from tests.test_daily_resume import load_live
+        from src.daily_flow.window_retry import blocked
+
+        INTERRUPTIONS.clear()
+        self.addCleanup(INTERRUPTIONS.clear)
+        state = dict(size=(1920, 1080), pid=21, path='Game.exe', minimized=False)
+        live = load_live(state)
+        live._selected = live.Window.identify(17)
+        fired = False
+        start = 3.
+        end = start + 150.
+        capture = SimpleNamespace(capture_hwnd=17)
+
+        def elapsed():
+            return hotel.monotonic() - self.shown[0][0] if self.shown else -1.
+
+        def foreground():
+            away = start <= elapsed() < end and (not during_sample or fired)
+            return 99 if away else 17
+
+        def keys(key):
+            t = elapsed()
+            down = ((key == 87 and (.1 <= t < .9 or 1.4 <= t < 2.4 or end <= t < end + 4))
+                    or (key == 1 and (1 <= t < 1.3 or end + 4.3 <= t < end + 4.8)))
+            return 0x8000 if down else 0
+
+        def check(now):
+            nonlocal fired
+            if change_capture and elapsed() >= start + 1.:
+                capture.capture_hwnd = 99
+            if during_sample and not fired and elapsed() >= start:
+                fired = True
+                raise blocked('取帧中途切窗', probe=live.window_ready)
+
+        live.win32gui.GetForegroundWindow = foreground
+        live.win32api.GetAsyncKeyState = keys
+        door, room = scene('door', (2, 12), 'I'), scene('start', (3, 12), 'I')
+        with patch.dict('sys.modules', {'src.estate_live': live, 'win32api': live.win32api,
+                                        'ok': SimpleNamespace(og=SimpleNamespace(executor=None))}):
+            result = self.by_hand(*[door] * 60, *[room] * 5, *[scene('paid')] * 3,
+                                  live_window=(live._selected, capture), on_check=check)
+        self.assertEqual(fired, during_sample)
+        return result
+
+    def test_manual_door_checks_window_not_keys(self):
+        _, actions = self.manual_switch()
+        self.assertEqual((actions, self.told('旅馆房间')[-1]), (['f'], '3/12'))
+        start = self.shown[0][0]
+        self.assertTrue(any(.2 < t - start < .9 for t in self.taken))
+        self.assertFalse(any(3.2 < t - start < 153 for t in self.taken))
+        self.assertTrue(any(155 <= t - start < 157 for t in self.taken))
+        self.assertGreater(self.sent_at[-1] - start, 157.8)
+
+    def test_manual_door_blocked_during_sample(self):
+        _, actions = self.manual_switch(during_sample=True)
+        self.assertEqual((actions, self.told('旅馆房间')[-1]), (['f'], '3/12'))
+        self.assertTrue(any(155 <= t - self.shown[0][0] < 157 for t in self.taken))
+        self.assertIsNone(INTERRUPTIONS.hard_stop)
+
+    def test_manual_window_change_stops_before_foreground_returns(self):
+        with self.assertRaisesRegex(RuntimeError, 'WGC 截图目标已切换'):
+            self.manual_switch(during_sample=True, change_capture=True)
+        self.assertLess(self.ended_at - self.shown[0][0], 5.)
+        self.assertIsNotNone(INTERRUPTIONS.hard_stop)
+
+    def test_manual_door_wait_uses_remaining_hand_time(self):
+        with patch.object(self, 'away', lambda now: '已切窗' if self.shown and now - self.shown[0][0] > 10 else None):
+            msg, actions = self.by_hand(*[scene('door', (2, 12), 'I')] * 2000)
+        self.assertEqual((msg, actions), (NO_DOOR, []))
+        self.assertAlmostEqual(self.ended_at - self.shown[0][0], hotel.HAND_SECONDS, delta=.5)
+
+    def test_manual_window_wait_respects_hotel_deadline(self):
+        screenshot = Mock()
+        with patch.object(self, 'away', lambda now: '已切窗' if self.shown else None):
+            msg, actions = self.by_hand(*[scene('door', (2, 12), 'I')] * 2000,
+                                        hotel_deadline=90., screenshot=screenshot)
+        self.assertEqual((msg, actions), (NO_DOOR, []))
+        self.assertAlmostEqual(self.ended_at, 90.)
+        screenshot.assert_not_called()
 
     def test_player_may_look_at_another_window_while_waiting(self):
         door, room = scene('door',(2,12),'I'), scene('start',(3,12),'I')

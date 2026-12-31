@@ -88,10 +88,21 @@ class WindowWaitTests(unittest.TestCase):
                 self.assertFalse(INTERRUPTIONS.resumable())
 
     def test_takeover_after_user_released_buttons(self):
-        self.probe.side_effect = ['失焦', '等待松开按键和鼠标', None, '等待松开按键和鼠标']
-        with self.assertRaisesRegex(RuntimeError, '手动接管'):
+        for presses in ({1.5}, {1.5, 2., 2.5, 3.}, {1., 2., 3.5}):
+            with self.subTest(presses=presses):
+                self.now = 0.
+                self.probe.side_effect = lambda: ('失焦' if self.now == 0 else
+                                                 '等待松开按键和鼠标' if self.now in presses else None)
+                self.retry.pause(blocked('切窗', probe=self.probe))
+                self.assertIsNone(INTERRUPTIONS.hard_stop)
+                self.assertEqual(self.now, max(presses) + .5 + 2.)
+
+    def test_holding_until_deadline_times_out(self):
+        self.probe.side_effect = lambda: None if self.now < 1 else '等待松开按键和鼠标'
+        with self.assertRaises(RetryExhausted):
             self.retry.pause(blocked('切窗', probe=self.probe))
-        self.assertEqual(self.now, 1.5)
+        self.assertEqual(self.now, 120.)
+        self.assertIsNone(INTERRUPTIONS.hard_stop)
 
     def test_window_closed_while_waiting(self):
         self.probe.side_effect = ['失焦', RuntimeError('窗口已关闭')]

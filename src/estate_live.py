@@ -31,8 +31,8 @@ from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
 from src.resolution import client_point, supported_size, unsupported_reason
 
 
-# 失焦时仍按着这些键或鼠标，视为用户主动操作（如 Alt+Tab、点别处），不自动继续。
-# 不含任务自身可能按住的 W/A/D/Shift/空格。
+# 显式拉回焦点前和持键中跳跃时检查这些键。切到其他窗口时按键本身不代表接管。
+# 排除任务自身可能按住的 W/A/D/Shift/空格。
 MANUAL_KEYS = (1, 2, 4, 17, 18, 27, 91, 92)
 INPUT_NAMES = {1: '鼠标左键', 2: '鼠标右键', 4: '鼠标中键', 16: 'Shift', 17: 'Ctrl', 18: 'Alt',
                27: 'Esc', 91: '左 Win 键', 92: '右 Win 键'}
@@ -437,11 +437,28 @@ def _check_f10():
         raise hard_stop('按下 F10，停止本次前台操作')
 
 
-def window_ready():
-    """只读检查绑定窗口能否继续输入；不切前台、不发送输入。返回未就绪原因或 None。"""
+def _check_capture_binding(native):
+    from ok import og
+    if not host_input_ready(getattr(og, 'device_manager', None)):
+        from src.daily_flow.actions import refused
+        raise refused('WGC 截图目标已切换，停止本次前台操作')
+    if getattr(native.capture, 'capture_hwnd', 0) not in (0, native.target):
+        raise RuntimeError('WGC 截图目标已切换，停止本次前台操作')
+
+
+def window_ready(*, require_release=True, native=None):
+    """复核原窗口。准备自动输入时还须等用户松手，人工操作阶段仅观察窗口。"""
     if _selected is None:
         raise RuntimeError('游戏未绑定，未发送输入')
     _check_f10()
+    if native is not None:
+        # 等玩家走门时可以切走，但原窗口及 WGC 绑定不能换。最小化仍交给下方判断。
+        if native.identity != _selected or native.target != _selected.hwnd or native.hwnd_window.hwnd != native.target:
+            raise hard_stop('窗口、进程或客户区发生变化，已停止输入。')
+        try:
+            _check_capture_binding(native)
+        except RuntimeError as error:
+            raise hard_stop(str(error)) from error
     try:
         target = Window.identify(_selected.hwnd)
     except RuntimeError:
@@ -452,19 +469,24 @@ def window_ready():
         raise
     if target != _selected:
         raise hard_stop('窗口、进程或客户区发生变化，已停止输入。')
-    return _foreground_ready(_selected.hwnd)
+    return _foreground_ready(_selected.hwnd, require_release=require_release)
 
 
-def _foreground_ready(hwnd):
+def _foreground_ready(hwnd, *, require_release=True):
     if win32gui.GetForegroundWindow() != hwnd:
         return '游戏窗口不在前台'
-    if any(win32api.GetAsyncKeyState(key) & 0x8000 for key in HOLDABLE):
-        return WAIT_RELEASE
     point = INTERRUPTIONS.blocked_point
     if point is not None:
         pos = win32gui.ClientToScreen(hwnd, point)
         if win32gui.WindowFromPoint(pos) != hwnd:
             return '目标位置仍被其他窗口遮挡'
+    if require_release:
+        if any(win32api.GetAsyncKeyState(key) & 0x8000 for key in HOLDABLE):
+            return WAIT_RELEASE
+        # 相邻两次轮询之间已经松开的短按也会更新输入时刻。
+        if os.name == 'nt':
+            from src.daily_flow.player_input import last_input_tick
+            INTERRUPTIONS.input_tick = last_input_tick()
     return None
 
 
@@ -919,12 +941,7 @@ class LiveInput(PynputInteraction):
                 self._wait_pending_position()
             if home is not None:
                 self._check_home(home)
-        from ok import og
-        if not host_input_ready(getattr(og, 'device_manager', None)):
-            from src.daily_flow.actions import refused
-            raise refused('WGC 截图目标已切换，停止本次前台操作')
-        if getattr(self.capture, 'capture_hwnd', 0) not in (0, self.target):
-            raise RuntimeError('WGC 截图目标已切换，停止本次前台操作')
+        _check_capture_binding(self)
 
     def check(self):
         self._check_binding()

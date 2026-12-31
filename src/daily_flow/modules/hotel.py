@@ -41,7 +41,7 @@ from src.daily_flow.modules.hotel_wait import (
 from src.daily_flow.modules.hotel_walk import ARRIVED, GATE, GONE, ChestSearch, DoorWalker, walk_through, walk_to
 from src.daily_flow.ocr import keep, read_region_words as _read
 from src.daily_flow.template_match import Feature, unique_hit
-from src.daily_flow.window_retry import WindowRetry, WindowTemporarilyBlocked
+from src.daily_flow.window_retry import INTERRUPTIONS, WindowRetry, WindowTemporarilyBlocked
 
 SUPPLY = '回血和买东西', 'supply'
 RESUME = '关掉暂停页，接着这一局', 'esc'
@@ -123,10 +123,10 @@ def player_pressing():
     return any(GetAsyncKeyState(key) & 0x8000 for key in PLAYER_KEYS)
 
 
-def window_away():
+def window_away(native=None):
     """游戏不在前台（切到别的窗口或最小化）时返回原因。"""
     from src.estate_live import window_ready
-    return window_ready()
+    return window_ready(require_release=False, native=native)
 
 
 class BossObjective:
@@ -366,12 +366,12 @@ def run_hotel(task, native, lease, journal, receipt=None):
             last_sent.pop(label, None)
         entry_sent.clear()
 
-    def stop(message):
+    def stop(message, *, screenshot=True):
         if run.room and last_diagnostic:
             task.info_set('旅馆停止前证据', last_diagnostic)
         task.info_set('旅馆停止', message)
         save = getattr(task, 'screenshot', None)
-        if callable(save):
+        if screenshot and callable(save):
             guard()
             # ok-script 保存时经 screenshot_processor 遮挡一次，这里交原始帧。
             save(name='旅馆待接手', frame=frame)
@@ -456,6 +456,19 @@ def run_hotel(task, native, lease, journal, receipt=None):
         door_kind = None  # 玩家走哪扇门都行；这时弹出来的页面照常处理
         task.info_set('旅馆走不进门', message.split('，已')[0])
         task.info_set('旅馆寻路', '，'.join(HAND_NOTE))
+        return True
+
+    def manual_foreground():
+        return (door_wait.by_hand and not getattr(native, 'is_background', False)
+                and not getattr(native, 'is_child_session', False))
+
+    def manual_window_ready():
+        # 人工走门期间按键由 DoorWait 判断。切窗也占用这次人工等待的 180 秒。
+        INTERRUPTIONS.consume_reclaim()
+        left = changed + HAND_SECONDS - step_time()
+        if not retry.wait(lambda: window_away(native), timeout=left):
+            return False
+        forget_candidates()
         return True
 
     def go_on():
@@ -1109,10 +1122,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
     while True:
         try:
             if door_wait.by_hand:
-                if (not getattr(native, 'is_background', False) and not getattr(native, 'is_child_session', False)
-                        and window_away() and not retry.wait(
-                            window_away, timeout=changed + HAND_SECONDS - step_time())):
-                    return stop(door_wait.by_hand)
+                if manual_foreground() and window_away(native) and not manual_window_ready():
+                    return stop(door_wait.by_hand, screenshot=False)
                 if show_handoff is not None:
                     show_handoff(waiting=True)
             last_corner, corner = corner, None
@@ -2034,5 +2045,10 @@ def run_hotel(task, native, lease, journal, receipt=None):
 
         except WindowTemporarilyBlocked as interrupted:
             # 驱动已卸下持键和鼠标。留在本轮，保留已发动作、房间、待确认卡组和收费记录。
-            resume_window(interrupted)
+            if manual_foreground():
+                journal.assert_clear()
+                if not manual_window_ready():
+                    return stop(door_wait.by_hand, screenshot=False)
+            else:
+                resume_window(interrupted)
             last_entry_reject = None

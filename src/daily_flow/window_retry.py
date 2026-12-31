@@ -55,7 +55,8 @@ class WindowRetry:
             owner = getattr(self.task, 'within', None) or self.task
             gateway = getattr(owner, '_window_gateway', None)
         start = self.clock()
-        end = start + min(timeout, RESUME_WAIT_SECONDS)
+        # 普通自动输入默认 120 秒。人工操作阶段传入自身的剩余时限。
+        end = start + timeout
         if INTERRUPTIONS.deadline is not None:
             end = min(end, INTERRUPTIONS.deadline)
         if self.remaining is not None:
@@ -131,6 +132,7 @@ class InterruptionLog:
 
     def finish_wait(self):
         self.deadline = None
+        self.input_tick = None
         self.probe = None
         self.blocked = None
         self.blocked_point = None  # 被遮挡的客户区坐标，等待恢复时复查
@@ -181,7 +183,7 @@ def wait_until_ready(probe, *, check, sleep, clock, timeout, stable=2.0, interva
     """只读等待窗口恢复。probe 返回未就绪原因或 None，连续就绪 stable 秒才算恢复。"""
     if deadline is None:
         deadline = clock() + timeout
-    since = None
+    since = last_input = None
     if timeout <= 0:
         return False
     reclaim = INTERRUPTIONS.consume_reclaim()
@@ -197,11 +199,10 @@ def wait_until_ready(probe, *, check, sleep, clock, timeout, stable=2.0, interva
         if now > deadline:
             return False
         if reason is not None:
-            if since is not None and reason == WAIT_RELEASE:
-                raise hard_stop('检测到手动接管，停止输入。')
             since = None
-        elif since is None:
-            since = now
+        elif since is None or last_input != INTERRUPTIONS.input_tick:
+            # 恢复完成前的普通输入只重新计时，不能清除停止信号或续期。
+            since, last_input = now, INTERRUPTIONS.input_tick
         elif now - since >= stable:
             return True
         if now >= deadline:

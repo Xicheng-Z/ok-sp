@@ -535,6 +535,44 @@ class LiveInputClassificationTests(unittest.TestCase):
         self.assertIsNone(self.driver._resume_probe())
         self.assertFalse(INTERRUPTIONS.resumable())
 
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows 最近输入时刻')
+    def test_short_click_between_probes_restarts_stability(self):
+        now = 0.
+        self.state['foreground'] = 99
+
+        def sleep(delay):
+            nonlocal now
+            now += delay
+            self.state['foreground'] = 42
+
+        # 两次检测时鼠标都已松开。切回后一秒的短按仅改变系统记录的最后输入时刻。
+        with patch.object(self.live, '_selected', self.selected), \
+                patch('src.daily_flow.player_input.last_input_tick', side_effect=lambda: int(now >= 1.4)):
+            self.assertTrue(wait_until_ready(self.live.window_ready, check=lambda: None,
+                                             sleep=sleep, clock=lambda: now, timeout=5.))
+        self.assertEqual(now, 3.5)
+        self.assertIsNone(INTERRUPTIONS.hard_stop)
+
+    def test_f10_during_window_wait_still_stops_in_both_modes(self):
+        for release in (True, False):
+            with self.subTest(release=release), patch.object(self.live, '_selected', self.selected):
+                INTERRUPTIONS.clear()
+                self.state.update(foreground=99, keys={87})
+                now = 0.
+
+                def sleep(delay):
+                    nonlocal now
+                    now += delay
+                    self.state.update(foreground=42)
+                    if now >= 1.:
+                        self.state['keys'].add(0x79)
+
+                with self.assertRaisesRegex(RuntimeError, 'F10'):
+                    wait_until_ready(lambda: self.live.window_ready(require_release=release),
+                                     check=lambda: None, sleep=sleep, clock=lambda: now, timeout=180.)
+                self.assertEqual(now, 1.)
+                self.assertIsNotNone(INTERRUPTIONS.hard_stop)
+
     def test_window_ready_is_read_only_and_stops_on_identity_change(self):
         with patch.object(self.live, '_selected', self.selected):
             self.assertIsNone(self.live.window_ready())
