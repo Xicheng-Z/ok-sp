@@ -18,7 +18,9 @@ from src.daily_flow.modules.combat import DONE_MARKS
 from src.daily_flow.modules.exploration.locate import Matcher, Tracker
 from src.daily_flow.modules.exploration.replay import Look, render, synthetic_map
 from src.daily_flow.modules.exploration.route import MapResourceRef
-from src.daily_flow.modules.exploration.step_scene import CENTER, SPEC, StepScene, minimap, read_observation, read_scene
+from src.daily_flow.modules.exploration.step_scene import (
+    CENTER, SPEC, StepScene, minimap, read_observation, read_scene, read_turn_scene,
+)
 from tests import test_finisher, test_map_travel  # 只借它们画的提示和弹窗
 from tests.test_chest_read import CHEST, KEY, Task as Words, word
 from tests.test_qte import disc
@@ -246,6 +248,40 @@ class SceneTests(unittest.TestCase):
             glyph = street_vision._glyph(name)
             frame[y:y+glyph.shape[0], x:x+glyph.shape[1]] = glyph[..., None]
             self.refuse(frame, '观察')
+
+    def test_station_sign_must_be_isolated_and_clear_of_the_prompt_row(self):
+        sign = word('CITY9SHOP', 1228, 506, 1286, sure=.7)
+        self.assertTrue(self.look(None, sign).unsure)
+        for reader in (read_turn_scene, read_observation):
+            frame = world()
+            if reader is read_observation:
+                put(frame, 'street_aim')
+            self.assertTrue(reader(frame, Task(sign)).clear)
+            self.assertTrue(reader(frame, Task(word('LEA', 1263, 505, 1290))).clear)
+            board = (word('UPPER', 1291, 518, 1359), word('lower', 1300, 541, 1346))
+            self.assertTrue(reader(frame, Task(*board)).clear)
+            self.assertFalse(reader(frame, Task(*board, KEY)).clear)
+            for labels in ((sign, KEY), (sign, OTHER), (word('CITY9SHOP', 1228, 564, 1286),),
+                           (word('CITY9SHOP', 930, 505),), (word('交谈', 1228, 505),), (word('G', 1228, 505),)):
+                self.assertFalse(reader(frame, Task(*labels)).clear)
+            put(frame, 'training_reward_f')
+            self.assertFalse(reader(frame, Task(sign)).clear)
+
+    def test_observation_rechecks_short_street_frame_but_rejects_map_panel(self):
+        maps = test_map_travel.MapTravelTests()
+        panel = maps.panel(button=None)
+        frame = world()
+        frame[100:900, 1300:1340] = 45
+        frame[220:740, 1300:1340] = panel[220:740, 1300:1340]
+        self.refuse(frame, '弹窗')
+        put(frame, 'street_aim')
+        self.assertTrue(read_observation(frame, Task()).clear)
+        for region in (slice(100, 900), slice(100, 220), slice(740, 900)):
+            other = frame.copy()
+            other[region, 1300:1340] = panel[region, 1300:1340]
+            self.assertFalse(read_observation(other, Task()).clear)
+        maps.stamp(frame, '前往', (1491, 988))
+        self.assertFalse(read_observation(frame, Task()).clear)
 
     def test_observation_needs_free_aim_and_no_prompt(self):
         def read(image, *words):

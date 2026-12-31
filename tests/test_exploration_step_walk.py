@@ -194,6 +194,56 @@ class StepTest(TestCase):
         self.assertEqual(self.events[-2:], ['+d', '-d'])
         self.assertFalse(self.held)
 
+    def test_measured_small_area_limits_both_strafe_and_recovery(self):
+        self.camera()
+        self.turn = replace(self.turn, radius_px=15.)
+        self.native.run = Mock(wraps=self.native.run)
+        after = (106, 100, 9)
+        end = (100.9, 100, 9)
+        result = self.turn_at_end(START, START, START, after, after, end, end)
+        self.assertEqual(result.position, end[:2])
+        self.turn.clear.assert_called_with(MAP, (100., 100.), 15.)
+        self.assertEqual(self.events, ['+right', '-right', '+d', '-d', '+right', '+a', '-a', '-right'])
+        durations = [c.args[1] for c in self.native.run.call_args_list]
+        self.assertEqual(durations, [.571, .857])
+        self.assertLessEqual(21 * durations[0] + 3, 15)
+        self.assertLessEqual(6 + 7 * durations[1] + 3, 15)
+        self.assertFalse(self.held)
+
+    def test_short_strafes_with_measured_slow_follow_keep_making_progress(self):
+        self.camera(11.)
+        self.turn = replace(self.turn, radius_px=14.)
+        poses = [START, START, START]
+        for heading in (1.7, 3.4, 5.1):
+            away, returned = (105, 100, heading), (100, 100, heading)
+            poses.extend((away, away, returned, returned))
+        result = self.turn_at_end(*poses)
+        self.assertEqual(result.position, (100, 100))
+        self.assertEqual(self.events.count('+d'), 3)
+        self.assertFalse(self.held)
+
+    def test_small_area_failure_never_replays_an_unverified_move(self):
+        self.camera()
+        self.turn = replace(self.turn, radius_px=14.)
+        for pose in ((111, 100, 10), (114.1, 100, 10)):
+            self.events.clear()
+            with self.assertRaisesRegex(RuntimeError, '余量不足|位移异常'):
+                self.turn_at_end(START, START, START, pose, pose)
+            self.assertEqual(self.events.count('+d'), 1)
+            self.assertNotIn('+a', self.events)
+            self.assertFalse(self.held)
+        self.events.clear()
+        with self.assertRaisesRegex(RuntimeError, '场景'):
+            self.turn_at_end(START, scene(START, clear=False))
+        self.assertEqual(self.events, ['+right', '-right'])
+
+    def test_unsupported_area_never_authorizes_input(self):
+        self.camera()
+        for size in (None, False, '14', 13.99, 40.01, float('inf'), float('nan')):
+            with self.assertRaises(ValueError):
+                replace(self.turn, radius_px=size)
+        self.assertFalse(self.events)
+
     def test_no_follow_and_obstructed_movement_stop(self):
         self.camera()
         offset = (95, 100, 0)

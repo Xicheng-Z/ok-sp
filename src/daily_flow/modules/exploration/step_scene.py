@@ -85,9 +85,27 @@ def _fighting(frame, features):
             or finisher.find(frame))
 
 
-def _covered(frame):
+def _map_panel(frame, observing):
+    if not map_travel.panel_open(frame):
+        return False
+    if not observing or map_travel.panel_button(frame):
+        return True
+    # 只有观察准星仍在时才排除街边竖框。地图详情金线从上贯穿到底；
+    # 上下两端都没有金线、同时没有地图按钮才可能是位于中间的广告牌。
+    edge = map_travel.EDGE_X
+    rows = frame[map_travel.EDGE_ROWS, edge.start:edge.stop + 5, :3].astype(np.int16)
+    for strip in (rows[:100], rows[-100:]):
+        light = strip.sum(axis=2) // 3
+        gold = strip[:, :-5, 2] - strip[:, :-5, 0]
+        signal = np.minimum(light[:, :-5] - light[:, 5:], gold)
+        if np.median(signal, axis=0).max() >= map_travel.EDGE_MIN / 2:
+            return True
+    return False
+
+
+def _covered(frame, *, observing=False):
     return (any(mode_prompt.dialog_buttons(frame, row) for row in ROWS)
-            or map_travel.panel_open(frame) or map_travel.confirm_button(frame)
+            or _map_panel(frame, observing) or map_travel.confirm_button(frame)
             or qte.find(frame) or story.skip_button(frame)[0] >= story.SKIP_SCORE
             or story.option_key(frame)[0] >= story.OPTION_SCORE)
 
@@ -146,6 +164,31 @@ def read_scene(frame, task, *, stop_id=None, key=None, resource=None, floor=UNKN
     return scene(crop, '开箱提示不在预期内' if prompt.kind == chest_read.OPEN else '别的交互提示')
 
 
+def _distant_sign(frame, task):
+    # 招牌可能出现在大框上沿或右端。按键、图标和文字起始区必须单独重读为空。
+    if key_vision.f_prompt(frame):
+        return False
+    words = chest_read._words(frame, task, chest_read.PROMPT)
+    if not words or len(words) > 2:
+        return False
+    right = chest_read.TEXT_FROM + 160
+    for word in words:
+        far = word.left > right + 16 or word.y <= chest_read.LINE - 50
+        if (not far or word.left < chest_read.TEXT_FROM or not word.text.isascii()
+                or not word.text.isalnum() or sum(c.isalpha() for c in word.text) < 3):
+            return False
+    x = chest_read.PROMPT[0]
+    return chest_read._words(frame, task, (x, chest_read.LINE - 38, right, chest_read.LINE + 38)) == []
+
+
+def read_turn_scene(frame, task, *, resource=None, floor=UNKNOWN) -> StepScene:
+    """仅在校正镜头的平地核实空提示。普通行走和开箱仍用 read_scene。"""
+    state = read_scene(frame, task, resource=resource, floor=floor)
+    if state.unsure and _distant_sign(frame, task):
+        return StepScene(state.crop, resource, floor, clear=True)
+    return state
+
+
 def read_observation(frame, task, *, resource=None, floor=UNKNOWN) -> StepScene:
     """只认按住右键、尚未锁定路人的观察画面。外部仍须逐帧核实区域和楼层。
 
@@ -159,7 +202,10 @@ def read_observation(frame, task, *, resource=None, floor=UNKNOWN) -> StepScene:
             or street_vision.can_expose(frame) or street_vision.targeted(frame)):
         return StepScene(reason='未确认自由观察或已锁定路人')
     if (reconnect.is_reconnecting(frame, task) or loading.loading_percent(frame, task)
-            or _fighting(frame, task.executor.feature_set) or _covered(frame)
-            or key_vision.f_prompt(frame) or chest_read.read_prompt(frame, task).kind != chest_read.NONE):
+            or _fighting(frame, task.executor.feature_set) or _covered(frame, observing=True)
+            or key_vision.f_prompt(frame)):
+        return StepScene(reason='观察中出现其他操作或遮挡')
+    kind = chest_read.read_prompt(frame, task).kind
+    if kind != chest_read.NONE and not (kind == chest_read.UNSURE and _distant_sign(frame, task)):
         return StepScene(reason='观察中出现其他操作或遮挡')
     return StepScene(minimap(frame), resource, floor, clear=True)

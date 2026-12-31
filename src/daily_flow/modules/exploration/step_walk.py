@@ -136,7 +136,7 @@ def walk_segment(task, native, lease, route, segment_id, tracker, inspect, *,
         if not front or (front == hwnd) != foreground or _foreground() != front or ready() is not True:
             raise RuntimeError('窗口焦点变化、接管或路段条件未核实，已停止探索')
         if turning and (target_seen or getattr(window, 'top_hwnd', None) not in (None, 0, hwnd)
-                        or turn.clear(route.resource, points[-1].xy, step_turn.CLEAR_RADIUS_PX) is not True):
+                        or turn.clear(route.resource, points[-1].xy, turn.radius_px) is not True):
             raise RuntimeError('转向区域未核实或出现交互，停止校正镜头')
         native.check()
         if monotonic() >= deadline:
@@ -297,8 +297,9 @@ def walk_segment(task, native, lease, route, segment_id, tracker, inspect, *,
                 native.run(tuple(key), seconds, guard, lambda: False)
                 steps += 1
 
-            pair = step_turn.align(pair, points[-1].xy, stop.heading, radius=RADIUS, directions=DIRECTIONS,
-                                   guard=guard, current=current, locate=locate, run=run, right=right)
+            pair = step_turn.align(pair, points[-1].xy, stop.heading, radius=RADIUS, clear_radius=turn.radius_px,
+                                   directions=DIRECTIONS, guard=guard, current=current, locate=locate,
+                                   run=run, right=right)
             fix = pair[-1]
             guard()
             current(fix)
