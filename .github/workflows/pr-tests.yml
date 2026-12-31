@@ -43,18 +43,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 按文件名末尾分组。第 4 组分担较慢的 n、p 结尾用例，和 release.yml 保持一致。
+        # 按文件名末尾分组，d、e、k 结尾的再按前一个字符拆分。与 release.yml 保持一致。
         include:
           - part: 1
-            pattern: 'test*[!o-z][de].py'
+            pattern: 'test*[!o-z][dek].py'
           - part: 2
-            pattern: 'test*[o-z][de].py'
+            pattern: 'test*[o-z][dek].py'
           - part: 3
-            pattern: 'test*t.py'
+            pattern: 'test*[pt].py'
           - part: 4
-            pattern: 'test*[nps].py'
+            pattern: 'test*[ns].py'
           - part: 5
-            pattern: 'test*[!denpst].py'
+            pattern: 'test*[!deknpst].py'
     outputs:
       started: ${{ steps.start.outputs.time }}
     env:
