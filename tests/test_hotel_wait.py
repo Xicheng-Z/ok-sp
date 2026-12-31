@@ -100,8 +100,33 @@ class CornerTests(unittest.TestCase):
     def test_checkout_walk_waiting_for_the_result_does_not_start_turning(self):
         self.game.near = {'退房离店': ('exit',)}
         frames = [scene('far', self.last, 'I')] * 3 + [scene('exit', self.last, 'I')] * 3
-        _, actions = self.checkout(frames + [scene('quiet', self.last, 'I')] * 120 + END)
-        self.assertEqual(actions, ['combat', ('to', '退房离店'), 'f'])
+        for after in ('quiet', 'exit', 'far'):
+            with self.subTest(after):
+                late = [scene('quiet', self.last, 'I')] * 68 + [scene(after, self.last, 'I')] * 45
+                message, actions = self.checkout(frames + late + [scene('end')] * 5 + [scene('register')] * 4)
+                self.assertEqual(actions, ['combat', ('to', '退房离店'), 'f', 'hotel_退出退房结算'])
+                self.assertIn('退出', message)
+
+    def test_checkout_key_down_before_focus_loss_is_not_repeated(self):
+        self.addCleanup(window_retry.INTERRUPTIONS.clear)
+        self.game.near = {'退房离店': ('exit',)}
+        for approach in (True, False):
+            with self.subTest(approach=approach):
+                window_retry.INTERRUPTIONS.clear()
+                presses = []
+
+                def lost(key):
+                    if key == 'f' and not presses:
+                        presses.append(key)
+                        error = window_retry.blocked('切窗', probe=lambda: None)
+                        error.pressed_keys = (key,)
+                        raise error
+
+                frames = [scene('far', self.last, 'I')] * (3 if approach else 0)
+                frames += [scene('exit', self.last, 'I')] * 12 + [scene('end')] * 6 + [scene('register')] * 4
+                message, actions = self.checkout(frames, on_input=lost)
+                self.assertEqual(actions.count('f'), 1)
+                self.assertIn('退出', message)
 
     def test_checkout_does_not_combine_frames_across_a_turn_or_switch_to_a_reward(self):
         hidden = scene('corner', self.last, 'I')

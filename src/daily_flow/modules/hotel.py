@@ -192,14 +192,20 @@ def run_hotel(task, native, lease, journal, receipt=None):
         forget_candidates()
         door_wait.button = None
 
-    def card_key(key):
+    def tap_key(key):
         try:
             native.activity_keys((key,), .06, guard)
         except WindowTemporarilyBlocked as error:
             if getattr(error, 'pressed_keys', ()) != (key,):
                 raise
-            # 按住期间失焦。保留原有待确认卡位，下一步只能用恢复后的画面判断。
+            # 按住期间失焦仍算发过。保留待确认卡位或退房记录，下一步只能用恢复后的画面判断。
             resume_window(error)
+
+    def interact(name):
+        if name == '退房离店':
+            tap_key('f')
+        else:
+            native.activity_keys(('f',), .06, guard)
 
     def window_guard():
         alive()
@@ -673,7 +679,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
             task.info_set('旅馆寻路', text)
         end = walk_to(native, see, guard, kind, walker=walker, note=note, seconds=seconds)
         if end.action == ARRIVED:
-            native.activity_keys(('f',), .06, guard)
+            interact(kind)
         missed = end.reason.removesuffix('，已停下') + (f'，最后在做：{doing}' if doing and end.reason.startswith('走了') else '')
         run.door_walked |= not inside  # 走动时退进了下一间
         return end.action == ARRIVED
@@ -1711,9 +1717,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
             elif checkout_move:
                 if not reach('退房离店', lambda frame: hotel_special.checkout_action(frame, task) == ('退房离店', 'f')):
                     return stop(f'没有走到退房离店旁（{missed}），已停在末房。')
-                if wait_for(lambda frame: (hotel_special.summary_exit(frame, task, run.room)
-                                           or hotel_special.blank_overlay_action(frame, task)), 6.):
-                    sent('退房离店')
+                # 和原地退房一样，发出 F 就只等结算或首次通关展示；不能因切页慢再走一趟、再按 F。
+                sent('退房离店')
                 changed = step_time()
                 continue
             elif target == 'start':
@@ -1752,7 +1757,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     return stop(f'没有走到随机事件旁（{missed}），已停在本局。')
                 continue
             elif target == 'f':
-                native.activity_keys(('f',), .06, guard)
+                interact(label)
                 if label == '进入希尔伯特旅馆':
                     card_teleporting = card_left_todo = False
                     wagon_entering = True
@@ -1895,10 +1900,10 @@ def run_hotel(task, native, lease, journal, receipt=None):
                         # 目标已连续复核三帧。用槽位快捷键，避免移鼠触发金边动画。
                         centers = hotel_special.SOUVENIR_CENTERS if label == '选择纪念品' else hotel_cards.CARD_CENTERS
                         slot = centers.index(target) + 1
-                        card_key(str(slot))
+                        tap_key(str(slot))
                     elif card_action and label.startswith('确认'):
                         # 第三帧已核实 F 确认、空费用栏和上次选中的卡位。避免悬停改变金底。
-                        card_key('f')
+                        tap_key('f')
                     else:
                         native.click_client('hotel_'+label, click_point, before_click)
                 except _ChangedBeforeClick:

@@ -170,17 +170,18 @@ def checkout_action(frame, task):
     """末房打完后：退房提示在手边就按 F，否则走过去。"""
     if not checkout_prompt(frame,task):
         return None
-    label = ''.join(_read(frame,task,1050,537,1300,590))
-    # 两行提示共用一个 F。窄裁区只读到退房，整块却还看得到住宿激励时不能按。
-    if label == '退房离店' and offers(frame, task) not in ('', '退房离店'):
-        return '走向退房离店', 'checkout_walk'
-    if label == '退房离店' and f_prompt(frame):
-        return '退房离店','f'
-    key = ''.join(_read(frame,task,920,540,970,585))
-    if (key=='F' and label=='退房离店'
-            and ''.join(_read(frame,task,870,505,1310,610))=='F退房离店'):
-        return '退房离店','f'
-    return '走向退房离店','checkout_walk'
+    walk = '走向退房离店', 'checkout_walk'
+    label = ''.join(_read(frame, task, 1050, 537, 1300, 590))
+    if label != '退房离店':
+        return walk
+    # 两行提示可能共用一个 F。窄框外至少有一处能复核文字，任何一处有其他目标都不按。
+    names = offers(frame, task)
+    full = ''.join(_read(frame, task, 870, 505, 1310, 610))
+    if not (names or full) or names not in ('', label) or full not in ('', label, 'F' + label):
+        return walk
+    if f_prompt(frame) or full == 'F' + label and ''.join(_read(frame, task, 920, 540, 970, 585)) == 'F':
+        return '退房离店', 'f'
+    return walk
 
 
 def offers(frame, task):
