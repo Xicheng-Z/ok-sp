@@ -76,6 +76,8 @@ VINE_ENTRY_RECHECKS = 12
 # 或牌局内任何操作之后，不再按入口页暂缺处理，交回原等待。
 VINE_ENTRY_CLICKS = ('challenge', 'exit_win')
 VINE_ENTRY_PAGES = {'challenge': '角色页', 'stage': '关卡页'}
+# 红藤关卡页「开始竞秘」入场动画尾段偶发吞点，限定最多补点 2 次；严格排除「结算」「继续游戏」。
+VINE_STAGE_RETRY_LIMIT = 2
 
 
 def _vine_step(pending_hand, last_click, starting, advancing, shopping):
@@ -345,6 +347,9 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
     # 本任务已发出过到达入口页的输入（大世界导航、切角色箭头）：此后入口页暂缺按原等待期限，不用张数上限。
     entry_arrived = False
     advancing = None
+    # 切关后首次点击「开始竞秘」若被吞，补点前仍须按切关上下文复核 next_stage_ready；
+    # 真正离开关卡页或不再是「开始竞秘」时清空。值为 bool(role_switched) 或 None。
+    stage_advance_retry = None
     stage_proposed = None
     stage_selection_sent = False
     waiting_animation = False
@@ -365,8 +370,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
         idle, idle_tick = 0., monotonic()
 
     def stay_here():
-        nonlocal stay, advancing, role_switched
-        stay, advancing, role_switched, task.vine_paid_receipt = True, None, False, False
+        nonlocal stay, advancing, role_switched, stage_advance_retry
+        stay, advancing, role_switched, stage_advance_retry, task.vine_paid_receipt = True, None, False, None, False
         task.info_set('通关进度', '没有下一关可去，重打当前选中的关卡')
 
     def unpaid_end():
@@ -520,7 +525,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
 
     def save_unrecognized(frame):
         save = getattr(task, 'screenshot', None)
-        if callable(save):
+        if callable(save) and frame is not None:
             guard()
             # ok-script 保存时经 screenshot_processor 遮挡一次，这里交原始帧。
             save(name='红藤未识别', frame=frame)
@@ -599,6 +604,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
         if settlement_sent and (state['page'], state.get('label')) == ('stage', '结算'):
             state = entry_gap('stage', '按钮', '已点过一次结算，关卡页仍在等待结算')
         page = state['page']
+        if mode == 'vine' and stage_advance_retry is not None and (
+                page not in ('stage', 'unknown', 'transition')
+                or (page == 'stage' and state.get('label') != '开始竞秘')):
+            stage_advance_retry = None
         if settling == 'loss_summary' and page == 'challenge':
             # 旧败局已回到入口，重新按启动时的规则选择角色，不占本轮重挑战次数。
             player = player_cls()
@@ -1211,32 +1220,41 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
             # 仅在原页原目标仍清晰可见时重试。牌序、已选、弃牌和出牌次数均在签名中。
             card = (mode == 'vine' and page == 'hand' and point[1] in (780, 965)
                     and len(state.get('cards', ())) in vine_rules.LIVE_HAND_COUNTS and state.get('selected') is not None)
+            stage_begin = mode == 'vine' and page == 'stage' and label == '开始竞秘'
             # 回合胜利点空白后仍停在同页：按原重试次数和间隔，经发送前复核后有限重试。
+            # 红藤关卡页「开始竞秘」入场动画尾段偶发吞点，限定最多补点 2 次；严格排除「结算」「继续游戏」。
             # 咖啡「开始制作」不花任何东西，列表还开着就是没点上，同样补点。
-            safe_retry = (card or (mode == 'vine' and page in ('challenge','loss_summary','win_summary','round_win'))
+            safe_retry = (card or stage_begin
+                          or (mode == 'vine' and page in ('challenge','loss_summary','win_summary','round_win'))
                           or (mode == 'coffee' and page == 'list' and (not sync_coffee or list_candidate is not None)))
+            max_retries = min(retry_limit, VINE_STAGE_RETRY_LIMIT) if stage_begin else retry_limit
             retry = (safe_retry and same and signature == previous
-                     and retried < retry_limit and now-changed >= retry_delay)
+                     and retried < max_retries and now-changed >= retry_delay)
             # 单张已按预期抬起/落下，当前帧和下次悬停帧即可构成双帧核验。
             # 首张、补牌、未生效重试、出牌和弃牌继续走完整稳定检查。
             following = (card and not same and not pending_hand and not read_pass
                          and hasattr(player, 'selection_confirmed') and player.selection_confirmed(state))
             if (signature != previous and not following) or (same and not retry):
                 if same and now-changed > 7:
-                    if mode == 'vine' and page == 'round_win':
+                    if mode == 'vine':
+                        save_unrecognized(frame)
+                    if mode == 'vine' and (page == 'round_win' or (stage_begin and retried)):
                         return f'「{label}」后界面未变化（已点但未换页，重试 {retried} 次），已停止'
                     return f'「{label}」后界面未变化，已停止'
                 previous = signature
                 if mode == 'vine' and page == 'challenge' and not same:
                     # 开场时文字先到位，右侧卡片仍在入场。等动画后再取一帧复核。
                     task.sleep(1.45)
+                elif mode == 'vine' and page == 'stage' and not same:
+                    # 关卡页入场动画尾段偶发吞点，首次稳定等待适度拉长。
+                    task.sleep(.65)
                 elif page in ('loss_summary','win_summary') and not same:
                     task.sleep(1.1)
                 elif card and (pending_hand or fresh_hand) and not same:
                     # Player 已核实两帧新手牌及次数；补牌末尾还要等控件稳定。
                     task.sleep(.25)
                 else:
-                    task.sleep(.35 if mode == 'vine' and page == 'stage' else .06)
+                    task.sleep(.06)
                 continue
             if retry and card and point[1] == 965:
                 # 避开卡片底边，仍限定在同一张未选牌的可见区域。
@@ -1381,7 +1399,16 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                                 raise RuntimeError('红藤通关设置已变更，已停止切关')
                         if loss_retry and task.config.get(RETRY_OPTION, 0) != loss_limit:
                             raise RuntimeError('失败重挑战次数已变更，未重开')
+                        if stage_advance_retry is not None and page == 'stage':
+                            from src.daily_flow.modules.vine import continue_paid, skip_to_next
+                            if not (continue_paid(task) if count else skip_to_next(task)):
+                                raise RuntimeError('红藤通关设置已变更，已停止切关')
                         if getattr(native, 'point', None) is None:
+                            if stage_advance_retry is not None and page == 'stage':
+                                from src.daily_flow.modules.vine_progress import next_stage_ready
+                                if not next_stage_ready(frame, state.get('chapter', (1, 8))[1],
+                                                        allow_first=stage_advance_retry):
+                                    raise RuntimeError('新关卡选择已变化，未进入竞秘')
                             return
                         # 指针落位后重读，以免切页时点到奖励或重试。
                         fresh = recheck()
@@ -1479,8 +1506,11 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                         if not same_entry_action(state, current):
                             raise RuntimeError(f'红藤点击前复核未通过：{page} → {current.get("page")}，'
                                                f'角色 {state.get("chapter")} → {current.get("chapter")}，未点击')
-                        if advancing and page == 'stage' and not next_stage_ready(fresh, state.get('chapter', (1, 8))[1], allow_first=role_switched):
-                            raise RuntimeError('新关卡选择已变化，未进入竞秘')
+                        if (advancing or stage_advance_retry is not None) and page == 'stage':
+                            from src.daily_flow.modules.vine_progress import next_stage_ready
+                            allow_first = role_switched if advancing else stage_advance_retry
+                            if not next_stage_ready(fresh, state.get('chapter', (1, 8))[1], allow_first=allow_first):
+                                raise RuntimeError('新关卡选择已变化，未进入竞秘')
                     native.click_client('activity_'+page, point, still_on_page)
                 elif mode == 'vine' and page == 'shop':
                     def shop_online():
@@ -1525,9 +1555,9 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
             read_pass = 0
             retried = retried+1 if retry else 0
             if retry:
-                task.info_set('本次重试', f'{label} · {retried}/{retry_limit}')
-                if mode == 'vine' and page == 'round_win':
-                    task.info_set('牌局状态', f'已点但未换页，复核后重试 {retried}/{retry_limit}')
+                task.info_set('本次重试', f'{label} · {retried}/{max_retries}')
+                if mode == 'vine' and (page == 'round_win' or stage_begin):
+                    task.info_set('牌局状态', f'已点但未换页，复核后重试 {retried}/{max_retries}')
             if mode == 'vine':
                 if (page, label) == ('stage', '结算'):
                     settlement_sent = True
@@ -1571,6 +1601,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                 elif advancing and page == 'challenge':
                     advancing = 'select'
                 elif advancing and page == 'stage':
+                    stage_advance_retry = role_switched
                     advancing = None
                     role_switched = False
                     task.vine_paid_receipt = False
