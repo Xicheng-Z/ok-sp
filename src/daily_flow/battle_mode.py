@@ -9,6 +9,7 @@ from src import combat_preferences as prefs
 from src.daily_flow.reconnect import monotonic, recoveries
 from src.resolution import supported_size
 
+from src.daily_flow.click_policy import to_client
 from src.daily_flow.menu import first_page_mark
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.window_retry import MAX_RESUMES, RetryExhausted
@@ -128,6 +129,10 @@ def _missing(frame, seen, hit):
     return '未认出操作模式选项'
 
 
+class PageNotConfirmed(RuntimeError):
+    """设置页未稳定识别，与窗口中断或用户接管分开处理。"""
+
+
 def wait_page(read, sleep, *pages, after=None):
     start = monotonic()
     end = start + (10 if after and after[0] in ('world', 'menu') else 6)
@@ -144,14 +149,14 @@ def wait_page(read, sleep, *pages, after=None):
         previous = current
         sleep(.10)
     if previous and previous[0].startswith('未认出'):
-        raise RuntimeError(previous[0])
+        raise PageNotConfirmed(previous[0])
     if previous and previous[0] in ('q', 'e', 'settings'):
-        raise RuntimeError('未认出战斗页签')
+        raise PageNotConfirmed('未认出战斗页签')
     if previous and previous[0] == 'scroll':
-        raise RuntimeError('未认出操作模式行')
+        raise PageNotConfirmed('未认出操作模式行')
     if 'settings' in pages:
-        raise RuntimeError('未认出设置页标题')
-    raise RuntimeError('未确认简化模式或返回页面，停止操作。请从大世界或主菜单启动')
+        raise PageNotConfirmed('未认出设置页标题')
+    raise PageNotConfirmed('未确认简化模式或返回页面，停止操作。请从大世界或主菜单启动')
 
 
 class _RestoreSkipped(RuntimeError):
@@ -230,11 +235,23 @@ def click_setting(native, view, read, sleep, *, send_click=None):
     def click():
         native.send_reward_point('settings_' + key, point, lambda: _check_button(read, key, point))
 
+    def reread():
+        view = read()
+        if view and not view[0].startswith('未认出'):
+            return view
+        # 遮挡发生在落位后，空圈可能仍被悬停高亮盖住。须由原驱动核对实际光标、窗口和遮挡，
+        # 且目标仍在原位置，才允许按悬停状态读。移位的目标必须走上面的完整识别。
+        if getattr(native, 'point', None) == to_client(point, native.size) and native.clickable():
+            hovered = read(hover=True)
+            if hovered == (key, point):
+                return hovered
+        return view
+
     if send_click is None:
         return click()
     for attempt in range(MAX_RESUMES + 1):
         if attempt:
-            _, point = wait_page(read, sleep, key)
+            _, point = wait_page(reread, sleep, key)
         if send_click(click):
             return
     raise RetryExhausted('窗口持续遮挡或失焦，未继续输入')

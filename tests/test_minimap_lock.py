@@ -363,6 +363,75 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(self.actions, ['esc'])
         self.assertEqual(len(self.attempts), 1)
 
+    @unittest.skipUnless(find_spec('ok'), '需要 ok-script')
+    def test_wolf_takeover_during_map_option_is_not_reported_as_unreadable(self):
+        def probe():
+            self.person.acting = lambda: True
+
+        with self.assertRaisesRegex(RuntimeError, '手动操作'):
+            self.start_wolf('settings_pick_view', probe)
+        self.assertEqual(self.actions[-1], (1829, 216))
+        self.assertNotIn('小地图', self.info)
+
+    @unittest.skipUnless(find_spec('ok'), '需要 ok-script')
+    def test_wolf_window_change_during_map_wait_preserves_the_real_reason(self):
+        def changed():
+            raise RuntimeError('窗口、进程或客户区发生变化，已停止输入。')
+
+        with self.assertRaisesRegex(RuntimeError, '客户区发生变化'):
+            self.start_wolf('settings_fixed', changed)
+        self.assertEqual(self.actions[-1], 'e')
+
+    @unittest.skipUnless(find_spec('ok'), '需要 ok-script')
+    def test_wolf_rechecks_hover_before_using_the_highlighted_option(self):
+        native = self.run.native
+        checks = []
+
+        def probe():
+            native.point = (1628, 304)  # 已悬停后才被遮挡，驱动记住的客户区落点
+
+        def read(frame, task, hit, hover):
+            if self.page == 'pick_view' and self.blocked_at and not hover:
+                return None  # 光标未移走，悬停后的亮底盖住了空圈
+            return self.other(frame, task, hit, hover)
+
+        native.clickable = lambda: checks.append(self.page) or True
+        with patch.object(lock, 'other', read):
+            self.start_wolf('settings_pick_view', probe)
+        self.assertGreaterEqual(checks.count('pick_view'), 2)
+        self.assertEqual(self.actions.count((1628, 304)), 1)
+        self.assertEqual(self.actions[-1], '走路')
+
+    @unittest.skipUnless(find_spec('ok'), '需要 ok-script')
+    def test_wolf_never_relaxes_the_empty_ring_when_hover_is_not_verified(self):
+        def probe():
+            self.run.native.point = (1628, 304)
+
+        def read(frame, task, hit, hover):
+            if self.page == 'pick_view' and self.blocked_at and not hover:
+                return None
+            return self.other(frame, task, hit, hover)
+
+        self.run.native.clickable = lambda: False
+        with patch.object(lock, 'other', read), self.assertRaisesRegex(RuntimeError, lock.STOP):
+            self.start_wolf('settings_pick_view', probe)
+        self.assertEqual(self.actions[-1], (1829, 216))
+
+    @unittest.skipUnless(find_spec('ok'), '需要 ok-script')
+    def test_wolf_hover_cannot_override_a_different_page(self):
+        def probe():
+            self.run.native.point = (1628, 304)
+
+        def read(frame, task, hit, hover):
+            if self.page == 'pick_view' and self.blocked_at and not hover:
+                return 'view', (1630, 218)
+            return self.other(frame, task, hit, hover)
+
+        self.run.native.clickable = lambda: True
+        with patch.object(lock, 'other', read), self.assertRaisesRegex(RuntimeError, lock.STOP):
+            self.start_wolf('settings_pick_view', probe)
+        self.assertEqual(self.actions[-1], (1829, 216))
+
     def entries(self):
         from src.tasks import BountyTask, CombatTask, StreetHuntTask
 

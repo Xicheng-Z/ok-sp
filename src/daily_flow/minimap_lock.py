@@ -3,7 +3,6 @@ import cv2
 import numpy as np
 
 from src.daily_flow import battle_mode, ocr
-from src.daily_flow.window_retry import INTERRUPTIONS, RetryExhausted, WindowTemporarilyBlocked
 
 from src.task_registry import MAP_ACCESS as ALLOW, MAP_TASKS
 
@@ -139,8 +138,8 @@ def prepare(run, *, change_mode=True, return_world=False, send_click=None):
         try:
             confirmed = finish(run.task, run.native, read, current, send_click=send_click)
         except RuntimeError as error:
-            if send_click is not None and (INTERRUPTIONS.hard_stop or isinstance(
-                    error, (RetryExhausted, WindowTemporarilyBlocked))):
+            # 复核窗口时，接管、超时、绑定失效等异常须保留原来的停手原因。
+            if send_click is not None and not isinstance(error, battle_mode.PageNotConfirmed):
                 raise
             # F10 的结果栏优先显示手动停止，小窗仍要告诉玩家去哪里改。
             run.task.info_set('小地图', STOP)
