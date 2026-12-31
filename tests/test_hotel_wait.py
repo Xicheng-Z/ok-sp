@@ -45,6 +45,71 @@ class CornerTests(unittest.TestCase):
     def play(self, frames, **kw):
         return self.game.simulate(frames + END, count=1, **kw)
 
+    last = (12, 12)
+    after_boss = [scene('quiet', last, 'I')] * 4 + [scene('battle')] * 3
+
+    def checkout(self, frames, **kw):
+        def decide(frame, _):
+            if frame[0] == 'exit':
+                return '退房离店', 'f'
+            if frame[0] in ('far', 'corner'):
+                return '走向退房离店', 'checkout_walk'
+
+        with (patch.object(hotel, 'checkout_in_corner', new=lambda f: f[0] == 'corner'),
+              patch.object(special, 'checkout_action', new=decide),
+              patch.object(special, 'checkout_prompt', new=lambda f, _: f[0] in ('far', 'corner', 'exit', 'dim')),
+              patch.object(special, 'summary_exit', new=lambda f, *_: special.SUMMARY_EXIT if f[0] == 'end' else None)):
+            return self.game.simulate(self.after_boss + frames, count=1, **kw)
+
+    def test_checkout_turn_rechecks_the_room_and_never_uses_the_gift_prompt(self):
+        # 房号被盖时读不到，短暂露出来又正好能读到退房任务，但不能连续确认。
+        mixed = [self.dim, scene('far', self.last, 'I')] * 24
+        end = [scene('exit', self.last, 'I')] * 4 + [scene('end')] * 7 + [scene('register')] * 4
+        self.game.near = {'退房离店': ('gift', 'exit')}
+        message, actions = self.checkout(mixed + [scene('far', self.last, 'I')] * 2
+                                         + [scene('gift', self.last, 'I')] * 3 + end)
+        self.assertIn('退出', message)
+        self.assertEqual(actions, ['combat', ('turn', -300), ('to', '退房离店'), 'f', 'hotel_退出退房结算'])
+        self.assertGreaterEqual(self.game.sent_at[3], self.game.taken[len(self.after_boss) + len(mixed) + 5])
+
+    def test_checkout_objective_alone_does_not_walk_into_a_covered_marker(self):
+        # 已经看清任务文字，但浮动的退房名字还在房号后面。转后再读两帧，不按同屏的住宿激励。
+        blocked = scene('corner', self.last, 'I')
+        gift = scene('gift', self.last, 'I')
+        _, actions = self.checkout([blocked] * 38 + [gift] * 5 + END)
+        self.assertEqual(actions, ['combat', ('turn', -300)])
+
+    def test_checkout_turn_is_bounded_by_original_room_timeout(self):
+        message, actions = self.checkout([scene('quiet', self.last, 'I')] * 300)
+        self.assertEqual(actions, ['combat'] + [(name, -units) for name, units in self.turns])
+        self.assertIn('已读到末房', message)
+        self.assertLess(self.game.ended_at, 31)
+        self.assertFalse(self.game.shown)
+
+    def test_checkout_corner_leaves_control_to_the_player_and_rejects_other_rooms(self):
+        quiet = scene('quiet', self.last, 'I')
+        self.game.holding = lambda t: 2 < t < 3
+        self.assertEqual(self.checkout([quiet] * 50 + END)[1], ['combat'])
+        self.game.holding = lambda t: False
+        self.assertEqual(self.checkout([quiet] * 24 + [WRONG] * 3), (CONFLICT, ['combat']))
+        self.assertEqual(self.checkout([scene('moving', self.last, 'I')] * 60 + END)[1], ['combat'])
+        self.assertEqual(self.checkout([scene('exit', self.last, 'I')] * 4 + [quiet] * 55 + END)[1],
+                         ['combat', 'f'])
+        self.assertEqual(self.play([quiet] * 55)[1], [])  # 只有末房号，未打过首领
+
+    def test_checkout_walk_waiting_for_the_result_does_not_start_turning(self):
+        self.game.near = {'退房离店': ('exit',)}
+        frames = [scene('far', self.last, 'I')] * 3 + [scene('exit', self.last, 'I')] * 3
+        _, actions = self.checkout(frames + [scene('quiet', self.last, 'I')] * 120 + END)
+        self.assertEqual(actions, ['combat', ('to', '退房离店'), 'f'])
+
+    def test_checkout_does_not_combine_frames_across_a_turn_or_switch_to_a_reward(self):
+        hidden = scene('corner', self.last, 'I')
+        # 转后只有一帧退房，接着是消耗精力的弹窗，不补按、不领取。
+        message, actions = self.checkout([hidden] * 36 + [scene('exit', self.last, 'I')] + [scene('popup')] * 4)
+        self.assertEqual(actions, ['combat', ('turn', -300)])
+        self.assertIn('住宿激励', message)
+
     def test_number_returns_and_walking_starts(self):
         for turns, frames in ((0, 0), (1, 37), (3, 110)):
             with self.subTest(turns=turns):

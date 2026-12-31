@@ -286,6 +286,22 @@ class DoorEyesTests(unittest.TestCase):
                 self.setUp('退房离店')
                 self.assertDoors(self.see(view((LEAVE, 868, 344, 9.5), size=size)), ('退房离店', 868, 344))
 
+    def test_checkout_name_behind_room_counter_is_not_a_walking_target(self):
+        for size in (*SIZES, (1600, 900), (1366, 768), (1280, 720)):
+            with self.subTest(size=size):
+                self.setUp('退房离店')
+                gift = (GIFT, 1000, 292, 19)
+                hidden = view((LEAVE, 115, 166, 19), gift, number='12', prompt=False, size=size)
+                self.assertDoors(self.see(hidden))
+                self.assertTrue(sight.checkout_in_corner(hidden))
+                name_only = view((LEAVE, 205, 216, 19, (SWORDS,)), number='12', prompt=False, size=size)
+                self.assertTrue(sight.checkout_in_corner(name_only))
+                wrong = view((GIFT, 115, 166, 19), number='12', prompt=False, size=size)
+                self.assertFalse(sight.checkout_in_corner(wrong))
+                revealed = view((LEAVE, 465, 166, 19), gift, number='12', prompt=False, size=size)
+                self.assertFalse(sight.checkout_in_corner(revealed))
+                self.assertDoors(self.see(revealed), ('退房离店', 465, 166))
+
     def test_low_marks_when_looking_up_across_the_hall(self):
         """镜头稍微仰起，远处的名字就会落在画面下半边。走近时还要跟得上。"""
         for size in (*SIZES, (1366, 768), (1280, 720)):

@@ -235,6 +235,18 @@ def _row(kind):
     return SHOP if kind == '补给商店' else KIND.index(kind)
 
 
+def checkout_in_corner(frame):
+    """被左上角进度遮住的退房标记只提示转动视角，不能据此走路或按 F。"""
+    if (not isinstance(frame, np.ndarray) or frame.dtype != np.uint8
+            or frame.shape not in ((1080, 1920, 3), (1080, 1920, 4))):
+        return False
+    row = _row('退房离店')
+    # 名字可能被进度数字完全盖住，另核对同一行模板里的离店箭头。
+    corner = _white(frame[100:345, :330])
+    marks, _ = _search(corner, ((row, HEAD), (row, TAIL), (row, ICON)), SIZES)
+    return any(0 <= m.x < corner.shape[1] and 0 <= m.y < corner.shape[0] for m in marks)
+
+
 class DoorEyes:
     """每次取一张新画面。不带 door 时站着认全部门标；带 door 时只找这一扇，先看它该在的地方。
 

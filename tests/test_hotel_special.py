@@ -200,6 +200,19 @@ class FreeSouvenirTests(TestCase):
         self.labels[870,505,1310,610] = ('F','退房离店')
         self.assertEqual(read(),('退房离店','f'))
 
+    def test_checkout_never_uses_a_competing_reward_prompt(self):
+        self.labels[72, 287, 365, 328] = ('交互后结算本局',)
+        self.labels[1050, 537, 1300, 590] = ('退房离店',)
+        self.labels[920, 540, 970, 585] = ('F',)
+        self.labels[870, 505, 1310, 610] = ('F', '退房离店')
+        for key in (False, True):
+            with self.subTest(key=key), patch.object(special, 'f_prompt', return_value=key):
+                for labels in (('住宿激励',), ('退房离店', '住宿激励'), ('住宿激励', '退房离店')):
+                    self.labels[985, 500, 1340, 625] = labels
+                    self.assertNotEqual(special.checkout_action(self.frame, self.task), ('退房离店', 'f'))
+                self.labels[985, 500, 1340, 625] = ('退房离店',)
+                self.assertEqual(special.checkout_action(self.frame, self.task), ('退房离店', 'f'))
+
     def test_checkout_complete_counter_and_exit_pair(self):
         self.labels.update({special.SUMMARY_TITLE:('退房离店',),
                             (962,79,1060,131):('8/8',),(730,952,861,1026):('退出',),
