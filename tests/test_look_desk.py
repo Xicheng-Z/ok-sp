@@ -178,11 +178,20 @@ class DeskTests(unittest.TestCase):
         self.assertIs(self.page.selected_task, task)
         self.assertIs(self.desk.list.chosen, task)
 
-    def click(self, widget, at):
+    def click(self, widget, at, *, double=False, release_at=None):
         from PySide6.QtCore import QEvent, Qt
         from PySide6.QtGui import QMouseEvent
-        for kind, down in (QEvent.MouseButtonPress, Qt.LeftButton), (QEvent.MouseButtonRelease, Qt.NoButton):
-            self.app.sendEvent(widget, QMouseEvent(kind, at, widget.mapToGlobal(at), Qt.LeftButton, down, Qt.NoModifier))
+        first = QEvent.MouseButtonDblClick if double else QEvent.MouseButtonPress
+        end = at if release_at is None else release_at
+        for kind, pos, down in ((first, at, Qt.LeftButton), (QEvent.MouseButtonRelease, end, Qt.NoButton)):
+            self.app.sendEvent(widget, QMouseEvent(kind, pos, widget.mapToGlobal(pos), Qt.LeftButton, down, Qt.NoModifier))
+
+    @staticmethod
+    def minus(tile):
+        rect = tile.rect()
+        center = rect.center()
+        center.setX(rect.left() + 39)
+        return center
 
     def tab(self, n):
         from PySide6.QtCore import QPointF
@@ -468,7 +477,7 @@ class DeskTests(unittest.TestCase):
                 self.assertEqual(header, self.win.grab(area).toImage())
                 tile = next(t for t in b.tiles if t.key == '自动悬赏')
                 was = b.picked(tile)
-                self.click(b, tile.rect().center())
+                self.click(b, self.minus(tile) if was else tile.rect().center())
                 clock.settle()
                 self.assertNotEqual(was, b.picked(tile))
                 self.assertTrue(self.desk.tabs.isHidden())
@@ -517,8 +526,8 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(b.order, order)
         self.assertEqual(b.offset, 0)
         b.bar.setValue(b.bar.maximum())
-        mouse(QEvent.MouseButtonPress, last.rect().center())
-        at = QPointF(first.rect().center().x(), 2)
+        mouse(QEvent.MouseButtonPress, self.minus(last))
+        at = QPointF(self.minus(first).x(), 2)
         mouse(QEvent.MouseMove, at)
         clock.settle()
         mouse(QEvent.MouseButtonRelease, at)
@@ -527,6 +536,7 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(last.no, 1)
         self.assertEqual(b.order[0], last.key)
         self.assertIsNone(b.held)
+        self.assertTrue(b.picked(last))
 
     def test_daily_board_partial_sheet_and_return(self):
         from PySide6.QtCore import QRectF
@@ -1084,7 +1094,7 @@ class DeskTests(unittest.TestCase):
             if board.picked(t):
                 self.assertEqual((t.x.x, t.y.x), t.slot)
         tile = next(t for t in board.tiles if t.key == '邮件')
-        self.click(board, tile.rect().center())
+        self.click(board, self.minus(tile))
         self.assertFalse(board.picked(tile))
         self.assertTrue(d.stage.isHidden())
         clock.settle()
@@ -1179,14 +1189,14 @@ class DeskTests(unittest.TestCase):
         shown = lambda: [name for name, _, seen in b.parts if seen.to]
         self.assertEqual(shown(), [])
         vine, mail = (next(t for t in b.tiles if t.key == key) for key in ('红藤秘弈', '邮件'))
-        self.click(b, vine.rect().center())
+        self.click(b, self.minus(vine))
         self.assertEqual(shown(), [names[last]])
         self.assertEqual(b.parts[last][1].x, b.parts[last][1].to)
         clock.settle()
         self.assertLess(b.parts[last][1].x, vine.slot[1])
         b.reveal(mail)
         clock.settle()
-        self.click(b, mail.rect().center())
+        self.click(b, self.minus(mail))
         clock.settle()
         self.assertEqual(shown(), [names[mail.group], names[last]])
         self.assertLess(mail.slot[1], b.parts[last][1].x)
@@ -1197,6 +1207,56 @@ class DeskTests(unittest.TestCase):
             clock.settle()
         self.assertEqual(shown(), [])
 
+    def test_daily_only_a_click_inside_the_minus_removes_the_card(self):
+        from PySide6.QtCore import QPointF
+        d, b = self.desk, self.desk.board
+        mail = next(t for t in b.tiles if t.key == '邮件')
+        rect, icon = mail.rect(), self.minus(mail)
+        before = dict(d.plans.data[d.plans.active])
+        self.click(b, rect.center())
+        self.assertTrue(b.picked(mail))
+        self.click(b, rect.center(), double=True)
+        clock.settle()
+        for at in (rect.center(), QPointF(rect.right() - 48, icon.y()),
+                   icon + QPointF(21, 0), icon + QPointF(0, 21)):
+            with self.subTest(at=at):
+                self.click(b, at)
+                self.assertTrue(b.picked(mail))
+                self.assertFalse(d.sheet or d.came)
+                self.assertTrue(mail.guide.to)
+        inside, outside = (icon + QPointF(x, 0) for x in (19, 21))
+        for start, end in ((inside, outside), (outside, inside)):
+            with self.subTest(start=start, end=end):
+                self.click(b, start, release_at=end)
+                self.assertTrue(b.picked(mail))
+        b.hover(None)
+        clock.settle()
+        self.assertFalse(mail.guide.x or mail.minus.x)
+        self.assertEqual(d.plans.data[d.plans.active], before)
+        self.click(b, icon + QPointF(19, 19))
+        self.assertFalse(b.picked(mail))
+
+    def test_daily_cards_moving_into_place_do_not_take_the_click(self):
+        b = self.desk.board
+        first, second, *_ = [t for t in b.line() if b.picked(t)]
+        at = self.minus(first)
+        with patch('src.look.today.monotonic', return_value=1.):
+            self.click(b, at)
+            self.click(b, at, double=True)  # 原卡还没飞走，也不能把它又加回来
+            clock.settle()
+            self.assertFalse(b.picked(first))
+            self.assertIs(b.hit(at), second)
+            self.click(b, at)
+            self.assertTrue(b.picked(second))
+            # 换个位置可以立刻移除，即使此时有另一张卡片从下方经过。
+            front, passing, *_ = [t for t in b.tiles if b.picked(t) and t is not second]
+            passing.x.jump(front.x.x)
+            passing.y.jump(front.y.x)
+            passing.dive.jump(.5)
+            self.click(b, self.minus(front))
+            self.assertTrue(b.picked(passing))
+            self.assertFalse(b.picked(front))
+
     def test_today_add_remove_and_sizes(self):
         from src.look.today import TIGHT, LOOSE
         b = self.desk.board
@@ -1206,9 +1266,10 @@ class DeskTests(unittest.TestCase):
             for on in (False, True):
                 b.reveal(mail)
                 clock.settle()
-                self.click(b, mail.rect().center())
+                self.click(b, mail.rect().center() if on else self.minus(mail))
                 clock.settle()
                 self.assertIs(self.daily.config['邮件'], on)
+                self.assertFalse(mail.minus.x or mail.guide.x)
                 self.assertEqual(mail.seat[0], int(not on))
                 i = int(not on)
                 self.assertLessEqual(TIGHT[i], mail.rect().height())
@@ -1226,7 +1287,7 @@ class DeskTests(unittest.TestCase):
         self.assertTrue(b.picked(review) and review.needs)
         b.reveal(review)
         clock.settle()
-        self.click(b, review.rect().center())
+        self.click(b, self.minus(review))
         clock.settle()
         self.assertFalse(b.picked(review) or self.desk.came or self.desk.sheet)
 
@@ -1280,7 +1341,7 @@ class DeskTests(unittest.TestCase):
                 self.assertFalse(self.desk.once.isEnabled())
                 self.desk.fold()
                 clock.settle()
-                self.click(b, train.rect().center())
+                self.click(b, self.minus(train))
                 clock.settle()
                 self.assertFalse(b.picked(train))
 
@@ -1297,6 +1358,7 @@ class DeskTests(unittest.TestCase):
         b.follow(True)
         self.assertTrue(mail.live and mail.glow.to)
         self.click(b, mail.rect().center())
+        self.click(b, self.minus(mail))
         self.assertTrue(b.picked(mail))
         self.daily.running = False
         b.follow(False)
@@ -1320,7 +1382,7 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(self.desk.sheet.ask.accessibleName(), '去游戏里看一眼有没有到账。')
         self.desk.close_sheet()
         clock.settle()
-        self.click(b, mail.rect().center())
+        self.click(b, self.minus(mail))
         clock.settle()
         self.assertFalse(b.picked(mail))
 
