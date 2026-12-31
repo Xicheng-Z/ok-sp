@@ -358,6 +358,16 @@ class Today(Board):
             return
         self.desk.run_one(tile)
 
+    def hit(self, pos):
+        # 和 Board.scene 的绘制顺序一致，换行时从下方经过的卡片不能接走前面那张的点击。
+        def layer(tile):
+            if tile is self.held or tile.up.x > .01:
+                return 2
+            return 0 if tile.dive.x > .01 else 1
+
+        hits = (t for t in reversed(self.tiles) if t.o.to and t.rect().contains(pos))
+        return max(hits, key=layer, default=None)
+
     def hover(self, pos):
         super().hover(pos)
         tile = self.hit(pos) if pos is not None and not self.held else None

@@ -1221,6 +1221,16 @@ class DeskTests(unittest.TestCase):
         self.click(b, self.minus(third))  # 换一个位置可以立刻移除
         self.assertFalse(b.picked(third))
 
+    def test_daily_crossing_card_cannot_take_the_click(self):
+        b = self.desk.board
+        front, passing, *_ = [t for t in b.tiles if b.picked(t)]
+        passing.x.jump(front.x.x)
+        passing.y.jump(front.y.x)
+        passing.dive.jump(.5)
+        self.click(b, self.minus(front))
+        self.assertTrue(b.picked(passing))
+        self.assertFalse(b.picked(front))
+
     def test_daily_remove_requires_press_and_release_inside_icon(self):
         from PySide6.QtCore import QEvent, QPointF, Qt
         from PySide6.QtGui import QMouseEvent
