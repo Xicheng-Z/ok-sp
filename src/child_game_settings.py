@@ -37,8 +37,8 @@ def paths(game):
     return exe, canonical
 
 
-def _identity(exe):
-    info = exe.stat()
+def _identity(path):
+    info = path.stat()
     return [info.st_dev, info.st_ino]
 
 
@@ -68,15 +68,24 @@ def save_before(root, game, settings, session):
     pending = root/'game-size.json'
     child = (CHILD_DESKTOPS.get(settings.get('desktop_size') or '1080p') if settings.get('game_fullscreen')
              else CHILD_SIZES.get(settings.get('game_size')))
+    context = dict(session=session, game=str(exe), identity=_identity(exe), path=str(ini),
+                   ini_identity=_identity(ini), child=child and list(child))
     values, _ = fields(ini.read_bytes())
-    record = dict(session=session, game=str(exe), identity=_identity(exe), path=str(ini),
-                  original=values, child=child and list(child), armed=False)
+    if _identity(ini) != context['ini_identity']:
+        raise ValueError('读取期间配置文件已被替换')
+    record = dict(context, original=values, armed=False)
     if pending.exists():
-        # 启动器打开与点击开始之间可能跨越多次轮询，只复用同一次、未改变的备份。
         from ok.child_session import protocol
-        if protocol.read_json(pending) != record:
-            raise ValueError('已有游戏配置备份，保留首次记录')
-        return
+        saved = protocol.read_json(pending)
+        if saved == record:
+            return  # 首次启动从打开启动器到点击开始，未确认的备份必须完全一致。
+        # 同一子会话重启游戏时，保留首次原值和确认状态，不能把子会话尺寸当成新基线。
+        if (isinstance(saved, dict) and saved.get('armed') is True and not saved.get('changed')
+                and all(key in saved and saved[key] == value for key, value in context.items())
+                and isinstance(saved.get('original'), dict) and isinstance(saved.get('ready'), dict)
+                and compatible(saved, saved['ready']) and compatible(saved, values)):
+            return
+        raise ValueError('已有游戏配置备份，保留首次记录')
     guard.save(pending, record)
 
 

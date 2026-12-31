@@ -123,6 +123,61 @@ class SettingsTests(TestCase):
         with self.assertRaises(ValueError):
             settings.mark(self.root, self.probe)
 
+    def test_same_session_restart_keeps_confirmed_backup_and_restores_first_size(self):
+        original = config((1920, 1080))
+        self.ini.write_bytes(original)
+        self.begin()
+        pending = self.root/'game-size.json'
+        confirmed = pending.read_bytes()
+        for size in ((1920, 1080), (1280, 720)):
+            self.ini.write_bytes(config(size))
+            settings.save_before(self.root, self.exe, self.options, 4)
+            self.assertEqual(pending.read_bytes(), confirmed)
+            self.assertTrue(settings.mark(self.root, self.probe))
+        settings.restore(self.root)
+        self.assertEqual(self.ini.read_bytes(), original)
+        self.assertFalse(pending.exists())
+
+    def test_restart_refuses_changed_session_target_or_configuration(self):
+        self.ini.write_bytes(config((1920, 1080)))
+        self.begin()
+        pending = self.root/'game-size.json'
+        confirmed = pending.read_bytes()
+        for session, desktop, size in [(5, '720p', (1280, 720)), (4, '1080p', (1920, 1080)),
+                                       (4, '720p', (1600, 900))]:
+            with self.subTest(session=session, desktop=desktop, size=size):
+                self.ini.write_bytes(config(size))
+                with self.assertRaises(ValueError):
+                    settings.save_before(self.root, self.exe, dict(self.options, desktop_size=desktop), session)
+                self.assertEqual(pending.read_bytes(), confirmed)
+
+    def test_restart_rejects_replaced_files_even_with_same_contents(self):
+        self.begin()
+        for path in (self.ini, self.exe):
+            with self.subTest(path=path.name):
+                old = path.with_suffix('.old')
+                path.rename(old)
+                path.write_bytes(old.read_bytes())
+                with self.assertRaises(ValueError):
+                    settings.save_before(self.root, self.exe, self.options, 4)
+                old.replace(path)
+
+    def test_restart_requires_confirmation_and_no_prior_conflict(self):
+        from ok.child_session import protocol
+        self.begin()
+        pending = self.root/'game-size.json'
+        confirmed = protocol.read_json(pending)
+        for field in ('ready', 'changed', 'identity'):
+            record = confirmed.copy()
+            if field == 'changed':
+                record[field] = True
+            else:
+                del record[field]
+            settings.guard.save(pending, record)
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                settings.save_before(self.root, self.exe, self.options, 4)
+            self.assertEqual(protocol.read_json(pending), record)
+
     def test_disabled_does_not_back_up(self):
         self.options['backup_resolution'] = False
         settings.save_before(self.root, self.exe, self.options, 4)
