@@ -99,6 +99,12 @@ def _is_icon(frame, word):
     if (word.text not in tuple(ICON_READ) or abs(word.y - LINE) > OFF
             or word.left < x - ICON_OFF or word.right > r + ICON_OFF):
         return False
+    return plain_icon(frame)
+
+
+def plain_icon(frame) -> bool:
+    """检查归一化画面中的菱形图标和周围的角标，不从图标本身推断是否免费。"""
+    x, y, r, b = ICON_AT
     more = ICON_OFF + ICON_MORE
     part = frame[y - more:b + more, x - ICON_OFF:r + ICON_OFF, :3]
     # 图标是白的，用最暗的通道比，变了颜色就对不上；四周用最亮的通道看，红、蓝角标不会漏掉。

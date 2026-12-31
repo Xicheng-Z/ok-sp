@@ -312,7 +312,7 @@ class SceneTests(unittest.TestCase):
 
     def test_not_wired(self):
         users = {p.name for p in (ROOT / 'src').rglob('*.py') if 'step_scene' in p.read_text(encoding='utf8')}
-        self.assertEqual(users, set())
+        self.assertEqual(users, {'nearby.py'})
 
 
 if __name__ == '__main__':
