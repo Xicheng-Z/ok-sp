@@ -1,4 +1,5 @@
 """只读普通小箱点位。候选不代表可开、免费、与玩家同层或尚未领取。"""
+from base64 import b32encode
 from dataclasses import dataclass
 from hashlib import sha256
 import json
@@ -27,6 +28,12 @@ class ChestPoint:
     state: int
     near: float  # 到最近其他收集物的平面距离，不含机关
     candidate: bool
+
+    @property
+    def target_id(self) -> str:
+        """同一只主图小箱的稳定标识。只取公开收集物编号，不用坐标、排序或个人信息。"""
+        encoded = b32encode(str(self.id).encode('ascii')).rstrip(b'=')
+        return 'small-' + encoded.decode('ascii').lower()
 
 
 @dataclass(frozen=True)

@@ -170,4 +170,6 @@
 
 在仓库根目录运行 Python，使用 `from src.daily_flow.modules.exploration.chest_data import load_chests`，再调用 `load_chests().nearby(x, y, radius)`。位置和半径均用世界单位，含边界，按平面距离、编号依次排序。高度 Z 不参与查询。`near` 是箱子到最近其他收集物的平面距离，未计入机关，不能用来确认提示归属。地图像素须先按所用底图的 `grid.map_to_world(u, v)` 换算。裁剪后像素原点会变，勿套用完整源图的中心像素。
 
+开发时用 `point.id` 对照收集物原表，用 `point.target_id` 关联同一主图小箱的路线停靠点、画面核验和进度。后者由 `small-` 加上十进制编号 ASCII 字节的 RFC 4648 Base32 小写形式组成，去掉末尾填充。例如 100021 对应 `small-geydambsge`。不随排序、距离或坐标微调改变。原有标定路线和存档不改名。标识只表明点位，不能用来证明可开箱。
+
 维护者可用 `python -I tools/chest_data.py <本机资料根目录> <新文件.json>` 离线复核。工具只取必要字段，不覆盖已有文件。SHA-256 覆盖除 `sha256` 本身以外的全部内容，按键排序、紧凑 JSON、UTF-8 编码。随包读取还对照代码中独立记录的摘要。更新资料时先核对来源、版本、字段和候选变化，再同步更新数据和摘要。

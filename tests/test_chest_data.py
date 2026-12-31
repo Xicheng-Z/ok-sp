@@ -30,6 +30,33 @@ class BundledTests(TestCase):
         with self.assertRaises(FrozenInstanceError):
             points[0].candidate = False
 
+    def test_stable_keys_match_progress_and_open_contracts_without_input(self):
+        from src.daily_flow.journal import ActionJournal
+        from src.daily_flow.modules.exploration.chest_open import open_once
+        from tests import test_chest_progress as progress
+
+        points = self.chests.points
+        self.assertEqual(len({p.target_id for p in points}), len(points))
+        self.assertEqual(points[0].target_id, 'small-geydambsge')  # 100021
+        self.assertEqual(replace(points[0], xyz=(1, 2, 3), near=1).target_id, points[0].target_id)
+        keys = [p.target_id for p in points if p.candidate]
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            journal = ActionJournal(root / 'pending.json', root / 'legacy.txt')
+            route = progress.route('test', *keys)
+            book = progress.load(journal, (route,), ordinary=set(keys))
+            self.assertEqual(book.report()[progress.Status.UNTRIED], keys)
+            # 已处理分支在编号检查后立即返回，不能触及取帧、移动、输入或待核记录。
+            for key in keys:
+                result = open_once(None, None, None, None, None, target_id=key, at=None, key='f',
+                                   check=self.fail, done={key})
+                self.assertFalse(result.pressed)
+                self.assertEqual(result.target_id, key)
+            with self.assertRaisesRegex(ValueError, '目标编号'):
+                open_once(None, None, None, None, None, target_id=str(points[0].id), at=None, key='f',
+                          check=self.fail, done=set())
+            self.assertFalse(list(root.iterdir()))
+
     def test_zero_radius_excludes_other_layers_and_locked_boxes(self):
         for p in self.chests.points:
             self.assertEqual(self.chests.nearby(*p.xyz[:2], 0), (p,) if p.candidate else ())
