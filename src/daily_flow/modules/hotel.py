@@ -1002,7 +1002,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 return '走向开战点', 'start'
             answered = '电话开启随机事件' in run.sent
             # F 没被收到时，对白没开始，F 提示还在，或者人滑过了头、标记还在。
-            if (not run.door_walked and not reason and (not answered or event_room != run.room
+            if (not chef_meal and not run.door_walked and not reason and (not answered or event_room != run.room
                     and step_time()-last_sent.get('电话开启随机事件', 0.) > KEY_WAIT)):
                 event = hotel_special.event_target(frame, task)
                 if event and (not answered or event == hotel_special.EVENT_START
@@ -1187,7 +1187,9 @@ def run_hotel(task, native, lease, journal, receipt=None):
             if door_wait.observe(raw, battle):
                 loader.reset()
                 turns, last_corner = 0, None
-                chef_meal = None
+                # 中途在对白页接手时，常规房号可能选完套餐才第一次读到，不能当作已经换房。
+                if before is not None:
+                    chef_meal = None
                 dialogue_state = None
                 dialogue_same = dialogue_streak = 0
                 room = run.room
@@ -1634,7 +1636,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     changed = step_time()
                     continue  # 回到大厅重新核对层级，不能沿用加点前的画面
 
-            if move or target == 'combat':
+            if move:
                 chef_meal = None
             if target == 'combat':
                 if not prepared:
@@ -1646,6 +1648,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                         task.sleep(.12)
                         continue
                     prepared = True
+                chef_meal = None
                 if pending_battle:
                     run.begin_provisional()
                     retries.clear()

@@ -1572,6 +1572,28 @@ class HotelFlowTests(unittest.TestCase):
                         self.assertLess(self.ended_at, 20)
                         self.assertIn('手动完成', known_cause(message).action)
 
+    def test_first_room_read_after_taking_over_the_meal_does_not_restart_the_phone(self):
+        special = hotel.hotel_special
+        for returning in ('unknown', 'phone'):
+            with (self.subTest(returning), self.at_event(), patch.object(special, 'phone_dialogue', new=lambda f, *a, **kw:
+                    ('电话对白·食肉者狂欢', (1430, 521)) if f[0] == 'meal' else None)):
+                # 对白页的小裁区已核实房号；常规房号在选完套餐后才恢复。
+                pages = [scene('meal'), scene(returning, (7, 8), 'I')] + [scene('unknown')] * 60
+                message, actions = self.simulate(pages)
+                self.assertEqual(actions, ['hotel_电话对白·食肉者狂欢'])
+                self.assertIn('地狱厨神', message)
+                self.assertFalse(self.shown or self.told('旅馆重进'))
+
+    def test_unconfirmed_fight_does_not_forget_the_meal(self):
+        with (self.at_event(), patch.object(hotel.battle_mode, 'classify', return_value=None),
+              patch.object(hotel.hotel_special, 'phone_dialogue', new=lambda f, *a, **kw:
+                           ('电话对白·食肉者狂欢', (1430, 521)) if f[0] == 'meal' else None)):
+            pages = [scene('phone', (7, 8), 'I'), scene('meal'), scene('battle')] + [scene('unknown')] * 60
+            message, actions = self.simulate(pages)
+            self.assertEqual(actions, ['f', 'hotel_电话对白·食肉者狂欢'])
+            self.assertIn('地狱厨神', message)
+            self.assertFalse(self.shown or self.told('旅馆重进'))
+
     def test_stuck_chef_option_still_has_the_same_click_limit_and_no_door_handoff(self):
         special = hotel.hotel_special
         with self.at_event(), patch.object(special, 'phone_dialogue', new=lambda f, *a, **kw:
