@@ -247,12 +247,16 @@ def click_setting(native, view, read, sleep, *, send_click=None):
                 return hovered
         return view
 
+    def resume():
+        nonlocal point
+        # 复核第二帧时也可能再次被遮挡，和点击共用 PageRun.send 的等待及重试额度。
+        _, point = wait_page(reread, sleep, key)
+        click()
+
     if send_click is None:
         return click()
     for attempt in range(MAX_RESUMES + 1):
-        if attempt:
-            _, point = wait_page(reread, sleep, key)
-        if send_click(click):
+        if send_click(resume if attempt else click):
             return
     raise RetryExhausted('窗口持续遮挡或失焦，未继续输入')
 

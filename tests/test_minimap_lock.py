@@ -403,6 +403,37 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(self.actions[-1], '走路')
 
     @unittest.skipUnless(find_spec('ok'), '需要 ok-script')
+    def test_wolf_second_cover_during_hover_restarts_both_readings(self):
+        from src.daily_flow.window_retry import blocked
+
+        native = self.run.native
+        point = (1628, 304)
+        checks = []
+
+        def probe():
+            native.point = point
+
+        def clickable():
+            if self.page == 'pick_view' and self.blocked_at:
+                checks.append(self.now)
+                if len(checks) == 2:
+                    raise blocked('目标又被遮挡', point, probe=probe)
+            return True
+
+        def read(frame, task, hit, hover):
+            if self.page == 'pick_view' and self.blocked_at and not hover:
+                return None
+            return self.other(frame, task, hit, hover)
+
+        native.clickable = clickable
+        with patch.object(lock, 'other', read):
+            self.start_wolf('settings_pick_view', probe)
+        self.assertGreaterEqual(len(checks), 4)
+        self.assertGreaterEqual(checks[2] - checks[1], 2.)
+        self.assertEqual(self.actions.count(point), 1)
+        self.assertEqual(self.actions[-1], '走路')
+
+    @unittest.skipUnless(find_spec('ok'), '需要 ok-script')
     def test_wolf_never_relaxes_the_empty_ring_when_hover_is_not_verified(self):
         def probe():
             self.run.native.point = (1628, 304)
