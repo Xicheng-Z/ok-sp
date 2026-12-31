@@ -74,28 +74,38 @@ class StateFeed:
     def __init__(self, make, again=.4):
         self._make, self._again = make, again
         self._changed, self._building = threading.Condition(), threading.Lock()
+        self._wake_count = 0
         self._start, self._number, self._json, self._state, self._made_at = secrets.token_hex(4), 0, None, None, 0
 
     def wake(self):
         with self._changed:
-            self._made_at = 0
+            self._wake_count += 1
+            self._made_at = None
             self._changed.notify_all()
 
     def current(self):
         with self._building:
-            if self._state is None or time.monotonic() - self._made_at > self._again:
+            with self._changed:
+                before = self._wake_count
+                made_at = self._made_at
+            if self._state is None or made_at is None or time.monotonic() - made_at > self._again:
                 state = self._make()
                 text = json.dumps(state, ensure_ascii=False, sort_keys=True, default=str)
                 if text != self._json:
                     self._json, self._state = text, state
                     self._number += 1
-                self._made_at = time.monotonic()
+                # 构建期间仍可收到启动或关闭通知，旧快照不能覆盖这次失效。
+                with self._changed:
+                    if before == self._wake_count:
+                        self._made_at = time.monotonic()
             return f'{self._start}.{self._number}', self._state
 
     def wait(self, after, patience, over):
         """和 after 不同就马上返回 (编号, 状态)；到时间还没变化，或者 over() 说不用等了，状态是 None。"""
         end = time.monotonic() + patience
         while True:
+            with self._changed:
+                before = self._wake_count
             rev, state = self.current()
             if rev != after:
                 return rev, state
@@ -103,4 +113,6 @@ class StateFeed:
             if left <= 0 or over():
                 return rev, None
             with self._changed:
-                self._changed.wait(min(left, self._again))
+                # 检查状态到进入等待之间已经收到通知时，直接重读。
+                if before == self._wake_count:
+                    self._changed.wait(min(left, self._again))
