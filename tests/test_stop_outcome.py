@@ -726,6 +726,19 @@ class HotelTests(RunCase):
         self.assertNotIn('住宿激励', line)
         self.assertFalse(self.shown[-1].record)
 
+    def test_chef_stop_points_to_the_unfinished_phone_event(self):
+        scene = hotels.scene
+        with hotels.HotelFlowTests.at_event(), patch.object(hotel.hotel_special, 'phone_dialogue', new=lambda f, *a, **kw:
+                ('电话对白·食肉者狂欢', (1430, 521)) if f[0] == 'meal' else None):
+            line = self.stay([scene('phone', (7, 8), 'I'), scene('meal'), scene('unknown')])
+        self.assertIn('页面未识别', line)
+        self.assertIn('地狱厨神', line)
+        self.assertIn('食肉者狂欢', line)
+        self.assertIn('手动完成电话事件', line)
+        self.assertNotIn('手动走进', line)
+        self.assertNotIn('旅馆走不进门', self.task.info)
+        self.assertIn('等待地狱厨神后续对白', self.task.info['旅馆停止前证据'])
+
     def test_hotel_stop_keeps_the_full_room_reading(self):
         scene = hotels.scene
         self.stay([scene('unknown', (9, 12), 'II'), scene('unknown'), scene('paid')], settings={'旅馆难度': '难度 II'})

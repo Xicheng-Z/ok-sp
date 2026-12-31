@@ -1546,6 +1546,54 @@ class HotelFlowTests(unittest.TestCase):
             self.assertEqual(actions,[('to',hotel.EVENT)]*len(far)+['f']+
                              ['hotel_电话对白·'+k for k in lines]+['1','f','w'])
 
+    def test_unreadable_chef_reply_stops_before_reentry_or_manual_walk(self):
+        room = (7, 8)
+        special = hotel.hotel_special
+
+        def dialogue(frame, *args, **kwargs):
+            if frame[0] == 'meal':
+                return '电话对白·食肉者狂欢', (1430, 521)
+            if frame[0] == 'reply':
+                return '电话对白·答复', special.EVENT_DIALOGUE_ADVANCE
+
+        with self.at_event(), patch.object(special, 'phone_dialogue', new=dialogue):
+            for unknown in (scene('unknown'), scene('unknown', room, 'I')):
+                for reply in (False, True):
+                    with self.subTest(unknown=unknown, reply=reply):
+                        pages = [scene('phone', room, 'I'), scene('meal')] + [scene('reply')] * reply
+                        message, actions = self.simulate(pages + [unknown] * 420)
+                        expected = ['f', 'hotel_电话对白·食肉者狂欢'] + ['hotel_电话对白·答复'] * reply
+                        self.assertEqual(actions, expected)
+                        self.assertIn('地狱厨神', message)
+                        self.assertIn('食肉者狂欢', message)
+                        self.assertIn('后续对白', message)
+                        self.assertFalse(self.shown or self.told('旅馆重进'))
+                        self.assertTrue(any('地狱厨神' in note for note in self.told('旅馆复核')))
+                        self.assertLess(self.ended_at, 20)
+                        self.assertIn('手动完成', known_cause(message).action)
+
+    def test_stuck_chef_option_still_has_the_same_click_limit_and_no_door_handoff(self):
+        special = hotel.hotel_special
+        with self.at_event(), patch.object(special, 'phone_dialogue', new=lambda f, *a, **kw:
+                ('电话对白·减脂沙拉', (1430, 592)) if f[0] == 'meal' else None):
+            message, actions = self.simulate([scene('phone', (7, 8), 'I')] + [scene('meal')] * 420)
+        self.assertEqual(actions, ['f'] + ['hotel_电话对白·减脂沙拉'] * 4)
+        self.assertIn('减脂沙拉', message)
+        self.assertFalse(self.shown or self.told('旅馆重进'))
+
+    def test_chef_wait_does_not_override_modal_or_next_room(self):
+        special = hotel.hotel_special
+        before = [scene('phone', (7, 8), 'I'), scene('meal')] + [scene('unknown')] * 3
+        with self.at_event(), patch.object(special, 'phone_dialogue', new=lambda f, *a, **kw:
+                ('电话对白·食肉者狂欢', (1430, 521)) if f[0] == 'meal' else None):
+            message, actions = self.simulate(before + [scene('popup')])
+            self.assertIn('住宿激励', message)
+            self.assertEqual(actions, ['f', 'hotel_电话对白·食肉者狂欢'])
+            message, actions = self.simulate(before + [scene('souvenir'), scene('souvenir_ok'),
+                                                       scene('door', (7, 8), 'I'), scene('paid', (8, 8), 'I')])
+            self.assertEqual(actions, ['f', 'hotel_电话对白·食肉者狂欢', '1', 'f', 'w'])
+            self.assertNotIn('地狱厨神', message)
+
     def test_phone_retries_the_same_question_or_choice_at_most_three_times(self):
         points = {'显示套餐选项': (960,1004), '食肉者狂欢': (1430,521)}
         def dialogue(frame, *args, **kwargs):

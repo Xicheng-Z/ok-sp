@@ -296,6 +296,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
     pause = None
     speedrun_confirmed = False
     event_room = None  # 随机事件的对白已经开始过的房间
+    chef_meal = None  # 已发送的套餐点击，仅用于等待和停手说明，不作为识别依据
     dialogue_state = None  # (房间, 说话人, 台词)：识别对白推进是否卡在原地（如选项漏读）
     dialogue_same = dialogue_streak = 0
     in_shop_room = False
@@ -344,6 +345,11 @@ def run_hotel(task, native, lease, journal, receipt=None):
         if key != diagnostic_key:
             task.info_set('旅馆定位', text)
             diagnostic_key = key
+
+    def chef_notice(frame, raw, tier):
+        note = hotel_special.chef_notice(frame, task, run.room, chef_meal)
+        diagnose('等待地狱厨神后续对白', raw, detail=note, tier=tier)
+        return note
 
     def at_level(name):
         """记下这一局在哪个层级。停在别的层级里启动时说一句，照画面接着打。"""
@@ -1181,6 +1187,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
             if door_wait.observe(raw, battle):
                 loader.reset()
                 turns, last_corner = 0, None
+                chef_meal = None
                 dialogue_state = None
                 dialogue_same = dialogue_streak = 0
                 room = run.room
@@ -1341,6 +1348,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     return stop('房间内无法核实最高已解锁档，请从旅馆大厅或登记页启动。')
                 if run.room and not authorized:
                     return stop(f'未确认旅馆难度 {expected}。请从旅馆大厅或显示房间进度和难度的页面启动。')
+                if chef_meal:
+                    return stop(chef_notice(frame, raw, tier))
                 # 人还站在这间房里、只是走不下去时，存好进度重进一次；不认识的页面不按 Esc。
                 reason = door_wait.timeout_reason(raw)
                 if reason and try_reenter(reason):
@@ -1388,6 +1397,16 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 task.sleep(.03)
                 continue
             action = ('旅馆战斗', 'combat') if battle else propose(frame, hit, raw, reason, tier)
+            if chef_meal and not (action or cards or reason or run.pending_card):
+                # 对白会盖住房号，不能当成走门失败去转视角、按 Esc 重进或等玩家走门。
+                previous = None
+                misses += 1
+                if misses == 3:
+                    task.info_set('旅馆复核', chef_notice(frame, raw, tier))
+                if misses >= 3 and taken - changed >= QUIET_SECONDS:
+                    return stop(chef_notice(frame, raw, tier))
+                task.sleep(.12)
+                continue
             hotel_page = hotel_page or bool(cards or reason) or action in (RESUME, hotel_special.CATALYST_REFORGE)
             if roster_ready_msg:
                 return stop(roster_ready_msg)
@@ -1615,6 +1634,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     changed = step_time()
                     continue  # 回到大厅重新核对层级，不能沿用加点前的画面
 
+            if move or target == 'combat':
+                chef_meal = None
             if target == 'combat':
                 if not prepared:
                     def find(name, *args):
@@ -2011,6 +2032,10 @@ def run_hotel(task, native, lease, journal, receipt=None):
             else:
                 return stop('未确认旅馆操作。')
 
+            if label.startswith(('电话对白·', '事件选项·')) and label.partition('·')[2] in ('食肉者狂欢', '减脂沙拉'):
+                chef_meal = label.partition('·')[2]
+            elif not label.startswith(('电话对白·', '事件对白·')):
+                chef_meal = None
             if track_once:
                 run.sent.add(label)
             elif not run.room and label not in POPUPS:
