@@ -95,13 +95,14 @@ def finish(task, native, read, current):
         return read(recognize=lambda frame, hit: other(frame, task, hit, hover))
 
     def check(reader, expected):
-        if reader() != expected:
+        if not battle_mode.same_view(reader(), expected):
             raise RuntimeError(STOP)
 
     def click(view):
         def recheck():
-            key, at = page(hover=True) or (None, None)
-            if key != view[0] or max(abs(a-b) for a, b in zip(at, view[1])) > battle_mode.MOVED:
+            hover = getattr(native, 'point', None) is not None
+            limit = battle_mode.MOVED if hover else battle_mode.STILL
+            if not battle_mode.same_view(page(hover=hover), view, limit):
                 raise RuntimeError(STOP)
 
         check(page, view)

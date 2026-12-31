@@ -62,6 +62,31 @@ class MenuEntryTests(unittest.TestCase):
                     point = view.target(key).point
                     self.assertLessEqual(max(abs(point[0]-x-w/2), abs(point[1]-y-h/2)), 2)
 
+    def test_first_page_mark_matches_entries_drawn_three_percent_larger(self):
+        """只有 1.035 倍率的侦探行令或城中大事时，pc_ui 与 battle_mode 都能识别为主菜单首页。"""
+        from src.daily_flow import battle_mode, menu
+        from src.daily_flow.template_match import Feature, unique_hit
+
+        def hit_with_scale(name, x, y, r, b, threshold, **part):
+            return unique_hit(self.frame, self.features, Feature('sp_auto_'+name, (x/1920, y/1080, r/1920, b/1080)),
+                              threshold, **part)
+
+        for key in ('pass_entry', 'events_entry'):
+            self.frame[:] = 25
+            self.paste('menu_anchor')
+            self.paste('settings_gear')
+            self.paste(key, 1.035)
+            with self.subTest(key=key):
+                self.assertEqual(self.read('roam').page, MENU)
+                self.assertEqual(battle_mode.classify(hit_with_scale, menu_scales=(1., 1.03))[0], 'menu')
+        # 过大的 1.12 倍率和第二页邮件/箭头仍被拒绝；默认 scales=(1.,) 不向旧签名 hit 传 scale。
+        self.frame[:] = 25
+        self.paste('menu_anchor')
+        self.paste('events_entry', 1.12)
+        self.assertNotEqual(self.read('roam').page, MENU)
+        legacy = lambda name, x, y, r, b, threshold: None
+        self.assertIsNone(menu.first_page_mark(legacy))
+
     def test_a_moved_todo_tile_is_also_found_when_drawn_larger(self):
         """小格换了位置（#450），字又大 3%：点的仍是认出来的那一格。"""
         path, = (ASSETS/'templates').glob('sp_auto_roam_entry_1920x1080_*.png')

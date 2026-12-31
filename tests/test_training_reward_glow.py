@@ -69,6 +69,34 @@ class KeyInsideTests(unittest.TestCase):
         self.assertFalse(hud_key(self.frame(key, 255), None))
         self.assertFalse(hud_key(self.frame(key, 255), SimpleNamespace(feature_dict={})))
 
+    def test_hud_key_esc_and_alt_cover_washed_out_border_across_sizes(self):
+        from types import SimpleNamespace
+        from src import resolution
+        self.addCleanup(resolution._LAST_SOURCE.__setitem__, 0, resolution.BASE)
+        esc, alt = template('hud_esc'), template('hud_alt')
+        features = SimpleNamespace(feature_dict={
+            'sp_auto_hud_esc': SimpleNamespace(mat=esc),
+            'sp_auto_hud_alt': SimpleNamespace(mat=alt),
+        })
+        for name, key, other in (('hud_esc', esc, 'hud_alt'), ('hud_alt', alt, 'hud_esc')):
+            for border in (None, 255, 0):
+                frame = np.full((1080, 1920, 3), 90, np.uint8)
+                patch = key.copy()
+                if border is not None:
+                    patch[:] = border
+                    patch[3:-3, 3:-3] = key[3:-3, 3:-3]
+                frame[92:92+key.shape[0], 1812:1812+key.shape[1]] = patch
+                for width in (3840, 2560, 1920, 1280):
+                    window = cv2.resize(frame, (width, width*9//16),
+                                        interpolation=cv2.INTER_CUBIC if width > 1920 else cv2.INTER_AREA)
+                    norm = normalize_frame(window)
+                    with self.subTest(name=name, border=border, width=width):
+                        self.assertTrue(hud_key(norm, features, name))
+                        self.assertFalse(hud_key(norm, features, other))
+        resolution._LAST_SOURCE[0] = resolution.BASE
+        self.assertFalse(hud_key(np.full((1080, 1920, 3), 90, np.uint8), features, 'hud_esc'))
+        self.assertFalse(hud_key(np.random.default_rng(1).integers(0, 255, (1080, 1920, 3), np.uint8), features, 'hud_alt'))
+
     def test_prompt_key_ignores_what_is_behind_the_key(self):
         key = template('training_reward_f')
         for behind in (None, 255, 0):  # 沙漏底座、光柱是亮的，台阶是暗的

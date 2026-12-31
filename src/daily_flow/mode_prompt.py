@@ -39,7 +39,7 @@ def cancel_button(frame, task):
     if frame is None or not supported_size(frame.shape[:2][::-1]) or not dialog_buttons(frame):
         return None
     frame = normalize_frame(frame)
-    if [text for text, _ in read(frame, task, TITLE_AREA)] != [TITLE]:
+    if ''.join(text for text, _ in sorted(read(frame, task, TITLE_AREA), key=lambda found: found[1])) != TITLE:
         return None
     text = ''.join(text for text, _ in sorted(read(frame, task, TEXT_AREA), key=lambda found: found[1]))
     if not all(part in text for part in QUESTION) or find(frame, task, CONFIRM_AREA, '确认') is None:

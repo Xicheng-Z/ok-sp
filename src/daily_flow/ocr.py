@@ -10,12 +10,15 @@ UID_AREA = (25, 1045, 215, 1075)
 
 def uid(frame, task):
     """左下角的 UID。直接用识别引擎：task.ocr 读到的字会留在识别框里，画进诊断截图和悬浮层，遮挡就白做了。"""
-    import cv2
-    x0, y0, x1, y1 = UID_AREA
-    crop = cv2.resize(frame[y0:y1, x0:x1, :3], None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
-    lines = sorted(task.executor.ocr_lib('default').ocr(crop)[0] or (), key=lambda line: line[0][0][0])
-    text = ''.join(text for _, (text, sure) in lines if sure >= .8)
-    found = re.fullmatch(r'UID\D?(\d{6,24})', re.sub(r'\s', '', text))
+    if frame is None:
+        return None
+    crop = crop_region(frame, UID_AREA, scale=2)
+    if not getattr(crop, 'size', 0):
+        return None
+    result = task.executor.ocr_lib('default').ocr(crop)
+    lines = sorted((result[0] if result else None) or (), key=lambda line: line[0][0][0])
+    text = ''.join(norm(text) for _, (text, sure) in lines if sure >= .8)
+    found = re.fullmatch(r'UID\D?([0-9]{6,24})', text)
     return found[1] if found else None
 
 
@@ -46,7 +49,7 @@ def crop_region(frame, area, *, scale=1):
     """裁出三通道区域；scale != 1 时按 INTER_CUBIC 缩放。"""
     x0, y0, x1, y1 = area
     crop = frame[y0:y1, x0:x1, :3]
-    if scale != 1:
+    if scale != 1 and getattr(crop, 'size', 0):
         import cv2
         crop = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
     return crop
@@ -73,6 +76,8 @@ def read(frame, task, area, *, scale=1, tilt=0, threshold=.8):
     """一小块里的文字：[(去空白的文字, 中心点)]。tilt 为字往右上斜多少度，转平后再读，中心点也是转平后的。"""
     x0, y0, x1, y1 = area
     crop = _tilt_crop(frame, (x0, y0, x1, y1), tilt) if tilt else crop_region(frame, (x0, y0, x1, y1), scale=scale)
+    if not getattr(crop, 'size', 0):
+        return []
     if tilt and scale != 1:
         import cv2
         crop = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
@@ -115,11 +120,27 @@ def region_text(frame, task, box):
     return ''.join(read_region_words(frame, task, *box))
 
 
+def _order_words(words):
+    items = list(words or ())
+    if len(items) < 2 or not all(hasattr(w, 'x') and hasattr(w, 'y') and hasattr(w, 'height') for w in items):
+        return items
+    rows = []
+    for w in sorted(items, key=lambda w: (w.y + w.height / 2, w.x)):
+        cy, band = w.y + w.height / 2, w.height * .5
+        if rows and abs(cy - rows[-1][0]) <= max(rows[-1][1], band):
+            rows[-1][2].append(w)
+        else:
+            rows.append((cy, band, [w]))
+    return [w for _, _, row in rows for w in sorted(row, key=lambda w: (w.x, w.y))]
+
+
 def _words(part, task):
     import cv2
+    if not getattr(part, 'size', 0):
+        return ()
     crop = cv2.resize(part, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
     words = task.ocr(frame=crop, threshold=.75, log=False, screenshot=False)
-    return tuple(norm(w.name) for w in words or ())
+    return tuple(norm(w.name) for w in _order_words(words))
 
 
 # 地图右侧详情的地区行：从定位图标右边读起；下边不含那行装饰小字，它在 2K 窗口里会多读出一个「L08」。
@@ -127,5 +148,5 @@ PLACE_LINE = 1412, 112, 1640, 151
 
 
 def region_is(frame, task, area, text):
-    """这一块读出来只有 text 一行。识别图差一点不到门槛时再看一眼用，不降门槛；没有文字识别时算没读到。"""
-    return callable(getattr(task, 'ocr', None)) and read_region_words(frame, task, *area) == (text,)
+    """这一块读出来拼在一起正好是 text。识别图差一点不到门槛时再看一眼用，不降门槛；没有文字识别时算没读到。"""
+    return bool(text) and callable(getattr(task, 'ocr', None)) and region_text(frame, task, area) == text

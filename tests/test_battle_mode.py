@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch, Mock
 
-from src.daily_flow.battle_mode import classify, switch_mode
+from src.daily_flow.battle_mode import classify, switch_mode, wait_page
 
 
 class BattleModeTest(unittest.TestCase):
@@ -13,6 +13,76 @@ class BattleModeTest(unittest.TestCase):
         self.assertEqual(classify(hit), ('world', None))
         seen.remove('hud_h')
         self.assertIsNone(classify(hit))
+
+    def test_world_esc_key_only_replaces_missed_esc_or_alt(self):
+        seen = {'hud_h', 'hud_tab'}
+        hit = lambda name, *args: (1, 1) if name in seen else None
+        self.assertIsNone(classify(hit))
+        self.assertIsNone(classify(hit, esc_key=lambda: False))
+        self.assertEqual(classify(hit, esc_key=lambda: True), ('world', None))
+        for missing in ('hud_h', 'hud_tab'):
+            seen.remove(missing)
+            self.assertIsNone(classify(hit, esc_key=lambda: True), missing)
+            seen.add(missing)
+        seen.add('hud_esc')
+        self.assertEqual(classify(hit, esc_key=self.fail), ('world', None))
+
+    def test_scrolled_mode_row_confirms_simple_and_keeps_click_policy_bounds(self):
+        def make_hit(positions):
+            def hit(name, x, y, r, b, threshold=.82):
+                point = positions.get(name.removeprefix('settings_'))
+                return point if point and x <= point[0] < r and y <= point[1] < b else None
+            return hit
+
+        base = {'title': (130, 45), 'close': (1846, 60), 'battle_title': (140, 80)}
+        # 滚动到 y=300 或 y=850 且目标状态已满足：确认后点固定位置的 close 按钮；需要点击行内控件时越界拒绝。
+        for row_y in (300, 850):
+            with self.subTest(row_y=row_y):
+                simple_row = make_hit({**base, 'mode_row': (120, row_y), 'simple': (1630, row_y)})
+                classic_row = make_hit({**base, 'mode_row': (120, row_y), 'classic_current': (1630, row_y)})
+                self.assertEqual(classify(simple_row), ('simple', (1846, 60)))
+                self.assertIsNone(classify(classic_row))
+                self.assertEqual(classify(classic_row, restore=True), ('close_classic', (1846, 60)))
+                self.assertIsNone(classify(simple_row, restore=True))
+        # 即使未滚动，越界点击坐标也一律拒绝（切换简化与改回经典路径一致）。
+        out_of_bounds = {**base, 'mode_row': (120, 547), 'classic_current': (1630, 547),
+                         'classic_selected': (1630, 630), 'simple_option': (1630, 750),
+                         'checked_upper': (1828, 630), 'empty_lower': (1828, 708)}
+        self.assertIsNone(classify(lambda n, *_: out_of_bounds.get(n.removeprefix('settings_'))))
+        restore_oob = {**base, 'mode_row': (120, 547), 'simple': (1630, 547),
+                       'classic_selected': (1630, 670), 'simple_option': (1630, 708),
+                       'checked': (1828, 708), 'empty': (1828, 630)}
+        self.assertIsNone(classify(lambda n, *_: restore_oob.get(n.removeprefix('settings_')), restore=True))
+        # 小幅偏移仍在 click_policy 允许区内：正常识别切换简化与改回经典。
+        shifted = {**base, 'mode_row': (120, 520), 'classic_current': (1630, 520)}
+        self.assertEqual(classify(make_hit(shifted)), ('classic', (1630, 520)))
+        dropdown = {**shifted, 'classic_selected': (1630, 607), 'simple_option': (1630, 681),
+                    'checked_upper': (1828, 607), 'empty_lower': (1828, 681)}
+        self.assertEqual(classify(make_hit(dropdown)), ('pick_simple', (1630, 681)))
+        restore_shifted = {**base, 'mode_row': (120, 520), 'simple': (1630, 520)}
+        self.assertEqual(classify(make_hit(restore_shifted), restore=True), ('open_simple', (1630, 520)))
+        restore_drop = {**restore_shifted, 'classic_selected': (1630, 607), 'simple_option': (1630, 681),
+                        'checked': (1828, 681), 'empty': (1828, 607)}
+        self.assertEqual(classify(make_hit(restore_drop), restore=True), ('pick_classic', (1630, 607)))
+
+    def test_wait_page_tolerates_small_jitter_and_rejects_sliding_frames(self):
+        # 1~2 像素模板抖动在 wait_page 与 go() 之间均视为已停稳。
+        screens = iter([('classic', (1630, 547)), ('classic', (1631, 548)), ('classic', (1630, 547)),
+                        ('pick_simple', (1630, 708)), ('pick_simple', (1631, 707)), ('pick_simple', (1630, 708)),
+                        ('simple', (1846, 60)), ('simple', (1846, 60)), ('simple', (1846, 60)),
+                        ('menu', (1558, 316)), ('menu', (1558, 316))])
+        sent = []
+        switch_mode(lambda: next(screens), lambda k, p: sent.append((k, p)), lambda _: None)
+        self.assertEqual([k for k, _ in sent], ['classic', 'pick_simple', 'simple'])
+        # 每帧滑移 5 像素（面板滑入中）与 None/坐标混杂不能当作已停稳。
+        now = [0.]
+        sliding = iter([('pick_simple', (1630, 703)), ('pick_simple', (1630, 708)),
+                        ('pick_simple', None), ('pick_simple', (1630, 708))])
+        with patch('src.daily_flow.battle_mode.monotonic', side_effect=lambda: now[0]), self.assertRaises(RuntimeError):
+            wait_page(lambda: next(sliding, None), lambda t: now.__setitem__(0, now[0]+t), 'pick_simple')
+        # #714 整数状态的页签/淡入元组也能稳定比对，不因非坐标第二项报错。
+        tabs = iter([('e', 597), ('e', 597), ('e', 687), ('e', 687)])
+        self.assertEqual(wait_page(lambda: next(tabs), lambda _: None, 'e', after=('e', 597)), ('e', 687))
 
     def test_dropdown_requires_current_and_both_confirmations(self):
         seen = {'title','battle_title','mode_row','classic_current','classic_selected',

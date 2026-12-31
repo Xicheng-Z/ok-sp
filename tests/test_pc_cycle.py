@@ -41,7 +41,7 @@ class PcCycleTests(unittest.TestCase):
         frame = SimpleNamespace(shape=(1080, 1920, 3))
         hits = {'hud_h'}
 
-        def find(_, features, spec, threshold):
+        def find(_, features, spec, threshold, **kwargs):
             return (1, 1) if spec.name.removeprefix('sp_auto_') in hits else None
 
         module = 'src.daily_flow.modules.pc_ui'
@@ -83,7 +83,7 @@ class PcCycleTests(unittest.TestCase):
         frame = np.zeros((1080, 1920, 3), np.uint8)
         frame[:100] = 120
         seen = {'sp_auto_hud_h', 'sp_auto_hud_alt'}
-        def find(_, features, spec, threshold):
+        def find(_, features, spec, threshold, **kwargs):
             if spec.name in seen or (spec.name == 'sp_auto_hud_tab' and
                                      spec.region[1] <= 984/1080 and spec.region[3] >= 1008/1080):
                 return (1842, 996)

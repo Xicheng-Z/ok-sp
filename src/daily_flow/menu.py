@@ -6,9 +6,15 @@ TODO_AREAS = ((501, 445, 619, 515), (627, 445, 706, 515), (737, 445, 816, 515),
               (517, 565, 596, 635), (627, 565, 706, 635), (737, 565, 816, 635))
 
 
-def first_page_mark(hit):
+def first_page_mark(hit, scales=(1.,)):
     # 邮件和齿轮在第二页也可能看得到，改用首页的侦探行令或城中大事。
-    return hit('pass_entry', 1395, 392, 1535, 516, .85) or hit('events_entry', 375, 445, 520, 512, .85)
+    # 2560×1440 和 1280×720 下入口的字缩放回来大 3%，门槛不变，由调用方决定要不要多比一档。
+    for scale in scales:
+        extra = {} if scale == 1. else {'scale': scale}
+        mark = (hit('pass_entry', 1395, 392, 1535, 516, .85, **extra)
+                or hit('events_entry', 375, 445, 520, 512, .85, **extra))
+        if mark:
+            return mark
 
 
 def todo_point(hit, scales=(1.,)):

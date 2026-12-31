@@ -90,6 +90,12 @@ class ReadingTests(unittest.TestCase):
                 words = (title, 519, 326), (text, 960, 526), *BUTTONS
                 self.assertIsNone(mode_prompt.cancel_button(picture(), Reader([w for w in words if w[0]])))
 
+    def test_split_or_reversed_title_boxes_are_joined_and_extra_text_rejected(self):
+        split = (('切换', 540, 326), ('模式', 500, 326), WORDS[1], *BUTTONS)
+        self.assertEqual(mode_prompt.cancel_button(picture(), Reader(split)), CANCEL)
+        extra = (('操作', 470, 326), ('模式切换', 520, 326), WORDS[1], *BUTTONS)
+        self.assertIsNone(mode_prompt.cancel_button(picture(), Reader(extra)))
+
     def test_both_buttons_must_be_read_at_their_places(self):
         head = WORDS[:2]
         for name, buttons in (('没有取消', BUTTONS[1:]), ('没有确认', BUTTONS[:1]),

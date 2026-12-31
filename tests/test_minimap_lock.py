@@ -241,6 +241,57 @@ class SettingsTests(unittest.TestCase):
             self.stopped()
         self.assertEqual(self.actions[3:], ['e'])
 
+    def test_finish_tolerates_two_pixel_jitter_and_stops_on_five_pixel_shift(self):
+        # 2px 正常抖动（A, B, A, A, A）在 wait_page 放行后，finish 复核也采用同一 STILL 容差，不误停。
+        jitter = iter([('fixed', (1829, 216)), ('fixed', (1831, 216)), ('fixed', (1829, 216))])
+
+        def jitter_other(frame, task, hit, hover):
+            if self.page == 'fixed' and not hover:
+                return next(jitter, ('fixed', (1829, 216)))
+            return self.other(frame, task, hit, hover)
+
+        with patch.object(lock, 'other', jitter_other):
+            self.start()
+        self.assertEqual(self.actions, ['esc', (1560, 315), (1225, 60), 'e', (1831, 216), (1628, 304),
+                                        'esc', 'esc', '走路'])
+
+        # 5px 偏移超过 STILL 容差，必须在点击前立即停手。
+        self.setUp()
+        shifted = iter([('fixed', (1829, 216)), ('fixed', (1829, 216)), ('fixed', (1834, 216))])
+
+        def shifted_other(frame, task, hit, hover):
+            if self.page == 'fixed':
+                return next(shifted, ('fixed', (1834, 216)))
+            return self.other(frame, task, hit, hover)
+
+        with patch.object(lock, 'other', shifted_other):
+            self.stopped()
+        self.assertEqual(self.actions[3:], ['e'])
+
+        # 悬停前（native.point 为 None）的 recheck 同样按 STILL 容差核对：0 -> 0 -> 2 -> 5px 必须停手不点。
+        self.setUp()
+        pre_hover = iter([0, 0, 2, 5, 5])
+        orig_send = self.run.native.send_reward_point
+
+        def send_with_point(action, point, guard):
+            self.run.native.point = None
+            guard()
+            self.run.native.point = point
+            orig_send(action, point, guard)
+            self.run.native.point = None
+
+        self.run.native.send_reward_point = send_with_point
+
+        def pre_hover_other(frame, task, hit, hover):
+            if self.page == 'fixed':
+                dx = next(pre_hover, 5)
+                return 'fixed', (1829 + dx, 216)
+            return self.other(frame, task, hit, hover)
+
+        with patch.object(lock, 'other', pre_hover_other):
+            self.stopped()
+        self.assertEqual(self.actions[3:], ['e'])
+
     def entries(self):
         from src.tasks import BountyTask, CombatTask, StreetHuntTask
 

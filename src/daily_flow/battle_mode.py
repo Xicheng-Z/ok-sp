@@ -17,6 +17,23 @@ from src.daily_flow.modules import fight_icon
 from src.daily_flow.key_vision import hud_key, key_inside
 
 MOVED = 6       # 光标停上去以后，要点的地方差不到这么多像素就算没动
+STILL = 2       # 还没悬停时连续两帧的模板抖动上限，避免把滑入中的面板当成已停稳
+
+
+def same_view(first, second, limit=STILL):
+    if first is None or second is None or first[0] != second[0]:
+        return False
+    p1, p2 = first[1], second[1]
+    if isinstance(p1, tuple) and isinstance(p2, tuple):
+        return len(p1) == 2 and len(p2) == 2 and max(abs(a - b) for a, b in zip(p1, p2)) <= limit
+    return p1 == p2
+
+
+_same_view = same_view
+
+
+def _in_box(point, left, top, right, bottom):
+    return left <= point[0] < right and top <= point[1] < bottom
 
 
 def simple_seen(task, native, *, seen=None):
@@ -31,8 +48,9 @@ def available():
     return any(Path('assets/templates').glob('sp_auto_settings_gear_1920x1080_*.png'))
 
 
-def classify(hit, bright_key=None, simple=None, tab_key=None, hover=False, *, e_key=None, restore=False):
-    """bright_key、tab_key、simple、e_key：H 键、Tab 键、「简化模式」和 E 键的模板没过线时，各自的补充核对。
+def classify(hit, bright_key=None, simple=None, tab_key=None, hover=False, *, e_key=None, esc_key=None,
+             menu_scales=(1.,), restore=False):
+    """bright_key、tab_key、simple、e_key、esc_key：H、Tab、「简化模式」、E 和 Esc/Alt 模板没过线时，各自的补充核对。
 
     hover：光标正停在「简化模式」那一行上。整行会变亮，右边的空圈认不出，只看其余几处。"""
     def s(name, *box, threshold=.82):
@@ -45,35 +63,45 @@ def classify(hit, bright_key=None, simple=None, tab_key=None, hover=False, *, e_
         if not s('battle_title', 90, 52, 209, 118):
             tab = s('battle_tab', 524, 31, 1256, 96, threshold=.71)
             return ('settings', tab) if tab else None
-        # 滚动后不再以原行的坐标操作。
-        if not s('mode_row', 37, 510, 222, 587):
+        # 先看默认行，滚动或偏移时在 150..880 内按相对偏移核对；需要点击时仍受 click_policy 固定区域约束。
+        row = s('mode_row', 37, 510, 222, 587) or s('mode_row', 37, 150, 222, 880)
+        if not row:
             return None
-        classic = s('classic_current', 1544, 510, 1715, 587)
-        simple = s('simple', 1544, 510, 1715, 587)
+        dy = row[1] - 547
+
+        def at(name, x, y, r, b, threshold=.82):
+            return s(name, x, y+dy, r, b+dy, threshold=threshold)
+
+        classic = at('classic_current', 1544, 510, 1715, 587)
+        simple = at('simple', 1544, 510, 1715, 587)
         if bool(simple) == bool(classic):
             return None
-        upper = s('classic_selected', 1550, 607, 1715, 662)
-        lower = s('simple_option', 1550, 680, 1715, 737)
+        upper = at('classic_selected', 1550, 607, 1715, 662)
+        lower = at('simple_option', 1550, 680, 1715, 737)
         if upper or lower:
             if not (upper and lower):
                 return None
             if restore:
-                if (simple and s('checked', 1800, 685, 1858, 734, threshold=.85)
-                        and (hover or s('empty', 1800, 612, 1858, 659, threshold=.85))):
-                    return 'pick_classic', upper
+                if (simple and at('checked', 1800, 685, 1858, 734, threshold=.85)
+                        and (hover or at('empty', 1800, 612, 1858, 659, threshold=.85))):
+                    return ('pick_classic', upper) if _in_box(upper, 1550, 607, 1715, 662) else None
                 return None
-            if (classic and s('checked_upper', 1800, 612, 1858, 659, threshold=.85)
-                    and (hover or s('empty_lower', 1800, 685, 1858, 734, threshold=.85))):
-                return 'pick_simple', lower
-            if (simple and s('checked', 1800, 685, 1858, 734, threshold=.85)
-                    and s('empty', 1800, 612, 1858, 659, threshold=.85)):
-                return 'fold', simple
+            if (classic and at('checked_upper', 1800, 612, 1858, 659, threshold=.85)
+                    and (hover or at('empty_lower', 1800, 685, 1858, 734, threshold=.85))):
+                return ('pick_simple', lower) if _in_box(lower, 1550, 680, 1715, 737) else None
+            if (simple and at('checked', 1800, 685, 1858, 734, threshold=.85)
+                    and at('empty', 1800, 612, 1858, 659, threshold=.85)):
+                return ('fold', simple) if _in_box(simple, 1544, 510, 1715, 587) else None
             return None
         if restore:
-            return ('open_simple', simple) if simple else ('close_classic', close)
-        return ('simple', close) if simple else ('classic', classic)
+            if classic:
+                return 'close_classic', close
+            return ('open_simple', simple) if _in_box(simple, 1544, 510, 1715, 587) else None
+        if simple:
+            return 'simple', close
+        return ('classic', classic) if _in_box(classic, 1544, 510, 1715, 587) else None
 
-    if hit('menu_anchor',250,255,475,355,.84) and first_page_mark(hit):
+    if hit('menu_anchor',250,255,475,355,.84) and first_page_mark(hit, menu_scales):
         gear = s('gear', 1519, 281, 1600, 359)
         return ('menu', gear) if gear else None
     if ((s('simple_hud', 1730,483,1906,536,threshold=.70) or simple and simple())
@@ -84,7 +112,8 @@ def classify(hit, bright_key=None, simple=None, tab_key=None, hover=False, *, e_
             and (hit('hud_tab',1780,1008,1895,1069,.80) or hit('hud_tab',1780,966,1895,1027,.80)    # 骑着马时高一格
                  or hit('hud_j',38,134,108,220,.81)
                  or tab_key and tab_key())
-            and (hit('hud_esc',1780,77,1895,135,.81) or hit('hud_alt',1780,77,1895,135,.81))):
+            and (hit('hud_esc',1780,77,1895,135,.81) or hit('hud_alt',1780,77,1895,135,.81)
+                 or esc_key and esc_key())):
         return 'world', None
     return None
 
@@ -136,9 +165,9 @@ def wait_page(read, sleep, *pages, after=None):
         current = read()
         if before != recoveries():
             previous = None
-        if current and current != after and current[0] in pages and previous == current:
+        if current and not _same_view(current, after) and current[0] in pages and _same_view(previous, current):
             return current
-        if current != previous:
+        if current != previous and not _same_view(current, previous):
             end = min(start+16, max(end, monotonic()+3))
         previous = current
         sleep(.10)
@@ -160,7 +189,7 @@ class _RestoreSkipped(RuntimeError):
 def switch_mode(read, send, sleep, *, return_world=False, allow_combat=False, finish=None,
                 restore=False, changed_to_simple=None, confirmed_classic=None):
     def go(view, *destinations):
-        if read() != view:
+        if not _same_view(read(), view):
             raise RuntimeError('设置页面或按钮已变化，未继续点击')
         send(*view)
         return wait_page(read, sleep, *destinations, after=view)
@@ -254,16 +283,17 @@ def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None
         seen = set()
         screen = frame
 
-        def hit(key,x,y,r,b,threshold):
+        def hit(key,x,y,r,b,threshold,**part):
             nonlocal screen
             spec = Feature('sp_auto_'+key,(x/1920,y/1080,r/1920,b/1080))
-            point = unique_hit(screen, features, spec, threshold)
+            point = unique_hit(screen, features, spec, threshold, **part)
             if not point and not recognize and key in ('settings_empty', 'settings_empty_lower'):
                 # 900p 放大后空圈会错半个像素，和键帽一样放大对齐，仍要认到空圈。
                 ring = features.feature_dict.get(spec.name)
                 return ring and key_inside(screen, ring.mat, (x+10, y+7, r-10, b-7))
             if point:
-                seen.add(key)
+                if key != 'settings_mode_row' or (y, b) == (510, 587):
+                    seen.add(key)
                 if key == 'settings_title' and not recognize:
                     # 四张设置页上，页名白字的蓝绿红峰值约为 231、250、255。
                     white = frame[65:94, 108:158, :3].max((0, 1))
@@ -282,7 +312,9 @@ def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None
             return point
         view = recognize(frame, hit) if recognize else classify(
             hit, lambda: hud_key(frame, features), lambda: fight_icon.simple_mode(frame),
-            tab_key=lambda: hud_key(frame, features, 'hud_tab'), hover=hover, restore=restore)
+            tab_key=lambda: hud_key(frame, features, 'hud_tab'), hover=hover,
+            esc_key=lambda: hud_key(frame, features, 'hud_esc') or hud_key(frame, features, 'hud_alt'),
+            menu_scales=(1., 1.03), restore=restore)
         if restore and previous is None:
             from src.daily_flow.modules.pc_ui import read_pc
             from src.daily_flow.modules.reward_types import HOME, MENU
@@ -310,8 +342,9 @@ def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None
             raise RuntimeError('未确认简化战斗界面，未发送战斗按键。请先开启简化模式')
 
         def recheck():
-            page, at = read(hover=point is not None) or (None, None)
-            if page != key or point is not None and (at is None or max(abs(a-b) for a, b in zip(at, point)) > MOVED):
+            hover = point is not None and getattr(native, 'point', None) is not None
+            limit = MOVED if hover else STILL
+            if not _same_view(read(hover=hover), (key, point), limit):
                 raise RuntimeError('设置页面或按钮已变化，未继续点击')
 
         if key in ('q', 'e'):

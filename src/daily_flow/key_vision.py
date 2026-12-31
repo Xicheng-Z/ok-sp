@@ -27,12 +27,16 @@ KEY_INSIDE = .93
 
 
 def hud_key(frame, features, name='hud_h'):
-    """整块 H 或 Tab 模板没过线时的补充判断：键帽底板半透明，多云天空或强光会拉低整块得分。"""
+    """整块 H、Tab、Esc 或 Alt 模板没过线时的补充判断：键帽底板半透明，多云天空或强光会拉低整块得分。"""
     feature = getattr(features, 'feature_dict', {}).get('sp_auto_'+name)
-    if name == 'hud_tab' and feature is not None:
+    if feature is None:
+        return False
+    if name == 'hud_tab':
         # Tab 外框更宽，只比中间的字。720p 整块 0.737，去掉四边后 0.957。骑着马时高一格。
         return any(key_inside(frame, feature.mat, (1812, y, 1873, y+40), slice(4, -4), slice(4, -4)) for y in (1018, 976))
-    return feature is not None and key_inside(frame, feature.mat)
+    if name in ('hud_esc', 'hud_alt'):
+        return key_inside(frame, feature.mat, (1802, 82, 1873, 127), slice(4, -4), slice(4, -4))
+    return key_inside(frame, feature.mat)
 
 
 def prompt_key(frame, template):

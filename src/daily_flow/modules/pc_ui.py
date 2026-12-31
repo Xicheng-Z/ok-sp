@@ -114,7 +114,7 @@ def read_pc(frame, task, features, mode, *, read_page=None, exit_page=None):
 
     menu = hit('menu_anchor', 250, 255, 475, 355, threshold=.84)
     # 没看到 MENU 时，旧位置的背包仍拦住底层大世界识别。
-    label = first_page_mark(hit) if menu else hit('menu_label', 490, 568, 632, 644, threshold=.82)
+    label = first_page_mark(hit, (1., 1.03)) if menu else hit('menu_label', 490, 568, 632, 644, threshold=.82)
     h = hit('hud_h', 310, 25, 365, 88, threshold=.80) or hud_key(frame, features)
     # 收起和展开都保留右下角 Tab。Tab 被遮挡时仍可用左侧任务图标。
     # 骑着马时最下面多一行「自由观察」，Tab 高一格。

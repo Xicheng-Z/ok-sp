@@ -69,6 +69,6 @@ class Balance(NamedTuple):
 
 def parse_balance(text, digits=3):
     """余额和上限两边都要读全。上限是整十数，使用补给后余额可能超过上限。"""
-    match = re.fullmatch(rf'([0-9]{{1,{digits}}})/([1-9][0-9]0)', text.strip())
+    match = re.fullmatch(rf'([0-9]{{1,{digits}}})\s*/\s*([1-9][0-9]0)', normalize('NFKC', text or '').strip())
     if match:
         return Balance(int(match[1]), int(match[2]))
