@@ -373,7 +373,7 @@ class PlayTests(unittest.TestCase):
     def test_missing_finish_waits_or_skips_and_ambush_uses_slot(self):
         for mark, limit in (('?', RECOVER), ('', LIT_WAIT)):
             play = Play(axis.parse(f'队伍: 灰姑娘, 汀思黎\n1 处决{mark}\n2 奇袭, 普攻 3秒'))
-            moves = [play.next(Seen(1, skill=True, ultimate=True, finish=False), n/10)
+            moves = [play.next(Seen(1, skill=True, ultimate=True, finish=False, full=True), n/10)
                      for n in range(round(limit*10)+3)]
             self.assertNotIn('f', moves)
             self.assertAlmostEqual(moves.index('2')/10, limit, delta=.11)

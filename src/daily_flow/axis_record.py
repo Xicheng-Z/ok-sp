@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from statistics import median
 
-from src.daily_flow.axis import Axis, AxisError, EMPTY, KINDS, Step, check, official
+from src.daily_flow.axis import Axis, AxisError, DEFENCE, EMPTY, KINDS, Step, check, official
 from src.daily_flow.axis_follow import DARK, REFUSED
 from src.daily_flow.axis_play import JOINED, LANDED, SETTLE, TAP, Play, Seen
 from src.daily_flow.axis_sender import Replay
@@ -126,10 +126,10 @@ class Recording:
             if i < 0:
                 self.reasons['还没看到战斗'] += 1
                 continue
-            _, seen, dodge = self.pictures[i]
+            _, seen, _ = self.pictures[i]
             fresh = at-times[i] <= DARK
-            if key == 'rmb' or key == 'shift' and fresh and dodge:
-                self.reasons['化解' if key == 'rmb' else '提示闪避'] += 1
+            if key in DEFENCE:      # 什么时候要挡、要躲每次都不一样，不当成固定的一步
+                self.reasons['化解' if key == 'rmb' else '闪避'] += 1
                 continue
             if not slot:
                 slot = next((self.pictures[j][1].slot for j in range(i, -1, -1) if self.pictures[j][1].slot), None)
@@ -161,8 +161,6 @@ class Recording:
                 last[slot, key] = at
                 if key == 'e' and up-at >= GAP-1e-6:
                     kind = 'hold_skill'
-            elif key == 'shift':
-                kind = 'dodge'
             else:
                 kind = 'lmb'
             actions.append(Action(kind, slot, at, up))

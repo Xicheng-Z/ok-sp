@@ -61,6 +61,7 @@ class Sender:
         self.before, self.lost = offline(), 0.
         self.closed = False
         self.defending = False
+        self.hands = None
         self.released = None
         self.attacks = self.presses = 0
 
@@ -84,16 +85,17 @@ class Sender:
     def reaction(self, down):
         """玩家按住右键或 Shift 时，立即松键，不等下一帧。"""
         if down:
+            self.defence = 'parry' if self.hands and ('mouse', 4) in self.hands.defending else 'dodge'
             self.defending = True
             self.pause()
         else:
-            self.defended()
+            self.defended(self.defence)
             self.defending = False
 
-    def defended(self):
+    def defended(self, action='dodge'):
         with self.wake:
             self.released = self.now()
-            self.play.defended()
+            self.play.defended(action, self.released)
 
     def reconnected(self):
         """断线时键已松开、计划已清空。从断线前那一刻接着走，领取记录重新核对。"""
@@ -131,7 +133,7 @@ class Sender:
             if before and step is None:
                 keep.clear()  # 切人失败可能跳过松手那格，先松开再普攻。
             for key in keys:
-                if key == 'left' and (clicked or step and step.taps and not self.play.tapping):
+                if key == 'left' and (clicked or step and step.taps and not step.staged and not self.play.tapping):
                     events.insert(0, Event(now, key, False, self.play.track.n))
                     continue
                 if key in keep:
@@ -255,7 +257,7 @@ class Sender:
             return max(0., min(.025, end-now))
         event = self.queue[0]
         step = self.play.track.step
-        counted = step and step.taps
+        counted = step and step.taps and not step.staged
         if event.down and event.key == 'left' and counted:
             # 上一格的左键也可能刚刚才松开，不能紧接着按。
             left = self.late_release + min(.05, step.seconds/step.taps/2) - now

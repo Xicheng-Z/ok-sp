@@ -95,10 +95,11 @@ class EntryTests(Setup):
         start = self.now
         for i in range(1, 68):
             self.now = start+i/20
-            self.state.update(skill_ready=i == 25, skill_dim=i >= 37, ultimate_dim=1 < i < 37)
+            self.state.update(skill_ready=i == 25, skill_dim=i >= 37, ultimate_dim=1 < i < 37,
+                              finish=True if i in (31, 62) else None)
             self.task.run()
-        for at, key, duration in ((0, 'lmb', 1.25), (1.25, 'e', .05), (1.55, 'shift', .05),
-                                  (1.85, 'lmb', 1.25), (3.10, 'shift', .05)):
+        for at, key, duration in ((0, 'lmb', 1.25), (1.25, 'e', .05), (1.55, 'f', .05),
+                                  (1.85, 'lmb', 1.25), (3.10, 'f', .05)):
             self.task.pressed(key, start+at)
             self.task.released(key, start+at+duration)
         self.task.stop_recording()
@@ -108,7 +109,7 @@ class EntryTests(Setup):
         self.assertEqual(raw.pictures[1][1], Seen(1))
         self.assertEqual(raw.pictures[2][1], Seen(1, ultimate_dark=True))
 
-    def test_first_clear_wheel_fills_names_and_shift_needs_a_prompt_to_be_omitted(self):
+    def test_first_clear_wheel_fills_names_and_shift_is_omitted_with_or_without_prompt(self):
         wheel = SimpleNamespace(members=('cinderella', 'cordelia', 'cynthia-ii', 'gratia'))
         reader = SimpleNamespace(recognize_wheel=lambda *a, **k: wheel)
         self.enterContext(patch.object(module.team_wheel, '_people', lambda: reader))
@@ -127,10 +128,16 @@ class EntryTests(Setup):
         self.task.pressed('f', self.now)
         self.now += .4
         self.task.pressed('shift', self.now)
+        self.task.released('shift', self.now+.05)
+        self.state.update(finish=False, skill_ready=True)
+        self.now += .4
+        self.task.run()
+        self.task.pressed('e', self.now)
         self.task.stop_recording()
         self.assertEqual(raw.team, TEAM)
-        self.assertEqual(steps(raw.order()), [('switch', 2), ('finish', 0), ('wait', .1), ('dodge', 0)])
-        self.assertEqual(raw.omitted, 1)
+        self.assertEqual(steps(raw.order()), [('switch', 2), ('finish', 0), ('wait', .5), ('skill', 0)])
+        self.assertEqual(raw.omitted, 2)
+        self.assertEqual(raw.reasons['闪避'], 2)
         self.assertIn('核对没有算进去', raw.report)       # 录的时候出过提示，不能说时间完全一致
 
     def test_settlement_and_f10_cut_off_held_button_without_engaging(self):

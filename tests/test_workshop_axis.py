@@ -102,7 +102,7 @@ class ReadTests(TestCase):
             wa.read(payload('队伍: 灰姑娘\n1 技能{' + '字'*21 + '}'))
 
     def test_counts_need_a_normal_attack_and_enough_time(self):
-        for text in ('普攻 0下 1秒', '等待 3下 2秒', '普攻 2下', '普攻 2下 0.01秒', '普攻 1.2下 1秒'):
+        for text in ('普攻 0下 1秒', '等待 3下 2秒', '普攻 2下 0秒', '普攻 2下 0.01秒', '普攻 1.2下 1秒'):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 wa.read(payload('队伍: 灰姑娘\n1 '+text))
         found = axis.parse('队伍: 灰姑娘\n1 普攻 4下 1.05秒{起手}, 普攻 0.13秒')

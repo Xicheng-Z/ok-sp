@@ -1320,8 +1320,8 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                         started = attack_hold.start(native, guard)
                     else:
                         send_action(native, action, guard, on_attempt=attempted)
-                        if sender is not None and action in OPTIONAL:
-                            sender.defended()
+                        if sender is not None and (action in OPTIONAL or action == 'finish'):
+                            sender.defended(action)
                 except CursorCovered as error:
                     decision.not_sent(action)
                     wait_cover(error)

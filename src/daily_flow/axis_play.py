@@ -63,12 +63,13 @@ class Play:
     def fresh(self, spent=0.):
         """当前这步重新开始。玩家打过一阵、程序再接手时也调用，spent 是这一步已经打了多久。"""
         self.started = None
+        self.waited_full = False
         self.spent = spent
         self.pressed = None   # 最近一次为这一步按键的时刻
         self.sent = False
         self.tries = 0
         step = self.track.step
-        self.hits = sum(i*step.seconds < spent*step.taps for i in range(step.taps)) if step else 0
+        self.hits = sum(i*step.seconds < spent*step.taps for i in range(step.taps)) if step and not step.staged else 0
         self.down = False     # 普攻已经按下，松开才计数
         self.due = None
         self.unlit = False
@@ -79,7 +80,7 @@ class Play:
     @property
     def tapping(self):
         """计次普攻的这一下已经按下，还没松开。"""
-        return bool(self.down and self.track.step and self.track.step.taps)
+        return bool(self.down and self.track.step and self.track.step.taps and not self.track.step.staged)
 
     def reconnected(self):
         """断线时键已松开。按到一半的长按不能接着算，重新看亮没亮、从头按满；其余步骤原样往下走。"""
@@ -153,6 +154,8 @@ class Play:
                     elapsed = now-self.due-LANDED
             if wait and self.sent and not self.away and step.kind in ('skill', 'ultimate', 'finish', 'dodge'):
                 elapsed = max(0., now-self.pressed-(JOINED if self._hurry() else SETTLE))
+            if step.kind == 'ultimate' and self.pressed is not None:
+                self.track.ultimate(now)
             self._go(self.track.n+1)
             self.spent = elapsed
         return 'attack'
@@ -165,7 +168,7 @@ class Play:
             self.down = False
         if self.started is not None:
             self.spent = now-self.started
-        if self.track.step and self.track.step.seconds:
+        if self.track.step and (self.track.step.seconds or self.track.step.staged):
             self.last = None
         if not self.sent:
             self.pressed, self.tries = None, 0
@@ -182,9 +185,9 @@ class Play:
             self._go(self.axis.entry(self.track.n))
         return True
 
-    def defended(self):
+    def defended(self, action='dodge', now=None):
         self.unsettled = None
-        to = self.track.restart(self.hits)
+        to = self.track.restart(self.hits, action, self.spent, now if now is not None else self.last or 0.)
         if to is not None:
             self._go(to)
         elif self.track.step and self.track.step.taps:
@@ -202,7 +205,7 @@ class Play:
                 self.tapped = event.at
                 step = self.track.step
                 # 经典模式的自动连点也逐下计数。简化模式按住时看不出打了几下。
-                self.down = bool(step and (step.taps or step.kind == 'attack' and not self.simple))
+                self.down = bool(step and not step.staged and (step.taps or step.kind == 'attack' and not self.simple))
             elif self.down:
                 self.hits += 1
                 self.down = False
@@ -250,6 +253,10 @@ class Play:
                     continue
                 if self.absent.get(step.slot, 0) > at:
                     break
+                if step.kind == 'ambush' and (move == 'attack' if current else not seen.full):
+                    if current and not self.axis.holding(n):
+                        self._filler(events, now, simple)
+                    break
                 if not current or move == step.key or self.pressed is None:
                     tap(max(at, self.switched+SWITCH_APART+.02), step.key)
                 break
@@ -261,6 +268,23 @@ class Play:
                         self._filler(events, now, simple)
                     break
                 start = at-self.spent if current else at
+                if step.staged:
+                    _, last, duration = self.track.stages(n, start)
+                    if current:
+                        self.started = start
+                    end = start+duration
+                    if simple:
+                        add(at, 'left', True)
+                        add(end, 'left')
+                    else:
+                        t = max(at, self.tapped+TAP)
+                        while t <= start+last+TAP+1e-7 and t < limit-1e-7:
+                            tap(t, 'left', end)
+                            t += TAP
+                    at = end
+                    n += 1
+                    add(at)
+                    continue
                 if step.taps:
                     interval = step.seconds/step.taps
                     first = self.hits if current else 0
@@ -334,6 +358,13 @@ class Play:
             to = next((i for i in self.track.ahead() if self.axis.at(i).switches), len(self.axis.steps))
             self._go(to-1)
             return None
+        if step.kind == 'ambush' and self.pressed is None and not self.waited_full:
+            if not seen.full and self.spent+1e-7 < LIT_WAIT:
+                return 'attack'
+            if not seen.full:
+                self._note('奇袭技等了 12 秒圆盘还没满，直接切人')
+            self.waited_full = True
+            self.spent, self.started = 0., None
         if self.pressed is not None:
             waited = taken-self.pressed
             if waited < SWITCH_GAP or seen.slot is None:
@@ -353,6 +384,11 @@ class Play:
                     self.pressed = now
                     return 'shift'
                 return 'idle' if now-self.pressed+1e-7 < (JOINED if self._hurry() else SETTLE) else None
+            if step.staged:
+                _, last, duration = self.track.stages(self.track.n, now-self.spent)
+                if self.spent+1e-7 >= duration:
+                    return None
+                return 'attack' if self.simple or self.spent <= last+TAP+1e-7 else 'idle'
             if self.hits < step.taps:
                 return 'attack'
             if self.spent >= step.seconds or step.kind == 'gauge' and seen.full:

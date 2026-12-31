@@ -473,6 +473,7 @@ class AxisAssist:
         detector.start(classic_combat.pid_from_native(native))
         try:
             with axis_keys.Hands(self._play.track, sender.reaction) as hands:
+                sender.hands = hands
                 self._listen(False)  # 接下来的按键是程序自己按的，玩家的手由 hands 盯着
                 with self._lock:
                     self._play.fresh(self._follow.give(monotonic()))
@@ -579,7 +580,8 @@ class AxisAssist:
                 step = play.axis.at(n)
                 if step is None:
                     return axis_overlay.View(None, words=NORMAL)
-                share = min(1., play.spent/step.seconds) if step.seconds else 0.
+                duration = play.track.stages(n, (play.last or 0.)-play.spent)[2] if step.staged else step.seconds
+                share = min(1., play.spent/duration) if duration else 0.
                 time, words = self._note
                 return axis_overlay.View(play.axis, n, share, words=words if now-time < SHOWN else '')
             share, slip = follow.tick(now), follow.slip
