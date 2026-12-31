@@ -1945,9 +1945,19 @@ class ChildSessionRuntimeTests(unittest.TestCase):
                 from ok.task.TaskExecutor import TaskExecutor
                 self.task_executor = object.__new__(TaskExecutor)
                 self.app = SimpleNamespace(start_controller=object.__new__(StartController))
-                self.device_manager = fake_manager(config)
-                self.device_manager.config["capture"] = "ChildSession"
-                self.global_config = SimpleNamespace(get_config=lambda options: {"Start/Stop": "None"},
+                from ok.device import DeviceManager as devices
+                saved = dict(preferred='pc', capture='ChildSession', interaction='ChildSession')
+                with (patch.object(devices, 'Config', return_value=saved), patch.object(devices, 'Handler'),
+                      patch.object(devices, 'HwndWindow'), patch.object(devices, 'IS_WINDOWS', True),
+                      patch.object(devices, '_running_in_child_session', return_value=False)):
+                    self.device_manager = dm = devices.DeviceManager(config)
+                # 保留框架 set_capture / _sync_start，模拟设备异步队列，避免接触真实窗口。
+                dm.do_start = Mock()
+                dm.refresh = Mock(side_effect=lambda: dm.device_dict.update(pc={'device': 'windows', 'imei': 'pc'}))
+                dm.handler.post.side_effect = lambda fn, **kw: True if kw else (fn() or True)
+                self.args = {}
+                self.should_init_task_manager_headless = lambda: False
+                self.global_config = SimpleNamespace(get_config=lambda options: {"启动助手后自动运行一键日常": True},
                                                      config_options={"ok-sp": SimpleNamespace(config_type={})})
         def fake_ok(config):
             seen["config"] = config
@@ -1963,7 +1973,12 @@ class ChildSessionRuntimeTests(unittest.TestCase):
              patch("ok.ui.qt.common.config.cfg", SimpleNamespace(path="exists")), \
              patch("ok.ui.qt.common.config.Language", SimpleNamespace(CHINESE_SIMPLIFIED=1)), \
              patch.object(Path, "exists", return_value=True):
-            app = main.create_app(build_config("x.exe", child_session=child_session_config()))
+            from src.windows import connect_child_session
+            with patch('src.daily_timer_start.listen'):
+                app = main.create_app(connect_child_session())
+        self.assertEqual(app.args, {'task': 'DailyUnifiedTask'})
+        self.assertEqual(app.device_manager._ok_switch_applied_seq, 1)
+        app.device_manager.refresh.assert_called_once_with()
         self.assertTrue(seen["agent"].endswith("child_session_agent.py"))
         # The saved mode is switched through the guarded setter, never forced for the whole run.
         self.assertEqual(app.device_manager.config["capture"], "WGC")

@@ -29,6 +29,19 @@ class DailyStartupTests(TestCase):
             apply_daily_startup(app, cfg)
             self.assertEqual(app.args.get('task'), expected)
 
+    def test_restore_must_complete_before_auto_daily(self):
+        cfg = dict(oksp_start_from_ui=True, child_session=True, onetime_tasks=[('daily', 'DailyUnifiedTask')])
+        for enabled, failed in [(True, False), (True, True), (False, False)]:
+            dm = NS(child_session_config=True, _active_capture=lambda: 'WGC', _ok_switch_seq=1,
+                    _ok_switch_applied_seq=0, _ok_switch_failed=failed, get_preferred_device=lambda: 'pc')
+            calls = []
+            dm._sync_start = lambda: calls.append('wait')
+            app = NS(global_config=NS(get_config=lambda name: {'启动助手后自动运行一键日常': enabled}),
+                     args={}, device_manager=dm)
+            apply_daily_startup(app, cfg, restoring_host=True)
+            self.assertEqual(calls, ['wait'] if enabled and not failed else [])
+            self.assertEqual(app.args, {})
+
     def test_normal_gui_only(self):
         options = {'启动助手后自动运行一键日常': True}
         app = NS(global_config=NS(get_config=lambda name: options))

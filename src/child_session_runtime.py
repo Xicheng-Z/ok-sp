@@ -2873,6 +2873,8 @@ def activate_initial_capture(device_manager):
     """普通启动始终使用宿主截图，避免沿用上次退出时的子会话。"""
     if device_manager.get_preferred_capture() == CHILD_SESSION:
         device_manager.set_capture("WGC")
+        return True
+    return False
 
 
 def prepare_device_manager(device_manager):

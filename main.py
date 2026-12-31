@@ -59,7 +59,6 @@ def create_app(config, close=None):
     else:
         from src.startup import create
         app = create(OK, config, close)
-    apply_daily_startup(app, config)
     if config.get('oksp_start_from_ui') and app.should_init_task_manager_headless():
         # 无界面模式不会触发 Preview.on_show_main_window。
         from src.windows import install_game_start
@@ -75,25 +74,37 @@ def create_app(config, close=None):
         options['Auto Resize Game Window'] = False
         options[CREATE_DESKTOP_SHORTCUT] = False
         options[CREATE_START_MENU_SHORTCUT] = False
+    restoring_host = False
     if config.get('child_session') and app.task_executor is not None:  # 安装路径不支持时 OK 不建执行器
         from src.child_session_runtime import activate_initial_capture, prepare_child_app, prepare_device_manager
         prepare_child_app(app)
         prepare_device_manager(app.device_manager)
-        activate_initial_capture(app.device_manager)
+        restoring_host = activate_initial_capture(app.device_manager)
+    apply_daily_startup(app, config, restoring_host=restoring_host)
     return app
 
 
-def apply_daily_startup(app, config):
-    if config.get('child_session'):
-        from src.config import host_input_ready
-        dm = getattr(app, 'device_manager', None)
-        if dm is None or not host_input_ready(dm):
-            return
-    if (config.get('oksp_start_from_ui')
+def apply_daily_startup(app, config, *, restoring_host=False):
+    if not (config.get('oksp_start_from_ui')
             and not app.args.get('task') and not app.args.get('headless')
             and any(name == 'DailyUnifiedTask' for _, name in config.get('onetime_tasks', ()))
             and app.global_config.get_config('高级').get('启动助手后自动运行一键日常') is True):
-        app.args['task'] = 'DailyUnifiedTask'
+        return
+    if config.get('child_session'):
+        from src.config import host_input_ready
+        dm = getattr(app, 'device_manager', None)
+        if dm is None:
+            return
+        if restoring_host and not host_input_ready(dm):
+            # set_capture 异步切换。只为已授权的自动日常等待本次 WGC 恢复。
+            if dm._ok_switch_failed or dm._active_capture() != 'WGC':
+                return
+            if dm.get_preferred_device() is None:
+                dm.refresh()
+            dm._sync_start()
+        if not host_input_ready(dm):
+            return
+    app.args['task'] = 'DailyUnifiedTask'
 
 
 def register_tasks(config, *, combat=False, activities=False):
