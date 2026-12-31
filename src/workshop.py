@@ -1,4 +1,5 @@
 """创意工坊目录。只读数据，浏览时不下载或导入插件代码。"""
+from functools import cached_property
 from dataclasses import dataclass, field, fields
 import hashlib
 import json
@@ -47,11 +48,17 @@ class Plugin(WorkInfo):
     def release(self):
         return f'https://github.com/{self.repo}/releases/tag/{self.version}'
 
-    def matches(self, query, category=''):
+    @cached_property
+    def _search_text(self):
         fields = (self.id, self.name, self.description, self.category, self.repo or 'OK-SP 随包示例')
-        haystack = ' '.join(fields).casefold()
-        return (not category or self.category == category) and all(
-            word in haystack for word in query.casefold().split())
+        return ' '.join(fields).casefold()
+
+    def matches(self, query, category=''):
+        if category and category != self.category:
+            return False
+        if not query:
+            return True
+        return all(word in self._search_text for word in query.casefold().split())
 
 
 # 示例代码随主程序审核、分发。远程目录不可指定本地路径或覆盖这些 ID。

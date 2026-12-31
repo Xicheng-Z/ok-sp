@@ -5,6 +5,7 @@
 """
 from dataclasses import dataclass, replace
 from enum import Enum
+from functools import cache
 import re
 from unicodedata import normalize
 from urllib.parse import unquote
@@ -267,7 +268,7 @@ HELD_ADVICE = '请松开提示中的键。如果没按住，逐个按一下再�
 # 共享预算（#374）已确认不够的原文，见 ResourceBudget.exhausted。
 SHARED_END = r'(?:共享额度剩余 \d+，不足 \d+|余额 \d+ 扣除 \d+ 后低于预留 \d+)'
 HOTEL_SHORT = r'(?:精力 \d+ 不够.{1,8}的 \d+|' + SHARED_END + ')'
-KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kind, reason, action in (
+_KNOWN_PATTERNS = (
     (r'[\u4e00-\u9fff]{1,20}有一笔没核清', Kind.NOT_RUN, None, PENDING_ACTION),
     (r'(?:(?:开始前|做完后)没有回到大世界：)?' + UNCLAIMED, Kind.STOPPED, None, PENDING_ACTION),
     # 窗口与接管
@@ -871,7 +872,22 @@ KNOWN = tuple((re.compile(pattern, re.S), kind, reason, action) for pattern, kin
     (r'周本平滑转向尺寸不明|周本平滑转向步长无效|周本连续扫描尺寸不明|周本连续扫描参数无效|周本抬头尺寸不明', _S, None, ''),
     (r'周本平滑转向起点被遮挡，未调整视角|周本平滑转向鼠标未回中，未调整视角|周本连续扫描起点被遮挡，未调整视角'
      r'|周本连续扫描鼠标未到起点，未调整视角|周本抬头回中坐标核对失败或被遮挡，未调整视角|周本抬头鼠标回中未确认，未调整视角', _F, None, ''),
-))
+)
+
+
+@cache
+def _known():
+    """首次解释停止原因时再编译规则，正常启动不需要编译数百个表达式。"""
+    return tuple((re.compile(pattern, re.S), kind, reason, action)
+                 for pattern, kind, reason, action in _KNOWN_PATTERNS)
+
+
+def __getattr__(name):
+    if name == 'KNOWN':
+        return _known()
+    raise AttributeError(name)
+
+
 # 与上表按同一顺序对应的次数写法。只有原文确实写了次数才显示。
 _COUNTS = {'窗口被遮挡或不在前台，复核后仍未恢复': '窗口复核 {n}/{n} 次',
            '提交前复读与已确认页面不一致，未发送': '提交前复读 {n} 次',
@@ -923,7 +939,9 @@ _TYPES = {
 }
 
 
-def _match(text, patterns=KNOWN) -> Cause | None:
+def _match(text, patterns=None) -> Cause | None:
+    if patterns is None:
+        patterns = _known()
     for pattern, kind, reason, action in patterns:
         found = pattern.fullmatch(text)
         if found is None:
@@ -982,7 +1000,11 @@ def known_cause(text) -> Cause | None:
         return whole
     for part in re.split(r'[；;\n]+', text):
         part = _TAILS.sub('', part.strip()).removeprefix('初始化停止：')
-        found = (_topup_cause(part) or _match(part) or type_cause(part)) if part else None
+        if part == text:
+            # 整句已做过补足和规则匹配。
+            found = type_cause(part)
+        else:
+            found = (_topup_cause(part) or _match(part) or type_cause(part)) if part else None
         if found:
             return found
     return None

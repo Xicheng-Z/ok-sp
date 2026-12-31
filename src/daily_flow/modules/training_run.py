@@ -648,52 +648,67 @@ def _same_view(before, after):
         and max(abs(a-b) for a,b in zip(before.point,after.point)) <= 4)
 
 
+def _badge_mask(image):
+    import cv2
+    if image.dtype == 'uint8' and image.shape[2] == 3:
+        return cv2.inRange(image, (0, 56, 166), (84, 174, 255))
+    b, g, r = (image[:, :, i].astype(int) for i in range(3))
+    return ((r > 165) & (g > 55) & (g < 175) & (b < 85)).astype('uint8')
+
+
 def _double_badge_visible(frame, task, features=None) -> bool:
     if frame is None or getattr(frame, 'ndim', 0) != 3 or frame.shape[:2] != (1080, 1920):
         return False
     import cv2
     # 覆盖双排 (y=410..492)、单排 (y=494..576) 及少掉落居中排布 (x=360..1560)。
     band = frame[380:590, 360:1560, :3]
+    # 模板的 43×21 区域要求至少 22% 橙色（199 点），OCR 至少要 150 点。
+    # 先排除两条路径均不可能命中的画面，匹配大图时不同时保留颜色掩膜。
+    orange = _badge_mask(band)
+    if cv2.countNonZero(orange) < 150:
+        return False
     fs = features or getattr(getattr(task, 'executor', None), 'feature_set', None)
     if fs is not None and fs.feature_exists('sp_auto_training_double'):
         tmpl = fs.feature_dict['sp_auto_training_double'].mat
         if tmpl is not None and tmpl.shape[0] >= 28 and tmpl.shape[1] >= 48:
             # 模板底部 y>=28 混入了实战锻炼某道具的金角；只裁纯橙色「双倍」角标区在整行居中搜索。
             badge = tmpl[7:28, 5:48, :3]
+            del orange
             scores = cv2.matchTemplate(band, badge, cv2.TM_CCOEFF_NORMED)
             _, top, _, at = cv2.minMaxLoc(scores)
+            del scores
             if top >= .78:
                 patch = band[at[1]:at[1]+badge.shape[0], at[0]:at[0]+badge.shape[1]]
-                b, g, r = patch[:, :, 0].astype(int), patch[:, :, 1].astype(int), patch[:, :, 2].astype(int)
-                if ((r > 165) & (g > 55) & (g < 175) & (b < 85)).mean() >= .22:
+                mask = _badge_mask(patch)
+                if cv2.countNonZero(mask) / mask.size >= .22:
                     return True
+            if not callable(getattr(task, 'ocr', None)):
+                return False
+            orange = _badge_mask(band)
     if callable(getattr(task, 'ocr', None)):
-        b, g, r = band[:, :, 0].astype(int), band[:, :, 1].astype(int), band[:, :, 2].astype(int)
-        orange = ((r > 165) & (g > 55) & (g < 175) & (b < 85)).astype('uint8')
-        if int(orange.sum()) >= 150:
-            count, _, stats, _ = cv2.connectedComponentsWithStats(orange, connectivity=8)
-            candidates = sorted(
-                (
-                    (int(stats[i, cv2.CC_STAT_LEFT]), int(stats[i, cv2.CC_STAT_TOP]),
-                     int(stats[i, cv2.CC_STAT_WIDTH]), int(stats[i, cv2.CC_STAT_HEIGHT]),
-                     int(stats[i, cv2.CC_STAT_AREA]))
-                    for i in range(1, count)
-                    if stats[i, cv2.CC_STAT_WIDTH] >= 20 and stats[i, cv2.CC_STAT_HEIGHT] >= 10
-                    and stats[i, cv2.CC_STAT_AREA] >= 120
-                ),
-                key=lambda item: item[0],
-            )[:3]
-            for x, y, w, h, _area in candidates:
-                try:
-                    words = read_region_words(
-                        frame, task,
-                        max(360, 360 + x - 8), max(380, 380 + y - 6),
-                        min(1560, 360 + x + w + 8), min(590, 380 + y + h + 6),
-                    )
-                except (RuntimeError, AttributeError):
-                    continue
-                if '双倍' in ''.join(words):
-                    return True
+        import numpy as np
+        _, _, stats, _ = cv2.connectedComponentsWithStats(orange, connectivity=8)
+        candidates = sorted(
+            (
+                (int(stats[i, cv2.CC_STAT_LEFT]), int(stats[i, cv2.CC_STAT_TOP]),
+                 int(stats[i, cv2.CC_STAT_WIDTH]), int(stats[i, cv2.CC_STAT_HEIGHT]),
+                 int(stats[i, cv2.CC_STAT_AREA]))
+                for i in 1 + np.flatnonzero(stats[1:, cv2.CC_STAT_AREA] >= 120)
+                if stats[i, cv2.CC_STAT_WIDTH] >= 20 and stats[i, cv2.CC_STAT_HEIGHT] >= 10
+            ),
+            key=lambda item: item[0],
+        )[:3]
+        for x, y, w, h, _area in candidates:
+            try:
+                words = read_region_words(
+                    frame, task,
+                    max(360, 360 + x - 8), max(380, 380 + y - 6),
+                    min(1560, 360 + x + w + 8), min(590, 380 + y + h + 6),
+                )
+            except (RuntimeError, AttributeError):
+                continue
+            if '双倍' in ''.join(words):
+                return True
     return False
 
 

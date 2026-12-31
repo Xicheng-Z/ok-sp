@@ -74,9 +74,20 @@ def _white(image):
     return cv2.min(cv2.min(blue, green), red)
 
 
+@lru_cache(maxsize=1)
+def _ink_table():
+    # 所有 8 位前景和背景的组合，沿用原浮点运算和截断顺序。
+    white = np.arange(256, dtype=np.float32)[:, None]
+    ground = np.arange(256, dtype=np.uint8)
+    return ((white-ground)*255/np.maximum(255.-ground, 48)).astype(np.uint8).ravel()
+
+
 def _ink(white):
     """每一点比周围白多少，按周围离纯白还剩多少来算：名字后面是亮的、一直在动的膜时，笔画也和在暗墙上一样清楚。"""
     ground = cv2.morphologyEx(white, cv2.MORPH_OPEN, np.ones((7, 7), np.uint8))
+    if white.dtype == np.uint8:
+        pair = cv2.merge((ground, white)).view('<u2').reshape(white.shape)
+        return _ink_table()[pair]
     return ((white.astype(np.float32)-ground)*255/np.maximum(255.-ground, 48)).astype(np.uint8)
 
 
@@ -279,15 +290,19 @@ class DoorEyes:
         return frame if here and self.number is not None else None
 
     # ---- 标记 ----
-    def _wide(self, frame, words, ink=False, low=False):
+    def _wide(self, frame, words, ink=False, low=False, *, lower_only=False):
         """环视或跟丢时，沿画面全宽找标记。"""
-        white = _white(frame[:self.bottom])
-        white[100:345, :330] = 0                          # 左上角的字另看
         sizes = SIZES if self.kind else SIZES[1:10]
         if self.kind == '住宿激励':                        # 画面边上宝箱名字压着壁灯，粗找时容易跳过 35 像素这一档
             sizes = [*sizes, 35.]
-        marks, saw = _search(_ink(white) if ink else white, words, sizes)
-        if not marks and (low or self.kind in ('住宿激励', '退房离店')):
+        if lower_only:
+            # 开战点已在当前帧核对过上半屏，保留 self.saw 中的分数。
+            marks, saw = [], (0., 0.)
+        else:
+            white = _white(frame[:self.bottom])
+            white[100:345, :330] = 0                          # 左上角的字另看
+            marks, saw = _search(_ink(white) if ink else white, words, sizes)
+        if not marks and (lower_only or low or self.kind in ('住宿激励', '退房离店')):
             # 大厅里仰着看，远处的名字会落在画面中线以下。和上半部重叠一行字，免得从中间切断。
             start = TOP-60
             lower = _white(frame[start:LOW_BOTTOM])
@@ -311,7 +326,7 @@ class DoorEyes:
             if not marks:                                  # 名字叠在亮膜、灯或白墙上时换成比周围的笔画再认
                 marks = [m for m in self._wide(frame, words, ink=True) if m.row in FIGHT]
             if not marks:                                  # 仰角大或沙漏偏低时，名字可能落到了中线以下
-                marks = [m for m in self._wide(frame, words, low=True) if m.row in FIGHT]
+                marks = [m for m in self._wide(frame, words, lower_only=True) if m.row in FIGHT]
             return marks
         if self.kind:
             row = _row(self.kind)
@@ -332,9 +347,11 @@ class DoorEyes:
     def _follow(self, frame, door):
         """先在预计的位置附近找，找不到再看整幅上半部。朝门洞走时只看它上方，哪种门标都认。"""
         if door.kind == GATE:
-            white = _white(frame[:self.bottom])
-            white[100:345, :330] = 0
-            image, left, top = _cut(white, door.x, door.y-20, 460, 320)
+            crop, left, top = _cut(frame[:self.bottom], door.x, door.y-20, 460, 320)
+            if not crop.size:
+                return []
+            image = _white(crop)
+            image[max(0, 100-top):max(0, 345-top), :max(0, 330-left)] = 0
             marks = (_search(image, NAMES, SIZES[1:10])[0] or _search(image, ICONS, SIZES[1:10])[0]
                      or _search(_ink(image), NAMES, SIZES[1:10])[0])
             marks = [m._replace(x=left+m.x, y=top+m.y) for m in marks]

@@ -46,29 +46,33 @@ def target(config, highest):
     return None
 
 
+def _extreme(patch, op):
+    return op(op(patch[..., 0], patch[..., 1]), patch[..., 2])
+
+
 def levels(frame):
     # 用整排难度档的暗底和白字作参照，避开零星亮点。
-    dark, white = np.percentile(frame[940:996, 73:1350, :3].min(axis=2), (10, 99.25))
+    dark, white = np.percentile(_extreme(frame[940:996, 73:1350, :3], np.minimum), (10, 99.25))
     return dark, white - dark
 
 
 def _stripe(frame, x):
     # 红底和蓝底的档位都有光带，按每个像素最亮的通道比较。
-    return frame[1001:1009, x-25:x+139, :3].max(axis=2)
+    return _extreme(frame[1001:1009, x-25:x+139, :3], np.maximum)
 
 
 def _slot(frame, x, dark, span):
-    badge = frame[940:994, x-26:x+26, :3].min(axis=2)
-    name = frame[969:996, x+28:x+115, :3].min(axis=2)
+    badge = _extreme(frame[940:994, x-26:x+26, :3], np.minimum)
+    name = _extreme(frame[969:996, x+28:x+115, :3], np.minimum)
     if (badge > dark + .70*span).sum() >= 165 and (name > dark + .65*span).sum() >= 160:
         # 底边光带与下方光晕都要比其他解锁档亮。
         stripe = _stripe(frame, x)
-        glow = frame[1009:1017, x-25:x+125, :3].max(axis=2)
+        glow = _extreme(frame[1009:1017, x-25:x+125, :3], np.maximum)
         return (stripe.mean()-dark)/span, (glow.mean()-dark)/span
     # 手动点开辉煌岁月后，光标会停在第五档徽章下半部，锁标本身仍须完整。
     if (badge[:34] > dark + .50*span).sum() > 30 or (name > dark + .80*span).sum() > 40:
         return None
-    lock = frame[958:989, x+57:x+86, :3].min(axis=2)
+    lock = _extreme(frame[958:989, x+57:x+86, :3], np.minimum)
     base, edge = np.percentile(lock, (50, 95))
     if edge - base < .12*span:
         return None
@@ -103,7 +107,7 @@ def read_slots(frame):
     if count == 2:
         # 只有一个对照档，没法比较其余档的亮度差。若它也有亮边和明显高于背景的光晕，就停手。
         x = CENTERS[1-selected]
-        below = frame[1017:1025, x-25:x+125, :3].max(axis=2).mean()
+        below = _extreme(frame[1017:1025, x-25:x+125, :3], np.maximum).mean()
         if others[0][1] - (below-dark)/span >= .12 and (_stripe(frame, x) > dark + .48*span).sum() >= 65:
             return None
     for line, halo in others:
@@ -131,7 +135,7 @@ def title_matches(frame, text, selected):
         return False
     if selected in ('I', 'II', 'III'):
         # OCR 偶尔把 III 截成 II 或 I。核对标题中各条竖线及紧随其后的空白。
-        ink = frame[142:168, 1487:1524, :3].min(axis=2) > 105
+        ink = _extreme(frame[142:168, 1487:1524, :3], np.minimum) > 105
         bars = [ink[:, i:i+9].sum(axis=0).max() >= 10 for i in (0, 9, 18, 27)]
         return bars == [i < len(selected) for i in range(4)]
     return True

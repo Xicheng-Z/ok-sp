@@ -1,5 +1,6 @@
 """通过 ok-script 读取局部文字；保留既有裁图及规范化规则。"""
 import re
+import weakref
 from unicodedata import normalize
 
 
@@ -21,7 +22,12 @@ def uid(frame, task):
 def keep(frame):
     """接下来几步都看这一张画面：同一处只认一次字，和上一张一模一样的地方也不重认。换了画面要重新调用。"""
     global _kept
-    _kept = frame, {}, _kept[1]
+    # 只保留区域副本，不因识别缓存延长整帧及其底层截图的生命周期。
+    try:
+        current = weakref.ref(frame)
+    except TypeError:
+        current = frame
+    _kept = current, {}, _kept[1]
     return frame
 
 
@@ -85,12 +91,22 @@ def read_region_words(frame, task, x, y, r, b):
     import numpy as np
     kept, known, before = _kept
     area, part = (x, y, r, b), frame[y:b, x:r, :3]
+    if isinstance(kept, weakref.ReferenceType):
+        kept = kept()
     if frame is not kept:
         return _words(part, task)
     if area not in known:
         old = before.get(area)
-        same = old is not None and np.array_equal(old[0], part)
+        same = False
+        if old is not None and old[0].shape == part.shape:
+            if part.dtype == old[0].dtype == np.uint8 and part.size and part.strides[1:] == (3, 1):
+                import cv2
+                # 全部通道的绝对差之和为零才复用，任一像素变化都重新识别。
+                same = cv2.norm(old[0], part, cv2.NORM_L1) == 0
+            else:
+                same = np.array_equal(old[0], part)
         known[area] = old if same else (part.copy(), _words(part, task))
+        before.pop(area, None)
     return known[area][1]
 
 

@@ -114,6 +114,17 @@ def victory_visible(task, frame, *, read=None, visual_state=None):
     return state(frame) == 'victory'
 
 
+def _glow_mask(hsv, vmin, smax, hmin, hmax):
+    import cv2
+    import numpy as np
+    if hsv.dtype == np.uint8:
+        mask = cv2.inRange(hsv, (hmin, 0, vmin + 1), (hmax, smax - 1, 255))
+        mask &= 1  # 竖线检测需要 0/1 差分。
+        return mask
+    return ((hsv[:, :, 2] > vmin) & (hsv[:, :, 1] < smax)
+            & (hsv[:, :, 0] >= hmin) & (hsv[:, :, 0] <= hmax)).astype(np.uint8)
+
+
 def glow_line(frame):
     """找光球中央那根低饱和高亮竖线的精确中心 x。
 
@@ -127,20 +138,18 @@ def glow_line(frame):
         return None
     import cv2
     import numpy as np
-    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-    mask = ((hsv[:, :, 2] > GLOW_V_MIN) & (hsv[:, :, 1] < GLOW_S_MAX)
-            & (hsv[:, :, 0] >= GLOW_H_MIN) & (hsv[:, :, 0] <= GLOW_H_MAX)).astype(np.uint8)
     x0, y0, x1, y1 = GLOW_REGION
-    # 只在中线两侧的中央带找：竖线的位置就是光球方向的校准线。
     lo, hi = max(x0, 960 - 400), min(x1, 960 + 400)
-    view = mask[y0:y1, lo:hi]
+    hsv = cv2.cvtColor(frame[y0:y1, lo:hi], cv2.COLOR_BGR2HSV)
+    view = _glow_mask(hsv, GLOW_V_MIN, GLOW_S_MAX, GLOW_H_MIN, GLOW_H_MAX)
     width = view.shape[1]
     runs = np.zeros(width, dtype=np.int32)
     mids = np.zeros(width, dtype=np.float32)
-    for i in range(width):
+    # 峰值至少 18 像素，相邻列至少 12。先排除所有没有连续 12 点的列。
+    eligible = cv2.erode(view, np.ones((12, 1), np.uint8),
+                         borderType=cv2.BORDER_CONSTANT, borderValue=0)
+    for i in np.flatnonzero(eligible.any(axis=0)):
         col = view[:, i]
-        if not col.any():
-            continue
         changes = np.diff(np.concatenate(([0], col, [0])).astype(np.int8))
         starts = np.flatnonzero(changes == 1)
         ends = np.flatnonzero(changes == -1)
@@ -160,12 +169,13 @@ def glow_line(frame):
     return int(round(cx)), int(round(cy))
 
 
-def _glow_parts(mask):
+def _glow_parts(mask, x0=0, y0=0):
     """从已裁剪的 8 位二值掩膜里挑出通过几何门槛的亮核（面积/宽/高/宽高比）。"""
     import cv2
-    count, _labels, stats, centroids = cv2.connectedComponentsWithStats(mask, 8)
+    import numpy as np
+    _, _labels, stats, centroids = cv2.connectedComponentsWithStats(mask, 8)
     parts = []
-    for index in range(1, count):
+    for index in 1 + np.flatnonzero(stats[1:, cv2.CC_STAT_AREA] >= GLOW_MIN_AREA):
         area = int(stats[index, cv2.CC_STAT_AREA])
         width = int(stats[index, cv2.CC_STAT_WIDTH])
         height = int(stats[index, cv2.CC_STAT_HEIGHT])
@@ -173,8 +183,8 @@ def _glow_parts(mask):
                 and height >= GLOW_MIN_HEIGHT and width >= height * GLOW_MIN_ASPECT):
             left = int(stats[index, cv2.CC_STAT_LEFT])
             top = int(stats[index, cv2.CC_STAT_TOP])
-            parts.append((area, float(centroids[index][0]), float(centroids[index][1]),
-                          left, top, width, height))
+            parts.append((area, float(centroids[index][0])+x0, float(centroids[index][1])+y0,
+                          left+x0, top+y0, width, height))
     return parts
 
 
@@ -192,29 +202,16 @@ def glow_point(frame, *, line=None):
     if tuple(frame.shape[:2]) != (1080, 1920) or len(frame.shape) != 3:
         return None
     import cv2
-    import numpy as np
-    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-    mask = ((hsv[:, :, 2] > GLOW_V_MIN) & (hsv[:, :, 1] < GLOW_S_MAX)
-            & (hsv[:, :, 0] >= GLOW_H_MIN) & (hsv[:, :, 0] <= GLOW_H_MAX)).astype(np.uint8)
     x0, y0, x1, y1 = GLOW_REGION
-    mask[:y0, :] = 0
-    mask[y1:, :] = 0
-    mask[:, :x0] = 0
-    mask[:, x1:] = 0
+    hsv = cv2.cvtColor(frame[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
     hud_x0, hud_y0, hud_x1, hud_y1 = GLOW_HUD_EXCLUSION
-    mask[hud_y0:hud_y1, hud_x0:hud_x1] = 0
-    parts = _glow_parts(mask)
-    if not parts:
-        # 边缘被裁切/半透明光晕的兜底：只放宽颜色阈值，几何门槛与搜索带不变。
-        edge = ((hsv[:, :, 2] > GLOW_EDGE_V_MIN) & (hsv[:, :, 1] < GLOW_EDGE_S_MAX)
-                & (hsv[:, :, 0] >= GLOW_EDGE_H_MIN)
-                & (hsv[:, :, 0] <= GLOW_EDGE_H_MAX)).astype(np.uint8)
-        edge[:y0, :] = 0
-        edge[y1:, :] = 0
-        edge[:, :x0] = 0
-        edge[:, x1:] = 0
-        edge[hud_y0:hud_y1, hud_x0:hud_x1] = 0
-        parts = _glow_parts(edge)
+    for limits in ((GLOW_V_MIN, GLOW_S_MAX, GLOW_H_MIN, GLOW_H_MAX),
+                   (GLOW_EDGE_V_MIN, GLOW_EDGE_S_MAX, GLOW_EDGE_H_MIN, GLOW_EDGE_H_MAX)):
+        mask = _glow_mask(hsv, *limits)
+        mask[hud_y0-y0:hud_y1-y0, hud_x0-x0:hud_x1-x0] = 0
+        parts = _glow_parts(mask, x0, y0)
+        if parts:
+            break
     if not parts:
         return None
     # 若光球被自身亮线分成两个都够大的近邻亮核，按面积合成整体中心。
@@ -252,9 +249,8 @@ def eternal_glow_point(frame):
     import numpy as np
 
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-    hue, saturation, value = cv2.split(hsv)
-    mask = ((value > 190) & (saturation < 90)
-            & (hue >= 90) & (hue <= 170)).astype(np.uint8)
+    saturation, value = hsv[:, :, 1], hsv[:, :, 2]
+    mask = _glow_mask(hsv, 190, 90, 90, 170)
     x0, y0, x1, y1 = GLOW_REGION
     mask[:y0, :] = 0
     mask[y1:, :] = 0
@@ -264,7 +260,7 @@ def eternal_glow_point(frame):
     mask[hy0:hy1, hx0:hx1] = 0
     count, labels, stats, centroids = cv2.connectedComponentsWithStats(mask, 8)
     best = None
-    for index in range(1, count):
+    for index in 1 + np.flatnonzero(stats[1:, cv2.CC_STAT_AREA] >= ETERNAL_GLOW_MIN_AREA):
         area = int(stats[index, cv2.CC_STAT_AREA])
         width = int(stats[index, cv2.CC_STAT_WIDTH])
         height = int(stats[index, cv2.CC_STAT_HEIGHT])
@@ -316,22 +312,26 @@ def roof_point(frame):
         return None
     import cv2
     import numpy as np
-    blue, green, red = cv2.split(frame)
-    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-    value = hsv[:, :, 2]
-    mask = ((blue.astype(np.int16) - red.astype(np.int16) > 10)
-            & (blue.astype(np.int16) - green.astype(np.int16) > 5)
-            & (value > 40) & (value < 190)).astype(np.uint8) * 255
     x0, y0, x1, y1 = ROOF_REGION
-    mask[:y0, :] = 0
-    mask[y1:, :] = 0
-    mask[:, :x0] = 0
-    mask[:, x1:] = 0
+    region = frame[y0:y1, x0:x1]
+    blue, green, red = cv2.split(region)
+    mask = np.zeros(frame.shape[:2], np.uint8)
+    if frame.dtype == np.uint8:
+        # 蓝色同时高于红、绿时 HSV 的 V 就是蓝色。饱和减法只用于正阈值。
+        sky = ((cv2.subtract(blue, red) > 10) & (cv2.subtract(blue, green) > 5)
+               & (blue > 40) & (blue < 190))
+    else:
+        value = cv2.cvtColor(region, cv2.COLOR_BGR2HSV)[:, :, 2]
+        sky = ((blue.astype(np.int16) - red.astype(np.int16) > 10)
+               & (blue.astype(np.int16) - green.astype(np.int16) > 5)
+               & (value > 40) & (value < 190))
+    mask[y0:y1, x0:x1] = sky.astype(np.uint8) * 255
+    del blue, green, red, sky
     kernel = np.ones((ROOF_CLOSE_KERNEL, ROOF_CLOSE_KERNEL), np.uint8)
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
     count, _labels, stats, centroids = cv2.connectedComponentsWithStats(mask, 8)
     best = None
-    for index in range(1, count):
+    for index in 1 + np.flatnonzero(stats[1:, cv2.CC_STAT_AREA] >= ROOF_MIN_AREA):
         area = int(stats[index, cv2.CC_STAT_AREA])
         width = int(stats[index, cv2.CC_STAT_WIDTH])
         height = int(stats[index, cv2.CC_STAT_HEIGHT])
@@ -368,16 +368,17 @@ def far_glow(frame):
         return None
     import cv2
     import numpy as np
-    hue, saturation, value = cv2.split(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV))
-    mask = ((value > GLOW_EDGE_V_MIN-5) & (saturation < GLOW_EDGE_S_MAX+5)
-            & (hue >= GLOW_EDGE_H_MIN) & (hue <= GLOW_EDGE_H_MAX)).astype(np.uint8)
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    value = hsv[:, :, 2]
+    mask = _glow_mask(hsv, GLOW_EDGE_V_MIN-5, GLOW_EDGE_S_MAX+5, GLOW_EDGE_H_MIN, GLOW_EDGE_H_MAX)
     x0, y0, x1, y1 = GLOW_REGION
     mask[:y0] = mask[y1:] = 0
     mask[:, :x0] = 0
     left, top, right, bottom = GLOW_HUD_EXCLUSION
     mask[top:bottom, left:right] = 0
     best = None
-    for x, y, width, height, area in cv2.connectedComponentsWithStats(mask, 8)[2][1:]:
+    stats = cv2.connectedComponentsWithStats(mask, 8)[2][1:]
+    for x, y, width, height, area in stats[stats[:, cv2.CC_STAT_AREA] >= FAR_GLOW_AREA]:
         if not (FAR_GLOW_WIDTH[0] <= width <= FAR_GLOW_WIDTH[1] and FAR_GLOW_HEIGHT[0] <= height <= FAR_GLOW_HEIGHT[1]
                 and area >= FAR_GLOW_AREA and (value[y:y+height, x:x+width] >= 250).sum() >= FAR_GLOW_CORE):
             continue
@@ -444,32 +445,23 @@ def claim_visual_metrics(frame):
     if getattr(frame, 'dtype', None) != np.uint8:
         frame = frame.astype(np.uint8)
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-    h, s, v = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
-
-    def frac(mask, box):
-        x0, y0, x1, y1 = box
-        part = mask[y0:y1, x0:x1]
-        return float(part.mean()) if part.size else 0.0
+    v = cv2.extractChannel(hsv, 2)
 
     def hsv_frac(hlo, hhi, slo, shi, vlo, vhi, box):
         x0, y0, x1, y1 = box
-        hh, ss, vv = h[y0:y1, x0:x1], s[y0:y1, x0:x1], v[y0:y1, x0:x1]
-        return float(((hh >= hlo) & (hh <= hhi) & (ss >= slo) & (ss <= shi)
-                      & (vv >= vlo) & (vv <= vhi)).mean())
+        mask = cv2.inRange(hsv[y0:y1, x0:x1], (hlo, slo, vlo), (hhi, shi, vhi))
+        return cv2.countNonZero(mask) / mask.size
 
-    white = (v >= 150) & (s <= 55)
-    dark = v < 40
-    bright = v >= 170
     return {
         'mean': float(v.mean()),
-        'dark': float(dark.mean()),
-        'victory_white': frac(white, VICTORY_REGION),
+        'dark': cv2.countNonZero(cv2.compare(v, 40, cv2.CMP_LT)) / v.size,
+        'victory_white': hsv_frac(0, 255, 0, 55, 150, 255, VICTORY_REGION),
         'row_blue': hsv_frac(100, 130, 90, 255, 45, 255, CLAIM_VISUAL_ROW_REGION),
-        'row_dark': frac(dark, CLAIM_VISUAL_ROW_REGION),
+        'row_dark': hsv_frac(0, 255, 0, 255, 0, 39, CLAIM_VISUAL_ROW_REGION),
         'button_cream': hsv_frac(15, 35, 25, 140, 150, 255, CLAIM_VISUAL_BUTTON_REGION),
-        'top_bright': frac(bright, CLAIM_VISUAL_RESULT_TOP),
+        'top_bright': hsv_frac(0, 255, 0, 255, 170, 255, CLAIM_VISUAL_RESULT_TOP),
         'top_blue': hsv_frac(100, 130, 90, 255, 45, 255, CLAIM_VISUAL_RESULT_TOP),
-        'bottom_bright': frac(bright, CLAIM_VISUAL_RESULT_BOTTOM),
+        'bottom_bright': hsv_frac(0, 255, 0, 255, 170, 255, CLAIM_VISUAL_RESULT_BOTTOM),
     }
 
 

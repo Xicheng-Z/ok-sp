@@ -15,7 +15,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from pathlib import Path
 import re
 from typing import Iterable
@@ -268,9 +268,21 @@ class CharacterRecognizer:
                     if img is not None:
                         self.elements[p.stem] = img
 
-        self._roster_bank = _bank(self._avatar_looks, (44, 52, 60, 72), inner=True)
-        self._circle_bank = _bank(self._avatar_looks, (56, 64, 72))
+        self.__dict__.pop('_roster_bank', None)
+        self.__dict__.pop('_circle_bank', None)
         self._load_wheel()
+
+    @cached_property
+    def _roster_bank(self):
+        return _bank(self._avatar_looks, (44, 52, 60, 72), inner=True)
+
+    @cached_property
+    def _circle_bank(self):
+        return _bank(self._avatar_looks, (56, 64, 72))
+
+    @cached_property
+    def _wheel_bank(self):
+        return _bank(self._wheel_looks, (54, 60, 68))
 
     def _load_wheel(self):
         looks = _looks(self.assets_dir / 'wheel')
@@ -281,7 +293,8 @@ class CharacterRecognizer:
             else:
                 looks[slug] = cached
         self.wheel_templates = {slug: faces[0] for slug, faces in looks.items()}
-        self._wheel_bank = _bank(looks, (54, 60, 68))
+        self._wheel_looks = looks
+        self.__dict__.pop('_wheel_bank', None)
 
     def detect_card_element(self, frame: np.ndarray, x0: int, y0: int) -> tuple[str | None, float]:
         """识别角色卡左上角的元素徽章。"""
@@ -459,6 +472,8 @@ class CharacterRecognizer:
         img = _prepare_frame(frame)
         patches = [img[cy - 46:cy + 46, cx - 46:cx + 46] for cx, cy in centers]
         filled = [i for i, patch in enumerate(patches) if not self._is_empty_plus_slot(patch)]
+        if not filled:
+            return None
         scores = [dict.fromkeys(self.avatars, -1.0) for _ in filled]
         for size in range(48, 81, 4):
             cut = slice(size // 2 - round(size * .27), size // 2 + round(size * .27))

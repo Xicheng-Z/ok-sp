@@ -1,7 +1,6 @@
 # silverpalace-auto/score.py @ cb9afc49b2a3a82a46810cbf821d21b014a68244，低位 A 移植自 7cd3ef67f7c02a5281394c2884bd3b68eac5b937
 # Copyright (c) 2026 Gloaming02 · MIT · licenses/silverpalace-auto-MIT.txt
 """SilverPalace recording-based hand solver. Python 3.10+, no dependencies."""
-from collections import Counter
 # Level 1. Two pair inferred from lv2 minus upgrade. Names follow the recording.
 BASE = dict(zip("族中秘闻 四家族 三二互证 同族 连环 三方 双发 成对 散证".split(),
  [(100,10),(80,8),(60,6),(50,6),(40,4),(40,3),(40,2),(30,2),(10,1)]))
@@ -12,19 +11,51 @@ def parse(hand):
         raise ValueError("例 AM AR KM KR 10M 9R 8M 7R，M月 R玫瑰 S雪 F绿")
     return cards
 
+_RANK_VALUE = {rank: idx for idx, rank in enumerate(RANKS)}
+_ALLIED = {'R': 'M', 'F': 'S'}
+
+
 def classify(cards):
-    counts=Counter(c[0] for c in cards)
-    v=[RANKS.index(c[0]) for c in cards]
-    flush=len(cards)==5 and len({c[1] for c in cards})==1
-    straight=len(cards)==5 and len(counts)==5 and (max(v)-min(v)==4 or set(v)=={0,1,2,3,12})
-    kind=sorted(counts.values(),reverse=True)
-    if straight and flush:return '族中秘闻'
-    if kind[0]==4:return '四家族'
-    if kind==[3,2]:return '三二互证'
-    if flush:return '同族'
-    if straight:return '连环'
-    if kind[0]==3:return '三方'
-    if kind[:2]==[2,2]:return '双发'
-    if kind[0]==2:return '成对'
-    if kind[0]==5:raise ValueError('五张相同点数未验证')
-    return '散证'
+    return classify_counted(cards)[0]
+
+
+def classify_counted(cards, alliance=False, jump=False):
+    """计分与牌型共用一次点数统计。只有五张异点才可能组成连环。"""
+    counts = {}
+    for card in cards:
+        rank = card[0]
+        if rank not in _RANK_VALUE:
+            RANKS.index(rank)  # 非法点数沿用原有异常
+        counts[rank] = counts.get(rank, 0) + 1
+    five = len(cards) == 5
+    flush = False
+    if five:
+        if alliance:
+            flush = len({_ALLIED.get(c[1], c[1]) for c in cards}) == 1
+        else:
+            flush = len({c[1] for c in cards}) == 1
+        if len(counts) == 5:
+            values = sorted(_RANK_VALUE[r] for r in counts)
+            step = 2 if jump else 1
+            # A 可以是最高或最低，但不能跨过 A 首尾相接。
+            straight = all(b-a <= step for a, b in zip(values, values[1:]))
+            if not straight and values[-1] == 12 and values[0]+1 <= step:
+                straight = all(b-a <= step for a, b in zip(values, values[1:-1]))
+            if straight:
+                return ('族中秘闻' if flush else '连环'), counts
+    kind = sorted(counts.values(), reverse=True)
+    if kind[0] == 4:
+        return '四家族', counts
+    if kind == [3, 2]:
+        return '三二互证', counts
+    if flush:
+        return '同族', counts
+    if kind[0] == 3:
+        return '三方', counts
+    if kind[:2] == [2, 2]:
+        return '双发', counts
+    if kind[0] == 2:
+        return '成对', counts
+    if kind[0] == 5:
+        raise ValueError('五张相同点数未验证')
+    return '散证', counts

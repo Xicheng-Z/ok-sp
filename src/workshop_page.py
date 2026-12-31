@@ -577,16 +577,17 @@ def build_page(window, *, online=False, client=None, gallery=None):
             if client is None:
                 client = Client(previews=PREVIEWS)  # 战斗轴等纯数据格式只在这里登记（#378）
             super().showEvent(event)
-            if self.state != (installed(), pending_ids()):  # 卡片很费时，装过或删过插件才重搭
-                self.rebuild()
+            state = installed(), pending_ids()
+            if self.state != state:  # 卡片很费时，装过或删过插件才重搭
+                self.rebuild(state=state)
             if self.first:
                 self.first = False
                 QTimer.singleShot(0, self.fetch)
             elif online and not self.running and not self.login_key:
                 QTimer.singleShot(0, self, self.check_library)
 
-        def rebuild(self, *_):
-            self.state = installed(), pending_ids()
+        def rebuild(self, *_, state=None):
+            self.state = state if state is not None else (installed(), pending_ids())
             self.header_text(len(self.state[0]))
             self.ordered = sorted(self.items, key=lambda x: getattr(x, self.sort.currentData(), 0), reverse=True)
             if self.gallery:

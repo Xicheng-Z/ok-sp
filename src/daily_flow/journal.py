@@ -61,7 +61,7 @@ def _list_names(folder: Path) -> list[str]:
 
 def _matching(folder: Path, names: list[str], pattern: str) -> list[Path]:
     # fnmatch 按平台规则比较大小写，与 Path.glob 在 Windows 上不区分大小写一致。
-    return sorted(folder / name for name in names if fnmatch.fnmatch(name, pattern))
+    return sorted(folder / name for name in fnmatch.filter(names, pattern))
 
 
 class PendingOperationError(RuntimeError):
@@ -80,6 +80,7 @@ class ActionJournal:
                  kind=DAILY):
         self._root = Path(path)
         self.kind = kind
+        self._scope_paths = {}
         self.path = self._root if kind == DAILY else self._path(kind)
         self.legacy_path = Path(legacy_path)
         self._written = None
@@ -139,7 +140,10 @@ class ActionJournal:
         return True
 
     def _path(self, kind):
-        return self._root.with_name(self._root.stem + '-' + kind.replace('_', '-') + '.json')
+        # 只复用路径对象。每次执行仍重新检查文件、保护标记与内容。
+        if kind not in self._scope_paths:
+            self._scope_paths[kind] = self._root.with_name(self._root.stem + '-' + kind.replace('_', '-') + '.json')
+        return self._scope_paths[kind]
 
     def for_module(self, module_id):
         if module_id not in _SCOPES or module_id == self.kind:

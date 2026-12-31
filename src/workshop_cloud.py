@@ -1,4 +1,5 @@
 """工坊连接。浏览器处理 GitHub OAuth，桌面端只保留工坊会话。"""
+from functools import cached_property
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -50,11 +51,17 @@ class Work(ws.WorkInfo):
     def code(self):
         return f'SP-{self.number}'
 
+    @cached_property
+    def _search_text(self):
+        return ' '.join((self.id, self.name, self.description, self.category, '@'+self.author,
+                         self.code, *self.tags)).casefold()
+
     def matches(self, query, category=''):
-        haystack = ' '.join((self.id, self.name, self.description, self.category, '@'+self.author,
-                              self.code, *self.tags)).casefold()
-        return (not category or category == self.category) and all(
-            q.lstrip('#') in haystack for q in query.casefold().split())
+        if category and category != self.category:
+            return False
+        if not query:
+            return True
+        return all(word.lstrip('#') in self._search_text for word in query.casefold().split())
 
 
 def _read_json(data, *, listing=False):

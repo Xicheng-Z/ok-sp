@@ -137,22 +137,27 @@ def build_profile(
             counts[tag] = used + 1
 
     owned_set = frozenset(n for n in owned if isinstance(n, str) and n)
-    owned_t2 = frozenset(t2 for n in owned_set if (t2 := catalyst_t2_form(n)) is not None)
-    owned_lead_families = frozenset(
-        t2 for n in owned_set
-        if n in CATALYSTS_BY_NAME and '协战' not in CATALYSTS_BY_NAME[n].tags
-        and (t2 := catalyst_t2_form(n)) is not None
-    )
-    owned_catalysts = sum(1 for n in owned_set if n in CATALYSTS_BY_NAME)
-    owned_dmg_priv = sum(
-        1 for n in owned_set
-        if n in PRIVILEGE_BY_NAME and item_category('礼宾卡', n) in ('damage', 'assist_damage')
-    )
-    has_survival_pick = any(
-        (n in CATALYSTS_BY_NAME and item_category('催化剂', n) == 'survival')
-        or (n in PRIVILEGE_BY_NAME and item_category('礼宾卡', n) == 'survival')
-        for n in owned_set
-    )
+    # 一次遍历已持有的牌。催化剂与礼宾卡分别判断，保留同名牌的两种作用。
+    all_t2, lead_t2 = set(), set()
+    owned_catalysts = owned_dmg_priv = 0
+    has_survival_pick = False
+    for name in owned_set:
+        t2 = catalyst_t2_form(name)
+        if t2 is not None:
+            all_t2.add(t2)
+        if name in CATALYSTS_BY_NAME:
+            owned_catalysts += 1
+            if t2 is not None and '协战' not in CATALYSTS_BY_NAME[name].tags:
+                lead_t2.add(t2)
+            if item_category('催化剂', name) == 'survival':
+                has_survival_pick = True
+        if name in PRIVILEGE_BY_NAME:
+            category = item_category('礼宾卡', name)
+            if category in ('damage', 'assist_damage'):
+                owned_dmg_priv += 1
+            if category == 'survival':
+                has_survival_pick = True
+    owned_t2, owned_lead_families = frozenset(all_t2), frozenset(lead_t2)
 
     return BuildProfile(
         active=active,

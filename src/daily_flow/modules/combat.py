@@ -43,7 +43,9 @@ def _patch(frame, x, y, r):
 def _icon(frame, x, y, r):
     h, w = frame.shape[:2]
     if r <= x < w-r and r <= y < h-r:
-        return frame[y-r:y+r+1, x-r:x+r+1, :3].astype(np.float32)
+        patch = frame[y-r:y+r+1, x-r:x+r+1, :3]
+        # 取通道极值无需浮点副本。模糊和中位数仍沿用 float32。
+        return patch if patch.dtype == np.uint8 else patch.astype(np.float32, copy=False)
     return _patch(frame, x, y, r)
 
 
@@ -78,11 +80,12 @@ def any_ultimate(frame, dx, dy):
     low = _darkest(icon)
     glow = float(np.percentile(_ring_mean(high, _HALO)-_ring_mean(high, _OUTER), 20))
     vivid = float(np.percentile(_ring_mean(high-low, _HALO), 20))
-    disc = low[_FAR < 30]
+    disc = low[_DISC].astype(np.float32, copy=False)
     drawn = np.count_nonzero(disc > 180) >= 260 or np.count_nonzero(disc > np.median(disc)+60) >= 300
     return bool(drawn and (glow >= 22 or glow >= 15 and vivid >= 40)), glow < 10 and vivid < 60
 
 
+_DISC = _FAR < 30
 _EIGHTHS = [(_FAR[28:109, 28:109] < 27) & (_SECTOR[28:109, 28:109]//2 == k) for k in range(8)]
 
 
@@ -94,14 +97,19 @@ def any_skill(frame, dx, dy):
     背景里的一道光也会这么亮，但盖不住整个图标：把圆盘分成八块，取第三暗的一块。亮着时它是键帽字的
     1.29 倍以上、比圆盘边缘亮 58 以上；灰图标最接近的一张是 1.24 倍、亮 38。"""
     import cv2
-    low = _darkest(_icon(frame, 1805+dx, 882+dy, 40))
+    low = _darkest(_icon(frame, 1805+dx, 882+dy, 40)).astype(np.float32, copy=False)
     far, soft = _FAR[28:109, 28:109], cv2.blur(low, (3, 3))
-    edge = float(np.percentile(low[(far > 30) & (far < 36)], 75))
     light = float(np.sort(soft[far < 27])[-150:].mean())
-    key = np.sort(_darkest(_icon(frame, 1768+dx, 898+dy, 8)), axis=None)
-    letter, cap = float(key[-40:].mean()), float(key[len(key)//2])
-    stroke = sorted(float(np.sort(soft[part])[-19:].mean()) for part in _EIGHTHS)[2]
-    lit = light >= 180 or letter-cap >= 30 and stroke >= 1.15*letter and stroke-edge >= 50
+    lit = light >= 180
+    if not lit:
+        key = np.sort(_darkest(_icon(frame, 1768+dx, 898+dy, 8)), axis=None).astype(np.float32, copy=False)
+        letter, cap = float(key[-40:].mean()), float(key[len(key)//2])
+        if not letter-cap >= 30:
+            return False, light <= 175
+    edge = float(np.percentile(low[(far > 30) & (far < 36)], 75))
+    if not lit:
+        stroke = sorted(float(np.sort(soft[part])[-19:].mean()) for part in _EIGHTHS)[2]
+        lit = stroke >= 1.15*letter and stroke-edge >= 50
     return lit and edge < 170, not lit and light <= 175
 
 
