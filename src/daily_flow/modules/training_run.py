@@ -51,6 +51,7 @@ NEAR_SECONDS = 60.          # 每个阶段（开始对齐、近点补位）在�
 NEAR_LOST = 5.              # 单次丢标原地复核时长
 NEAR_WIDE_PX = 130          # 横移跨过目标后，正前方容差放宽到此值
 NEAR_GROW_PX = 20           # 横移后同侧偏差增大超过此值，不再重复该方向
+PANEL_REREADS = 3           # 要选双倍而那一行还没认出时，领奖窗口最多再看几次
 ENTRANCE_WAIT = 5           # 续战退出后等入口提示的秒数；4K 录像里比大世界画面晚约 1 秒
 NEAR_STALL_PX = 4           # 动作后标记位移不超过此值且距离不变，记一次无进展
 NEAR_STALL_CAP = 3          # 同一键连续无进展次数
@@ -1110,6 +1111,16 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     def reserve_reason(energy, action, kind='读到余额'):
         return f'{kind} {energy}，扣除本场 {limit} 后低于预留 {reserve}，{action}'
 
+    def reward_panel():
+        """领奖窗口。淡入时双倍那行可能还认不出，连续两帧一样也未必显示全，要选双倍时多看几次。只读，不点。"""
+        view = wait({'single', 'double'})
+        for _ in range(PANEL_REREADS):
+            if view.page != 'single' or view.alternate or (limit == 30 and not auto_rate):
+                break
+            task.sleep(.15)
+            view = wait({'single', 'double'})
+        return view
+
     def send(view, paid=False):
         check = check_budget if paid else guard
         check()
@@ -1119,7 +1130,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         if view.page == fresh.page == 'result':
             fresh = replace(fresh, retry_point=None, retry_label_cost=None)
         if not _same_view(view, fresh) or (view.page in ('open_prompt', 'reward_prompt') and seen != recoveries()):
-            raise RuntimeError('历练目标已变化，未发送')
+            raise RuntimeError('历练画面在操作前变了，没有操作')
         view = fresh
         if view.page == 'scroll':
             if target != '腐化实验':
@@ -2323,7 +2334,9 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             raise hard_stop('星芒接近时已见结算页，未提交领取，请人工核对')
         if view.page == 'reward_prompt':
             send(view, True)
-            view = wait({'single','double'})
+            view = reward_panel()
+        elif view.page in ('single', 'double'):
+            view = reward_panel()       # 冲刺后刚认出的只有一帧，窗口可能还在淡入
     if not use_star or search_missed:
         # 有领取提示就直接领。只对已核对过目标的场次回传一次，不再走入场流程。
         known_target = start_page in ('prep', 'scroll', 'list', 'travel') or expected_energy is not None
@@ -2366,7 +2379,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         if view.page == 'reward_prompt':
             view = settled('reward_prompt', check_walk, '走到宝箱旁，没停在能领取的地方')
         send(view, True)
-        view = wait({'single','double'})
+        view = reward_panel()
     if view.energy is None:
         return '领奖页未读清当前精力，未提交领取'
     if not all_energy:
