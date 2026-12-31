@@ -3,6 +3,8 @@ from contextlib import ExitStack
 from functools import wraps
 from time import monotonic, sleep
 
+from src.daily_flow.window_retry import WindowTemporarilyBlocked
+
 
 def one_action(method):
     """标在驱动的每一种输入上：从第一次核对到松开都算正在操作，见各驱动的 busy。
@@ -53,11 +55,16 @@ def hold_keys(controller, keys, seconds, guard, release_when=None):
             held.callback(control.release, code)
             control.press(code)
         end = monotonic() + seconds
-        while monotonic() < end:
-            guard()
-            if release_when and release_when():
-                break
-            sleep(min(.005 if release_when else .025, max(0, end-monotonic())))
+        try:
+            while monotonic() < end:
+                guard()
+                if release_when and release_when():
+                    break
+                sleep(min(.005 if release_when else .025, max(0, end-monotonic())))
+        except WindowTemporarilyBlocked as error:
+            # 只证明已发按下，不能据此认定游戏接受。ExitStack 仍在调用方恢复前松键。
+            error.pressed_keys = tuple(keys)
+            raise
 
 
 def check_key_runtime(task):

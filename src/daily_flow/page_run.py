@@ -1,6 +1,4 @@
 """多个页面流程共享的取帧、确认新画面、窗口恢复和安全动作，不依赖任何玩法或地图。"""
-from types import SimpleNamespace
-
 from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.loading import Loading, loading_percent
@@ -45,23 +43,27 @@ class PageRun(PageSession):
     def __init__(self, task, native, lease, journal):
         super().__init__(task, native, lease)
         self.journal = journal
-        waiter = SimpleNamespace(info_set=task.info_set, sleep=self.pause)
-        self.reading, self.acting = WindowRetry(waiter), WindowRetry(waiter)
+        self.reading = WindowRetry(task, check=self.check_wait, sleep=self.pause)
+        self.acting = WindowRetry(task, check=self.check_wait, sleep=self.pause)
+
+    def check_wait(self):
+        self.lease.assert_valid()
+        check_key_runtime(self.task)
 
     def pause(self, seconds):
         """等窗口恢复的几秒里也一直看着 F10。窗口还不能用，其余检查留到恢复后取新画面时做。"""
-        for _ in range(round(seconds*5)):
+        while seconds > 0:
             self.native._check_binding()
-            self.task.sleep(.2)
+            self.task.sleep(min(.2, seconds))
+            seconds = round(seconds - .2, 6)
 
     def fresh(self):
-        """没按着键时取一张新画面：窗口短暂失焦就等它恢复，和其他任务一样每 2 秒看一次、最多 3 次。"""
+        """没按着键时取一张新画面：等待绑定窗口稳定后重新识别。"""
         self.reading.clear()
         return self.reading.read(self.frame)
 
     def send(self, action):
-        """做一次输入。窗口短暂失焦或点击位置被挡住时等 2 秒，返回 False，由调用方照新画面决定还要不要做；
-        连着 3 次都这样就停下。"""
+        """做一次输入。窗口恢复后返回 False，由调用方重新识别。"""
         try:
             action()
         except WindowTemporarilyBlocked as error:

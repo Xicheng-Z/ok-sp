@@ -140,6 +140,22 @@ class NavigationTests(unittest.TestCase):
             status = nav.navigate(mode, events[0], task, native, Mock(assert_clear=Mock()), Mock(), Mock(), Mock())
         return native, status
 
+    def test_vine_lost_focus_during_interact_keeps_sent_f(self):
+        from src.daily_flow.window_retry import WindowTemporarilyBlocked
+        native, task = Mock(), Mock()
+        key = ('interact', 'f')
+        error = WindowTemporarilyBlocked('切窗')
+        error.pressed_keys = ('f',)
+        error.probe = Mock()
+        native.activity_keys.side_effect = error
+        pause = Mock(return_value=None)
+        with patch.object(nav, 'observe', side_effect=[key, key, key, ('ready', None)]):
+            status = nav.navigate('vine', key, task, native, Mock(assert_clear=Mock()), Mock(), Mock(), Mock(),
+                                  pause_window=pause)
+        self.assertIsNone(status)
+        self.assertEqual(native.activity_keys.call_count, 1)
+        pause.assert_called_once_with(error)
+
     def test_world_or_open_menu_and_no_reentry_after_fast_travel(self):
         for world in (True, False):
             frames = ([('menu','esc')]*3 if world else []) + [

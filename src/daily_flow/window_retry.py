@@ -1,6 +1,12 @@
 """对可恢复的窗口遮挡做有限复核，不切换焦点或重发未知操作。"""
 
-# 同一步骤被打断后，窗口恢复时最多重进两次。步骤内的窗口复核另由 WindowRetry 计数。
+from math import ceil
+from time import monotonic
+
+WAIT_RELEASE = '等待松开按键和鼠标'
+
+RESUME_WAIT_SECONDS = 120
+# 连续没有新核验进展时允许重进的次数。
 MAX_RESUMES = 2
 
 
@@ -13,14 +19,26 @@ class RetryExhausted(RuntimeError):
 
 
 class WindowRetry:
-    def __init__(self, task):
+    def __init__(self, task, *, check=None, remaining=None, clock=None, sleep=None):
         self.task = task
+        self.check = check
+        self.remaining = remaining
+        self.clock = clock or monotonic
+        self.sleep = sleep or (lambda seconds: task.sleep(seconds))
         self.count = 0
+        self.waited = 0.
 
     def clear(self):
         self.count = 0
 
     def pause(self, error):
+        """持键和鼠标操作退出后才能调用。驱动提供只读探针，调用方负责重认页面。"""
+        probe = getattr(error, 'probe', None)
+        if probe is not None:
+            if not self.wait(probe):
+                raise RetryExhausted(f'等待游戏窗口恢复超时，已停止输入：{error}') from error
+            return
+        # 无窗口探针的局部遮挡（如战斗光标）只能让调用方重新取帧判断。
         if self.count >= 3:
             INTERRUPTIONS.consume_reclaim(getattr(error, 'reclaim', None))
             raise RetryExhausted(f'窗口遮挡或失焦仍未恢复，已复核 3 次：{error}') from error
@@ -29,7 +47,48 @@ class WindowRetry:
         if callable(reclaim):
             reclaim()
         self.task.info_set('窗口遮挡复核', f'{self.count}/3，2 秒后重新识别：{error}')
-        self.task.sleep(2.)
+        self.sleep(2.)
+
+    def wait(self, probe, gateway=None, *, timeout=RESUME_WAIT_SECONDS) -> bool:
+        """共用本次中断的截止时间。各层用自己的时钟计算剩余秒数。"""
+        if gateway is None:
+            owner = getattr(self.task, 'within', None) or self.task
+            gateway = getattr(owner, '_window_gateway', None)
+        start = self.clock()
+        end = start + min(timeout, RESUME_WAIT_SECONDS)
+        if INTERRUPTIONS.deadline is not None:
+            end = min(end, INTERRUPTIONS.deadline)
+        if self.remaining is not None:
+            end = min(end, start + self.remaining())
+        if isinstance(getattr(gateway, 'deadline', None), (float, int)):
+            end = min(end, start + gateway.deadline - gateway.clock())
+        # 内层超时后上层只能看到用尽的额度，不能再从 120 秒开始计时。
+        INTERRUPTIONS.deadline = end
+        last = None
+
+        def check():
+            nonlocal last
+            if INTERRUPTIONS.hard_stop is not None:
+                raise RuntimeError(INTERRUPTIONS.hard_stop)
+            if self.check is not None:
+                self.check()
+            if gateway is not None and gateway.expired() is True:
+                raise hard_stop('一键日常总超时，停止等待窗口恢复')
+            left = max(0, ceil(end - self.clock()))
+            if last != left:
+                self.task.info_set('窗口遮挡复核', f'已暂停，等待游戏窗口恢复（剩余 {left} 秒）')
+                last = left
+
+        ready = wait_until_ready(probe, check=check, sleep=self.sleep, clock=self.clock,
+                                 timeout=end - start, deadline=end)
+        self.waited += self.clock() - start
+        if ready:
+            check()
+            INTERRUPTIONS.finish_wait()
+            self.task.info_set('窗口遮挡复核', '窗口已恢复，重新识别画面')
+        else:
+            self.task.info_set('窗口遮挡复核', '等待游戏窗口恢复超时，已停止输入')
+        return ready
 
     def read(self, capture):
         while True:
@@ -38,6 +97,7 @@ class WindowRetry:
             except WindowTemporarilyBlocked as blocked:
                 self.pause(blocked)
 
+
 def check_readable(native):
     """No waiting here: callers may still own held keys and must release first."""
     probe = getattr(type(native), 'check_readable', None)
@@ -45,6 +105,7 @@ def check_readable(native):
         native.check()
     else:
         probe(native)
+
 
 def read_guarded(retry, check, read):
     """Read only, including post-submit receipts. No input in the retry body."""
@@ -65,9 +126,14 @@ class InterruptionLog:
         self.clear()
 
     def clear(self):
+        self.hard_stop = None
+        self.finish_wait()
+
+    def finish_wait(self):
+        self.deadline = None
+        self.probe = None
         self.blocked = None
         self.blocked_point = None  # 被遮挡的客户区坐标，等待恢复时复查
-        self.hard_stop = None
         self.reclaim = None
 
     def consume_reclaim(self, target=None):
@@ -91,13 +157,14 @@ INTERRUPTIONS = InterruptionLog()
 UNCLEAR_INPUT = '子会话操作已发出，但没有收到结果，无法确认是否生效'
 
 
-def blocked(message, point=None, *, reclaim=None):
+def blocked(message, point=None, *, reclaim=None, probe=None):
     """弹窗遮挡或失焦：可在窗口恢复后从当前步骤继续。point 为被遮挡的客户区坐标。"""
     INTERRUPTIONS.blocked = message
-    if point is not None:
-        INTERRUPTIONS.blocked_point = tuple(point)
+    INTERRUPTIONS.probe = probe
+    INTERRUPTIONS.blocked_point = tuple(point) if point is not None else None
     INTERRUPTIONS.reclaim = reclaim if callable(reclaim) else None
     error = WindowTemporarilyBlocked(message)
+    error.probe = probe
     if callable(reclaim):
         error.reclaim = reclaim
     return error
@@ -110,19 +177,28 @@ def hard_stop(message):
     return RuntimeError(message)
 
 
-def wait_until_ready(probe, *, check, sleep, clock, timeout, stable=2.0, interval=.5):
+def wait_until_ready(probe, *, check, sleep, clock, timeout, stable=2.0, interval=.5, deadline=None):
     """只读等待窗口恢复。probe 返回未就绪原因或 None，连续就绪 stable 秒才算恢复。"""
-    deadline = clock() + timeout
+    if deadline is None:
+        deadline = clock() + timeout
     since = None
+    if timeout <= 0:
+        return False
     reclaim = INTERRUPTIONS.consume_reclaim()
     if callable(reclaim):
         check()
         reclaim()
     while True:
         check()
+        if clock() > deadline:
+            return False
         reason = probe()
         now = clock()
+        if now > deadline:
+            return False
         if reason is not None:
+            if since is not None and reason == WAIT_RELEASE:
+                raise hard_stop('检测到手动接管，停止输入。')
             since = None
         elif since is None:
             since = now

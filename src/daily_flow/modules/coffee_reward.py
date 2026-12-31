@@ -221,7 +221,7 @@ def _claimable(value):
     return (1180 <= x <= 1240 if value.two_buttons else 1270 <= x <= 1320) and 968 <= y <= 1010
 
 
-def claim_once(task, native, lease, journal, read, guard, budget) -> int:
+def claim_once(task, native, lease, journal, read, guard, budget, *, retry=None) -> int:
     """read 每次使用新的游戏帧，须接受关键字 why（见 read_reward）。
     只返回已核验的消耗，结果不明时停机并保留记录。未提交时返回 0，text 为没有确认的那一项。"""
     max_count = getattr(task, 'max_claims', 10)
@@ -236,7 +236,8 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
     if not allowed():
         return 0
     scope = journal.coffee_reward() if hasattr(journal, 'coffee_reward') else journal
-    retry = WindowRetry(task)
+    if retry is None:
+        retry = WindowRetry(task, check=lease.assert_valid)
 
     def check():
         lease.assert_valid()

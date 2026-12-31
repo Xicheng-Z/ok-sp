@@ -26,7 +26,7 @@ from src.daily_flow.key_runtime import one_action
 from src.daily_flow.player_input import stopped_by_f10
 from src.daily_flow.training_aim import (
     aim_sweep_geometry, check_aim_sweep, training_aim_cycle)
-from src.daily_flow.window_retry import INTERRUPTIONS, blocked, hard_stop
+from src.daily_flow.window_retry import INTERRUPTIONS, WAIT_RELEASE, blocked, hard_stop
 from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
 from src.resolution import client_point, supported_size, unsupported_reason
 
@@ -444,16 +444,26 @@ def window_ready():
     _check_f10()
     try:
         target = Window.identify(_selected.hwnd)
-    except RuntimeError as error:
-        return str(error)  # 最小化或暂时不可见
+    except RuntimeError:
+        if not win32gui.IsWindow(_selected.hwnd):
+            raise hard_stop('游戏窗口已关闭，停止输入。') from None
+        if win32gui.IsIconic(_selected.hwnd) or not win32gui.IsWindowVisible(_selected.hwnd):
+            return '游戏窗口已隐藏或最小化'
+        raise
     if target != _selected:
-        raise RuntimeError('窗口、进程或客户区发生变化，已停止输入。')
-    if win32gui.GetForegroundWindow() != _selected.hwnd:
+        raise hard_stop('窗口、进程或客户区发生变化，已停止输入。')
+    return _foreground_ready(_selected.hwnd)
+
+
+def _foreground_ready(hwnd):
+    if win32gui.GetForegroundWindow() != hwnd:
         return '游戏窗口不在前台'
+    if any(win32api.GetAsyncKeyState(key) & 0x8000 for key in HOLDABLE):
+        return WAIT_RELEASE
     point = INTERRUPTIONS.blocked_point
     if point is not None:
-        pos = win32gui.ClientToScreen(_selected.hwnd, point)
-        if win32gui.WindowFromPoint(pos) != _selected.hwnd:
+        pos = win32gui.ClientToScreen(hwnd, point)
+        if win32gui.WindowFromPoint(pos) != hwnd:
             return '目标位置仍被其他窗口遮挡'
     return None
 
@@ -921,11 +931,19 @@ class LiveInput(PynputInteraction):
         if self.is_background:
             return
         if win32gui.GetForegroundWindow() != self.target:
-            if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in MANUAL_KEYS):
-                raise hard_stop('窗口失焦时检测到手动按键或鼠标，停止输入。')
-            # 不在持键路径内同步等待拉回焦点：先立即抛出 blocked 让外层松键，再由恢复阶段尝试拉回并走 2 秒新帧核对。
-            reclaim = self._reclaim_foreground if _reclaim_enabled() else None
-            raise blocked('所选窗口不在前台，已停止输入。', reclaim=reclaim)
+            # 切窗的 Alt、Win 和鼠标属于其他窗口。先退出持键栈，等待期间不移动光标。
+            reclaim = self._reclaim_foreground if _reclaim_enabled() and not self._any_input_held() else None
+            raise blocked('所选窗口不在前台，已停止输入。', reclaim=reclaim, probe=self._resume_probe)
+
+    def _resume_probe(self):
+        try:
+            self._check_binding()
+        except RuntimeError as error:
+            # 不能把失效的原绑定交回外层，再尝试一次窗口恢复或退回大世界。
+            if INTERRUPTIONS.hard_stop is not None:
+                raise
+            raise hard_stop(str(error)) from error
+        return None if self.is_background else _foreground_ready(self.target)
 
     def clickable(self):
         self.check()
@@ -949,7 +967,7 @@ class LiveInput(PynputInteraction):
                            if _reclaim_enabled() and not any(win32api.GetAsyncKeyState(k) & 0x8000 for k in MANUAL_KEYS)
                            else None)
                 # 先立即抛出 blocked 让外层松键，再由恢复阶段尝试置顶并重新识别新帧。
-                raise blocked('目标被遮挡，停止点击。', self.point, reclaim=reclaim)
+                raise blocked('目标被遮挡，停止点击。', self.point, reclaim=reclaim, probe=self._resume_probe)
         return True
 
     def _any_input_held(self, ours=None):
@@ -995,7 +1013,7 @@ class LiveInput(PynputInteraction):
         if tuple(self.capture.get_abs_cords(*client)) != target_screen:
             raise RuntimeError('坐标不一致')
         if win32gui.WindowFromPoint(target_screen) != self.target:
-            raise blocked('点击位置被遮挡，未点击。', client)
+            raise blocked('点击位置被遮挡，未点击。', client, probe=self._resume_probe)
         return target_screen
 
     def _cursor_near(self, target_screen, tol):
@@ -1789,7 +1807,7 @@ class LiveInput(PynputInteraction):
         if tuple(self.capture.get_abs_cords(*middle)) != home:
             raise RuntimeError('坐标不一致')
         if win32gui.WindowFromPoint(home) != self.target:
-            raise blocked('游戏画面中央被遮挡，未转动视角。', middle)
+            raise blocked('游戏画面中央被遮挡，未转动视角。', middle, probe=self._resume_probe)
         win32api.mouse_event(win32con.MOUSEEVENTF_MOVE, units, down, 0, 0)
         win32api.SetCursorPos(home)  # 游戏只认移动量；光标放回游戏中央，不留在别的窗口上
 

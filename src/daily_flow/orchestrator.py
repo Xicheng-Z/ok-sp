@@ -185,14 +185,22 @@ class DailyOrchestrator:
         """
         wait = getattr(self.task, 'wait_window_ready', None)
         resumes = 0
+        verified = 0
         seen = None  # 已出现过的回执身份 (提交, 核验)；只有带回执身份的模块（历练）才会有。
         while True:
             INTERRUPTIONS.clear()
             result = self._run_once(module, lease, options)
             own = (result.actions, result.verified_actions)
             receipts = _receipts(result)
+            # 只认新增的已核验回执。无回执身份时保守地使用已核验数量的新高，
+            # 防止每次重进重复报告同一笔就无限续期。
             if receipts is not None:
+                if receipts[1] and (seen is None or receipts[1] - seen[1]):
+                    resumes = 0
                 seen = receipts if seen is None else (seen[0] | receipts[0], seen[1] | receipts[1])
+            elif own[1] > verified:
+                resumes = 0
+                verified = own[1]
             if seen is not None:
                 # 重进时模块会再次带上中断前的同一批回执：按身份取并集，只在本项最终结果里计一次。
                 extra = own if receipts is None else (0, 0)
@@ -211,7 +219,7 @@ class DailyOrchestrator:
                     or self.actions.journal.has_pending() or self.actions.expired()):
                 return result, False
             if resumes >= MAX_RESUMES:
-                report.notes.append(f'「{module.title}」多次被窗口遮挡或失焦打断，停止整轮自动输入。')
+                report.notes.append(f'「{module.title}」多次被窗口遮挡或失焦打断，连续恢复仍无新进展，停止整轮自动输入。')
                 return result, True
             resumes += 1
             if hasattr(self.task, 'info_set'):

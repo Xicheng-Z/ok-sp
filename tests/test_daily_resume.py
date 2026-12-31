@@ -210,6 +210,26 @@ class ReceiptCountTests(OrchestratorCase):
                     self.assertEqual((report.action_count, report.verified_count, module.actions,
                                       module.verified_actions, step.calls), expected)
 
+    def test_only_new_verified_receipts_reset_consecutive_resume_count(self):
+        class Progress(Step):
+            def run(self, task, lease, gateway):
+                self.calls += 1
+                ids = self.script.pop(0)
+                if ids is None:
+                    return self.ok()
+                blocked('切窗')
+                result = ModuleResult(self.module_id, ModuleStatus.FAILED, self.title, self.evidence_level,
+                                      actions=len(ids), verified_actions=len(ids), returned_home=False)
+                result.submitted_receipts = result.verified_receipts = frozenset(ids)
+                return result
+
+        advancing = Progress('training', [{'a'}, {'a', 'b'}, {'a', 'b', 'c'}, {'d'}, None])
+        self.run_daily([advancing])
+        self.assertEqual(advancing.calls, 5)
+        stalled = Progress('training', [{'a'}] * 5)
+        self.run_daily([stalled])
+        self.assertEqual(stalled.calls, MAX_RESUMES + 1)
+
     def test_receipt_ids_merge_and_plain_counts_add(self):
         class Receipts(Step):
             def run(self, task, lease, gateway):
@@ -480,16 +500,16 @@ class LiveInputClassificationTests(unittest.TestCase):
                 self.assertFalse(INTERRUPTIONS.resumable())
                 self.state.update(keys=set(), cursor=(110, 60))
 
-    def test_manual_input_at_focus_loss_is_a_hard_stop(self):
+    def test_shortcuts_at_focus_loss_pause_without_latching_takeover(self):
         self.state['foreground'] = 99
         for key in (18, 1, 91):  # Alt（Alt+Tab）、鼠标左键、Win
             with self.subTest(key=key):
                 INTERRUPTIONS.clear()
                 self.state['keys'] = {key}
-                with self.assertRaises(RuntimeError) as caught:
+                with self.assertRaises(WindowTemporarilyBlocked):
                     self.driver.check()
-                self.assertNotIsInstance(caught.exception, WindowTemporarilyBlocked)
-                self.assertFalse(INTERRUPTIONS.resumable())
+                self.assertIsNone(INTERRUPTIONS.hard_stop)
+                self.assertTrue(INTERRUPTIONS.resumable())
         # 骑术自己按住的 W 和 Shift 不算手动操作。
         INTERRUPTIONS.clear()
         self.state['keys'] = {87, 16}
@@ -506,6 +526,14 @@ class LiveInputClassificationTests(unittest.TestCase):
             self.assertIn('遮挡', self.live.window_ready())  # 游戏在前台，但目标仍被挡
             self.state['under'] = 42
             self.assertIsNone(self.live.window_ready())
+
+    def test_background_does_not_require_foreground_or_exposed_point(self):
+        self.driver.is_background = True
+        self.state.update(foreground=99, under=99, keys={18, 1})
+        self.driver.check()
+        self.assertTrue(self.driver.clickable())
+        self.assertIsNone(self.driver._resume_probe())
+        self.assertFalse(INTERRUPTIONS.resumable())
 
     def test_window_ready_is_read_only_and_stops_on_identity_change(self):
         with patch.object(self.live, '_selected', self.selected):

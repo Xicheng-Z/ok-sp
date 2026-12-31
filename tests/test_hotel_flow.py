@@ -468,6 +468,45 @@ class HotelFlowTests(unittest.TestCase):
                                            courtesy_slot=slot)
                 self.assertEqual(actions, ['f',str(slot),'f'])
 
+    def test_pause_during_card_choice_keeps_room_and_does_not_replay_selection(self):
+        from src.daily_flow.window_retry import INTERRUPTIONS, blocked
+        INTERRUPTIONS.clear()
+        self.addCleanup(INTERRUPTIONS.clear)
+        selected = paused = False
+
+        def sent(label):
+            nonlocal selected
+            selected |= label == '2'
+
+        def interrupt(now):
+            nonlocal paused
+            if selected and not paused:
+                paused = True
+                # 原选牌页已经换成确认页，等待时不能取游戏帧或推进步骤时限。
+                probes = iter(['失焦'] * 80)
+                raise blocked('切窗', probe=lambda: next(probes, None))
+
+        _, actions = self.simulate([scene('start', (2, 8), 'I'), scene('c'), scene('cc'), scene('paid')],
+                                   on_input=sent, on_check=interrupt)
+        self.assertTrue(paused)
+        self.assertEqual(actions, ['f', '2', 'f'])
+        self.assertGreaterEqual(self.sent_at[2] - self.sent_at[1], 42.)
+
+    def test_resume_after_key_down_keeps_card_pending_until_new_confirmation(self):
+        from src.daily_flow.window_retry import INTERRUPTIONS, blocked
+        INTERRUPTIONS.clear()
+        self.addCleanup(INTERRUPTIONS.clear)
+
+        def lost(key):
+            if key == '2':
+                error = blocked('选卡时切窗', probe=lambda: None)
+                error.pressed_keys = (key,)
+                raise error
+
+        _, actions = self.simulate([scene('start', (2, 8), 'I'), scene('c'), scene('cc'), scene('paid')],
+                                   on_input=lost)
+        self.assertEqual(actions, ['f', '2', 'f'])
+
     def test_a_lost_key_on_a_card_page_is_pressed_again(self):
         for pages, expected in ((['c']*4+['cc'], ['2','2','f']), (['c']+['cc']*4, ['2','f','f']),
                                 (['souvenir']*4+['souvenir_ok'], ['1','1','f']), (['c']*30, ['2']*4),
@@ -2017,7 +2056,8 @@ class HotelFlowTests(unittest.TestCase):
         door = scene('door',(2,12),'I')
         for failed, text in (('寻路', NO_DOOR), ('次数', '几次走过门口仍在原来的房间，已停下。'),
                              ('下一步', '未确认旅馆下一步，已停止输入。请检查当前界面。')):
-            with self.subTest(failed), patch.object(self, 'child', True):
+            with (self.subTest(failed), patch.object(self, 'child', True),
+                  patch.object(self, 'away', side_effect=AssertionError('子会话不应探测宿主前台'))):
                 msg, actions = self.by_hand(*[door]*40, failed=failed)
                 self.assertEqual((msg, actions), (text, []))
                 self.assertNotIn(self.ASK, self.told())

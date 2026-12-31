@@ -17,6 +17,11 @@ class FocusReclaimTests(unittest.TestCase):
     def setUp(self):
         INTERRUPTIONS.clear()
         self.addCleanup(INTERRUPTIONS.clear)
+        self.now = 0.
+        self.enterContext(patch('src.daily_flow.window_retry.monotonic', lambda: self.now))
+
+    def advance(self, seconds):
+        self.now += seconds
 
     def _make_stub(self, target=100):
         obj = object.__new__(estate_live.LiveInput)
@@ -48,7 +53,7 @@ class FocusReclaimTests(unittest.TestCase):
             state['fg'] = hwnd
             return True
 
-        task = SimpleNamespace(info_set=MagicMock(), sleep=MagicMock())
+        task = SimpleNamespace(info_set=MagicMock(), sleep=MagicMock(side_effect=self.advance))
         retry = WindowRetry(task)
         attempts = {'n': 0}
 
@@ -65,22 +70,34 @@ class FocusReclaimTests(unittest.TestCase):
             with self.assertRaises(WindowTemporarilyBlocked):
                 obj.check()
             focus.assert_not_called()
-            # 经 WindowRetry.read() 恢复时才在 pause() 中拉回并 sleep(2.)，再取新帧核对。
+            # 经 WindowRetry.read() 恢复时才在 pause() 中拉回并连续检查 2 秒，再取新帧核对。
             self.assertEqual(retry.read(read_step), 'fresh_frame')
         focus.assert_called_once_with(100)
         self.assertEqual(state['fg'], 100)
         self.assertEqual(attempts['n'], 2)
-        task.sleep.assert_called_once_with(2.)
+        self.assertEqual([c.args[0] for c in task.sleep.call_args_list], [.5] * 4)
 
-    def test_manual_key_still_hard_stops_without_reclaiming(self):
-        obj = self._make_stub()
-        with patch.object(estate_live, '_reclaim_enabled', return_value=True), \
-                patch.object(estate_live.win32gui, 'GetForegroundWindow', return_value=999), \
-                patch.object(estate_live.win32api, 'GetAsyncKeyState', side_effect=lambda vk: 0x8000 if vk == 18 else 0), \
-                patch('src.game_start.focus_window') as focus:
-            with self.assertRaisesRegex(RuntimeError, '手动按键或鼠标'):
-                obj.check()
-        focus.assert_not_called()
+    def test_switching_away_is_recoverable_but_foreground_input_stops(self):
+        for key in (18, 91, 92, 1):
+            with self.subTest(key=key), patch.object(estate_live, '_reclaim_enabled', return_value=True), \
+                    patch.object(estate_live.win32gui, 'GetForegroundWindow') as foreground, \
+                    patch.object(estate_live.win32api, 'GetAsyncKeyState') as held, \
+                    patch('src.game_start.focus_window') as focus:
+                INTERRUPTIONS.clear()
+                self.now = 0.
+                obj = self._make_stub()
+                foreground.side_effect = lambda: 999 if self.now < 2 else 100
+                held.side_effect = lambda vk: 0x8000 if vk == key and self.now < 3 else 0
+                with self.assertRaises(WindowTemporarilyBlocked) as ctx:
+                    obj.check()
+                self.assertTrue(INTERRUPTIONS.resumable())
+                WindowRetry(SimpleNamespace(info_set=MagicMock(), sleep=self.advance)).pause(ctx.exception)
+                self.assertEqual(self.now, 5.)
+                focus.assert_not_called()
+                held.side_effect = lambda vk: 0x8000 if vk == key else 0
+                with self.assertRaisesRegex(RuntimeError, '按键或鼠标按下'):
+                    obj.clickable()
+                self.assertIsNotNone(INTERRUPTIONS.hard_stop)
 
     def test_clickable_keeps_cursor_drift_hard_stop_even_when_reclaim_enabled(self):
         obj = self._make_stub()
@@ -99,19 +116,19 @@ class FocusReclaimTests(unittest.TestCase):
         obj.point = (500, 500)
         events = []
         obj._reclaim_foreground = MagicMock(side_effect=lambda **kw: (events.append(('reclaim', kw)), True)[1])
-        task = SimpleNamespace(info_set=MagicMock(), sleep=lambda s: events.append(('sleep', s)))
+        task = SimpleNamespace(info_set=MagicMock(), sleep=lambda s: (events.append(('sleep', s)), self.advance(s)))
         with patch.object(estate_live, '_reclaim_enabled', return_value=True), \
                 patch.object(estate_live.win32gui, 'GetForegroundWindow', return_value=100), \
                 patch.object(estate_live.win32api, 'GetAsyncKeyState', return_value=0), \
                 patch.object(estate_live.win32gui, 'ClientToScreen', side_effect=lambda _h, pt: pt), \
                 patch.object(estate_live.win32gui, 'GetCursorPos', return_value=(500, 500)), \
-                patch.object(estate_live.win32gui, 'WindowFromPoint', return_value=999):
+                patch.object(estate_live.win32gui, 'WindowFromPoint', side_effect=lambda _: 100 if events else 999):
             with self.assertRaises(WindowTemporarilyBlocked) as ctx:
                 obj.clickable()
             obj._reclaim_foreground.assert_not_called()
             WindowRetry(task).pause(ctx.exception)
         obj._reclaim_foreground.assert_called_once_with(force_top=True)
-        self.assertEqual(events, [('reclaim', {'force_top': True}), ('sleep', 2.)])
+        self.assertEqual(events, [('reclaim', {'force_top': True})] + [('sleep', .5)] * 4)
 
     def test_wait_initial_foreground_delegates_fallback_to_game_start_focus_window(self):
         obj = self._make_stub()
@@ -185,7 +202,7 @@ class FocusReclaimTests(unittest.TestCase):
             state['fg'] = hwnd
             return True
 
-        task = SimpleNamespace(info_set=MagicMock(), sleep=lambda s: events.append(f'sleep:{s:g}'))
+        task = SimpleNamespace(info_set=MagicMock(), sleep=lambda s: (events.append(f'sleep:{s:g}'), self.advance(s)))
         retry = WindowRetry(task)
 
         with patch.object(estate_live, '_reclaim_enabled', return_value=True), \
@@ -200,7 +217,7 @@ class FocusReclaimTests(unittest.TestCase):
                 # 恢复后重新校验不抛异常
                 obj.check()
 
-        self.assertEqual(events[:4], ['press', 'release', 'reclaim', 'sleep:2'])
+        self.assertEqual(events, ['press', 'release', 'reclaim'] + ['sleep:0.5'] * 4)
 
     def test_attack_hold_releases_before_wait_until_ready_reclaims(self):
         from src.daily_flow.window_retry import wait_until_ready

@@ -238,7 +238,7 @@ def module_failure(report: 'DailyReport', module: ModuleResult) -> Failure:
     """一项最终结果的统一说明。只看状态、已记的说明和编排器备注，认不出的写「原因未确定」。"""
     title, note, status = module.display_name(), module.note or '', module.status
     resumed = _resumes_in(report.notes, title)
-    retries = f'窗口恢复后继续 {resumed[-1]["n"]}/{MAX_RESUMES} 次' if resumed else ''
+    retries = f'窗口恢复后连续重进 {resumed[-1]["n"]}/{MAX_RESUMES} 次' if resumed else ''
     first = f'{Kind.FOCUS.value}：{_reasons(resumed)}' if resumed else ''
 
     def made(kind, reason, action='', step=title, **fields):
@@ -397,7 +397,7 @@ def compact_notes(notes: list[str]) -> list[str]:
             continue
         key = ('resume', found['title'])
         reasons = _reasons(_resumes_in(notes, found['title']))
-        shown[key] = (f'「{found["title"]}」被打断（首次原因：{reasons}），窗口恢复后继续 {found["n"]}/{MAX_RESUMES} 次。')
+        shown[key] = (f'「{found["title"]}」被打断（首次原因：{reasons}），窗口恢复后连续重进 {found["n"]}/{MAX_RESUMES} 次。')
     return list(shown.values())
 
 

@@ -532,7 +532,7 @@ class DailyTests(unittest.TestCase):
     def test_focus_lost_until_the_resume_limit(self):
         view = self.view(self.run_daily(*[self.popup] * 3))
         self.assertTrue(view.headline.startswith('一键日常 · 邮件｜窗口失焦：'), view.headline)
-        self.assertIn('窗口恢复后继续 2/2 次', view.headline)
+        self.assertIn('窗口恢复后连续重进 2/2 次', view.headline)
         self.assertEqual(view.note.count('被打断（'), 1)  # 两次打断合并成一条
         self.assertIn('首次原因：所选窗口不在前台', view.note)
 
@@ -540,7 +540,7 @@ class DailyTests(unittest.TestCase):
         def covered(gateway):
             return blocked('目标被遮挡，停止点击。')
         view = self.view(self.run_daily(self.popup, covered, ModuleStatus.COMPLETED))
-        self.assertIn('「邮件」被打断（首次原因：所选窗口不在前台，已停止输入；之后：目标被遮挡，停止点击），窗口恢复后继续 2/2 次。',
+        self.assertIn('「邮件」被打断（首次原因：所选窗口不在前台，已停止输入；之后：目标被遮挡，停止点击），窗口恢复后连续重进 2/2 次。',
                       view.note)
         self.assertIn('首次原因：窗口失焦：所选窗口不在前台，已停止输入；之后：目标被遮挡，停止点击', view.detail)
 
@@ -553,7 +553,7 @@ class DailyTests(unittest.TestCase):
         view = self.view(self.run_daily(self.popup, ModuleStatus.COMPLETED))
         self.assertIn('｜已核验：', view.headline)
         self.assertIn('首次原因：窗口失焦：所选窗口不在前台', view.detail)
-        self.assertIn('次数：窗口恢复后继续 1/2 次', view.detail)
+        self.assertIn('次数：窗口恢复后连续重进 1/2 次', view.detail)
 
     def test_takeover(self):
         view = self.view(self.run_daily(lambda g: hard_stop('按下 F10，停止本次前台操作')))
@@ -659,7 +659,7 @@ class DailyTests(unittest.TestCase):
     def test_a_cause_with_its_own_count_keeps_the_resume_count(self):
         note = '提交前复读与已确认页面不一致 3 次，未发送，本项已停止'
         line = self.view(self.run_daily(self.popup, outcome(ModuleStatus.FAILED, note))).headline
-        self.assertIn('（提交前复读 3 次；窗口恢复后继续 1/2 次）', line)
+        self.assertIn('（提交前复读 3 次；窗口恢复后连续重进 1/2 次）', line)
 
     def test_note_differing_only_by_a_full_stop_is_not_repeated(self):
         detail = self.view(self.run_daily(outcome(ModuleStatus.FAILED, '某种新的说明。'))).detail
@@ -826,8 +826,8 @@ class HaltPriorityTests(unittest.TestCase):
             return blocked('所选窗口不在前台，已停止输入。')
         report = self.run_round(estate=[popup, self.partial()], mail=[self.not_returned()], roam=[])
         view = self.check(report, '邮件', '页面未识别', '停止后续自动模块')
-        self.assertNotIn('窗口恢复后继续', view.headline)  # 那是城市地产的次数
-        self.assertIn('窗口恢复后继续 1/2 次', view.detail)
+        self.assertNotIn('窗口恢复后连续重进', view.headline)  # 那是城市地产的次数
+        self.assertIn('窗口恢复后连续重进 1/2 次', view.detail)
         report = self.run_round(estate=[self.partial()], mail=[popup], roam=[], ready=False)
         self.check(report, '邮件', '窗口失焦', '停止后续自动输入')
 
