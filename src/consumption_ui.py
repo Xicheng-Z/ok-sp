@@ -444,6 +444,8 @@ class InlineTrainingPlanEditor(SettingRow):
                 record['remove'] = remove
                 holder = _ResponsiveTrainingRow(category, target_box, remove, energy)
                 self.rows_box.addWidget(holder)
+                # 新行默认等到下一帧才显示。卡片现在就要量高度，以免下一项盖住清单。
+                holder.show()
                 self.widgets.append(record)
             available = self.mode in (cp.MODE_COUNT, cp.MODE_ALL)
             self.add_button.setVisible(available)

@@ -4,7 +4,7 @@ from collections import Counter
 from ok.ui.qt.kit import icon
 
 from src import workshop_routes as library
-from src.daily_flow import minimap_lock
+from src import task_settings
 from src.tasks.BaseSPTask import BaseSPTask
 from src.tasks.GatherTask import GatherTask, MAP_SETUP, RECORD_TIP, open_routes, replay_routes, route_input
 
@@ -166,7 +166,7 @@ class WorkshopRouteTask(BaseSPTask):
         self.icon = icon('scan')
         self.description = '按顺序回放手动录制或工坊下载的路线，按 F10 停止'
         self.instructions = HELP
-        self.default_config.update({PICK: '', RECORD: '', MAP_SETUP: '', minimap_lock.ALLOW: False, ORDER: []})
+        self.default_config.update({PICK: '', RECORD: '', MAP_SETUP: '', ORDER: []})
         self.config_type.update({
             PICK: {'type': 'button', 'buttons': [
                 {'text': '选择路线', 'callback': lambda *_: self.choose_routes()},
@@ -177,9 +177,7 @@ class WorkshopRouteTask(BaseSPTask):
                 {'text': '检查与导入', 'callback': lambda *_: self.setup_map()}]},
             ORDER: {'hidden': True},
         })
-        self.config_description.update({PICK: '尚未选择路线', RECORD: '前往自动采集的录制设置，按住 F7 保存。',
-                                        minimap_lock.ALLOW: minimap_lock.DESCRIPTION})
-        self.config_tooltip = {minimap_lock.ALLOW: minimap_lock.TIP}
+        self.config_description.update({PICK: '尚未选择路线', RECORD: '前往自动采集的录制设置，按住 F7 保存。'})
 
     def setup_map(self):
         from PySide6.QtWidgets import QApplication
@@ -203,7 +201,7 @@ class WorkshopRouteTask(BaseSPTask):
             QMessageBox.warning(window, self.name, str(exc))
 
     def load_config(self):
-        super().load_config()
+        task_settings.load(self, super().load_config)
         if self.config.get(ORDER):
             self._describe(downloaded())
 

@@ -583,7 +583,6 @@ class Board(Sliding):
         else:
             at = self.order.index(own[to - 1].key) + 1
         self.order.insert(at, tile.key)
-        self.order = daily_order.grouped(self.order)
 
     def told(self, tile, back):
         daily_order.save(self.task.config, self.order)

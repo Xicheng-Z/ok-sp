@@ -110,9 +110,8 @@ class AxisAssist:
 
     def arrange_settings(self):
         from src.tasks.CombatTask import TIMEOUT
-        for name in (combat.ATTACK, combat.SINGLE, combat.LOCK_ONCE, '大招 Q', '技能 E'):
-            self.default_config.pop(name, None)
         self.default_config.update({
+            combat.OPTIONAL['parry']: True, combat.OPTIONAL['dodge']: True, combat.FINISH: False,
             WHO: SELF,
             classic_combat.ALERT_MODE_OPT: classic_combat.DEFAULT_ALERT_LABEL,
             TIMEOUT: 600,

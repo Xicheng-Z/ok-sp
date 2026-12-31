@@ -74,7 +74,12 @@ class WorkshopRouteTests(TestCase):
         library.select('材料乙', self.kb)
         self.assertEqual(self.task.name, '跑图')
         self.assertEqual(task_registry.definition(self.task).kind, task_registry.MANUAL)
-        self.assertIs(self.task.config[minimap_lock.ALLOW], False)
+        self.assertNotIn(minimap_lock.ALLOW, self.task.config)
+        self.assertFalse(minimap_lock.authorized(self.task))
+        self.task.map_permissions[minimap_lock.ALLOW] = [task_registry.MAP_TASKS['GatherTask']]
+        self.assertFalse(minimap_lock.authorized(self.task))
+        self.task.map_permissions[minimap_lock.ALLOW] = [task_registry.MAP_TASKS['WorkshopRouteTask']]
+        self.assertTrue(minimap_lock.authorized(self.load()))
         self.assertNotIn(gather.MODE, self.task.config)
         self.assertFalse(self.task.selected_route_keys())
         self.task.choose_community_route('材料甲', self.ka)

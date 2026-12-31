@@ -20,7 +20,7 @@ from src.daily_flow.modules.menu_rewards import AchievementModule, ReputationMod
 from src.daily_flow.modules.roam import RoamModule
 from src import task_settings, weekly_ledger_ui
 from src.daily_flow import consumption_plan as consumption
-from src.daily_flow.modules import (combat, energy_refill, training_run, weekly_plan_runner, weekly_review,
+from src.daily_flow.modules import (energy_refill, training_run, weekly_plan_runner, weekly_review,
                                     weekly_review_runner)
 from src.daily_flow.modules.daily_training import DailyTraining, DailyTrainingAll, DailyTrainingCount
 from src.daily_flow.orchestrator import DailyOrchestrator
@@ -54,6 +54,9 @@ def check_camera_input(daily, modules, more, config):
 
 def _insert_build_skips(report, skippeds, config, orders):
     """把未启动的历练/周本按各自模块的实际先后补进报告。"""
+    if skippeds:
+        orders.update({extras.IDS[key]: index * 10 for index, key in enumerate(daily_order.arranged(config), 1)
+                       if key in extras.IDS})
     for skipped in skippeds:
         key, default = (
             (daily_order.MODULES[skipped.module_id], weekly_plan_runner.WeeklyPlanModule.order)
@@ -85,7 +88,6 @@ def migrate_config(raw, config):
         (consumption.LEGACY_WEEK_MODE_KEY, consumption.WEEK_MODE_KEY),
         (consumption.LEGACY_WEEK_PREVIEW_KEY, consumption.WEEK_PREVIEW_KEY),
         (weekly_review.LEGACY_LEDGER_UI_KEY, weekly_review.LEDGER_UI_KEY),
-        (weekly_review_runner.LEGACY_ASSEMBLE_KEY, weekly_review_runner.ASSEMBLE_KEY),
     ):
         if old in raw:
             # 旧公开键改名：仅当新键未保存且类型与新默认一致时继承旧值，旧键不再落盘。
@@ -100,7 +102,19 @@ def migrate_config(raw, config):
             dict.__setitem__(config, options.GOAL, False)
             notes.append(f'已选过副本，「{options.GOAL}」保持关闭')
         notes += consumption.migrate_training(raw, config)
-    return notes + consumption.migrate_weekly(raw, config)
+    notes += consumption.migrate_weekly(raw, config)
+    # 旧版的装配开关打开或值损坏时，进场前就会停止。不能在删掉开关时放行原计划。
+    assembly = (weekly_review_runner.ASSEMBLE_KEY, weekly_review_runner.LEGACY_ASSEMBLE_KEY)
+    if any(key in raw for key in assembly):
+        if any(raw.get(key, False) is not False for key in assembly):
+            config[consumption.WEEK_MODE_KEY] = consumption.MODE_NONE
+            notes.append('旧反应釜设置曾阻止重案回顾，已保留关卡和次数，请重新选择消耗方式或调整次数后再运行')
+        else:
+            notes.append('已移除未支持的反应釜装配设置')
+        for key in assembly:
+            raw.pop(key, None)
+            config.pop(key, None)
+    return notes
 
 
 def preview(daily, config, shared, estimate):
@@ -159,7 +173,7 @@ class DailyUnifiedTask(BaseSPTask):
                              '历练默认关闭；开启后可按培养目标或手选副本打，另行授权才消耗精力。默认最高已解锁难度、单倍 30 精力，'
                              '可选双倍 60。不设固定场数：按实际余额、领取倍率、剩余预算和预留精力逐场决定，'
                              '每场结算核验后才继续。运行开始时显示本轮预计最多消耗。'
-                             '还可以勾上旅馆、咖啡、红藤、刷狼人、悬赏和速清空闲行程：日常做完后依次接着跑，'
+                             '还可以勾上旅馆、咖啡、红藤、刷狼人、悬赏和速清空闲行程，按清单顺序运行，'
                              '用它们各自的设置，做完退回大世界，最后再领一次足迹和行令。这几项默认都关闭。'
                              '窗口失焦、遮挡、手动操作或按 F10 停止并松开按键。')
         self.default_config.update({
@@ -175,11 +189,6 @@ class DailyUnifiedTask(BaseSPTask):
         consumption_ui.configure_weekly(self)
         self.default_config.update({
             WEEKLY_TOGGLE: False,
-            combat.ATTACK: True,
-            combat.OPTIONAL['parry']: True,
-            combat.OPTIONAL['dodge']: True,
-            combat.FINISH: False,
-            combat.LOCK_ONCE: False, '大招 Q': False, '技能 E': False,
             '城中漫游/足迹': True,
             **roam_topup.DEFAULTS,
             '侦探行令': True,
@@ -189,7 +198,6 @@ class DailyUnifiedTask(BaseSPTask):
             '保存执行报告': True,
             TIMEOUT: 600,
             weekly_review_runner.STAGE_KEY: weekly_review_runner.STAGE,
-            weekly_review_runner.ASSEMBLE_KEY: False,
             daily_order.KEY: [],
         })
         self.config_type[TIMEOUT] = {'min': 60, 'max': 3600}
@@ -198,36 +206,30 @@ class DailyUnifiedTask(BaseSPTask):
         self.config_type.update(gift_plan.CONFIG_TYPE)
         self.config_type.update(reward_budget.CONFIG_TYPE)
         self.config_type[WEEKLY_TOGGLE] = {
-            'sub_configs': {True: [consumption.WEEK_MODE_KEY,
-                                    weekly_review_runner.STAGE_KEY, weekly_review_runner.ASSEMBLE_KEY]},
+            'sub_configs': {True: [consumption.WEEK_MODE_KEY, weekly_review_runner.STAGE_KEY]},
         }
         self.config_type[weekly_review.LEDGER_UI_KEY] = {
             'type': 'button', 'buttons': weekly_ledger_ui.ledger_buttons()}
         self.config_type[weekly_review_runner.STAGE_KEY] = {
             'type': 'drop_down', 'options': [weekly_review_runner.STAGE, *weekly_review_runner.STAGE_NAMES]}
-        # 新窗口把这三个开关合成一行「战斗时」。
-        for key in (combat.LOCK_ONCE, '大招 Q', '技能 E'):
-            self.config_type[key] = {'hidden': True}
         task_settings.arrange(
             self, [training_run.training_options.AUTO],
             [WEEKLY_TOGGLE, '城市地产', estate_assist.ENABLED,
-             '邮件', '声望奖励', '成就奖励', '城中漫游/足迹', '侦探行令', gift_plan.ENABLED, combat.ATTACK, combat.OPTIONAL['parry'],
-             combat.OPTIONAL['dodge'], combat.FINISH, battle_mode.restore_option(self), *extras.TASKS, '保存执行报告', training_run.RATE, training_run.BUDGET,
+             '邮件', '声望奖励', '成就奖励', '城中漫游/足迹', '侦探行令', gift_plan.ENABLED,
+             *extras.TASKS, '保存执行报告', training_run.RATE, training_run.BUDGET,
              training_run.RESERVE, energy_refill.LIMIT, reward_budget.ENABLED, consumption.TRAIN_MODE_KEY,
              consumption.EDIT_TRAIN_PLAN_KEY, consumption.TRAIN_PREVIEW_KEY, TIMEOUT, weekly_review.LEDGER_UI_KEY],
             descriptions={reward_budget.ENABLED: reward_budget.DESCRIPTION,
-                          **combat.DESCRIPTIONS, combat.ATTACK: '仅在本轮开启并授权的历练战斗中生效。',
                           WEEKLY_TOGGLE: '开启后自动处理重案回顾每周奖励。',
                           weekly_review_runner.STAGE_KEY: '选择要挑战的阶段；最高已解锁需要进入副本后确认。',
-                          weekly_review_runner.ASSEMBLE_KEY: '默认不改反应釜。尚未适配，开启时重案回顾会拒绝执行。',
                           weekly_review.LEDGER_UI_KEY: '查看或清除本机本周的重案回顾耗尽缓存；清除后会重新向游戏确认次数。',
                           **estate_assist.DESCRIPTIONS, **gift_plan.DESCRIPTIONS, **roam_topup.DESCRIPTIONS,
-                          **extras.DESCRIPTIONS},
-            tips=combat.TIPS)
+                          **extras.DESCRIPTIONS})
 
     def load_config(self):
         # 迁移出错时关闭消费授权，等用户重新确认。
-        task_settings.load(self, super().load_config, migrate_config, {training_run.ALLOW: False})
+        task_settings.load(self, super().load_config, migrate_config,
+                           {training_run.ALLOW: False, consumption.WEEK_MODE_KEY: consumption.MODE_NONE})
 
     def post_init(self):
         super().post_init()
@@ -274,7 +276,7 @@ class DailyUnifiedTask(BaseSPTask):
             else:
                 reason = consumption.execution_reason_for_training(config) or '未选择精力消耗方式，不会自动历练'
             if not reason and config.get(training_run.ALLOW) is not True:
-                reason = f'未授权消耗精力（「{training_run.ALLOW}」未开启）'
+                reason = '未授权消耗精力，请在自动历练里选择本次花多少精力'
             if reason:
                 if goal:
                     title = '历练 · 按培养目标'
@@ -538,8 +540,9 @@ class DailyUnifiedTask(BaseSPTask):
             config.setdefault(WEEKLY_TOGGLE, False)
         # 同一任务实例可能仍在执行。取得轮次权之前不能替换它的预算或重置进度。
         weekly_only = getattr(self, 'weekly_only', False) is True
-        # 单独运行周本只借用共享轮次权与待核检查，不写一键日常断点。
-        recorder = create_recorder_for_task(self, config, persist=not weekly_only)
+        # 单跑仍核对待处理记录，但不覆盖整套日常的断点，也不触发日常结束后退出。
+        standalone = weekly_only or getattr(self, '_single_daily_card', False) is True
+        recorder = create_recorder_for_task(self, config, persist=not standalone)
         if not recorder.try_begin():
             self.log_warning('已有正在执行的一键日常，跳过重复启动以保护旧断点', screenshot=False)
             return
@@ -573,7 +576,7 @@ class DailyUnifiedTask(BaseSPTask):
             self.shared_budget = reward_budget.SharedBudget.start(config)
             self.check_runtime()
             from src.daily_shutdown import capture_daily_game, finish_daily
-            bound = None if weekly_only else capture_daily_game(og)
+            bound = None if standalone else capture_daily_game(og)
             self._daily_simple_confirmed = False
             journal = ActionJournal()
             journal.auto_file = not weekly_only
@@ -598,16 +601,18 @@ class DailyUnifiedTask(BaseSPTask):
             self.checkpoint_journal = journal
             self._checkpoint_progress = _on_progress
             self._extra_started = _started
+            schedule = extras.Schedule(more)
             orchestrator = DailyOrchestrator(
                 self, modules, gateway, config=config,
                 propagate_exceptions=(FinishedException, TaskDisabledException),
-                on_progress=_on_progress)
+                on_progress=_on_progress, extra_schedule=schedule if more else None)
             report = orchestrator.run()
             last_report = report
             orders = {module.module_id: getattr(module, 'order', 0) for module in modules}
+            through = (extras.run(self, report, schedule.tail) if schedule.tail
+                       else not more or not report.round_stopped)
             _insert_build_skips(report, getattr(self, '_build_skips', ()), config, orders)
             recorder.on_progress(report)
-            through = not more or extras.run(self, report, more)
             if through and more:
                 self.claim_again(config, report, topup=topup)
             if through and topup and not extras.stopped(report):

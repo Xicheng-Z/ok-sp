@@ -39,8 +39,8 @@ class Mark:
 class Side(Drawn, QWidget):
     """「设置」左边那一列：大标题下面一行一页，点一下就换。亮块像最左边的导航那样滑过去，颜色比它浅一档。"""
     WIDE, SLIM, HIGH, STEP, TOP, LOW = 168, 118, 48, 54, 80, 58     # 一行多宽、窗口窄时多宽、多高、隔多远、第一行多低、右边让多少
-    ORDER = '设置', '通知', '日志', *DEEP, '待核验', '关于'
-    ICON = dict(zip(ORDER, ('gear', 'mail', 'log', 'search', 'bang', 'info')))
+    ORDER = '设置', '高级设置', '通知', '日志', *DEEP, '待核验', '关于'
+    ICON = dict(zip(ORDER, ('gear', 'bars', 'mail', 'log', 'search', 'bang', 'info')))
 
     def __init__(self, win):
         super().__init__(win)
@@ -323,6 +323,10 @@ def dress(page):
         return
     holder, lay, column = page.anchors[0].parentWidget(), page.layout(), page.column
     before, inside, gap = lay.contentsMargins(), column.contentsMargins(), lay.spacing()
+    from src.task_settings import COMBAT_SECTION, MAP_SECTION
+    moved = [s for s in page.sections if s.option.name in ('高级', COMBAT_SECTION, MAP_SECTION)]
+    for section in moved:
+        section.hide()
     page.reel = Reel(page.scroll)
     holder.hide()
     lay.setContentsMargins(0, 0, 0, 0)
@@ -334,6 +338,8 @@ def dress(page):
         page.reel.deleteLater()
         del page.reel
         holder.show()
+        for section in moved:
+            section.show()
         lay.setContentsMargins(before)
         lay.setSpacing(gap)
         column.setContentsMargins(inside)

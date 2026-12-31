@@ -31,6 +31,7 @@ import os
 import re
 from src.daily_flow.reconnect import monotonic, recoveries, release_on_reconnect
 
+from src import combat_preferences as prefs
 from src.daily_flow import battle_mode
 from src.daily_flow import reward_budget, turn_rate
 from src.daily_flow.actions import check_task_runtime
@@ -214,10 +215,11 @@ class WeeklyPlayer(combat.Player):
         features = task.executor.feature_set
         if not features.check_size(frame) or not all(features.feature_exists('sp_auto_'+k) for k in combat.NEEDS):
             raise RuntimeError('缺少本地限时战斗模板')
-        if task.config.get(combat.SINGLE) is True and not all(
+        config = prefs.effective(task)
+        if config.get(combat.SINGLE) is True and not all(
                 features.feature_exists('sp_auto_combat_'+k) for k in combat.SINGLE_MARKS):
             raise RuntimeError('单目标战斗模板不完整')
-        super().__init__(combat.prompt_regions(features, task.config))
+        super().__init__(combat.prompt_regions(features, config))
         self.objective = WeeklyBossObjective(task)
 
     def extra(self, name, frame, task, find):
@@ -226,8 +228,7 @@ class WeeklyPlayer(combat.Player):
         return super().extra(name, frame, task, find)
 
     def options(self, task):
-        # 独立入口没有普攻开关。一键日常里明确关掉的仍然不按。
-        return {combat.ATTACK: True, **task.config}
+        return {combat.ATTACK: True, **super().options(task)}
 
 
 def _cards_ready(task, frame):

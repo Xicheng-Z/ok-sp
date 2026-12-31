@@ -31,6 +31,7 @@ NEEDS_PLATFORM = {
     'src.gacha.paint': 'Qt',
     'src.gacha.poster': 'Qt',
     'src.harvest_map_view': 'Qt 独立只读采集地图窗口',
+    'src.look.advanced': 'Qt 高级设置页面和 OK 任务控件',
     'src.look.controls': 'Qt',
     'src.look.board': 'Qt 任务卡片',
     'src.look.today': 'Qt 日常清单',

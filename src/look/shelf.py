@@ -13,7 +13,7 @@ from ok.ui.qt.kit import Dialog
 from ok.ui.qt.tasks import tasks_page as base
 from src import axis_local, task_registry as registry
 from src.daily_flow import axis
-from src.look.controls import LEFT, Chips, Menu, Pill, Segments, Toggle, blend, font, gradient, short, solid, symbol, tone, wide
+from src.look.controls import LEFT, Menu, Pill, Segments, Toggle, blend, font, gradient, short, solid, symbol, tone, wide
 from src.look.board import Board, More, Sliding, Tile, summary
 from src.look.desk_meta import common, spec, symbol_of
 from src.look.desk_meta import short as brief
@@ -22,9 +22,7 @@ from src.look.today import Today
 from src.task_registry import LIVE
 
 SINGLE, ASSIST = '路线', '辅助'
-SAY = {SINGLE: '选好去哪里，点「开始」它就替你跑。点卡片改更多设置', ASSIST: '滑开就在帮忙，关掉就不管。点卡片改更多设置'}
-# 摆在外面的字要短。没写在这里的开关不摆出来，仍在它自己的设置页里
-TICKS = {'左键长按普攻': '普攻', '右键格挡': '格挡', 'Shift 闪避': '闪避'}
+SAY = {SINGLE: '选好去哪里，点「开始」它就替你跑。点卡片改更多设置', ASSIST: '滑开就开始帮忙，按 F10 停止'}
 CHOICES = {'只提醒，我自己打': '只提醒我', '程序打': '替我打'}
 FOLLOW = {'AxisTask': '打轴'}      # 有自己一整页的那几样
 
@@ -222,8 +220,7 @@ def few(task, key):
 
 def deep(task):
     """还有这一行里放不下的设置，才另有一页。"""
-    return bool(getattr(task, 'advanced_keys', ())) or any(
-        brief(key) not in TICKS and not few(task, key) for key in common(task))
+    return any(not few(task, key) for key in common(task))
 
 
 class Helper(Tile):
@@ -234,12 +231,6 @@ class Helper(Tile):
         super().__init__(owner, name_of(task), name_of(task), symbol_of(task), summary(task), task=task, group=group, on=bool(task.enabled))
         self.options, self.reads, self.link = [], [], None
         desk = owner.desk
-        ticks = {key: TICKS[brief(key)] for key in common(task) if brief(key) in TICKS}
-        if ticks:
-            chips = Chips(ticks.values(), self.ticked(ticks), owner, 40, True)
-            chips.setFixedSize(chips.sizeHint())
-            chips.changed.connect(lambda chosen: [self.write(key, text in chosen) for key, text in ticks.items()])
-            self.add(chips, '要它做的', lambda: chips.set_chosen(self.ticked(ticks)))
         for key in common(task):
             if words := few(task, key):
                 options = list(spec(task, key)['options'])
@@ -247,8 +238,18 @@ class Helper(Tile):
                 bar.picked.connect(lambda i, key=key, options=options: self.write(key, options[i]))
                 self.add(bar, brief(key), lambda bar=bar, key=key, options=options:
                          bar.current == self.at_(key, options) or bar.set_current(self.at_(key, options)))
+        once = registry.advanced_task(task)
+        if once:
+            single = Pill('soft', once.entry_title, 'play', owner)
+            single.clicked.connect(lambda: desk.play(once))
+
+            def refresh_once():
+                active = base.task_active(once)
+                single.set('停止' if active else once.entry_title, 'stop' if active else 'play')
+
+            self.add(single, once.entry_title, refresh_once)
         page = FOLLOW.get(type(task).__name__)
-        if page in desk.window().dock.pages:
+        if page and page in desk.window().dock.pages:
             self.link = More(owner, '', 'next', 14)
             self.link.clicked.connect(lambda: desk.open_page(page))
             self.add(self.link, '用哪套轴', lambda: None)
@@ -259,15 +260,19 @@ class Helper(Tile):
         if not self.deep:
             self.sink = 1.
             self.switch.setToolTip(getattr(task, 'instructions', None) or '')
-        self.switch.toggled.connect(lambda on: (desk.switch(task, on), owner.refresh()))
+        self.switch.toggled.connect(self.toggle)
+
+    def toggle(self, on):
+        if on and self.link and not self.show_axis():
+            self.owner.refresh()
+            return self.link.clicked.emit()
+        self.owner.desk.switch(self.task, on)
+        self.owner.refresh()
 
     def add(self, control, name, read):
         control.setAccessibleName(name)
         self.options.append(control)
         self.reads.append(read)
-
-    def ticked(self, ticks):
-        return [text for key, text in ticks.items() if self.task.config.get(key)]
 
     def at_(self, key, options):
         value = self.task.config.get(key)
@@ -285,6 +290,7 @@ class Helper(Tile):
         self.link.text = short(name or '选一套轴', 14, 400, 150)
         self.link.setFixedSize(round(wide(self.link.text, 14)) + 48, 40)
         self.link.update()
+        return name
 
     def needs(self):
         return sum(o.width() for o in self.options) + 10 * max(0, len(self.options) - 1)
@@ -421,8 +427,7 @@ class Road(Helper):
         self.areas = {}
         self.error = ''
         if kind == 'hunt':
-            from src.daily_flow.modules.combat import ATTACK, OPTIONAL
-            self.keys = ('打几处就停', ATTACK, *OPTIONAL.values())
+            self.keys = ('打几处就停',)
         elif kind == 'gather':
             self.keys = ('轮数',)
 
@@ -503,7 +508,7 @@ class Road(Helper):
                 self.choices = {first: self.choices[first], **self.choices}
             count = sum(map(len, areas.values()))
             self.text = ('照培养目标去打' + (f'，自带 {count} 处狼人' if count else '') if hunt else
-                         '沿路走过去，材料自己捡起来' if self.rows else '还没有路，先在下面录一条')
+                         '沿路走过去，材料自己捡起来' if self.rows else '点卡片按材料找路，或在下面录一条')
             if self.rows:
                 result = self.task.route_option('上次')
                 if result:

@@ -5,6 +5,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from src import combat_preferences as prefs
 from src.daily_flow.reconnect import monotonic, recoveries
 from src.resolution import supported_size
 
@@ -346,22 +347,15 @@ def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None
     return result
 
 
-RESTORE = '任务结束后改回经典模式'
+RESTORE = prefs.RESTORE
 REMINDER = '操作模式还是简化模式，需要时自己改回'
 CLOSE_REMINDER = '已确认经典模式，未确认设置页已关闭，请检查当前页面'
-
-
-def restore_option(task):
-    task.default_config[RESTORE] = False
-    if hasattr(task, 'config_description'):
-        task.config_description[RESTORE] = '仅本轮自动切到简化模式后，在大世界或主菜单改回。'
-    return RESTORE
 
 
 def begin(task):
     # 未启用、等待切换、已实际切换（记录窗口身份）。不沿用执行器的简化模式缓存。
     task._restore_mode = None
-    if not getattr(task, 'within', None) and (getattr(task, 'config', None) or {}).get(RESTORE) is True:
+    if not getattr(task, 'within', None) and prefs.effective(task).get(RESTORE) is True:
         task._restore_mode = False
 
 
@@ -390,7 +384,7 @@ def put_back(task, native=None, lease=None, journal=None):
 
             def check(frame=None):
                 if (player.any_input or not player.working or INTERRUPTIONS.hard_stop
-                        or task.config.get(RESTORE) is not True):
+                        or prefs.effective(task).get(RESTORE) is not True):
                     raise _RestoreSkipped('玩家已接管或已关闭改回')
 
             check_key_runtime(task)

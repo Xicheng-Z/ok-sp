@@ -384,6 +384,48 @@ class RegisteredLauncherTest(LauncherCase):
         launcher.unlink()
         self.assertIsNone(game_start._registered_launcher(self.game_path))
 
+    def test_no_binding_accepts_only_signed_complete_install(self):
+        launcher = self.register(NATIVE_EXE)
+        self.assertIsNone(game_start._registered_launcher(None))
+        self.world.exe(launcher.parent / 'Silver Palace/SilverPalace/Binaries/Win64' / GAME_EXE)
+        dispatch = Mock(return_value=True)
+        with patch.object(game_start, 'trusted_native_launcher', return_value=False):
+            with self.assertRaisesRegex(RuntimeError, '签名'):
+                game_start.request_start(None, (), Mock(), open_launcher=dispatch)
+        dispatch.assert_not_called()
+        with patch.object(game_start, 'trusted_native_launcher', return_value=True):
+            game_start.request_start(None, (), Mock(), open_launcher=dispatch)
+        dispatch.assert_called_once_with(launcher)
+        other = self.register(GLOBAL_EXE)
+        self.world.exe(other.parent / 'Silver Palace/SilverPalace/Binaries/Win64' / GAME_EXE)
+        with self.assertRaisesRegex(RuntimeError, '多个官方安装'):
+            game_start._registered_launcher('')
+
+    def test_first_start_does_not_choose_global_over_custom_cn_install(self):
+        cn = self.register(NATIVE_EXE)
+        self.monitor(cn, self.game_folder)
+        other = self.register(GLOBAL_EXE)
+        self.world.exe(other.parent / 'Silver Palace/SilverPalace/Binaries/Win64' / GAME_EXE)
+        dispatch = Mock(return_value=True)
+        with patch.object(game_start, 'trusted_native_launcher', return_value=True):
+            with self.assertRaisesRegex(RuntimeError, '多个官方安装'):
+                game_start.request_start(None, (), Mock(), open_launcher=dispatch)
+        dispatch.assert_not_called()
+        self.assertEqual(game_start._registered_launcher(self.game_path), cn)
+
+    def test_no_binding_accepts_epic_complete_install_and_requires_unique(self):
+        launcher = self.world.exe(EPIC_EXE)
+        self.entries['用户', game_start.EPIC_UNINSTALL_KEY, 64 | 1] = launcher.parent.parent
+        self.world.exe('SilverPalaceLauncherEpic/epic/Game/Silver Palace Epic/'
+                       'SilverPalace/Binaries/Win64/' + GAME_EXE)
+        self.assertEqual(game_start._registered_launcher(None), launcher)
+        self.assertEqual(game_start._registered_launcher(''), launcher)
+
+        cn = self.register(NATIVE_EXE)
+        self.world.exe(cn.parent / 'Silver Palace/SilverPalace/Binaries/Win64' / GAME_EXE)
+        with self.assertRaisesRegex(RuntimeError, '多个官方安装'):
+            game_start._registered_launcher(None)
+
     def test_missing_or_nonstandard_client_skips_registry(self):
         self.register(NATIVE_EXE)
         Path(self.game_path).unlink()

@@ -365,18 +365,18 @@ class ExtraTests(unittest.TestCase):
         self.assertEqual({key: daily_order.progress(daily)[key][:2] for key in ('邮件', HOTEL, VINE)},
                          {'邮件': ('done', '已完成'), HOTEL: ('done', '原因'), VINE: ('done', '原因')})
 
-    def test_order_keeps_them_behind_the_daily_items(self):
+    def test_partial_order_preserves_positions_among_daily_items(self):
         with patch.object(daily_order, 'shown', True):
             config = {}
-            daily_order.save(config, [HOTEL, '侦探行令', VINE, '邮件'])
+            selected = [HOTEL, '侦探行令', VINE, '邮件']
+            daily_order.save(config, selected)
             line = daily_order.arranged(config)
-            self.assertEqual(sorted(line[:len(daily_order.DAILY)]), sorted(daily_order.DAILY))
-            self.assertLess(line.index('侦探行令'), line.index('邮件'))
-            self.assertEqual([key for key in line if key in (VINE, HOTEL)], [HOTEL, VINE])
-            self.assertEqual(sorted(line[len(daily_order.DAILY):]), sorted(extras.TASKS))
+            self.assertCountEqual(line, daily_order.DEFAULT)
+            self.assertEqual([key for key in line if key in selected], selected)
             config.update({HOTEL: True, VINE: True, COFFEE: False, IDLE: '是'})
             self.assertEqual(extras.chosen(config), [HOTEL, VINE])
-        self.assertEqual(extras.chosen(config), [VINE, HOTEL])      # 原版界面按默认先后
+        with patch.object(daily_order, 'shown', False):
+            self.assertEqual(extras.chosen(config), [VINE, HOTEL])      # 原版界面按默认先后
 
     def test_every_one_has_an_id_and_a_task(self):
         self.assertEqual(list(extras.TASKS), list(daily_order.EXTRAS.values()))

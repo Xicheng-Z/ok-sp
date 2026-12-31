@@ -1500,6 +1500,10 @@ class Field(QWidget):
         if kind == 'drop_down' and not isinstance(default, list):
             self.choices = list(spec['options'])
             texts = [tr(str(o)) for o in self.choices]
+            if key == '红藤出牌策略':
+                from src.daily_flow.modules.vine_plan import CLASSIC_POLICY, ES_POLICY
+                labels = {CLASSIC_POLICY: '经典', ES_POLICY: '推荐'}
+                texts = [tr(labels.get(o, o)) for o in self.choices]
             at = self.choices.index(value) if value in self.choices else -1
             small = [brief(t) for t in texts]
             if line and len(small) <= 3 and sum(wide(t, 12.5, 600) + 22 for t in small) <= 182:
@@ -1603,10 +1607,11 @@ class Field(QWidget):
 
     def _editor_width(self, width):
         """框架自带的那几种：输入框给够宽，其余按内容，别把左边的字挤没了。"""
-        most = min(360, width * .52) if self.kind == 'card' else min(180, width * .60)
+        space = width * (.52 if self.kind == 'card' else .60)
         if isinstance(getattr(self.editor, 'list_label', None), ListSummary):
-            self.control.setFixedWidth(round(most))
+            self.control.setFixedWidth(round(min(360, space)))
             return
+        most = min(360 if self.kind == 'card' else 180, space)
         typed = isinstance(self.control, QLineEdit) or self.control.findChild(QLineEdit) is not None
         self.control.setFixedWidth(round(min(most, 260 if typed else max(90, self.control.sizeHint().width()))))
 

@@ -125,6 +125,11 @@ def install():
         def dress(win):
             _wins.append(win)
             shell.dress(win)
+            from src.look.advanced import Advanced
+            from src.look.patching import restore
+            advanced = Advanced(win)
+            win.add_page(advanced, 'settings', '高级设置', 'run')
+            restore(win, lambda: win.remove_page(advanced))
             win.side = settings.Side(win)
             QTimer.singleShot(0, win, lambda: win in _wins and _using.append(win))
 

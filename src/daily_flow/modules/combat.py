@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from typing import NamedTuple
 
 import numpy as np
+from src import combat_preferences as prefs
 from src.daily_flow import battle_mode
 from src.daily_flow.mode_prompt import dialog_buttons
 from src.daily_flow.modules import fight_icon, finisher, qte
@@ -104,7 +105,7 @@ def any_skill(frame, dx, dy):
     return lit and edge < 170, not lit and light <= 175
 
 
-SINGLE = '允许无计时单目标（0/1）'
+SINGLE = prefs.SINGLE
 SINGLE_MARKS = ('single_active', 'single_active_alt', 'single_done', 'single_done_alt')
 PARRY_MARKS = ('combat_parry_bright', 'combat_parry_dark')
 PARRY_PARTS = ('combat_parry_icon', 'combat_parry_text')
@@ -257,7 +258,7 @@ class Player:
 
     def options(self, task):
         """这个玩法实际生效的开关。"""
-        return getattr(task, 'config', {})
+        return prefs.effective(task)
 
     def tap_sent(self, task, state, now):
         """玩法在 step 里给出 tap（短按 Attack）时，按键发出并松开后通知一次。"""
@@ -405,6 +406,11 @@ class Player:
         else:
             if self.options(task).get(SINGLE) is not True:
                 return unknown('倒计时')
+            # Missing optional marks must not block timed fights or allow a partial 0/1 match.
+            features = getattr(getattr(task, 'executor', None), 'feature_set', None)
+            if features is not None and not all(features.feature_exists('sp_auto_combat_'+k) for k in SINGLE_MARKS):
+                return unknown('单目标战斗模板不完整')
+
             def count_mark(keys):
                 return any(find(k, 200, 243, 291, 298, .89) for k in keys)
             if count_mark(SINGLE_MARKS[2:]):
@@ -469,17 +475,17 @@ class Player:
                     ultimate_dim=ultimate_dim, skill_dim=skill_dim, recast=self.untimed)
 
 
-ATTACK = '左键长按普攻'
+ATTACK = prefs.ATTACK
 MODE_WAIT = 3.  # 实时辅助开打这么久还没看到「简化模式」就提醒一次，不停手
 CLEARED_LOST = 1.5  # 数字已显示全部击败，图标又消失这么久就算打完，不必等满大招演出的时间
-LOCK_ONCE = '开场按一次中键锁敌（请从未锁定开始）'
-OPTIONAL = {'parry': '右键格挡（时缓中央化解提示）', 'dodge': 'Shift 闪避（时缓中央闪避提示）'}
+LOCK_ONCE = prefs.LOCK_ONCE
+OPTIONAL = {'parry': prefs.PARRY, 'dodge': prefs.DODGE}
 # 选项名是已保存配置的键。闪避旧名带过时的「需本地预警模板」，按 #142 改名，任务入口加载时迁移旧值。
-RENAMED = {'Shift 闪避（需本地预警模板）': OPTIONAL['dodge']}
+RENAMED = {prefs.OLD_DODGE: OPTIONAL['dodge']}
 PARRY_DESCRIPTION = '看到时缓中央的化解提示后按一次右键。'
 DODGE_DESCRIPTION = '看到时缓中央的 Shift 和闪避提示后按一次 Shift。'
 PROMPT_TIP = '识别模板随包提供。同一提示只响应一次，格挡与闪避提示同时出现时都不响应。结果未核验。'
-FINISH = '红圈 F 追击'
+FINISH = prefs.FINISH
 FINISH_GAP = 1.  # 按过一次后至少隔这么久才再按
 # 各任务设置页共用的一行说明和悬停提示。
 DESCRIPTIONS = {
@@ -487,8 +493,8 @@ DESCRIPTIONS = {
     OPTIONAL['parry']: PARRY_DESCRIPTION,
     OPTIONAL['dodge']: DODGE_DESCRIPTION,
     FINISH: '敌人身上出现红圈 F 时按一次 F。',
-    '大招 Q': '默认交给游戏处理。',
-    '技能 E': '默认交给游戏处理。',
+    '大招 Q': '大招就绪后自动按 Q。',
+    '技能 E': '技能就绪后自动按 E。',
 }
 TIPS = {
     OPTIONAL['parry']: PROMPT_TIP,
@@ -1114,10 +1120,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
             if player is None:
                 if not features.check_size(frame) or not all(features.feature_exists('sp_auto_'+k) for k in NEEDS):
                     raise RuntimeError('缺少本地限时战斗模板')
-                if task.config.get(SINGLE) is True and not all(
-                        features.feature_exists('sp_auto_combat_'+k) for k in SINGLE_MARKS):
-                    raise RuntimeError('单目标战斗模板不完整')
-                player = rules(prompt_regions(features, task.config), untimed=untimed)
+                player = rules(prompt_regions(features, prefs.effective(task)), untimed=untimed)
                 handoff = player.handoff
 
             qte_turn = untimed and not qte_turn  # 隔一帧找一次，把时间留给格挡和闪避
@@ -1378,5 +1381,5 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
             task.info_set(rules.place+'战斗帧统计', (f'识别过期 {stale_frames} 帧，' if handoff else '')
                           + f'连续战斗帧间隔超限 {capture_gaps} 次')
             task.info_set('格挡统计', f'提示 {shown_prompts["parry"]} 段，右键派发 {parries} 次，格挡结果未核验')
-            if handoff or task.config.get(OPTIONAL['dodge']) is True:
+            if handoff or prefs.effective(task).get(OPTIONAL['dodge']) is True:
                 task.info_set('闪避统计', f'提示 {shown_prompts["dodge"]} 段，Shift 派发 {dodges} 次，闪避结果未核验')

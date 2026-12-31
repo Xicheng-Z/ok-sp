@@ -67,11 +67,13 @@ class CombatEntryTests(unittest.TestCase):
         for source in ('native', 'task', 'config'):
             with self.subTest(source=source):
                 task = module.CombatTask()
-                # #142：普攻、格挡、闪避默认开启；开场锁敌、无计时战斗和 Q/E 默认关闭。
-                for key in (ATTACK, *OPTIONAL.values()):
-                    self.assertIs(task.default_config[key], True)
-                for key in (LOCK_ONCE, SINGLE, '大招 Q', '技能 E'):
-                    self.assertIs(task.default_config[key], False)
+                from src import combat_preferences as prefs
+                task.shared_preferences = prefs.DEFAULTS.copy()
+                self.assertTrue(task.default_config.keys().isdisjoint(prefs.DEFAULTS))
+                effective = prefs.effective(task)
+                for key in (ATTACK, *OPTIONAL.values(), SINGLE, '大招 Q', '技能 E'):
+                    self.assertIs(effective[key], True)
+                self.assertIs(effective[LOCK_ONCE], False)
                 if source == 'native':
                     task.executor.exit_after_task = True
                 elif source == 'task':

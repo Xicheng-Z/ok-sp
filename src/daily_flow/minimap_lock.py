@@ -4,10 +4,8 @@ import numpy as np
 
 from src.daily_flow import battle_mode, ocr
 
-ALLOW = '允许自动修改小地图锁定'
-DESCRIPTION = '开启后会切到「锁定玩家视角」，游戏会保留这个设置。'
-TIP = ('助手靠小地图认方向。默认只检查，不修改。请在「设置 → 其他 → 小地图锁定」选择「锁定玩家视角」。'
-       '开启后，本任务会在需要时自动切换，任务结束后游戏会保留这个设置。')
+from src.task_registry import MAP_ACCESS as ALLOW, MAP_TASKS
+
 MANUAL = '小地图已锁定方向，请在「设置 → 其他 → 小地图锁定」手动改成「锁定玩家视角」'
 STOP = '未确认小地图锁定状态，请在「设置 → 其他 → 小地图锁定」核对是否选了「锁定玩家视角」'
 FIXED, VIEW = '锁定方向', '锁定玩家视角'
@@ -82,6 +80,15 @@ def other(frame, task, hit, hover=False):
         return ('fixed', button) if value == FIXED else ('view', point)
 
 
+def authorized(task) -> bool:
+    permissions = getattr(task, 'map_permissions', None)
+    if not isinstance(permissions, dict):
+        return task.config.get(ALLOW) is True
+    targets = permissions.get(ALLOW)
+    label = MAP_TASKS.get(type(task).__name__)
+    return bool(label and isinstance(targets, list) and label in targets)
+
+
 def finish(task, native, read, current):
     """从已确认简化模式的战斗页按一次 E 到其他页。每步只发一次，等待新画面。"""
     def page(hover=False):
@@ -104,7 +111,7 @@ def finish(task, native, read, current):
     native.clickable()
     native.send_key('e', down_time=.06)
     view = battle_mode.wait_page(page, task.sleep, 'fixed', 'view')
-    if view[0] == 'fixed' and task.config.get(ALLOW) is True:
+    if view[0] == 'fixed' and authorized(task):
         click(view)
         click(battle_mode.wait_page(page, task.sleep, 'pick_view'))
         view = battle_mode.wait_page(page, task.sleep, 'view')

@@ -30,7 +30,7 @@ def create_app(config, close=None):
     from src.log_export import install as install_log_export
     install_log_export()
     config['global_configs'] = [look.option(), ConfigOption(
-        '高级', default={'红藤重新识别次数': 3, '红藤重试次数': 3, '红藤重试间隔（秒）': 2, '日志小窗': False,
+        '高级', default={'日志小窗': False,
                        '分辨率不对时自动改': True, 'F10 快捷开关常驻战斗': False, '失焦自动抢回焦点': False,
                        '后台点击时短暂保护鼠标': False,
                        'WindowPos 鼠标增量跟随': False,
@@ -48,10 +48,8 @@ def create_app(config, close=None):
             '启动助手后自动运行一键日常': '下次普通启动助手时自动启动游戏，按一键日常当前勾选执行一轮。指定其他任务时不生效。',
             '一键日常完成后关闭游戏和助手': '包括手动开始的一键日常。完整完成后退出，停止、超时、其他任务排队或结果待核验时保留现场。开启“游戏关闭后关闭启动器”可一并关闭启动器。',
         },
-        description='日志小窗：任务进度实时显示在游戏左侧，鼠标可穿透，也可按 F8 开关；开着时长按 F10 开始，按 F10 停止。重新识别只读取新画面。补点限于红藤挑战入口和选牌。出牌、弃牌和领奖不重复提交。',
-        config_type={'红藤重试次数': {'min': 1, 'max': 5},
-                     '红藤重新识别次数': {'min': 1, 'max': 5},
-                     '红藤重试间隔（秒）': {'min': 1, 'max': 5}},
+        description='游戏中按 F8 开关日志小窗，按 F10 停止任务。',
+        config_type={},
     )]
     if not Path(cfg.path).exists():
         cfg.set_language(Language.CHINESE_SIMPLIFIED)
