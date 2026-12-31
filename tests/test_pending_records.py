@@ -1363,6 +1363,32 @@ class ReviewFaultTests(Fixture):
                 self.archive(record)
         self.assert_blocked(self.restarted())
 
+    def test_oversized_guard_cannot_release_protection_with_a_valid_prefix(self):
+        from src.daily_flow import journal as J
+        guard = self.dir / 'daily-pending-archiving-test.json'
+        data = self.write(guard.name, {'kind': 'archive_guard', 'sha256': 'a' * 64,
+                                      'original_file': 'daily-pending.json', 'unverified_file': 'x.released.json'})
+        # 未移出原件时，完整标记不阻止。若只读前 64 KiB，会把损坏的标记也当成完整标记。
+        guard.write_bytes(data.ljust(J._MAX_RECORD_BYTES))
+        self.assertEqual(self.journal.blocker_paths(), [])
+        guard.write_bytes(data.ljust(J._MAX_RECORD_BYTES) + b'x')
+        self.assertEqual(self.journal.blocker_paths(), [guard])
+
+    def test_oversized_result_cannot_verify_a_different_released_record(self):
+        from src.daily_flow import journal as J
+        folder = self.dir / ARCHIVE_DIR_NAME
+        folder.mkdir()
+        moved = self.write(folder / 'x.released.json', daily_record())
+        guard = self.dir / 'daily-pending-archiving-test.json'
+        self.write(guard.name, {'kind': 'archive_guard', 'sha256': 'a' * 64,
+                                'original_file': 'daily-pending.json', 'unverified_file': 'x.released.json'})
+        result = folder / 'x.result.json'
+        data = self.write(result, {'status': '已归档', 'sha256': hashlib.sha256(moved).hexdigest()})
+        result.write_bytes(data.ljust(J._MAX_RECORD_BYTES))
+        self.assertEqual(self.journal.blocker_paths(), [])
+        result.write_bytes(data.ljust(J._MAX_RECORD_BYTES) + b'x')
+        self.assertEqual(self.journal.blocker_paths(), [guard])
+
     def test_old_resolved_guard_from_dead_process_is_cleared(self):
         self.write('daily-pending.json', daily_record())
         with self.kill_at('guard_written'), self.assertRaises(Kill):
