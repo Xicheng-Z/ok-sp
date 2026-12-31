@@ -1,29 +1,24 @@
 """按实时定位走向采集点。全局坐标为米，右、前为正，镜头由正北顺时针旋转。
 
 规划路段受阻且落脚区通过检查时尝试翻越。小地图能读出街道时先找通路，实际位移不足时记下阻挡方向，
-重新规划；反复靠不近则换边试走。到达只表示平面坐标接近，不代表已拾取。
+重新规划；反复靠不近则换边试走。这些绕行规则在 world_nav.Detour，与公共导航共用。
+到达只表示平面坐标接近，不代表已拾取。
 """
 from src.daily_flow.modules.gather_walk import Trail
-from math import ceil, atan2, degrees, dist, inf, isfinite
+from math import ceil, dist, isfinite
 from time import monotonic, sleep
 
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.modules import material_walk as gather_walk, street_map
-from src.daily_flow.modules.street_way import Way, ahead
+from src.daily_flow.modules.street_way import ahead
+from src.daily_flow.modules.world_nav import LOST_SECONDS, MAX_SIDES, SIDE_SECONDS, Detour, bearing
 from src.daily_flow.player_input import PlayerInput
 from src.resolution import supported_size
 
-LOST = 2.0
-SIDE_SECONDS = 6.0
-MAX_SIDES = 3
 MAX_FOLLOW_POINTS = 2000
 PLAN_REACH = 6.0
 PLAN_LOOKAHEAD = 4.0  # 给绕障后的侧向位移留出回线余量
 DETOUR_STEP = 4.0
-
-
-def _bearing(here, goal):
-    return degrees(atan2(goal[0]-here[0], goal[1]-here[1]))
 
 
 def _rejoin_goal(trail, here, locked):
@@ -61,79 +56,25 @@ def lateral_stall(samples, now, here, heading):
             and sum(abs(a-b) for a,b in zip(side,side[1:]))-abs(side[0]) >= .35)
 
 
-class _Path:
-    """一个目标的一段路。按键只在外层控制，规划过程没有输入。"""
+class _Path(Detour):
+    """绕行、换边和记墙都照公共规则。这里只补采集要的画线路径和横向晃动判断。时间用采集的时钟。"""
+
     def __init__(self, target, frame):
-        self.way = Way(read_map=street_map.read if frame is not None else None)
-        self.way.goal = self.way.anchor = target
-        self.frame = frame
-        self.best, self.progress = inf, -inf
-        self.attempt, self.escape = 0, None
-        self.side = 1
-        self.updated = -inf
-        self.intermediate = None
+        super().__init__(target, frame, SIDE_SECONDS)
+        self.way.read_map = street_map.read     # frame 给的是整张画面，要找路时才认小地图
         self.plan = ()
 
     def steer(self, pose, now):
-        here, yaw = pose[:2], pose[2]
-        way = self.way
-        far = way.far = dist(here, way.goal)
-        if far < self.best-.7:
-            self.best, self.progress = far, now
-            self.attempt, self.escape = 0, None
-        if now-self.progress >= SIDE_SECONDS:
-            if self.attempt >= MAX_SIDES:
-                return None
-            self.attempt += 1
-            self.progress = now
-            self.side *= -1
-            # 贴墙后侧退一点，换向时多走几米，越过原来反复撞到的地方。
-            turn = _bearing(here, way.goal)+self.side*105
-            dx, dy = ahead(turn, 4.+self.attempt*2)
-            self.escape = here[0]+dx, here[1]+dy
-            self.intermediate = None
-            self.plan = ()
-            way.unsure = here
-            way.planned = -inf
-        if self.escape:
-            if dist(here, self.escape) > 1:
-                return self.escape
-            self.escape = None
-        # A* 只在松键后运行。近处有可靠的直线时不重新求路。
-        if self.frame is not None and far > 3 and now-self.updated >= .45:
-            self.updated = now
-            route = way._route(self.frame(), pose, way.side(pose))
-            self.intermediate = None
-            self.plan = world_path(pose, route.path) if route else ()
-            if route is not None:
-                dx, dy = ahead(yaw+route.heading, min(far, 4.))
-                self.intermediate = here[0]+dx, here[1]+dy
-        if self.intermediate and far > 3 and dist(here, self.intermediate) > 1:
-            return self.intermediate
-        self.plan = ()
-        if not way.walls:
-            return way.goal
-        way.turn(now, pose)
-        return way.next
+        aim = super().steer(pose, now)
+        # 只有正照小地图走时才画规划路径，换边和直走时不画。
+        self.plan = world_path(*self.sketch) if aim and aim is self.intermediate else ()
+        return aim
 
     def blocked(self, pose, heading, now, detect_sway=False):
-        way = self.way
-        if detect_sway and lateral_stall(way.path, now, pose[:2], heading):
-            way.walls.append((*pose[:2], *ahead(heading)))
-            way.stalled = True
-            way.rest()
-            way.planned = -inf
-        elif not way.blocked(now, (*pose[:2], heading)):
-            return False
-        x, y, u, v = way.walls[-1]
-        way.stops.append((x+2*u-way.anchor[0], y+2*v-way.anchor[1]))
-        # 保留近处受阻的信息，避免跨街区走远后把整段路都展开成密集网格。
-        way.walls = [w for w in way.walls if dist(w[:2], pose[:2]) < 40][-18:]
-        way.track = way.track[-100:]
-        self.escape = self.intermediate = None
-        self.plan = ()
-        self.updated = -inf
-        return True
+        if detect_sway and lateral_stall(self.way.path, now, pose[:2], heading):
+            self.hit(pose, heading)
+            return True
+        return super().blocked(pose, heading, now)
 
 
 class Walker:
@@ -208,7 +149,7 @@ class Walker:
             now = monotonic()
             if held and now-before > .6:
                 raise RuntimeError('移动时取位过慢，已停下')
-            if lost is not None and now-lost >= LOST:
+            if lost is not None and now-lost >= LOST_SECONDS:
                 raise RuntimeError('小地图定位丢失，已停止采集')
             if pose is None:
                 path.way.rest()
@@ -248,7 +189,7 @@ class Walker:
                     raise RuntimeError('移动方向与定位相反，已松键。请检查 WASD 和小地图是否随镜头旋转')
             if live is None or done or blocked or dist(live[:2], aim) < .55:
                 return True
-            return gather_walk._direction(_bearing(live, aim)-live[2], held) != held
+            return gather_walk._direction(bearing(live, aim)-live[2], held) != held
 
         def cross():
             # 松键后复核方向和落脚区。横向擦墙、绕行中或同一处失败过都不连跳。
@@ -356,7 +297,7 @@ class Walker:
                     self.on_plan(path.plan, aim, bool(path.escape))
                 if attempt < path.attempt:
                     self.note(f'未能接近采集点，换边绕行 {path.attempt}/{MAX_SIDES}')
-                held = gather_walk._direction(_bearing(pose, aim)-pose[2], None)
+                held = gather_walk._direction(bearing(pose, aim)-pose[2], None)
                 if not path.way.path:
                     path.blocked(pose, pose[2]+gather_walk.DIRECTIONS[held], monotonic())
                 guard()

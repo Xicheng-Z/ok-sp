@@ -188,3 +188,156 @@ class WalkTest(TestCase):
             self.assertTrue(w.route())
             self.assertLessEqual(dist(w.point, (0., 21.)), 1.1)
             self.assertFalse(w.held)
+
+
+class SharedDetourTest(TestCase):
+    """绕行规则来自 world_nav 后，采集这边的画线、提示、取图次数和停止时机不变。"""
+
+    WALL = '前方受阻，已松键重新寻找通路'
+
+    def grid(self):
+        from tests.test_street_map import blank
+        grid, c = blank(), hw.street_map.RADIUS
+        grid[c-26:c-10, c-5:c+20] = hw.street_map.BLOCKED
+        return grid
+
+    def walk(self, city, target=(0., 21.), *, points=None, sample=None, frame=None, on_plan=None, lease=None,
+             acting=lambda: False):
+        with (patch.object(hw, 'PlayerInput') as person, patch.object(hw, 'monotonic', lambda: city.now),
+              patch.object(hw, 'sleep', city.sleep)):
+            person.return_value.__enter__.return_value.acting.side_effect = acting
+            walker = hw.Walker(city, city, lease or SimpleNamespace(assert_valid=Mock()), sample or city.sample,
+                               city.say, frame, on_plan)
+            return walker.follow(points, target, 1.1) if points else walker.go(target, 1.1)
+
+    def test_drawn_path_stays_until_the_planned_step_is_over(self):
+        reads = []
+
+        def read(_):
+            reads.append(1)
+            return grid
+        grid = self.grid()
+        with patch.object(hw.street_map, 'read', read):
+            path = hw._Path((0, 25), object)
+            aim = path.steer((0, 0, 0), 0)
+            plan = path.plan
+            self.assertTrue(plan)
+            # 0.45 秒内不重新找路，也不能让画出的线闪没。镜头转了，线仍按找路时的方位画。
+            self.assertEqual(path.steer((0, .2, 30), .3), aim)
+            self.assertEqual((path.plan, len(reads)), (plan, 1))
+            # 快到这一步的落点就直走，不再画旧线。
+            self.assertEqual(path.steer((aim[0], aim[1], 0), .4), (0, 25))
+            self.assertEqual(path.plan, ())
+            # 小地图看不清时直走，也不留旧线。
+            path.steer((0, 0, 0), 1)
+            self.assertTrue(path.plan)
+            grid = None
+            self.assertEqual(path.steer((0, 0, 0), 2), (0, 25))
+            self.assertEqual(path.plan, ())
+
+    def test_changing_sides_hides_the_line_and_skips_the_minimap_nearby(self):
+        reads, grid = [], self.grid()
+
+        def read(_):
+            reads.append(1)
+            return grid
+        with patch.object(hw.street_map, 'read', read):
+            path = hw._Path((0, 25), object)
+            path.steer((0, 0, 0), 0)
+            # 采集按时钟算，松键等待也计入 6 秒。
+            path.steer((0, 0, 0), 5.9)
+            self.assertEqual((path.attempt, len(reads)), (0, 2))
+            aim = path.steer((0, 0, 0), 6)
+            self.assertEqual((path.attempt, path.escape, path.plan), (1, aim, ()))
+            # 到了侧面，附近的小地图刚被证明不准，不认图，直接走。
+            path.steer((*aim, 0), 7)
+            self.assertEqual((path.plan, len(reads)), ((), 2))
+
+    def test_sideways_sway_is_a_wall_only_on_a_recorded_route(self):
+        for route in (False, True):
+            path = hw._Path((0, 25), None)
+            hits = [path.blocked(((-1)**i*.6, 0, 0), 0, i*.1, route) for i in range(7)]
+            self.assertEqual(any(hits), route)
+            self.assertEqual(bool(path.way.walls), route)
+
+    def test_messages_when_nothing_moves(self):
+        city, plans = City(speed=0), []
+        self.assertFalse(self.walk(city, on_plan=lambda *args: plans.append(args)))
+        said = [m for m, before in zip(city.messages, [None, *city.messages]) if m != before]
+        sides = [f'未能接近采集点，换边绕行 {n}/3' for n in (1, 2, 3)]
+        self.assertEqual(said, [self.WALL, sides[0], self.WALL, sides[1], self.WALL, sides[2], self.WALL,
+                                '采集点多次绕行仍无法接近，已松键跳过'])
+        self.assertEqual({escape for _, _, escape in plans}, {False, True})
+        self.assertTrue(all(plan == () for plan, _, _ in plans))
+
+    def test_messages_on_a_recorded_route(self):
+        city = City(speed=0)
+        self.assertFalse(self.walk(city, (0, 9), points=[(0, 0), (0, 9)]))
+        self.assertEqual(set(city.messages[:-1]), {self.WALL})
+        self.assertEqual(city.messages[-1], '偏离规划或受阻，已松键跳过')
+        self.assertFalse(city.held)
+
+    def test_lost_fix_ends_after_two_seconds(self):
+        city = City()
+        with self.assertRaisesRegex(RuntimeError, '小地图定位丢失，已停止采集'):
+            self.walk(city, sample=lambda: None)
+        self.assertAlmostEqual(city.now, 2., delta=.06)
+        self.assertEqual(city.keys, [])
+
+    def test_stop_while_the_next_step_is_being_decided(self):
+        """找路或画线期间按 F10、失焦、接管、换窗口或租约失效，都在按键前停下。"""
+        for where in ('frame', 'plan'):
+            for reason in ('F10', '失焦', '手动操作', '窗口或尺寸变化', '租约失效'):
+                with self.subTest(where=where, reason=reason):
+                    city, stopped = City(), []
+
+                    def check(value=None):
+                        if stopped and reason in ('F10', '失焦', '租约失效'):
+                            raise RuntimeError(reason)
+
+                    def stop(*_):
+                        self.assertFalse(city.held)
+                        stopped.append(1)
+                        if reason == '窗口或尺寸变化':
+                            city.size = 2560, 1440
+                    lease = SimpleNamespace(assert_valid=check if reason == '租约失效' else Mock())
+                    if reason in ('F10', '失焦'):
+                        city.check = check
+                    with (patch.object(hw.street_map, 'read', return_value=None),
+                          self.assertRaisesRegex(RuntimeError, reason)):
+                        self.walk(city, frame=stop if where == 'frame' else object,
+                                  on_plan=stop if where == 'plan' else None, lease=lease,
+                                  acting=lambda: bool(stopped) and reason == '手动操作')
+                    self.assertEqual((len(stopped), city.keys, city.messages), (1, [], []))
+
+    def test_keys_are_released_when_stopped_during_a_detour(self):
+        for reason in ('F10', '失焦', '小地图定位丢失', '定位跳变', '取位过慢', '手动操作', '窗口或尺寸变化', '移动到采集点超时'):
+            with self.subTest(reason=reason):
+                city = City(bounds=[(-3, 5, 3, 10)])
+                detour = []
+
+                def on_plan(_, __, ___):
+                    if self.WALL in city.messages:
+                        detour.append(len(city.keys))
+
+                def sample():
+                    if detour and reason == '小地图定位丢失':
+                        return None
+                    if detour and city.held:
+                        if reason in ('F10', '失焦'):
+                            city.interrupt = reason
+                        elif reason == '定位跳变':
+                            return 60., 0., 0.
+                        elif reason == '取位过慢':
+                            city.now += 1
+                        elif reason == '窗口或尺寸变化':
+                            city.size = 2560, 1440
+                        elif reason == '移动到采集点超时':
+                            city.now += 240
+                    return city.sample()
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    self.walk(city, sample=sample, on_plan=on_plan,
+                              acting=lambda: reason == '手动操作' and bool(detour) and city.held)
+                self.assertFalse(city.held)
+                # 停下后没有再按键。
+                self.assertEqual(len(city.keys), detour[0]+1)

@@ -81,7 +81,11 @@ def _from(here, heading, far):
 
 
 class Detour:
-    """往一个目标绕行，米制。规则与 harvest_walk._Path 相同，采集接入后由这里代替它。held 是累计按住的秒数。"""
+    """往一个目标绕行，米制。Nav 和采集共用。
+
+    held 是累计按住的秒数。采集沿用原来的算法，传的是时钟，松键的时间也算。
+    sketch 是最近一次照小地图找到的路：(当时的位置和方位, 镜头坐标里的各点)，aim 就是 intermediate 时才有效。
+    """
 
     def __init__(self, target, view=None, patience=SIDE_SECONDS):
         self.way = Way(read_map=lambda grid: grid)
@@ -97,7 +101,7 @@ class Detour:
         way.unsure = way.bend = None
         self.best, self.progress = inf, -inf
         self.attempt, self.escape = 0, None
-        self.updated, self.intermediate = -inf, None
+        self.updated, self.intermediate, self.sketch = -inf, None, None
         self.hurt = None                    # 这一段最近在哪里撞上或靠不近
 
     def steer(self, pose, held):
@@ -126,6 +130,7 @@ class Detour:
             self.updated = held
             route = way._route(self.view(), pose, way.side(pose))
             self.intermediate = _from(here, yaw+route.heading, min(far, 4.)) if route else None
+            self.sketch = (pose, route.path) if route else None
         if self.intermediate and far > 3 and dist(here, self.intermediate) > 1:
             return self.intermediate
         if not way.walls:

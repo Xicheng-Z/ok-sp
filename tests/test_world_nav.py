@@ -3,7 +3,7 @@ import ast
 from math import cos, dist, hypot, isfinite, nan, radians, sin
 from pathlib import Path
 from random import Random
-from unittest import TestCase, defaultTestLoader
+from unittest import TestCase
 from unittest.mock import patch
 
 import cv2
@@ -1036,38 +1036,26 @@ class RandomTest(TestCase):
 
 
 class GatheringTest(TestCase):
-    """采集换用 Detour 或 Nav 时走法不变：现有采集行走测试照样通过，合成街区里每一帧位置都相同。"""
+    """采集直接用 Detour，由自己的循环决定到达和松键。换成 Nav 决定，合成街区里每一帧位置仍相同。"""
 
-    class Path(nav.Detour):
-        def __init__(self, target, frame):
-            super().__init__(target, None if frame is None else lambda: street_map.read(frame()),
-                             harvest_walk.SIDE_SECONDS)
-
-        def steer(self, pose, now):
-            """采集的画线要整条规划路径，由适配处自己留。"""
-            self.plan = ()
-            find = self.way._route
-
-            def route(*args):
-                found = find(*args)
-                self.plan = harvest_walk.world_path(pose, found.path) if found else ()
-                return found
-            with patch.object(self.way, '_route', route):
-                return super().steer(pose, now)
-
-        def blocked(self, pose, heading, now, detect_sway=False):
-            if detect_sway and harvest_walk.lateral_stall(self.way.path, now, pose[:2], heading):
-                self.hit(pose, heading)
-                return True
-            return super().blocked(pose, heading, now)
-
-    def test_existing_walk_tests_pass_with_detour(self):
-        with patch.object(harvest_walk, '_Path', self.Path):
-            for case in vars(test_harvest_walk).values():
-                if isinstance(case, type) and issubclass(case, TestCase):
-                    for name in defaultTestLoader.getTestCaseNames(case):
-                        with self.subTest(name=name):
-                            getattr(case(name), name)()
+    def test_drawn_path_goes_with_the_planned_step(self):
+        """画线用的路径：照小地图走时有，换段后不留上一段的。"""
+        grid = test_street_map.blank()
+        c = street_map.RADIUS
+        grid[c-26:c-10, c-5:c+20] = street_map.BLOCKED
+        path = nav.Detour((0., 25.), lambda: grid)
+        aim = path.steer((0., 0., 0.), 0.)
+        self.assertIs(aim, path.intermediate)
+        pose, points = path.sketch
+        self.assertEqual(pose, (0., 0., 0.))
+        self.assertTrue(any(x < -1 for x, _ in points))
+        path.retarget((0., 40.))
+        self.assertIsNone(path.sketch)
+        path.steer((0., 1., 30.), 1.)
+        self.assertEqual(path.sketch[0], (0., 1., 30.))
+        path.view = lambda: None
+        path.steer((0., 0., 0.), 2.)
+        self.assertIsNone(path.sketch)
 
     @staticmethod
     def through_nav(city, target, view):
@@ -1105,15 +1093,15 @@ class GatheringTest(TestCase):
     def test_every_position_is_the_same(self):
         pocket = [(-6, 12, 6, 14), (-6, -4, -4, 14), (4, -4, 6, 14)]
 
-        def track(kind, walls, yaw, see, target):
+        def track(through, walls, yaw, see, target):
             city, chart = test_harvest_walk.City(yaw, walls, speed=4.4), City(walls, yaw=yaw)
 
             def read(_=None):
                 chart.x, chart.y = city.point
                 return chart.view()
-            if kind is None:
+            if through:
                 return self.through_nav(city, target, read if see else None), city.now, city.history
-            with patch.object(harvest_walk, '_Path', kind), patch.object(street_map, 'read', read):
+            with patch.object(street_map, 'read', read):
                 return city.route(target, frame=object if see else None), city.now, city.history
         for walls in ([], [(-3, 5, 3, 10)], [(-6, 5, 4, 8), (1, 13, 10, 15)], pocket):
             for yaw, see, target in ((0, False, (0., 21.)), (70, False, (5., 30.)), (130, True, (0., 21.)),
@@ -1122,9 +1110,7 @@ class GatheringTest(TestCase):
                 with (self.subTest(walls=walls, yaw=yaw, see=see),
                       patch.multiple(street_way, WATCH=.79, SHORT=.49),
                       patch.object(harvest_walk, 'SIDE_SECONDS', 5.99)):
-                    now = track(harvest_walk._Path, walls, yaw, see, target)
-                    self.assertEqual(track(self.Path, walls, yaw, see, target), now)
-                    self.assertEqual(track(None, walls, yaw, see, target), now)
+                    self.assertEqual(track(True, walls, yaw, see, target), track(False, walls, yaw, see, target))
 
 
 class BoundaryTest(TestCase):
