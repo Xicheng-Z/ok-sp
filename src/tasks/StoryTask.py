@@ -10,7 +10,7 @@ from ok.ui.qt.kit import icon
 from src.daily_flow.actions import acquire_window_lease, check_task_runtime, task_input
 from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.modules import qte, story
-from src.daily_flow.player_input import last_input_tick
+from src.daily_flow.player_input import PlayerInput
 from src.daily_flow.window_retry import WindowTemporarilyBlocked
 
 MODE = '模式'
@@ -40,14 +40,21 @@ class StoryTask(BaseSPTask):
     def run(self):
         with acquire_window_lease() as lease:
             with task_input(self) as native:
-                result = self.run_loop(native, lease)
+                if getattr(native, 'is_child_session', False):
+                    # 宿主键鼠不属于子会话，继续由子会话驱动检查人工操作和急停。
+                    result = self.run_loop(native, lease)
+                else:
+                    watch = PlayerInput(foreground_target=native.target)
+                    watch.yield_on_press = True
+                    with watch as player:
+                        result = self.run_loop(native, lease, player_acting=lambda: player.touched, player=player)
                 self.info_set('结果', result)
                 self.log_info(result)
 
     def run_loop(self, native, lease, lost_after=None, player_acting=None, *, player=None):
         """lost_after：剧情按钮消失这么多秒就返回本段跳过的次数；不给则一直等。
 
-        实时辅助用 player_acting 判断接管，player 提供过滤后的真实移动时刻。"""
+        player_acting 判断接管，player 提供过滤后的真实移动时刻。没有监听时不靠系统输入唤醒。"""
         mode = self.config[MODE]
         if mode not in (SKIP, AUTO):
             return f'未知模式：{mode}'
@@ -61,17 +68,16 @@ class StoryTask(BaseSPTask):
         notified = False
         story_seen = monotonic()
 
-        def motion_tick():
-            # 系统输入时刻也会被助手归位光标、其他窗口输入改变，常驻辅助只看原始移动。
-            return player.move_last if player is not None else last_input_tick()
-
         def wait_for_motion(action):
             nonlocal pending, waiting
+            if player is None:
+                self.info_set('状态', '没点上，无法监听游戏内的鼠标移动，请手动继续剧情')
+                return False
             pending = None
-            if player is not None:
-                player.ignore_motion = True
-            waiting = action, motion_tick()
+            player.ignore_motion = True
+            waiting = action, player.move_last
             self.info_set('状态', NUDGE)
+            return True
 
         def guard():
             lease.assert_valid()
@@ -125,7 +131,7 @@ class StoryTask(BaseSPTask):
                     pending = None
                     self.sleep(.03)
                     continue
-                if waiting is not None and motion_tick() != waiting[1]:
+                if waiting is not None and player.move_last != waiting[1]:
                     # 每次提示只接受之后的新移动，重新识别两帧，不再等上一次点击的冷却。
                     waiting, tries, pending = None, 0, None
                     quiet_until, grace_until = now, now + NUDGE_GRACE
@@ -178,7 +184,8 @@ class StoryTask(BaseSPTask):
                         if '归位光标' not in str(error):
                             raise
                         # 剧情里游戏会自己移动光标（鼠标没被玩家碰过时），这次不点，继续等。
-                        wait_for_motion(action)
+                        if not wait_for_motion(action):
+                            return skips
                         self.sleep(.1)
                         continue
                 pending = None
@@ -192,7 +199,8 @@ class StoryTask(BaseSPTask):
                 if action in ('skip', 'auto'):
                     tries += 1
                     if tries >= NUDGE_AFTER:
-                        wait_for_motion(action)
+                        if not wait_for_motion(action):
+                            return skips
                         if not notified:
                             notified = True
                             self.notification('剧情里游戏没响应模拟点击，碰一下鼠标就会继续跳过。', tray=True)

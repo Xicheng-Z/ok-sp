@@ -1,5 +1,6 @@
 import sys
 import unittest
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -360,7 +361,7 @@ class StoryNudgeTests(unittest.TestCase):
     """使用真实剧情循环和 Raw Input 判定，取帧、时间、按键与点击均为替身。"""
 
     def simulate(self, events=(), *, mode='跳过', fail_cursor=0, before=False, duration=1.6, blink=False,
-                 settle=0.):
+                 settle=0., standalone=None):
         from src.tasks import StoryTask as story_task
 
         class Story(Probe, module.StoryAssist):
@@ -371,7 +372,7 @@ class StoryNudgeTests(unittest.TestCase):
 
             def info_set(self, key, value):
                 super().info_set(key, value)
-                if value == module.NUDGE and not prompted:
+                if (value == module.NUDGE or (standalone == '子会话' and '没点上' in str(value))) and not prompted:
                     prompted.append(now[0])
 
         task, player = Story(), player_input.PlayerInput()
@@ -407,7 +408,8 @@ class StoryNudgeTests(unittest.TestCase):
                         item.data.mouse.x = 70
                         if event == 'synthetic':
                             item.header.device = None
-                player.feed(item, now[0])
+                with patch('win32gui.GetForegroundWindow', return_value=9 if event == 'elsewhere' else 8):
+                    player.feed(item, now[0])
 
         def check():
             if f10:
@@ -440,7 +442,8 @@ class StoryNudgeTests(unittest.TestCase):
               patch.object(module, 'player_idle', return_value=5),
               patch.object(module, 'f10_down', lambda: f10),
               patch.object(story_task, 'monotonic', lambda: now[0]),
-              patch.object(story_task, 'last_input_tick', lambda: tick[0]),
+              # 旧实现会读取系统输入时刻，模拟它被程序归位和切窗刷新，防止以后又用它唤醒。
+              patch.object(story_task, 'last_input_tick', lambda: tick[0], create=True),
               patch.object(player_input, 'time', SimpleNamespace(monotonic=lambda: now[0])),
               patch.object(story_task, 'read_frame', frame),
               patch.object(story_task.story, 'skip_button', button),
@@ -449,10 +452,52 @@ class StoryNudgeTests(unittest.TestCase):
               patch.object(story_task.story, 'summary_skip', return_value=None),
               patch.object(module.qte, 'unfinished', return_value=False),
               patch.object(module.qte, 'find', return_value=None)):
-            listen.return_value.__enter__.return_value = player
-            task.run()
-            task.run()
+            if standalone:
+                native.target = 8
+                native.is_background = standalone == '后台'
+                native.is_child_session = standalone == '子会话'
+                task.run_loop = partial(task.run_loop, lost_after=.2)  # 只跑一个片段
+
+                def enter(watch):
+                    nonlocal player
+                    self.assertFalse(native.is_child_session, '子会话不能监听宿主键鼠')
+                    player = watch
+                    return watch
+
+                with (patch.object(player_input.PlayerInput, '__enter__', enter),
+                      patch.object(player_input.PlayerInput, '__exit__', return_value=False)):
+                    story_task.StoryTask.run(task)
+            else:
+                listen.return_value.__enter__.return_value = player
+                task.run()
+                task.run()
         return task, attempts, clicks
+
+    def test_standalone_waits_for_real_motion_in_the_game(self):
+        for mode in ('前台', '后台'):
+            with self.subTest(mode=mode):
+                events = [(.1, 'synthetic'), (.3, 'elsewhere'), (.85, 'move'), (.94, 'move')]
+                _, _, clicks = self.simulate(events, standalone=mode)
+                self.assertGreaterEqual(len(clicks), 4)
+                self.assertGreater(clicks[3][1], 1.05)
+
+    def test_standalone_does_not_retry_without_a_new_player_move(self):
+        for failures in (0, 1):
+            with self.subTest(failures=failures):
+                _, attempted, _ = self.simulate([(.1, 'synthetic'), (.4, 'elsewhere')],
+                                                standalone='后台', fail_cursor=failures)
+                self.assertEqual(attempted, ['story_skip'] * (1 if failures else 3))
+
+    def test_standalone_yields_to_real_click_or_key_and_stops_on_f10(self):
+        for event in ('click', 'key', 'f10'):
+            reason = 'F10' if event == 'f10' else '手动操作'
+            with self.subTest(event=event), self.assertRaisesRegex(RuntimeError, reason):
+                self.simulate([(.1, 'move'), (.15, event)], standalone='前台')
+
+    def test_standalone_child_does_not_wake_on_host_input(self):
+        task, attempted, _ = self.simulate([(.1, 'move'), (.2, 'click')], standalone='子会话')
+        self.assertEqual(attempted, ['story_skip'] * 3)
+        self.assertIn('请手动继续剧情', task.info['状态'])
 
     def test_nudge_motion_does_not_yield(self):
         for mode in ('跳过', '自动播放'):
