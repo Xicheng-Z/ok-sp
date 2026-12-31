@@ -1,0 +1,375 @@
+"""大世界公共导航的决定部分（#878）。只算下一步往哪走、走多远，或以什么结果结束。
+
+不发输入、不等待、不读时钟、不取画面。调用方每取到一张新画面就交来定位，照返回值行动：
+Step 走这一步，LOOK 松键后再看一张，Result 结束。用法有两种，规则相同：
+- 按住走：松键时 decide()，按住期间每张新画面 watch()，返回非 None 就松键。
+- 短步走：松键停稳后 decide(pushed=刚才实际按的方位)，由前后位移判断有没有走动。
+
+对外坐标为 map_px (u, v)，向右、向下为正。内部换成米 (u, -v)，与采集的全局坐标和 street_way 相同。
+方位由正北顺时针，单位度。时间由调用方给，now 与 Fix.stamp 须同一时钟。
+"""
+from collections.abc import Callable
+from dataclasses import dataclass
+from math import atan2, cos, degrees, dist, inf, isfinite, radians, sin
+
+from src.daily_flow.modules import street_map
+from src.daily_flow.modules.marker_walk import wrap
+from src.daily_flow.modules.street_routes import _foot
+from src.daily_flow.modules.street_way import Way, ahead
+
+GROUND = 'ground'
+LOOK = 'look'
+# 一步的依据。GUESS 是直奔目标或绕开撞过的地方，前面没有看清，不能当作已证实可走。
+SURVEYED, STREET, GUESS = 'surveyed', 'street', 'guess'
+ARRIVED, BLOCKED, LOST, ABORTED = 'arrived', 'blocked', 'lost', 'aborted'
+
+LOST_SECONDS = 2.       # 定位断开多久算失锁
+SIDE_SECONDS = 6.       # 多久没有靠近目标就换边，按住走时的取值
+MAX_SIDES = 3
+STALL_METRES = .2       # 短步沿所按方位至少走出这么多，否则算没走动
+STALLS = 2              # 连续几步没走动才算受阻
+LOOKS = 3               # 没有获准的依据时，最多再看几张
+
+
+@dataclass(frozen=True)
+class Place:
+    """地图和楼层。探索的 MapResourceRef 字段相同，可以直接传，但同一次导航只能用一种类型。"""
+    resource_id: str
+    coord_version: str
+    region_id: str
+    floor: str | None
+    units_per_px: float     # 每个地图像素多少世界单位，100 单位为 1 米
+
+
+@dataclass(frozen=True)
+class Fix:
+    """一张新画面的定位。没认出来时 position 为 None。place 须来自现场，不能抄目标的。"""
+    stamp: float
+    position: tuple | None = None   # map_px
+    heading: float | None = None    # 镜头方位，也是小地图正上方
+    place: object = None
+    epoch: int = 0                  # 定位轮次，重新锁定后加一
+
+
+@dataclass(frozen=True)
+class Step:
+    heading: float      # 世界方位，减去镜头方位才是按键方向
+    distance: float     # map_px
+    aim: tuple          # map_px，这一步的落点
+    evidence: str       # SURVEYED、STREET 或 GUESS
+
+
+@dataclass(frozen=True)
+class Result:
+    status: str         # ARRIVED、BLOCKED、LOST 或 ABORTED
+    reason: str
+    path: tuple         # 实际走过的 map_px，只含可信定位
+    last: Fix | None    # 最后可信定位
+
+
+def bearing(here, goal):
+    return degrees(atan2(goal[0]-here[0], goal[1]-here[1]))
+
+
+def world_path(pose, points):
+    """小地图坐标（右、前）转到北向固定的米制平面。"""
+    x, y, yaw = pose
+    s, c = ahead(yaw)
+    return tuple((x+u*c+v*s, y-u*s+v*c) for u, v in points)
+
+
+class Detour:
+    """往一个目标绕行，米制。规则与 harvest_walk._Path 相同，采集接入后由这里代替它。"""
+
+    def __init__(self, target, view=None, patience=SIDE_SECONDS):
+        self.way = Way(read_map=lambda grid: grid)
+        self.view = view                    # 返回当前画面的 street_map 栅格，看不清时为 None
+        self.way.anchor = target
+        self.patience = patience
+        self.side = 1
+        self.retarget(target)
+
+    def retarget(self, goal):
+        """换下一个路点。撞过的地方仍然记着。"""
+        self.way.goal = goal
+        self.way.planned = -inf
+        self.best, self.progress = inf, -inf
+        self.attempt, self.escape = 0, None
+        self.updated, self.intermediate = -inf, None
+        self.plan = ()
+
+    def steer(self, pose, now):
+        """返回接下来走向哪里，多次换边仍靠不近时返回 None。"""
+        here, yaw = pose[:2], pose[2]
+        way = self.way
+        far = way.far = dist(here, way.goal)
+        if far < self.best-.7:
+            self.best, self.progress = far, now
+            self.attempt, self.escape = 0, None
+        if now-self.progress >= self.patience:
+            if self.attempt >= MAX_SIDES:
+                return None
+            self.attempt += 1
+            self.progress = now
+            self.side *= -1
+            # 贴墙后侧退一点，换向时多走几米，越过原来反复撞到的地方。
+            dx, dy = ahead(bearing(here, way.goal)+self.side*105, 4.+self.attempt*2)
+            self.escape = here[0]+dx, here[1]+dy
+            self.intermediate = None
+            self.plan = ()
+            way.unsure = here
+            way.planned = -inf
+        if self.escape:
+            if dist(here, self.escape) > 1:
+                return self.escape
+            self.escape = None
+        if self.view is not None and far > 3 and now-self.updated >= .45:
+            self.updated = now
+            route = way._route(self.view(), pose, way.side(pose))
+            self.intermediate = None
+            self.plan = world_path(pose, route.path) if route else ()
+            if route is not None:
+                dx, dy = ahead(yaw+route.heading, min(far, 4.))
+                self.intermediate = here[0]+dx, here[1]+dy
+        if self.intermediate and far > 3 and dist(here, self.intermediate) > 1:
+            return self.intermediate
+        self.plan = ()
+        if not way.walls:
+            return way.goal
+        way.turn(now, pose)
+        return way.next
+
+    def blocked(self, pose, heading, now):
+        """按住走时每张新画面问一次，由持续位移判断受阻。"""
+        if not self.way.blocked(now, (*pose[:2], heading)):
+            return False
+        self._remember(pose)
+        return True
+
+    def hit(self, pose, heading):
+        """已经确定朝 heading 走不动，记下这面墙。"""
+        way = self.way
+        way.walls.append((*pose[:2], *ahead(heading)))
+        way.stalled = True
+        way.rest()
+        way.planned = -inf
+        self._remember(pose)
+
+    def _remember(self, pose):
+        way = self.way
+        x, y, u, v = way.walls[-1]
+        way.stops.append((x+2*u-way.anchor[0], y+2*v-way.anchor[1]))
+        # 只留附近的墙，避免走远后把整段路都展开成密集网格。
+        way.walls = [w for w in way.walls if dist(w[:2], pose[:2]) < 40][-18:]
+        way.track = way.track[-100:]
+        self.escape = self.intermediate = None
+        self.plan = ()
+        self.updated = -inf
+
+
+class Nav:
+    """走到一个目标。所有长度参数为 map_px，deadline 与 now 同一时钟。
+
+    route 是已核实可走的折线，须以 target 结尾，按顺序走。drift 是仍算在路上的最大偏离。
+    allowed 是获准的依据。默认不含 GUESS：前面没有证据就不走。
+    patience 是多少秒没有靠近就换边。短步走每步都要停稳再看，应给得更长。
+    """
+
+    def __init__(self, target, place, radius, deadline, *, route=(), drift=3., max_step=10.,
+                 allowed=(SURVEYED, STREET), max_age=.5, patience=SIDE_SECONDS):
+        points = tuple(tuple(p) for p in route) or (tuple(target),)
+        if (any(len(p) != 2 or not all(map(isfinite, p)) for p in points) or points[-1] != tuple(target)
+                or not all(isfinite(n) and n > 0 for n in (radius, drift, max_step, max_age, patience))
+                or not isfinite(deadline) or not set(allowed) <= {SURVEYED, STREET, GUESS}):
+            raise ValueError('导航目标、路线或限制无效')
+        if place.floor != GROUND or not place.units_per_px or not 0 < place.units_per_px < inf:
+            raise ValueError('只支持已知比例的地面层')
+        self.place, self.deadline, self.max_age, self.allowed = place, deadline, max_age, allowed
+        self.scale = place.units_per_px/100
+        self.radius, self.drift, self.max_step = (n*self.scale for n in (radius, drift, max_step))
+        self.goals = tuple(map(self._metres, points))
+        self.index = 0
+        self.detour = Detour(self.goals[0], patience=patience)
+        self.result = self.last = self.pose = None      # 结果；最后可信定位，map_px 和米
+        self.lost = self.candidate = None               # 何时断开；恢复时等第二张核对的位置
+        self.inside = 0                                 # 连续几张新画面在目标半径内
+        self.start = self.step = self.at = None         # 上一步从哪走、怎么走、何时决定
+        self.stalls = self.looks = 0
+        self.refuted = -1                               # 哪一段已核实的路实际走不通
+        self.path = []
+
+    def _metres(self, p):
+        return p[0]*self.scale, -p[1]*self.scale
+
+    def _pixels(self, p):
+        return p[0]/self.scale, -p[1]/self.scale
+
+    def _end(self, status, reason):
+        self.result = Result(status, reason, tuple(self.path), self.last)
+        return self.result
+
+    def _observe(self, now, fix, stop):
+        """收下一张画面。返回可信的 (x, y, 方位)，还不可信时返回 None。可能写入 result。"""
+        if self.result:
+            return None
+        if stop:
+            self._end(ABORTED, stop)
+        elif now >= self.deadline:
+            self._end(ABORTED, '超过时限')
+        elif self.lost is not None and now-self.lost >= LOST_SECONDS:
+            self._end(LOST, '定位丢失')
+        elif fix and fix.position is not None and fix.place != self.place:
+            self._end(ABORTED, '地图版本、区域或楼层不一致')
+        if self.result:
+            return None
+        if (fix is None or fix.position is None or fix.heading is None
+                or not all(map(isfinite, (*fix.position, fix.heading)))
+                or not 0 <= now-fix.stamp <= self.max_age or self.last and fix.stamp <= self.last.stamp):
+            # 断开时忘掉上一步和位移记录，不沿旧方向走，也不把这段时间算成受阻。
+            self.lost = now if self.lost is None else self.lost
+            self.detour.way.rest()
+            self.candidate = self.start = None
+            self.inside = self.stalls = 0
+            return None
+        pose = (*self._metres(fix.position), fix.heading)
+        if self.last and dist(pose[:2], self.pose[:2]) > min(5., 1.5+10*(fix.stamp-self.last.stamp)):
+            self._end(LOST, '定位跳变')
+            return None
+        self.inside = self.inside+1 if dist(pose[:2], self.goals[-1]) <= self.radius else 0
+        if self.last is None or self.lost is not None or fix.epoch != self.last.epoch:
+            # 起步、断开或重新锁定后，两张不同的画面对得上才算数。
+            if self.lost is None:
+                self.lost = now
+                self.detour.way.rest()
+                self.start, self.stalls = None, 0
+            old, self.candidate = self.candidate, (pose, fix)
+            if (old is None or fix.stamp <= old[1].stamp or fix.epoch != old[1].epoch
+                    or dist(old[0][:2], pose[:2]) > .85 or abs(wrap(pose[2]-old[0][2])) > 15):
+                return None
+            self.detour.progress += now-self.lost
+            self.lost = self.candidate = None
+        self.last, self.pose = fix, pose
+        if not self.path or dist(self.path[-1], fix.position)*self.scale >= .5:
+            self.path.append(tuple(fix.position))
+        return pose
+
+    def _repeated(self, now, fix):
+        """同一张画面又来一次，还没过期。不算断开，也不算新证据。"""
+        seen = self.candidate[1] if self.candidate else self.last
+        return bool(fix and seen and fix.stamp == seen.stamp and 0 <= now-fix.stamp <= self.max_age)
+
+    def _moved(self, pose, pushed):
+        """从上一步的起点，沿实际所按的方位走出多少米。"""
+        dx, dy = ahead(pushed)
+        moved = (pose[0]-self.start[0])*dx+(pose[1]-self.start[1])*dy
+        if moved < -1.2:
+            self._end(ABORTED, '移动方向与定位相反')
+        return moved
+
+    def watch(self, now: float, fix: Fix | None, pushed: float, *, stop: str = '') -> str | Result | None:
+        """按住走时每张新画面调用一次。pushed 是实际按住的世界方位。None 可以继续按，其他都要先松键。"""
+        if not self.result and not stop and now < self.deadline and self._repeated(now, fix):
+            return None if self.start else LOOK
+        before = self.pose
+        if self.start and not self.detour.way.path:
+            self.detour.blocked(before, pushed, self.at)
+        pose = self._observe(now, fix, stop)
+        if self.result:
+            return self.result
+        if pose is None or self.start is None:
+            return LOOK
+        self._moved(pose, pushed)
+        if self.result:
+            return self.result
+        here = pose[:2]
+        end = self.goals[-1]
+        if self.index == len(self.goals)-1 and dist(_foot(before[:2], here, end), end) <= self.radius:
+            return LOOK     # 两张画面之间越过目标也先松键，到没到由 decide 核对
+        if self.detour.blocked(pose, pushed, now):
+            self._refute()
+            return LOOK
+        return LOOK if dist(here, self._metres(self.step.aim)) < .55 else None
+
+    def decide(self, now: float, fix: Fix | None, view: Callable | None = None, *,
+               pushed: float | None = None, stop: str = '') -> Step | str | Result:
+        """松键后调用。view() 返回同一张画面的 street_map 栅格或 None，需要时才读。
+
+        pushed 只给短步走用：上一步实际按过的世界方位。没有按或已经用 watch 看过时不传。
+        stop 写明调用方要停下的原因，例如接管、遇敌、现场检查没通过。
+        """
+        if not self.result and not stop and now < self.deadline and self._repeated(now, fix):
+            return LOOK
+        pose = self._observe(now, fix, stop)
+        if pose and pushed is not None and self.start:
+            self._judge(pose, pushed)
+        if self.result:
+            return self.result
+        self.start = None
+        if pose is None:
+            return LOOK
+        here = pose[:2]
+        while self.index < len(self.goals)-1 and dist(here, self.goals[self.index]) <= self.radius:
+            self.index += 1
+            self.detour.retarget(self.goals[self.index])
+        if self.index == len(self.goals)-1 and self.inside:
+            return self._end(ARRIVED, '连续两张新画面都在目标半径内') if self.inside >= 2 else LOOK
+
+        goal, detour, grid = self.goals[self.index], self.detour, []
+
+        def look():
+            if not grid:
+                grid.append(view() if view else None)
+            return grid[0]
+
+        surveyed = (self.index > 0 and self.refuted != self.index
+                    and dist(_foot(self.goals[self.index-1], goal, here), here) <= self.drift)
+        detour.view = None if surveyed else look
+        if surveyed:
+            detour.intermediate = None      # 回到已核实的路上，不再走先前绕行的落点
+        aim = detour.steer(pose, now)
+        if aim is None:
+            return self._end(BLOCKED, '多次换边仍无法接近')
+        length = min(dist(here, aim), self.max_step)
+        dx, dy = ahead(bearing(here, aim), length)
+        aim_now = here[0]+dx, here[1]+dy
+        evidence = (SURVEYED if surveyed and aim == goal
+                    else STREET if self._street(look(), pose, aim_now) else GUESS)
+        if evidence not in self.allowed:
+            detour.updated = -inf
+            self.looks += 1
+            if view and self.looks <= LOOKS:
+                return LOOK
+            # 真撞过才叫受阻。只是看不清时不能记成此路不通。
+            hit = detour.way.walls or detour.attempt
+            return self._end(BLOCKED if hit else ABORTED, '受阻后没有可用的绕行依据' if hit else '前方没有获准的通行依据')
+        self.looks = 0
+        self.start, self.at = pose, now
+        self.step = Step(bearing(here, aim) % 360, length/self.scale, self._pixels(aim_now), evidence)
+        return self.step
+
+    def _judge(self, pose, pushed):
+        """短步走：连续几步都没沿所按方位走出去才算受阻。贴墙横滑也算没走动。"""
+        moved = self._moved(pose, pushed)
+        self.stalls = self.stalls+1 if moved < min(STALL_METRES, .5*self.step.distance*self.scale) else 0
+        if self.stalls >= STALLS:
+            self.stalls = 0
+            self._refute()
+            self.detour.hit(pose, pushed)
+
+    def _refute(self):
+        """沿已核实的路走却撞上了，这一段不再当作可走。绕行时撞上别处不影响它。"""
+        if self.step.evidence == SURVEYED:
+            self.refuted = self.index
+
+    def _street(self, grid, pose, aim):
+        """从脚下到落点，小地图上每一格都是看得清的街道，也不经过撞过的地方。"""
+        if grid is None:
+            return False
+        far, turn = dist(pose[:2], aim), radians(bearing(pose[:2], aim)-pose[2])
+        end = far*sin(turn), far*cos(turn)
+        if any(dist(_foot((0., 0.), end, p), p) < 1.5 for p in self.detour.way.obstacles(pose)):
+            return False
+        n = int(far/street_map.CELL*2)+1
+        r = street_map.RADIUS
+        cells = [(r-round(end[1]*i/n/street_map.CELL), r+round(end[0]*i/n/street_map.CELL)) for i in range(n+1)]
+        return all(0 <= y <= 2*r and 0 <= x <= 2*r and grid[y, x] == street_map.FREE for y, x in cells)
