@@ -86,10 +86,12 @@ def _spread(glyph):
     return (glyph.astype(np.float32)-low)/max(20, high-low)
 
 
-def _count(frame):
+def _count(frame, at=None):
     """目标行的数字：最暗颜色的图、它的笔画、斜杠左上角 x 和 y、左边数字的宽度；斜杠看不清时为 None。"""
     import cv2
-    at, slash = _locate(frame), _image('sp_auto_fight_slash_1920x1080_234_260.png', cv2.IMREAD_GRAYSCALE)
+    if at is None:
+        at = _locate(frame)
+    slash = _image('sp_auto_fight_slash_1920x1080_234_260.png', cv2.IMREAD_GRAYSCALE)
     if at is None or slash is None:
         return None
     # 白字取三个颜色里最暗的一个，火光和红色滤镜就不会显得和字一样亮。
@@ -119,9 +121,20 @@ def _same(area, glyph):
     return float(np.abs(gap[1:-1, 1:-1]).max()) <= STROKE
 
 
+def swords_and_clear(frame: np.ndarray) -> tuple[bool, bool]:
+    """同一帧只定位一次交叉剑，返回是否看见、击败数字是否到齐。"""
+    at = _locate(frame)
+    if at is None:
+        return False, False
+    return True, _cleared(_count(frame, at))
+
+
 def cleared(frame):
+    return swords_and_clear(frame)[1]
+
+
+def _cleared(count):
     """「2/2」「12/12」这类两边相同的数字。看不清时为 False，由图标消失来停手。"""
-    count = _count(frame)
     if count is None or _longer(*count[1:]):
         return False
     line, _, x, y, wide = count

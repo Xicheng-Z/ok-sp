@@ -192,10 +192,12 @@ def frame_hit(frame, features):
     return hit
 
 
-def _timed_objective(frame, hit):
+def _timed_objective(frame, hit, swords=None):
     # 字的背后正好是浅色柱子或灯时，整行文字对不上；前面的红底交叉剑不透明，不受背景影响。
     # 同一行的字在浅色天空前会加深描边。几种认法均须同时看到计时器。
-    return (fight_icon.visible(frame)
+    if swords is None:
+        swords = fight_icon.visible(frame)
+    return (swords
             or hit('combat_objective', 54, 235, 275, 308, threshold=.67)
             or hit('combat_objective_light', 54, 235, 275, 308, threshold=.78))
 
@@ -388,22 +390,26 @@ class Player:
 
         # 先认目标行的交叉剑：图标还在就是没打完，不必再逐张比对完成标记和目标文字。
         # 那几张长条图在非 1080p 客户区要按多种比例各比一遍，4K 实测占每帧识别时间的一半以上。
-        fighting = (self.untimed or self.quick) and fight_icon.visible(frame)
+        # None 表示还没查，False 表示本帧已查但没找到。每次读新帧都重新取证。
+        if self.untimed:
+            fighting, cleared = fight_icon.swords_and_clear(frame)
+            if cleared:
+                return dict(base, page='cleared', label='敌人已全部击败')
+        else:
+            fighting = fight_icon.visible(frame) if self.quick else None
+        clock = find('clock', 870, 140, 999, 214, .74)
         # Matched locally against a verified completion mark, not generic HUD text.
         # 打完时倒计时先消失，还在就不必比：4K 下这几张长条图占历练每帧识别时间的三分之一以上。
-        if (not fighting and not find('clock', 870, 140, 999, 214, .74)
+        if (not fighting and not clock
                 and any(find(key, 54, 235, 395, 308, .97) for key in DONE_MARKS)):
             return dict(base, page='settlement', label='已识别目标完成')
 
-        if fighting and self.untimed and fight_icon.cleared(frame):
-            return dict(base, page='cleared', label='敌人已全部击败')
-
         # 单目标仅接受已观察到的完整标题和数字；不能从常驻按键提示推断正在战斗。
-        timed = self.clock = bool(find('clock', 870, 140, 999, 214, .74) or self.extra('clock', frame, task, find))
-        self.begun = self.begun or timed and fighting
+        timed = self.clock = bool(clock or self.extra('clock', frame, task, find))
+        self.begun = self.begun or timed and bool(fighting)
         bridged = False
         if timed:
-            if not (fighting or _timed_objective(frame, hit)  # 对决强敌：有倒计时，目标行仍是「击败所有敌人」
+            if not (_timed_objective(frame, hit, fighting)  # 对决强敌：有倒计时，目标行仍是「击败所有敌人」
                     or find('boss', 54, 235, 275, 308, .80)
                     or self.extra('objective', frame, task, find)):
                 bridged = self.bridging = bridge is not None and self._dim_objective(hit)
