@@ -185,6 +185,7 @@ class Nav:
         self.lost = self.candidate = None               # 何时断开；恢复时等第二张核对的位置
         self.inside = 0                                 # 连续几张新画面在目标半径内
         self.start = self.step = None                   # 上一步从哪走、怎么走
+        self.due, self.pushed = False, None             # 这一步还没说按了多久；按过但还没核对的
         self.held = self.travelled = 0.                 # 累计按住几秒；这一步走了几米
         self.seen = -inf                                # 按住的时间算到哪一刻
         self.stalls = self.looks = 0
@@ -263,10 +264,12 @@ class Nav:
             return None if self.start else LOOK
         if self.start and fix and fix.stamp-self.seen > self.max_age:   # 隔得太久，按断开处理
             fix = None
-        before = self.pose
-        if self.start and not self.detour.way.path:
+        before, start = self.pose, self.start
+        if start and not self.detour.way.path:
             self.detour.blocked(before, pushed, self.held)
         pose = self._observe(now, fix, stop)
+        if start and pose is None:      # 断开前键确实按着，算进换边的时间，但不判断受阻
+            self.held += max(0., now-self.seen)
         if pose and self.start:
             self._moved(pose, pushed)
         if self.result:
@@ -283,27 +286,33 @@ class Nav:
         if self.detour.blocked(pose, pushed, self.held):
             self._refute()
             return LOOK
-        # 实际按键会偏离这一步的方位，碰不到落点。走够这一步的长度，或离开已核实的路，也要松。
-        done = (dist(here, self._metres(self.step.aim)) < .55 or self.travelled >= self.step.distance*self.scale
-                or self.step.evidence == SURVEYED and not self._on_road(here))
-        return LOOK if done else None
+        # 按键会偏离这一步的方位，走够长度也要松。在已核实的路上，到了下一段，或再过一张画面会接近边缘时先松。
+        done = (self._passed(here) or not self._on_road(tuple(2*q-p for p, q in zip(before, here)), .8)
+                if self.step.evidence == SURVEYED else dist(here, self._metres(self.step.aim)) < .55)
+        return LOOK if done or self.travelled >= self.step.distance*self.scale else None
 
-    def _on_road(self, here):
-        """是否在当前这段已核实的路上。"""
-        return self.index > 0 and dist(_foot(*self.goals[self.index-1:self.index+1], here), here) <= self.drift
+    def _on_road(self, here, part=1.):
+        """是否在当前这段已核实的路上，离路不超过 drift 的 part 倍。"""
+        return self.index > 0 and dist(_foot(*self.goals[self.index-1:self.index+1], here), here) <= part*self.drift
 
     def _passed(self, here):
         """能不能换到下一段。要到了路点附近，而且已经在下一段路上，免得在拐角处切出去。"""
-        a, b = self.goals[self.index:self.index+2]
-        return dist(here, a) <= self.drift and (not self.index or dist(_foot(a, b, here), here) <= self.drift/2)
+        a, *b = self.goals[self.index:self.index+2]
+        near = bool(b) and dist(here, a) <= self.drift
+        return near and (not self.index or dist(_foot(a, *b, here), here) <= self.drift/2)
 
     def decide(self, now: float, fix: Fix | None, view: Callable | None = None, *,
                pressed: tuple | None = None, stop: str = '') -> Step | str | Result:
         """松键后调用。view() 返回同一张画面的 street_map 栅格或 None，需要时才读。
 
-        pressed 只给短步走用：上一步实际按过的（世界方位，秒数）。没有按或已经用 watch 看过时不传。
+        pressed 只给短步走用：上一步实际按过的（世界方位，秒数），按完就传，画面不可信也传。没有按或用过 watch 时不传。
         stop 写明调用方要停下的原因，例如接管、遇敌、现场检查没通过。
         """
+        if pressed and not (all(map(isfinite, pressed)) and pressed[1] > 0):
+            raise ValueError('按键方位或秒数无效')
+        if pressed and self.due:        # 按过就计时。画面不可信时留着，等可信的再判断有没有走动
+            self.due, self.pushed = False, (pressed[0], min(pressed[1], max(0., now-self.seen)))
+            self.held += self.pushed[1]
         if not self.result and not stop and now < self.deadline and self._repeated(now, fix):
             return LOOK
         before, way = self.pose, self.detour.way
@@ -311,15 +320,15 @@ class Nav:
         if pose and way.path:       # 松键后的滑动或被推开不是按出来的，从位移记录里去掉
             dx, dy = pose[0]-before[0], pose[1]-before[1]
             way.path = [(t, x+dx, y+dy, yaw) for t, x, y, yaw in way.path]
-        if pose and self.start and pressed and pressed[1] > 0:
-            self._judge(pose, pressed[0], min(pressed[1], now-self.seen))
+        if pose and self.start and self.pushed and fix.stamp > self.seen:   # 断开过或按键前拍的不能判断
+            self._judge(pose, *self.pushed)
         if self.result:
             return self.result
         self.start = None
         if pose is None:
             return LOOK
         here = pose[:2]
-        while self.index < len(self.goals)-1 and self._passed(here):
+        while self._passed(here):
             self.index += 1
             self.detour.retarget(self.goals[self.index])
         if self.index == len(self.goals)-1 and self.inside:
@@ -335,10 +344,12 @@ class Nav:
         if aim is None:
             return self._end(BLOCKED, '多次换边仍无法接近')
         surveyed = surveyed and aim == goal
-        if surveyed:        # 照路上前方不远处走。键位方向最多差 22.5 度，直奔远处的路点会一路偏出去
-            foot = _foot(self.goals[self.index-1], goal, here)
-            aim = _from(foot, bearing(foot, goal), min(dist(foot, goal), self.max_step, 2*self.drift))
         length = min(dist(here, aim), self.max_step)
+        if surveyed:
+            # 没有后斜向的键，按键最多偏 45 度。离路越远越往路中间瞄，整步走完仍在路上。
+            off = dist(foot := _foot(self.goals[self.index-1], goal, here), here)
+            aim = _from(foot, bearing(foot, goal), min(dist(foot, goal), max(self.drift-off, off)))
+            length = min(length, .9*self.drift)
         aim_now = _from(here, bearing(here, aim), length)
         evidence = (SURVEYED if surveyed else INFERRED if self._inferred(look(), pose, aim_now) else GUESS)
         if evidence not in self.allowed:
@@ -350,13 +361,12 @@ class Nav:
             hit = detour.hurt and dist(detour.hurt, here) < NEAR
             return self._end(BLOCKED if hit else ABORTED, '受阻后没有可用的绕行依据' if hit else '前方没有获准的通行依据')
         self.looks = 0
-        self.start, self.seen, self.travelled = pose, now, 0.
+        self.start, self.seen, self.travelled, self.due, self.pushed = pose, now, 0., True, None
         self.step = Step(bearing(here, aim) % 360, length/self.scale, self._pixels(aim_now), evidence)
         return self.step
 
     def _judge(self, pose, pushed, seconds):
         """短步走：连续几步都没沿所按方位走出去才算受阻。贴墙横滑也算没走动。"""
-        self.held += seconds
         moved = self._moved(pose, pushed)
         want = min(STALL_METRES, .5*self.step.distance*self.scale, .5*SPEED*seconds)
         self.stalls = self.stalls+1 if moved < want else 0
