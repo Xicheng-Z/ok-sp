@@ -154,7 +154,7 @@ def backup(entries):
     import win32crypt
     data = json.dumps(entries,ensure_ascii=False).encode()
     protected = win32crypt.CryptProtectData(data,'ok-sp startup',None,None,None,1)
-    guard.save(journal_path(),dict(version=1, data=base64.b64encode(protected).decode()))
+    guard.save(journal_path(),dict(version=2, data=base64.b64encode(protected).decode()))
     if read_backup()!=entries:
         raise ValueError('备份校验失败')
 
@@ -163,13 +163,22 @@ def read_backup():
     from ok.child_session import protocol
     import win32crypt
     saved = protocol.read_json(journal_path())
-    if not saved or saved.get('version')!=1:
+    if not saved or saved.get('version') not in (1, 2):
         raise ValueError('备份不可读')
     description, data = win32crypt.CryptUnprotectData(base64.b64decode(saved['data'],validate=True),None,None,None,1)
     entries = json.loads(data)
     if description!='ok-sp startup' or not entries or not all(eligible(e['row']) for e in entries):
         raise ValueError('备份身份不匹配')
+    if saved['version'] == 1:
+        # 旧日志的 started 也可能只是写入前的意图，不能据此重建 Run 或启用任务。
+        for entry in entries:
+            if entry.get('started') and not entry.get('done'):
+                entry['intent'] = entry.pop('started')
     return entries
+
+
+def unfinished(entry):
+    return (entry.get('intent') or entry.get('started')) and not entry.get('done')
 
 
 def held(index):
@@ -201,6 +210,8 @@ def transition(e, i, restore=False):
                     return
                 if value is not None:
                     raise ValueError('已存在同名 Run 项')
+                if not e.get('started'):
+                    raise ValueError('无法确认 Run 项由本次接管删除')
                 text, typ = e['original']
                 winreg.SetValueEx(k,name,0,typ,text)
                 if run_value(k,name)!=e['original']:
@@ -208,6 +219,7 @@ def transition(e, i, restore=False):
             else:
                 if value!=e['original']:
                     raise ValueError('Run 已变化')
+                e['intent'] = True
                 winreg.DeleteValue(k,name)
                 e['started'] = True
     elif kind == '登录任务':
@@ -218,11 +230,13 @@ def transition(e, i, restore=False):
             if restore:
                 return
             raise ValueError('任务状态变化')
-        # COM 调用可能在任务状态已写入后报错，保留这次写入的恢复记录。
-        e['started'] = True
+        if restore and not e.get('started'):
+            raise ValueError('无法确认任务由本次接管禁用')
+        e['intent'] = True
         task.Enabled = restore
         if bool(task.Enabled)!=restore:
             raise ValueError('未能切换任务')
+        e['started'] = True
     elif kind == 'MSIX':
         original = e['original']
         if original['values']['State'] != [2,4]:
@@ -232,16 +246,19 @@ def transition(e, i, restore=False):
             # 只接管 State。若用户已自行恢复，不覆盖登录后变化的通知等字段。
             if restore and current['values'].get('State') == original['values']['State']:
                 return
+            if restore and not e.get('applied'):
+                raise ValueError('缺少 MSIX 写入后的快照，保留当前配置待核对')
             if current != (e.get('applied') if restore else original):
                 raise ValueError('应用包启动配置已变化')
+            e['intent'] = True
             winreg.SetValueEx(k,'State',0,winreg.REG_DWORD,2 if restore else 0)
-            e['started'] = True
             result = guard.read(k)
             expected = dict(original['values'],State=[2 if restore else 0,4])
             if result['values']!=expected:
                 raise ValueError('应用包写入验证失败')
             if not restore:
                 e['applied'] = result
+                e['started'] = True
 
 
 def verify(entries):
@@ -275,7 +292,7 @@ def apply(entries):
         # 先落盘写入意图以便进程崩溃后恢复。内存只在通过预检并执行写入时标记，
         # 避免把预检失败（如用户刚删除 Run 项）当成本程序已修改。
         intent = entries.copy()
-        intent[i] = dict(e, started=True)
+        intent[i] = dict(e, intent=True)
         backup(intent)
         try:
             transition(e, i)
@@ -283,6 +300,7 @@ def apply(entries):
             backup(entries)
             guard.save(ROOT/'failed.json', {'name': e['row'][1], 'type': e['row'][0]})
             raise
+        e.pop('intent', None)
         backup(entries)
     verify(entries)
 
@@ -293,7 +311,7 @@ def restore():
     entries=read_backup()
     conflicts=[]
     for i,e in reversed(list(enumerate(entries))):
-        if not e.get('started') or e.get('done'):
+        if not unfinished(e):
             continue
         try:
             transition(e,i,True)
@@ -361,7 +379,8 @@ def supervise(parent, token):
             while win32event.WaitForSingleObject(owner,200)==258:
                 if win_api.child_session_id() is not None:
                     observed = True
-                if (ROOT/(token+'.end')).exists() or (observed and guard.idle()):
+                # 登录尚未完成时，WTS 会话短暂出现又消失不能代表 RDP 连接已结束。
+                if (ROOT/(token+'.end')).exists() or (observed and (ROOT/(token+'.connected')).exists() and guard.idle()):
                     break
         finally:
             owner.Close()
@@ -374,7 +393,7 @@ def supervise(parent, token):
                             break
                     time.sleep(.5)
                 restore_all()
-            for suffix in ('.request','.ready','.end'):
+            for suffix in ('.request','.ready','.connected','.end'):
                 (ROOT/(token+suffix)).unlink(missing_ok=True)
 
 
@@ -396,11 +415,17 @@ def archive_conflicts():
         if not guard.idle() or not result or not result.get('conflicts'):
             raise ValueError('没有可归档的冲突')
         entries = read_backup()
-        remaining = [e['row'][1] for e in entries if e.get('started') and not e.get('done')]
+        remaining = [e['row'][1] for e in entries if unfinished(e)]
         if sorted(remaining)!=sorted(result['conflicts']):
             raise ValueError('恢复状态已变化')
-        dest = ROOT/('conflict-'+uuid.uuid4().hex)
-        dest.mkdir()
+        # 先记录归档位置，中断重试时继续使用同一目录。
+        if 'archive' not in entries[0]:
+            entries[0]['archive'] = uuid.uuid4().hex
+            backup(entries)
+        dest = ROOT / ('conflict-' + uuid.UUID(entries[0]['archive']).hex)
+        dest.mkdir(exist_ok=True)
+        if dest.is_symlink() or dest.is_junction():
+            raise ValueError('归档目录不能是链接')
         for i,entry in enumerate(entries):
             if entry['row'][0]=='启动文件夹' and held(i).is_file():
                 held(i).rename(dest/held(i).name)
@@ -464,6 +489,10 @@ def begin(names, tab=None):
     except BaseException:
         release(token)
         raise
+
+
+def connected(token):
+    (ROOT/(token+'.connected')).touch(exist_ok=True)
 
 
 def release(token):

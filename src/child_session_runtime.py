@@ -1689,16 +1689,17 @@ def _game_settings_event(action, **kwargs):
     if not child_startup_isolation.TAKEOVER:
         return
     from src import child_game_settings, child_takeover
-    from ok.util.logger import Logger
+    from ok.child_session import host
+    settings = getattr(host, '_settings', None) or {}
+    if not settings.get('backup_resolution'):
+        return
     try:
         if action == 'backup':
-            from ok.child_session import host
-            settings = getattr(host, '_settings', None) or {}
             child_game_settings.save_before(child_takeover.ROOT, settings=settings, **kwargs)
-        else:
-            child_game_settings.mark(child_takeover.ROOT, **kwargs)
+        elif not child_game_settings.mark(child_takeover.ROOT, **kwargs):
+            raise ValueError('游戏分辨率配置已改变')
     except Exception as exc:
-        Logger.get_logger(__name__).warning(f'游戏分辨率配置 {action} 未完成：{exc}')
+        raise RuntimeError(f'分辨率备份无法核实，已停止启动和调窗：{exc}') from exc
 
 
 def _apply_game_size(request):
@@ -1761,7 +1762,12 @@ def _start_game_locked(controller, client, device, exit_event, stopped):
             record.launched = session, time.monotonic()
             from src import child_startup_isolation
             if child_startup_isolation.TAKEOVER:
-                _game_settings_event('ready', probe=client.try_call('ok_size_probe') or {})
+                try:
+                    _game_settings_event('ready', probe=client.try_call('ok_size_probe') or {})
+                except RuntimeError as exc:
+                    logger.warning(str(exc))
+                    _emit_start_error(controller, str(exc))
+                    return False
             if 'ok_game_size' not in request.sent:
                 _apply_game_size(request)
         if reason and not timeout:
@@ -1848,6 +1854,7 @@ def _start_game_locked(controller, client, device, exit_event, stopped):
             return False
         logger.info(f"starting official launcher in child session: {launcher}")
         try:
+            _game_settings_event('backup', game=game_path, session=session)
             reply = request.send("launch", path=launcher, args="", cwd=os.path.dirname(launcher))
             if reply and reply.get("error"):
                 record.forget("launch")
@@ -2537,6 +2544,8 @@ def install():
         def start_session(self, ask_password=False):
             from src import child_startup_isolation as isolation
             if isolation.LAB:
+                if getattr(self, '_takeover', None):
+                    return
                 clear_consent(self)
                 trial = getattr(self, '_msix_trial', None)
                 if trial is not None:
@@ -2576,10 +2585,10 @@ def install():
             try:
                 result = NativeTab.start_session(self, ask_password)
                 if getattr(self, '_takeover', None) and not self._starting and not self.view.is_connected:
-                    self._end_takeover()
+                    self._cancel_takeover()
             except BaseException:
                 if getattr(self, '_takeover', None):
-                    self._end_takeover()
+                    self._cancel_takeover()
                 self._ok_user_connect = False
                 self._ok_consent_generation = None
                 raise
@@ -2595,8 +2604,13 @@ def install():
                 raise
 
         def _apply_status(self, status):
+            cancelling = self._cancelling
+            if cancelling:
+                self._check_cancel()
             self.device_manager._ok_child_tab = self  # 连接或启动游戏期间拒绝切换
             result = NativeTab._apply_status(self, status)
+            if cancelling:
+                return result
             try:
                 maybe_auto_start_child_game(self, status)
             except Exception as exc:
@@ -2616,10 +2630,60 @@ def install():
         _preparing = False
         _takeover = None
 
+        _cancelling = False
+        _disconnecting = False
+
+        def stop_session(self):
+            pending = self._takeover and self._starting and not self.view.is_connected
+            NativeTab.stop_session(self)
+            if pending and self._takeover and not self._starting:
+                self._cancel_takeover()
+
+        def _cancel_takeover(self):
+            clear_consent(self)
+            self._cancelling = True
+            self._check_cancel()
+
+        def _check_cancel(self):
+            # ok-script 3.0.26 仅对已连接的视图调用 Disconnect。连接中也可能没有断开回调，
+            # 因此用原生控件状态和框架的定时刷新收尾，不能只看 _starting / is_connected。
+            control = getattr(self.view, '_rdp', None)
+            if control is None:
+                self._end_takeover()
+                return
+            try:
+                state = control.Connected
+                if state in (1, 2) and not self._disconnecting:
+                    self._disconnecting = True
+                    try:
+                        control.Disconnect()
+                    finally:
+                        self._disconnecting = False
+            except Exception:
+                # 原生调用未完成时保持接管，下一次状态刷新继续确认。
+                return
+            if state == 0:
+                self._end_takeover()
+
+        def _on_connected(self):
+            if self._cancelling:
+                # 停止请求与登录成功交错，交给框架断开并注销，禁止启动代理。
+                NativeTab.stop_session(self)
+                return
+            if self._takeover:
+                from src.child_takeover import connected
+                connected(self._takeover)
+            return NativeTab._on_connected(self)
+
+        def _on_login_complete(self):
+            if not self._cancelling:
+                return NativeTab._on_login_complete(self)
+
         def _end_takeover(self):
             from src.child_takeover import release
             release(self._takeover)
             self._takeover = None
+            self._cancelling = False
 
         _manual_button = False
         _msix_trial = None
@@ -2630,7 +2694,10 @@ def install():
                 self._msix_trial.release()
                 return
             if getattr(self, '_takeover', None):
-                self._end_takeover()
+                if self._cancelling:
+                    self._check_cancel()
+                else:
+                    self._end_takeover()
             return NativeTab._on_disconnected(self, reason)
 
     def clear_consent(tab):

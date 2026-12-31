@@ -1,8 +1,9 @@
 """离线验证子会话分辨率恢复和自动进入的短时失焦处理。"""
+import importlib.util
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import Mock, patch
 
 from src import child_game_settings as settings, child_title
@@ -14,6 +15,7 @@ def config(size=(1280, 720)):
             + b'FullscreenMode=2\r\n[Other2]\r\nValue=10\r\n')
 
 
+@skipUnless(importlib.util.find_spec('ok'), '需要 ok-script 的备份读写接口')
 class SettingsTests(TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
@@ -104,6 +106,22 @@ class SettingsTests(TestCase):
         with patch.object(Path, 'resolve', return_value=other):
             with self.assertRaisesRegex(ValueError, '身份'):
                 self.begin()
+
+    def test_backup_retry_requires_identical_unarmed_record(self):
+        self.ini.write_bytes(config((1920, 1080)))
+        settings.save_before(self.root, self.exe, self.options, 4)
+        pending = self.root/'game-size.json'
+        original = pending.read_bytes()
+        settings.save_before(self.root, self.exe, self.options, 4)
+        with self.assertRaises(ValueError):
+            settings.save_before(self.root, self.exe, self.options, 5)
+        self.ini.write_bytes(config())
+        with self.assertRaises(ValueError):
+            settings.save_before(self.root, self.exe, self.options, 4)
+        self.assertEqual(pending.read_bytes(), original)
+        pending.unlink()
+        with self.assertRaises(ValueError):
+            settings.mark(self.root, self.probe)
 
     def test_disabled_does_not_back_up(self):
         self.options['backup_resolution'] = False

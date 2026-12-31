@@ -66,20 +66,25 @@ def save_before(root, game, settings, session):
         return
     exe, ini = paths(game)
     pending = root/'game-size.json'
-    if pending.exists():
-        raise ValueError('已有游戏配置备份，保留首次记录')
     child = (CHILD_DESKTOPS.get(settings.get('desktop_size') or '1080p') if settings.get('game_fullscreen')
              else CHILD_SIZES.get(settings.get('game_size')))
     values, _ = fields(ini.read_bytes())
-    guard.save(pending, dict(session=session, game=str(exe), identity=_identity(exe), path=str(ini),
-                             original=values, child=child and list(child), armed=False))
+    record = dict(session=session, game=str(exe), identity=_identity(exe), path=str(ini),
+                  original=values, child=child and list(child), armed=False)
+    if pending.exists():
+        # 启动器打开与点击开始之间可能跨越多次轮询，只复用同一次、未改变的备份。
+        from ok.child_session import protocol
+        if protocol.read_json(pending) != record:
+            raise ValueError('已有游戏配置备份，保留首次记录')
+        return
+    guard.save(pending, record)
 
 
 def mark(root, probe):
     from ok.child_session import protocol
     pending = root/'game-size.json'
     if not pending.exists():
-        return
+        raise ValueError('未找到启动前分辨率备份')
     record = protocol.read_json(pending)
     exe, ini = _backup_paths(record)
     if (probe.get('session') != record['session']
@@ -91,6 +96,7 @@ def mark(root, probe):
     if not compatible(record, current):
         record['changed'] = True
     guard.save(pending, record)
+    return not record.get('changed')
 
 
 def compatible(record, current):

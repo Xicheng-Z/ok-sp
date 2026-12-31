@@ -1183,6 +1183,46 @@ class ChildSessionRuntimeTests(unittest.TestCase):
                 else:
                     self.assertEqual(commands, ["launcher_info", "launch", "launcher_info", "launcher_start"])
 
+    def test_enabled_resolution_backup_gates_launcher_and_resize(self):
+        from ok.child_session import host
+        from src import child_game_settings as sizes, child_startup_isolation as iso
+        import threading
+        calls = []
+        for mocker in start_parts(calls):
+            self.enterContext(mocker)
+        controller = SimpleNamespace(start_timeout=5, exit_event=threading.Event(), _cancelled=lambda: False)
+        device = {'device': 'windows'}
+        dm = SimpleNamespace(**APPLIED, get_exe_path=lambda d: 'D:/Game/' + GAME_EXE)
+        client = LauncherClient()
+        def call(cmd, **kwargs):
+            calls.append((cmd, kwargs))
+            if cmd == 'launcher_info':
+                return {'ok': True, 'launcher_found': found, 'startable': True, 'status': '开始游戏'}
+            if cmd == 'launcher_start':
+                return {'ok': True, 'invoked': True}
+            if cmd == 'ok_size_probe':
+                return {'session': 2}
+            raise AssertionError(cmd)
+        client.call = call
+        with (patch('ok.og', SimpleNamespace(device_manager=dm)), patch.object(iso, 'TAKEOVER', True),
+              patch.object(host, '_settings', {'backup_resolution': True}),
+              patch.object(rt, 'find_launcher', return_value='D:/Game/launcher.exe'),
+              patch.object(rt, '_launcher_conflict', return_value=None),
+              patch.object(rt, '_emit_start_error') as error, patch.object(rt, '_apply_game_size') as resize,
+              patch.object(sizes, 'save_before', side_effect=OSError('disk full')) as save,
+              patch.object(sizes, 'mark', side_effect=ValueError('missing'))):
+            for found in (False, True):
+                calls.clear()
+                self.assertFalse(rt.start_game_via_launcher(controller, client, device))
+                self.assertEqual([cmd for cmd, _ in calls], ['launcher_info'])
+                self.assertIn('备份', error.call_args.args[1])
+            save.side_effect = None
+            calls.clear()
+            self.assertFalse(rt.start_game_via_launcher(controller, client, device))
+            self.assertIn('launcher_start', [cmd for cmd, _ in calls])
+            self.assertIn('备份', error.call_args.args[1])
+            resize.assert_not_called()
+
     def test_launcher_start_flow_launches_waits_and_clicks_only_when_startable(self):
         calls = []
         for mocker in start_parts(calls):
@@ -1676,6 +1716,47 @@ class ChildSessionRuntimeTests(unittest.TestCase):
             self.assertEqual(begin.call_count, 2)
             connect.assert_called_once()
             release.assert_called_once_with('ticket')
+
+    def test_cancel_connect_waits_for_native_disconnect_even_without_event(self):
+        from ok.ui.qt.child_session import child_session_tab as ui
+        from src import child_takeover as takeover
+        self.save_host_hooks()
+        rt.install()
+        cls = ui.ChildSessionTab
+        tab = cls.__new__(cls)
+        control = SimpleNamespace(Connected=2, Disconnect=Mock())
+        tab.view = SimpleNamespace(is_connected=False, _rdp=control, disconnect_session=Mock())
+        tab._starting = True
+        tab._takeover = 'ticket'
+        tab._launch_generation = 1
+        tab._startup_guard = None
+        tab._status = {}
+        tab._release_audio = Mock()
+        tab.refresh = Mock()
+        tab.device_manager = SimpleNamespace()
+        with (patch.object(takeover, 'release') as release, patch.object(ui.win_api, 'child_session_id', return_value=None),
+              patch.object(cls.__base__, '_apply_status'), patch.object(rt, 'maybe_auto_start_child_game') as auto,
+              patch.object(cls.__base__, '_on_connected') as launch):
+            tab.toggle_session()
+            self.assertFalse(tab._starting)
+            control.Disconnect.assert_called_once()
+            release.assert_not_called()
+            control.Disconnect.side_effect = OSError()
+            tab._apply_status({})
+            release.assert_not_called()
+            control.Connected = 1
+            tab.view.is_connected = True
+            tab._on_connected()
+            launch.assert_not_called()
+            release.assert_not_called()
+            control.Connected = 0
+            tab.view.is_connected = False
+            tab._apply_status({})
+            release.assert_called_once_with('ticket')
+            self.assertIsNone(tab._takeover)
+            auto.assert_not_called()
+            tab._apply_status({})
+            self.assertEqual(release.call_count, 1)
 
     def test_isolation_lab_stops_before_session_and_credentials(self):
         from src import child_startup_isolation as isolation
