@@ -189,10 +189,14 @@ class DodgeOptionTextTests(unittest.TestCase):
         self.assertIs(prefs.DEFAULTS[key], True)
         self.assertNotIn('本地预警模板', combat.DESCRIPTIONS[key])
         self.assertIn('随包', combat.TIPS[key])
+        self.assertIs(prefs.migrate({}, {'CombatTask': {old: False}})[key], True)
         for saved, expected in ((False, False), (True, True), ('x', True)):
-            values = prefs.migrate({}, {'CombatTask': {old: saved}})
+            legacy = {name: {prefs.HOTEL_DODGE if name == 'HotelTask' else old: saved} for name in prefs.TASKS}
+            values = prefs.migrate({}, legacy)
             self.assertIs(values[key], expected)
-        values = prefs.migrate({}, {'CombatTask': {old: False, key: True}})
+        legacy = {name: {prefs.HOTEL_DODGE if name == 'HotelTask' else old: False} for name in prefs.TASKS}
+        legacy['CombatTask'] = {old: False, key: True}
+        values = prefs.migrate({}, legacy)
         self.assertIs(values[key], True)
 
 

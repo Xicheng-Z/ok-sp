@@ -72,6 +72,7 @@ def collapse(config):
 
 COMBAT_SECTION = '自动战斗'
 MAP_SECTION = '路线授权'
+_DEFENSE_NAMES = ((prefs.PARRY, '右键格挡'), (prefs.DODGE, 'Shift 闪避'), (prefs.FINISH, '红圈 F 追击'))
 COMBAT_HELP = {
     prefs.ATTACK: '关掉后可自己控制普攻，仍会按设置放技能和防御。',
     prefs.SKILL: '技能就绪后自动按 E。',
@@ -115,14 +116,27 @@ def _shared_config(task, section):
                               config_description={MAP_ACCESS: '仅所选任务可改为锁定玩家视角，游戏会保留改动。'},
                               config_type={MAP_ACCESS: {'type': 'multi_selection', 'options': list(MAP_TASKS.values())}})
     else:
-        if not saved or not all(isinstance(saved.get(key), bool) for key in prefs.DEFAULTS):
+        complete = isinstance(saved, dict) and all(isinstance(saved.get(key), bool) for key in prefs.DEFAULTS)
+        if not complete:
             legacy = {name: read_json_file(folder / (name + '.json')) for name in prefs.TASKS}
-            _write(path, prefs.migrate(saved or {}, legacy))
-            if any(isinstance(old, dict) and old.keys() & prefs.DEFAULTS.keys() for old in legacy.values()):
-                task.log_info('战斗偏好已合并至「高级设置 → 战斗」。技能 E、大招 Q 和无计时单目标'
-                              '首次迁移默认开启，已有全局选择不变。追击、锁敌和战后切回经典模式'
-                              '仅在所有适用任务都已开启时沿用。')
-        option = ConfigOption(section, prefs.DEFAULTS.copy(), config_description=COMBAT_HELP, config_type={})
+            values = prefs.migrate(saved or {}, legacy)
+            _write(path, {**values, prefs.DEFENSE_CHECKED: True})
+            legacy_keys = prefs.DEFAULTS.keys() | prefs.ALIASES.keys()
+            if not saved and any(isinstance(old, dict) and old.keys() & legacy_keys for old in legacy.values()):
+                task.log_info('战斗偏好已合并至「高级设置 → 战斗」。技能 E、大招 Q、红圈 F 追击和无计时单目标'
+                              '首次迁移默认开启，已有全局选择不变。格挡和闪避仅在所有适用任务都已关闭时沿用关闭，'
+                              '锁敌和战后切回经典模式仅在所有适用任务都已开启时沿用。')
+        elif saved.get(prefs.DEFENSE_CHECKED) is not True:
+            values = {key: saved[key] for key in prefs.DEFAULTS}
+            turned_on = tuple(label for key, label in _DEFENSE_NAMES if values[key] is not True)
+            for key in prefs.DEFENSE_KEYS:
+                values[key] = True
+            _write(path, {**values, prefs.DEFENSE_CHECKED: True})
+            if turned_on:
+                task.log_info(f'自动战斗已一次性默认开启{"、".join(turned_on)}（旅馆不使用追击）。'
+                              '之后手动关闭会保留设置，可在「高级设置 → 战斗」中修改。')
+        option = ConfigOption(section, {**prefs.DEFAULTS, prefs.DEFENSE_CHECKED: True},
+                              config_description=COMBAT_HELP, config_type={})
     return registry.get_config(option)
 
 

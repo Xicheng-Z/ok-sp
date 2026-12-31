@@ -319,12 +319,13 @@ def play(entry, sequence, *, config=None, ocr_cost=.02, missing=(), local=(), at
     person = SimpleNamespace(acting=lambda: happened('manual'), take_click=lambda: False)
     options = combat_options or call_options(ENTRIES[entry][1], task, person)
     hold = combat.AttackHold(timer_factory=sim.timer)
-    # 画面没有圆盘、亮起的技能或简化模式标志，省去逐帧搜索。只在贴了交叉剑的画面上跑图标匹配。
+    # 画面没有圆盘、红圈 F、亮起的技能或简化模式标志，省去逐帧搜索。只在贴了交叉剑的画面上跑图标匹配。
     visible = combat.fight_icon.visible
     with (patch.dict('sys.modules', system), combat_clock(lambda: sim.now, lambda s: sim.advance(sim.now+s)),
           patch.object(combat, 'AttackHold', new=lambda: hold),
           patch.object(combat, 'frame_hit', new=frame_hit),
           patch.object(combat.qte, 'find', new=lambda frame: None),
+          patch.object(combat.finisher, 'find', new=lambda frame: None),
           patch.object(combat, 'any_ultimate', new=lambda *_: (False, True)),
           patch.object(combat, 'any_skill', new=lambda *_: (False, True)),
           patch.object(combat.fight_icon, 'simple_mode', new=lambda frame: False),
