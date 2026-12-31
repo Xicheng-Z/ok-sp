@@ -171,9 +171,13 @@ class HuntRun(BountyRun):
                 self.short = self.exhausted(balance.amount if balance else None)
         point = None if here == HOME else self.wait(lambda frame: street_ui.onward(frame, self.task, here), 6,
                                                     '菜单里没找到「侦破高危人员」')
+
+        def still(frame):
+            # 遮挡恢复或点击被吞后，原页面还在也要重新认到同一个入口，不能只凭页名补点。
+            return self.place(frame) == here and (point is None or street_ui.onward(frame, self.task, here) == point)
+
         self.act((lambda: self.click('next', point)) if point else lambda: self.native.send_reward_esc(self.guard),
-                 lambda frame: self.place(frame) == here, lambda frame: self.place(frame) not in (None, here),
-                 '没有打开高危人员地图')
+                 still, lambda frame: self.place(frame) not in (None, here), '没有打开高危人员地图')
 
     def _enter_map(self):
         for _ in range(6):

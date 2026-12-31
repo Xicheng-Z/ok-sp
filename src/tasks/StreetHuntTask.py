@@ -21,7 +21,8 @@ class StreetHuntTask(CombatTask):
                              '小地图外圈变红就追过去，按住右键把人对上后揭发，再打完。'
                              '默认只抓，什么都不花；领取次数大于 0 时，打完会走到奖励跟前，花 10 或 20 点空闲行程领古董币。'
                              '一个点附近最多找一分半，没有就去下一个；路上有敌人扑上来就先打完；打不过或认不出画面时停下并写明原因。'
-                             '走路和打斗中窗口失焦、被挡住，手动操作或按 F10 停止并松开按键。只能在前台运行。')
+                             '启动时设置按钮被遮挡会暂停，窗口恢复后重新识别。走路和打斗中失焦、遮挡，'
+                             '手动操作或按 F10 停止并松开按键。只能在前台运行。')
         self.default_config.update({**street_hunt.DEFAULTS, TIMEOUT: 600})
         self.config_type.update({street_hunt.LIMIT: {'min': 0, 'max': 99}, street_hunt.CLAIMS: {'min': 0, 'max': 30},
                                  street_hunt.WHERE: {'type': 'multi_selection', 'options': sorted(map(str, SPOTS))}})    # 按街区排在一起
@@ -46,7 +47,8 @@ class StreetHuntTask(CombatTask):
     def run_flow(self, native, lease, journal):
         if getattr(native, 'is_child_session', False):
             raise RuntimeError('自动刷狼人只能在前台运行，不支持子会话')
-        with PlayerInput() as person:
+        # 处理遮挡时在其他窗口的操作不属于游戏接管，切回后仍须等松手并复核。
+        with PlayerInput(foreground_target=native.target) as person:
             run = street_hunt.HuntRun(self, native, lease, journal, street_hunt.settings(self.config), person=person)
-            minimap_lock.prepare(run)
+            minimap_lock.prepare(run, send_click=run.send)
             return run.run()

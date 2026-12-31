@@ -3,6 +3,7 @@ import cv2
 import numpy as np
 
 from src.daily_flow import battle_mode, ocr
+from src.daily_flow.window_retry import INTERRUPTIONS, RetryExhausted, WindowTemporarilyBlocked
 
 from src.task_registry import MAP_ACCESS as ALLOW, MAP_TASKS
 
@@ -89,7 +90,7 @@ def authorized(task) -> bool:
     return bool(label and isinstance(targets, list) and label in targets)
 
 
-def finish(task, native, read, current):
+def finish(task, native, read, current, *, send_click=None):
     """从已确认简化模式的战斗页按一次 E 到其他页。每步只发一次，等待新画面。"""
     def page(hover=False):
         return read(recognize=lambda frame, hit: other(frame, task, hit, hover))
@@ -99,13 +100,13 @@ def finish(task, native, read, current):
             raise RuntimeError(STOP)
 
     def click(view):
-        def recheck():
-            key, at = page(hover=True) or (None, None)
-            if key != view[0] or max(abs(a-b) for a, b in zip(at, view[1])) > battle_mode.MOVED:
-                raise RuntimeError(STOP)
+        def permitted(hover=False):
+            if not authorized(task):
+                raise RuntimeError(MANUAL)
+            return page(hover)
 
-        check(page, view)
-        native.send_reward_point('settings_'+view[0], view[1], recheck)
+        check(permitted, view)
+        battle_mode.click_setting(native, view, permitted, task.sleep, send_click=send_click)
 
     check(read, current)
     native.clickable()
@@ -125,7 +126,7 @@ def finish(task, native, read, current):
     return view[0] == 'view'
 
 
-def prepare(run, *, change_mode=True, return_world=False):
+def prepare(run, *, change_mode=True, return_world=False, send_click=None):
     """两次看到小地图随视角转就只检查简化模式。主菜单看不到小地图，顺路查设置。"""
     run.leave()
 
@@ -136,8 +137,11 @@ def prepare(run, *, change_mode=True, return_world=False):
 
     def before_close(read, current):
         try:
-            confirmed = finish(run.task, run.native, read, current)
+            confirmed = finish(run.task, run.native, read, current, send_click=send_click)
         except RuntimeError as error:
+            if send_click is not None and (INTERRUPTIONS.hard_stop or isinstance(
+                    error, (RetryExhausted, WindowTemporarilyBlocked))):
+                raise
             # F10 的结果栏优先显示手动停止，小窗仍要告诉玩家去哪里改。
             run.task.info_set('小地图', STOP)
             raise RuntimeError(STOP) from error
@@ -150,6 +154,8 @@ def prepare(run, *, change_mode=True, return_world=False):
         # 已认出随视角旋转时，finish 不会接手退出菜单。按调用方要求回大世界，
         # 让 ensure_simple 在首次按 Esc 前和退出后都重新识别页面。
         options = {'from_world': run.world} if return_world and ready else {}
+        if send_click is not None:
+            options.update(send_click=send_click, check=lambda _: run.guard())
         try:
             battle_mode.ensure_simple(run.task, run.native, run.lease, run.journal,
                                       before_close=None if ready else before_close,

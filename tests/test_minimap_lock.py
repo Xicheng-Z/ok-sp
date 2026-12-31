@@ -241,6 +241,128 @@ class SettingsTests(unittest.TestCase):
             self.stopped()
         self.assertEqual(self.actions[3:], ['e'])
 
+    def start_wolf(self, blocked_at, during_pause, *, repeat=False):
+        """运行真实刷狼人准备流程和 PageRun.send。遮挡发生在悬停复核后、点击发出前。"""
+        from src.daily_flow import window_retry
+        from src.tasks import StreetHuntTask as entry
+
+        window_retry.INTERRUPTIONS.clear()
+        self.addCleanup(window_retry.INTERRUPTIONS.clear)
+        self.enterContext(patch.object(window_retry, 'monotonic', lambda: self.now))
+        self.run.native._check_binding = lambda: None
+        self.blocked_at = []
+        self.attempts = []
+        self.person = NS(acting=lambda: False)
+
+        def click(action, point, guard):
+            self.attempts.append((action, point))
+            if action == blocked_at and (repeat or not self.blocked_at):
+                guard()
+                self.blocked_at.append(self.now)
+                raise window_retry.blocked('点击位置被遮挡，未点击。', point, probe=during_pause)
+            self.click(action, point, guard)
+
+        self.run.native.send_reward_point = click
+        run = entry.street_hunt.HuntRun
+        with (patch.object(entry, 'PlayerInput', lambda **kwargs: nullcontext(self.person)),
+              patch.object(run, 'leave', lambda _: None),
+              patch.object(run, 'frame', lambda _: self.follow),
+              patch.object(run, 'run', lambda _: self.actions.append('走路'))):
+            entry.StreetHuntTask.run_flow(self.task, self.run.native, self.run.lease, self.run.journal)
+
+    @unittest.skipUnless(find_spec('ok'), '需要 ok-script')
+    def test_wolf_uses_new_target_only_after_the_window_is_stable(self):
+        gear = [(1560, 315)]
+        reads = []
+
+        def classify(*args, **kwargs):
+            if self.page == 'menu':
+                reads.append((self.now, gear[0]))
+                return 'menu', gear[0]
+            return self.classify()
+
+        def probe():
+            if self.now - self.blocked_at[0] < 8:
+                return '目标仍被遮挡'
+            gear[0] = (1542, 317)
+
+        with patch.object(battle_mode, 'classify', classify):
+            self.start_wolf('settings_menu', probe)
+        self.assertEqual(self.attempts[:2], [('settings_menu', (1560, 315)), ('settings_menu', gear[0])])
+        self.assertEqual(self.actions, ['esc', gear[0], (1225, 60), 'e', (1829, 216), (1628, 304),
+                                        'esc', 'esc', '走路'])
+        fresh = [at for at, point in reads if point == gear[0]]
+        self.assertGreaterEqual(len(fresh), 3)  # 至少两帧确认，悬停时再看
+        self.assertGreaterEqual(fresh[0] - self.blocked_at[0], 10)
+        self.assertIn('窗口已恢复', self.info['窗口遮挡复核'])
+
+    @unittest.skipUnless(find_spec('ok'), '需要 ok-script')
+    def test_wolf_recovers_at_the_selected_option_without_repeating_the_previous_click(self):
+        self.start_wolf('settings_pick_view', lambda: None)
+        self.assertEqual(self.actions, ['esc', (1560, 315), (1225, 60), 'e', (1829, 216), (1628, 304),
+                                        'esc', 'esc', '走路'])
+        self.assertEqual(len(self.blocked_at), 1)
+
+    @unittest.skipUnless(find_spec('ok'), '需要 ok-script')
+    def test_wolf_does_not_click_if_the_page_changed_while_covered(self):
+        def probe():
+            self.page = 'world'
+
+        with self.assertRaises(RuntimeError):
+            self.start_wolf('settings_menu', probe)
+        self.assertEqual(self.actions, ['esc'])
+        self.assertEqual(self.page, 'world')
+        self.assertEqual(len(self.attempts), 1)
+
+    @unittest.skipUnless(find_spec('ok'), '需要 ok-script')
+    def test_wolf_does_not_change_the_map_if_permission_was_revoked(self):
+        def probe():
+            self.task.config[ALLOW] = False
+
+        with self.assertRaises(RuntimeError):
+            self.start_wolf('settings_pick_view', probe)
+        self.assertFalse(self.task.config[ALLOW])
+        self.assertEqual(self.actions[-1], (1829, 216))
+
+    @unittest.skipUnless(find_spec('ok'), '需要 ok-script')
+    def test_wolf_timeout_is_not_a_map_recognition_error(self):
+        from src.daily_flow.window_retry import RetryExhausted
+
+        with self.assertRaisesRegex(RetryExhausted, '窗口恢复超时'):
+            self.start_wolf('settings_fixed', lambda: '尚未恢复')
+        self.assertAlmostEqual(self.now - self.blocked_at[0], 120)
+        self.assertEqual(self.actions[-1], 'e')
+
+    @unittest.skipUnless(find_spec('ok'), '需要 ok-script')
+    def test_wolf_repeated_obstruction_is_bounded(self):
+        from src.daily_flow.window_retry import RetryExhausted
+
+        with self.assertRaises(RetryExhausted):
+            self.start_wolf('settings_menu', lambda: None, repeat=True)
+        self.assertEqual(len(self.attempts), 3)
+        self.assertEqual(self.actions, ['esc'])
+
+    @unittest.skipUnless(find_spec('ok'), '需要 ok-script')
+    def test_wolf_stop_during_window_wait_never_retries(self):
+        from src.daily_flow.window_retry import hard_stop
+
+        def probe():
+            raise hard_stop('按下 F10，停止本次前台操作')
+
+        with self.assertRaisesRegex(RuntimeError, 'F10'):
+            self.start_wolf('settings_fixed', probe)
+        self.assertEqual(self.actions[-1], 'e')
+
+    @unittest.skipUnless(find_spec('ok'), '需要 ok-script')
+    def test_wolf_manual_takeover_after_window_wait_never_retries(self):
+        def probe():
+            self.person.acting = lambda: True
+
+        with self.assertRaisesRegex(RuntimeError, '手动操作'):
+            self.start_wolf('settings_menu', probe)
+        self.assertEqual(self.actions, ['esc'])
+        self.assertEqual(len(self.attempts), 1)
+
     def entries(self):
         from src.tasks import BountyTask, CombatTask, StreetHuntTask
 
@@ -251,13 +373,16 @@ class SettingsTests(unittest.TestCase):
             return '已做完，本次完成 1 个悬赏'
 
         def scene(task, *args, **kwargs):
+            from src.daily_flow.page_run import PageRun
+            pages = PageRun(task, *args[:3])
+            self.run.guard, self.run.send = pages.guard, pages.send
             self.run.task = task
             self.run.run = walk
             return self.run
 
         self.enterContext(patch.object(BountyTask.bounty, 'BountyRun', scene))
         self.enterContext(patch.object(StreetHuntTask.street_hunt, 'HuntRun', scene))
-        self.enterContext(patch.object(StreetHuntTask, 'PlayerInput', nullcontext))
+        self.enterContext(patch.object(StreetHuntTask, 'PlayerInput', lambda **kwargs: nullcontext()))
         self.enterContext(patch.object(CombatTask, 'ActionJournal', lambda: self.run.journal))
         self.enterContext(patch.object(CombatTask, 'acquire_window_lease', lambda: nullcontext(self.run.lease)))
         self.enterContext(patch.object(extras, 'go_home', lambda *args: self.assertEqual(self.page, 'world')))

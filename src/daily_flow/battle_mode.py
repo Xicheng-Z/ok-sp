@@ -11,6 +11,7 @@ from src.resolution import supported_size
 
 from src.daily_flow.menu import first_page_mark
 from src.daily_flow.key_runtime import check_key_runtime
+from src.daily_flow.window_retry import MAX_RESUMES, RetryExhausted
 from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.template_match import Feature, unique_hit
 from src.daily_flow.modules import fight_icon
@@ -216,12 +217,35 @@ def switch_mode(read, send, sleep, *, return_world=False, allow_combat=False, fi
     return '已切换并复核简化模式' if changed else '已是简化模式'
 
 
+def _check_button(read, key, point):
+    page, at = read(hover=point is not None) or (None, None)
+    if page != key or point is not None and (at is None or max(abs(a - b) for a, b in zip(at, point)) > MOVED):
+        raise RuntimeError('设置页面或按钮已变化，未继续点击')
+
+
+def click_setting(native, view, read, sleep, *, send_click=None):
+    """设置页单次点击。调用方可传 PageRun.send，窗口恢复后从两张新画面重取同一按钮。"""
+    key, point = view
+
+    def click():
+        native.send_reward_point('settings_' + key, point, lambda: _check_button(read, key, point))
+
+    if send_click is None:
+        return click()
+    for attempt in range(MAX_RESUMES + 1):
+        if attempt:
+            _, point = wait_page(read, sleep, key)
+        if send_click(click):
+            return
+    raise RetryExhausted('窗口持续遮挡或失焦，未继续输入')
+
+
 class WorldChanged(Exception):
     """还没按 Esc，大世界画面已经变了。"""
 
 
 def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None, check=None, before_close=None,
-                  change_mode=True, restore=False):
+                  change_mode=True, restore=False, send_click=None):
     """from_world 复核首次按 Esc 前的每帧。check 检查接管，进菜单后还会收到新画面。
     before_close 在确认简化模式后接手设置页，负责核对其他设置并返回大世界。"""
     gate = FrameGate()
@@ -309,11 +333,6 @@ def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None
         if not change_mode and key in ('classic', 'pick_simple'):
             raise RuntimeError('未确认简化战斗界面，未发送战斗按键。请先开启简化模式')
 
-        def recheck():
-            page, at = read(hover=point is not None) or (None, None)
-            if page != key or point is not None and (at is None or max(abs(a-b) for a, b in zip(at, point)) > MOVED):
-                raise RuntimeError('设置页面或按钮已变化，未继续点击')
-
         if key in ('q', 'e'):
             native.clickable()
             native.send_key(key, down_time=.06)
@@ -322,9 +341,9 @@ def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None
                                 still_list=lambda: read() == ('scroll', None))
         elif key == 'world' or (key == 'menu' and (
                 from_world and previous == 'simple' or restore and previous == 'close_classic')):
-            native.send_reward_esc(recheck)
+            native.send_reward_esc(lambda: _check_button(read, key, point))
         else:
-            native.send_reward_point('settings_'+key, point, recheck)
+            click_setting(native, (key, point), read, task.sleep, send_click=send_click)
         previous = key
         task.info_set('操作模式检查', {'q': '按 Q 换页', 'e': '按 E 换页', 'scroll': '向上滚动'}.get(key, key))
 
