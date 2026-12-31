@@ -1479,7 +1479,8 @@ class CombatAssistBackgroundTests(unittest.TestCase):
 
     def test_story_background_filters_off_game_input_and_yields_on_return(self):
         task = SimpleNamespace(_skips=0, on_foreground=MagicMock(side_effect=[False, True]))
-        def story(native, lease, *, lost_after, player_acting):
+        def story(native, lease, *, lost_after, player_acting, player):
+            self.assertIs(player, raw)
             self.assertFalse(player_acting())
             self.assertTrue(player_acting())
             return 1

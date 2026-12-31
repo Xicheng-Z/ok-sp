@@ -355,6 +355,11 @@ class StoryAssist(Assist, StoryTask):
 
     def run(self):
         if self._stuck_tick is not None:
+            if f10_down():
+                self._hits = 0
+                self.executor.pause()
+                self.info_set('状态', '已按 F10 停止实时辅助')
+                return False
             if last_input_tick() == self._stuck_tick:
                 return False
             self._stuck_tick = None
@@ -375,7 +380,9 @@ class StoryAssist(Assist, StoryTask):
         bg = getattr(native, 'is_background', False) is True
         with PlayerInput(foreground_target=native.target if bg else None) as raw_player:
             player = _ForegroundPlayer(raw_player, self.on_foreground) if bg else raw_player
-            self._skips += self.run_loop(native, lease, lost_after=STORY_LOST, player_acting=lambda: player.touched)
+            raw_player.yield_on_press = True
+            self._skips += self.run_loop(native, lease, lost_after=STORY_LOST,
+                                         player_acting=lambda: player.touched, player=raw_player)
 
 
 class _Changed(RuntimeError):

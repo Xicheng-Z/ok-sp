@@ -18,6 +18,7 @@ SKIP, AUTO = '跳过', '自动播放'
 # 实机：过场式剧情里游戏不响应模拟点击（跳过、自动、记录按钮都点不动，键盘 Esc/Alt 和模拟移动也不行），
 # 玩家亲手碰一下鼠标后才恢复。连点这么多次剧情还在，就停手等玩家碰鼠标，不再空点。
 NUDGE_AFTER = 3
+NUDGE_GRACE = 1.  # 恢复后短暂忽略纯移动，不延迟重认剧情按钮
 NUDGE = '没点上，请移动一下鼠标，动了会自动继续'
 
 
@@ -39,10 +40,10 @@ class StoryTask(BaseSPTask):
                 self.info_set('结果', result)
                 self.log_info(result)
 
-    def run_loop(self, native, lease, lost_after=None, player_acting=None):
+    def run_loop(self, native, lease, lost_after=None, player_acting=None, *, player=None):
         """lost_after：剧情按钮消失这么多秒就返回本段跳过的次数；不给则一直等。
 
-        player_acting 只供实时辅助：玩家在操作时停手让开。"""
+        实时辅助用 player_acting 判断接管，player 提供过滤后的真实移动时刻。"""
         mode = self.config[MODE]
         if mode not in (SKIP, AUTO):
             return f'未知模式：{mode}'
@@ -51,13 +52,29 @@ class StoryTask(BaseSPTask):
         quiet_until = 0.
         skips = 0
         tries = 0  # 本段剧情里连续点了几次跳过/自动，剧情仍在
-        waiting_tick = None  # 停手等待时的最后输入时刻；之后玩家有任何操作就恢复点击
+        waiting = None  # 提示时的动作和移动时刻
+        grace_until = 0.
         notified = False
         story_seen = monotonic()
+
+        def motion_tick():
+            # 系统输入时刻也会被助手归位光标、其他窗口输入改变，常驻辅助只看原始移动。
+            return player.move_last if player is not None else last_input_tick()
+
+        def wait_for_motion(action):
+            nonlocal pending, waiting
+            pending = None
+            if player is not None:
+                player.ignore_motion = True
+            waiting = action, motion_tick()
+            self.info_set('状态', NUDGE)
 
         def guard():
             lease.assert_valid()
             check_task_runtime(self)
+            if (player is not None and player.ignore_motion and waiting is None
+                    and monotonic() >= grace_until and not player.moving):
+                player.ignore_motion = False
             if player_acting is not None and player_acting():
                 raise RuntimeError('检测到手动操作键盘或鼠标')
             native.check()
@@ -90,9 +107,19 @@ class StoryTask(BaseSPTask):
                     story_seen = now
                 elif lost_after and now - story_seen > lost_after:
                     return skips
-                if not in_story and (tries or waiting_tick is not None):
-                    tries, waiting_tick, notified = 0, None, False
+                if not in_story and tries and waiting is None:
+                    tries, notified = 0, False
                     self.info_set('状态', '运行中')
+                # 不和玩家争光标。等这串移动停稳，再用新画面确认位置。
+                if player is not None and player.ignore_motion and player.moving:
+                    pending = None
+                    self.sleep(.03)
+                    continue
+                if waiting is not None and motion_tick() != waiting[1]:
+                    # 每次提示只接受之后的新移动，重新识别两帧，不再等上一次点击的冷却。
+                    waiting, tries, pending = None, 0, None
+                    quiet_until, grace_until = now, now + NUDGE_GRACE
+                    self.info_set('状态', '检测到鼠标移动，继续识别')
                 if now >= quiet_until:
                     key_score, key_point = story.option_key(frame) if in_story else (0., None)
                     if key_score >= story.OPTION_SCORE:
@@ -109,14 +136,10 @@ class StoryTask(BaseSPTask):
                         else:  # 确认框只读两小块文字，约 40ms，每帧都看
                             point = story.summary_skip(frame, self)
                             target = ('confirm', point) if point else None
-                if target is not None and target[0] in ('skip', 'auto') and waiting_tick is not None:
-                    if last_input_tick() == waiting_tick:
-                        pending = None
-                        self.sleep(.1)
-                        continue
-                    # 玩家碰过鼠标或键盘：重新开始点。
-                    waiting_tick, tries = None, 0
-                    self.info_set('状态', '检测到操作，继续点击')
+                if waiting is not None and target is not None and target[0] == waiting[0]:
+                    pending = None
+                    self.sleep(.1)
+                    continue
                 same = (target is not None and pending is not None and pending[0] == target[0]
                         and max(abs(pending[1][0] - target[1][0]), abs(pending[1][1] - target[1][1])) <= 4)
                 if not same:
@@ -124,6 +147,8 @@ class StoryTask(BaseSPTask):
                     self.sleep(.03)
                     continue
                 action, point = target
+                if waiting is not None:  # 新目标已连续确认，例如第三次跳过后出现了确认框
+                    waiting, tries, notified = None, 0, False
                 if action == 'option':
                     try:
                         native.activity_keys(('f',), .06, guard)
@@ -140,8 +165,8 @@ class StoryTask(BaseSPTask):
                         if '归位光标' not in str(error):
                             raise
                         # 剧情里游戏会自己移动光标（鼠标没被玩家碰过时），这次不点，继续等。
-                        pending = None
-                        self.info_set('状态', NUDGE)
+                        wait_for_motion(action)
+                        self.sleep(.1)
                         continue
                 pending = None
                 # 点完给游戏一点时间换画面，避免对同一个按钮连点。
@@ -154,8 +179,7 @@ class StoryTask(BaseSPTask):
                 if action in ('skip', 'auto'):
                     tries += 1
                     if tries >= NUDGE_AFTER:
-                        waiting_tick = last_input_tick()
-                        self.info_set('状态', NUDGE)
+                        wait_for_motion(action)
                         if not notified:
                             notified = True
                             self.notification('剧情里游戏没响应模拟点击，碰一下鼠标就会继续跳过。', tray=True)
