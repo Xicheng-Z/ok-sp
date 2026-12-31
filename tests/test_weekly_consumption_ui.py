@@ -169,7 +169,7 @@ class WeeklyLedgerDeskButtonTests(unittest.TestCase):
     def test_ledger_button_is_an_advanced_item_without_becoming_a_saved_setting(self):
         """原生按钮没有默认值，但属于高级设置；新界面必须列出/显示它，不能当作保存项。"""
         from types import SimpleNamespace
-        from src.look import desk
+        from src.look import advanced, desk_meta
 
         key = '重案回顾耗尽记录'
         task = SimpleNamespace(
@@ -182,10 +182,11 @@ class WeeklyLedgerDeskButtonTests(unittest.TestCase):
             advanced_keys=('次数', key),
         )
         self.assertNotIn(key, task.default_config)
-        self.assertEqual(desk.common(task), ['开关'])
-        groups = desk.groups(task)
-        self.assertEqual([*(k for g in groups for k in g[2])], ['次数', key])
-        self.assertEqual([*desk.shown(task, ['次数', key])], ['次数', key])
+        self.assertEqual(desk_meta.common(task), ['开关'])
+        groups = advanced.sections('日常', {'DailyUnifiedTask': task})
+        fields, = [keys for _, owner, keys in groups if owner is task and key in keys]
+        self.assertEqual(desk_meta.shown(task, fields), [key])
+        self.assertNotIn(key, task.config)
 
 
 if __name__ == '__main__':

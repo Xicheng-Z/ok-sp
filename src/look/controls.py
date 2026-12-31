@@ -1603,10 +1603,11 @@ class Field(QWidget):
 
     def _editor_width(self, width):
         """框架自带的那几种：输入框给够宽，其余按内容，别把左边的字挤没了。"""
-        most = min(360, width * .52) if self.kind == 'card' else min(180, width * .60)
+        space = width * (.52 if self.kind == 'card' else .60)
         if isinstance(getattr(self.editor, 'list_label', None), ListSummary):
-            self.control.setFixedWidth(round(most))
+            self.control.setFixedWidth(round(min(360, space)))
             return
+        most = min(360 if self.kind == 'card' else 180, space)
         typed = isinstance(self.control, QLineEdit) or self.control.findChild(QLineEdit) is not None
         self.control.setFixedWidth(round(min(most, 260 if typed else max(90, self.control.sizeHint().width()))))
 

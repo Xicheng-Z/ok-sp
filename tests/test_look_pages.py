@@ -188,7 +188,7 @@ class PageTests(SettingsCase):
         self.assertTrue(stage.isHidden())
         self.assertFalse(self.clock.later or self.clock.moving)
 
-    def test_weekly_panel_edits_native_counts_and_hides_without_erasing_settings(self):
+    def test_weekly_panel_edits_native_counts_without_a_second_mode_switch(self):
         from PySide6.QtWidgets import QWidget
         from src.daily_flow import consumption_plan as cp
         from src import daily_extended_ui as extended
@@ -227,14 +227,15 @@ class PageTests(SettingsCase):
         self.step(1)
         self.assertEqual(quick.counts, (3, 0))
         self.assertEqual((task.config[a], task.config[b]), (3, 0))
-        for mode in (cp.MODE_NONE, cp.MODE_ALL):
-            task.config[cp.WEEK_MODE_KEY] = mode
-            sheet.edited(cp.WEEK_MODE_KEY)
-            self.step(1)
-            visible = [f for f in sheet.fields if isinstance(f, Allocation)]
-            self.assertEqual(len(visible), int(mode == cp.MODE_ALL))
-            self.assertEqual((task.config[a], task.config[b]), (3, 0))
-        self.assertEqual(visible[0].counts, (3, 0))
+        self.assertNotIn(cp.WEEK_MODE_KEY, [f.key for f in sheet.fields])
+        self.assertNotIn(cp.WEEK_MODE_KEY, [f.key for f in body.fields])
+        task.config[cp.WEEK_MODE_KEY] = cp.MODE_NONE
+        quick.refresh()
+        self.step(1)
+        self.assertIn(quick, sheet.fields)
+        self.assertEqual((task.config[a], task.config[b]), (3, 0))
+        self.assertEqual(quick.cost, '')
+        self.assertIs(task.config[cp.ALLOW], False)
         self.assertEqual(untouched, {k: v for k, v in task.config.items() if k not in (a, b, cp.WEEK_MODE_KEY)})
 
     def test_standalone_weekly_panel_never_presents_invalid_counts_as_spendable(self):

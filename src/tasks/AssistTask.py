@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from ok import TriggerTask
 from ok.ui.qt.kit import icon
 
-from src import task_settings
+from src import combat_preferences, task_settings
 from src.daily_flow.reconnect import monotonic
 from src.daily_flow import battle_mode, mode_prompt, reconnect
 from src.daily_flow.actions import LeaseBusy, acquire_window_lease, check_task_runtime
@@ -180,14 +180,11 @@ class CombatAssist(FightAssist, CombatTask):
 
     def arrange_settings(self):
         task_settings.arrange(
-            self, [combat.ATTACK, combat.OPTIONAL['parry'], combat.OPTIONAL['dodge']],
-            [AUTO_SIMPLE, BG_INPUT, combat.FINISH, combat.LOCK_ONCE, combat.SINGLE, '大招 Q', '技能 E', '总超时（秒）'],
+            self, [], [AUTO_SIMPLE, BG_INPUT, '总超时（秒）'],
             descriptions={
-                **combat.DESCRIPTIONS,
                 AUTO_SIMPLE: '打完这场去设置里切，不在战斗中切',
                 BG_INPUT: '实验功能，默认关闭。普攻/化解/闪避走后台消息，不抢鼠标焦点。',
-            },
-            tips=combat.TIPS)
+            })
 
     def wants_background(self):
         return super().wants_background() or bool(getattr(self, 'config', {}).get(BG_INPUT, False))
@@ -206,7 +203,7 @@ class CombatAssist(FightAssist, CombatTask):
 
     def _battle_page(self, frame):
         from types import SimpleNamespace
-        only = SimpleNamespace(config={combat.SINGLE: self.config.get(combat.SINGLE)})
+        only = SimpleNamespace(config=combat_preferences.effective(self), executor=self.executor)
         hit = combat.frame_hit(frame, self.executor.feature_set)
         player = combat.Player(untimed=True)
         page = player.step(frame, only, hit)['page']

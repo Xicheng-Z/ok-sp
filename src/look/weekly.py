@@ -16,7 +16,9 @@ RIGHT = Qt.AlignVCenter | Qt.AlignRight
 
 def grouped(keys, config):
     """只合并成对的周本次数。未选择方式时隐藏旧数值，不删除已保存的分配。"""
-    if cp.WEEK_MODE_KEY not in keys or not all(key in keys for key in COUNTS):
+    if cp.WEEK_MODE_KEY not in keys and all(key in keys for key in COUNTS):
+        return [PANEL if key == COUNTS[0] else key for key in keys if key != COUNTS[1]]
+    if not all(key in keys for key in COUNTS):
         return keys
     result = [key for key in keys if key not in COUNTS]
     if config.get(cp.WEEK_MODE_KEY) in (cp.MODE_COUNT, cp.MODE_ALL):
@@ -61,9 +63,10 @@ class Allocation(QWidget):
         elif config.get(cp.WEEK_MODE_KEY) == cp.MODE_COUNT and cp.weekly_count_entries_from_config(config) != ():
             self.problem, self.note = True, '请核对旧清单和两关的次数设置'
         elif not self.total:
-            self.note = '两关均为 0 次，本轮跳过重案回顾'
+            self.note = f'每次领奖 {cp.WEEKLY_COST} 精力，0 次时跳过'
         elif not plan.ok:
-            self.problem, self.note = True, '请先核对副本和次数设置'
+            self.problem = True
+            self.note = ('调整次数后才会执行' if config.get(cp.WEEK_MODE_KEY) == cp.MODE_NONE else '请先核对副本和次数设置')
         if self.problem:
             self.total = None
         self.counts = tuple(values) if not self.problem else (0, 0)

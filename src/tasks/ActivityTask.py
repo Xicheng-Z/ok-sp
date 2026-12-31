@@ -201,9 +201,7 @@ class VineTask(_ActivityTask):
                                             getattr(self, 'vine_free', ''), getattr(self, 'vine_claimed', ''))
 
     def run(self):
-        from ok import og
         from src.daily_flow.modules import vine_reward, vine_shop
-        self.vine_retry = og.global_config.get_config('高级')
         if self.config.get(vine_shop.OPTION) is False:
             self.log_info('没开用线索升级牌型，后面的关容易打不过')
         if self.config.get(TIMEOUT) == OLD_VINE_TIMEOUT:

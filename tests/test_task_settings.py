@@ -12,6 +12,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from src import combat_preferences as prefs
+from src.task_registry import MAP_TASKS
+
 try:
     from src import task_settings
 except ImportError:  # 负对照：旧版没有共用设置组件，用例应在断言处失败
@@ -72,15 +75,15 @@ def first_screen():
     hotel = __import__('src.daily_flow.modules.hotel_difficulty', fromlist=['MODE'])
     return {
         'DailyUnifiedTask': [AUTO],
-        'CombatTask': [combat.ATTACK, combat.OPTIONAL['parry'], combat.OPTIONAL['dodge']],
+        'CombatTask': [],
         'TrainingTask': [tr.TARGET, GOAL, tr.ALLOW, tr.RATE, tr.energy_refill.LIMIT],
         'CoffeeTask': ['领取次数', '通关后进入下一关'],
         'VineTask': ['领取次数', '两倍速出牌'],
         'HotelTask': [hotel.LEVEL, hotel.MODE, '旅馆自动选人', '主 C', '旅馆选牌策略'],
         'GatherTask': ['操作方式'],
-        'HerdTask': ['刷哪种材料', '打几处就停', '录一条去聚集区的路', '总超时（秒）', MAP_LOCK],
-        'BountyTask': [bounty.LIMIT, bounty.WAIT, bounty.SKIP, MAP_LOCK],
-        'StreetHuntTask': [street_hunt.LIMIT, street_hunt.CLAIMS, street_hunt.WHERE, MAP_LOCK],
+        'HerdTask': ['刷哪种材料', '打几处就停', '录一条去聚集区的路', '总超时（秒）'],
+        'BountyTask': [bounty.LIMIT, bounty.WAIT, bounty.SKIP],
+        'StreetHuntTask': [street_hunt.LIMIT, street_hunt.CLAIMS, street_hunt.WHERE],
     }
 
 
@@ -108,25 +111,25 @@ class LayoutTests(unittest.TestCase):
         from src.daily_flow.battle_mode import RESTORE
         for name in ('DailyUnifiedTask', 'TrainingTask', 'CombatTask', 'BountyTask', 'HotelTask', 'StreetHuntTask', 'WeeklyReviewTask'):
             task = make(name)
-            self.assertIs(task.default_config[RESTORE], False)
-            self.assertIn(RESTORE, task.advanced_keys)
-            self.assertLessEqual(len(task.config_description[RESTORE]), 36)
+            self.assertNotIn(RESTORE, task.default_config)
+            self.assertNotIn(RESTORE, task.advanced_keys)
+            self.assertIs(prefs.for_task(name, prefs.DEFAULTS)[RESTORE], False)
+            self.assertIs(prefs.for_task(name, {RESTORE: True})[RESTORE], True)
+        self.assertLessEqual(len(settings().COMBAT_HELP[RESTORE]), 36)
 
     def test_table_items_land_in_advanced(self):
         vine_plan = __import__('src.daily_flow.modules.vine_plan', fromlist=['POLICY_OPTION'])
         must = {
-            'DailyUnifiedTask': ['城市地产', '邮件', '声望奖励', '成就奖励', '城中漫游/足迹', '侦探行令', combat.ATTACK,
-                                 combat.OPTIONAL['parry'], combat.OPTIONAL['dodge'], combat.FINISH, '保存执行报告',
-                                 tr.RATE, tr.BUDGET, tr.RESERVE, tr.energy_refill.LIMIT, '总超时（秒）'],
-            'CombatTask': [combat.FINISH, combat.LOCK_ONCE, combat.SINGLE, '大招 Q', '技能 E', '总超时（秒）'],
-            'TrainingTask': [combat.ATTACK, combat.FINISH, tr.RUNS, tr.BUDGET, tr.RESERVE, '启用历练队列', '历练队列', '总超时（秒）'],
+            'DailyUnifiedTask': ['城市地产', '邮件', '声望奖励', '成就奖励', '城中漫游/足迹', '侦探行令',
+                                 '保存执行报告', tr.RATE, tr.BUDGET, tr.RESERVE, tr.energy_refill.LIMIT, '总超时（秒）'],
+            'CombatTask': ['总超时（秒）'],
+            'TrainingTask': [tr.RUNS, tr.BUDGET, tr.RESERVE, '启用历练队列', '历练队列', '总超时（秒）'],
             'CoffeeTask': ['当前关为末关', '总超时（秒）'],
             'VineTask': [vine_plan.POLICY_OPTION, '使用秘密线索升级牌型', 'E_s 自动出售知情者换卡',
                          '通关后切换下一位已解锁角色', '胜利领奖后继续下一关', '失败重挑战次数', '当前关为末关',
                          '总超时（秒）'],
             'HotelTask': ['旅馆目标阵容', '选人后自动登记', '旅馆智能选卡', '自动刷新三选一', '伤害类型偏向',
-                          '优先牌名', combat.ATTACK, combat.OPTIONAL['parry'], hotel_fight.DODGE,
-                          '大招 Q', '技能 E', '自动放支援技', '支援技顺序', '总超时（秒）'],
+                          '优先牌名', '自动放支援技', '支援技顺序', '总超时（秒）'],
         }
         for name, keys in must.items():
             with self.subTest(task=name):
@@ -188,13 +191,16 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual((daily[tr.RATE], daily[tr.RESERVE], daily[tr.BUDGET], daily['总超时（秒）']),
                          (tr.SINGLE, 0, 180, 600))
         self.assertNotIn(tr.RUNS, daily)
-        for name in ('DailyUnifiedTask', 'CombatTask', 'TrainingTask', 'HotelTask'):
-            config = make(name).default_config
+        for name in set(ORDER).intersection(prefs.TASKS):
+            local = make(name).default_config
+            self.assertTrue(local.keys().isdisjoint(prefs.DEFAULTS))
+            self.assertTrue(local.keys().isdisjoint(prefs.ALIASES))
+            config = prefs.for_task(name, prefs.DEFAULTS)
             dodge = hotel_fight.DODGE if name == 'HotelTask' else combat.OPTIONAL['dodge']
-            for key in (combat.ATTACK, combat.OPTIONAL['parry'], dodge):
+            for key in (combat.ATTACK, combat.OPTIONAL['parry'], dodge, '大招 Q', '技能 E'):
                 self.assertIs(config[key], True, (name, key))
-            for key in (combat.LOCK_ONCE, combat.SINGLE, '大招 Q', '技能 E'):
-                self.assertIs(config.get(key, False), False, (name, key))
+            self.assertIs(config[combat.LOCK_ONCE], False)
+            self.assertIs(config.get(combat.SINGLE, False), name == 'CombatTask')
         training = make('TrainingTask').default_config
         self.assertEqual((training[tr.RUNS], training[tr.BUDGET], training['启用历练队列']), (1, 0, False))
         for name in ('CoffeeTask', 'VineTask'):
@@ -209,7 +215,7 @@ class LayoutTests(unittest.TestCase):
             self.assertIs(config[key], True)
         self.assertEqual((config[vine.RETRY_OPTION], config['当前关为末关'], config['末关额外次数']), (3, False, 0))
         hotel = make('HotelTask').default_config
-        self.assertEqual((hotel['旅馆自动选人'], hotel['旅馆智能选卡']), (False, True))
+        self.assertEqual((hotel['旅馆自动选人'], hotel['旅馆智能选卡']), (True, True))
 
     def test_arrange_rejects_unclassified_or_duplicated_keys(self):
         def task():
@@ -329,15 +335,39 @@ class SavedConfigTests(unittest.TestCase):
         task = self.load('HotelTask')
         self.assertEqual(task.config_type['支援技顺序'], {
             'type': 'drop_down', 'options': ['轮流', '2 号优先', '3 号优先', '4 号优先']})
-        for key in ('大招 Q', '技能 E'):
-            self.assertEqual(task.config_description[key], '默认交给游戏处理。')
-        for key, value in {combat.ATTACK: False, hotel_fight.DODGE: False, '大招 Q': False, '技能 E': False,
+        effective = prefs.effective(task)
+        for key, value in {combat.ATTACK: False, hotel_fight.DODGE: False, '大招 Q': True, '技能 E': True,
                            '自动放支援技': True, '支援技顺序': '轮流'}.items():
-            self.assertEqual(task.config[key], value)
-        saved = {'大招 Q': True, '技能 E': True, '自动放支援技': False, '支援技顺序': '4 号优先'}
+            self.assertEqual(effective[key], value)
+        saved = {'自动放支援技': False, '支援技顺序': '4 号优先', '旅馆自动选人': False}
         self.write('HotelTask', saved)
         config = self.load('HotelTask').config
         self.assertEqual({k: config[k] for k in saved}, saved)
+
+    def test_shared_combat_precedes_old_task_settings_and_persists_after_restart(self):
+        self.write('TrainingTask', {prefs.PARRY: False, prefs.SKILL: False, tr.ALLOW: False})
+        self.write('HotelTask', {hotel_fight.DODGE: False})
+        daily = self.load('DailyUnifiedTask')
+        from src.tasks.TrainingTask import TrainingTask
+        training = TrainingTask(executor=daily.executor, app=None)
+        training.load_config()
+        self.assertIs(training.shared_preferences, daily.shared_preferences)
+        for task in (daily, training):
+            self.assertFalse(prefs.effective(task)[prefs.PARRY])
+            self.assertFalse(prefs.effective(task)[prefs.DODGE])
+            self.assertTrue(prefs.effective(task)[prefs.SKILL])
+            self.assertFalse(task.config[tr.ALLOW])
+        daily.shared_preferences[prefs.PARRY] = True
+        daily.shared_preferences[prefs.SKILL] = False
+        self.assertTrue(prefs.effective(training)[prefs.PARRY])
+        self.assertFalse(prefs.effective(training)[prefs.SKILL])
+        self.write('TrainingTask', {prefs.PARRY: False, prefs.SKILL: True, tr.ALLOW: False})
+        restored = self.load('TrainingTask')
+        self.assertTrue(prefs.effective(restored)[prefs.PARRY])
+        self.assertFalse(prefs.effective(restored)[prefs.SKILL])
+        disk = json.loads(self.path('TrainingTask').read_text(encoding='utf-8'))
+        self.assertTrue(disk.keys().isdisjoint(prefs.DEFAULTS))
+        self.assertFalse(disk[tr.ALLOW])
 
     def test_daily_goal_defaults_only_fill_missing_settings(self):
         name = 'DailyUnifiedTask'
@@ -438,20 +468,35 @@ class SavedConfigTests(unittest.TestCase):
                 self.assertEqual(dict(task.config), task.default_config)
                 self.assertTrue(self.path(name).exists())
 
-    def test_minimap_permission_is_local_and_off_for_new_and_old_settings(self):
+    def test_new_map_permissions_are_empty_and_can_be_scoped_to_one_task(self):
+        from src.daily_flow import minimap_lock
         for name in ORDER:
             with self.subTest(task=name):
                 task = self.load(name)
-                if name not in ('StreetHuntTask', 'BountyTask', 'GatherTask', 'HerdTask'):
-                    self.assertNotIn(MAP_LOCK, task.default_config)
-                    continue
-                self.assertIs(task.config.get(MAP_LOCK), False)
-                self.write(name, {'总超时（秒）': 450})
-                old = self.load(name).config
-                self.assertEqual(old['总超时（秒）'], 450)
-                self.assertIs(old.get(MAP_LOCK), False)
-                old[MAP_LOCK] = True
-                self.assertIs(self.load(name).config[MAP_LOCK], True)
+                self.assertNotIn(MAP_LOCK, task.config)
+                if name in MAP_TASKS:
+                    self.assertFalse(minimap_lock.authorized(task))
+                    self.assertEqual(task.map_permissions[MAP_LOCK], [])
+        task = self.load('BountyTask')
+        task.map_permissions[MAP_LOCK] = [MAP_TASKS['BountyTask']]
+        self.assertTrue(minimap_lock.authorized(self.load('BountyTask')))
+        self.assertFalse(minimap_lock.authorized(self.load('HerdTask')))
+
+    def test_old_map_permissions_migrate_once_before_first_task_is_loaded(self):
+        from src.daily_flow import minimap_lock
+        self.write('GatherTask', {MAP_LOCK: True, '总超时（秒）': 450})
+        self.write('BountyTask', {MAP_LOCK: False})
+        self.write('StreetHuntTask', {MAP_LOCK: 1})
+        first = self.load('HerdTask')
+        self.assertEqual(first.map_permissions[MAP_LOCK], [MAP_TASKS['GatherTask']])
+        self.assertFalse(minimap_lock.authorized(first))
+        gathered = self.load('GatherTask')
+        self.assertTrue(minimap_lock.authorized(gathered))
+        self.assertEqual(gathered.config['总超时（秒）'], 450)
+        self.assertNotIn(MAP_LOCK, json.loads(self.path('GatherTask').read_text(encoding='utf-8')))
+        gathered.map_permissions[MAP_LOCK] = []
+        self.write('GatherTask', {MAP_LOCK: True})
+        self.assertFalse(minimap_lock.authorized(self.load('GatherTask')))
 
     def test_hotel_difficulty_default_and_saved_choices(self):
         self.assertEqual(self.load('HotelTask').config['旅馆难度'], '最低')
@@ -471,7 +516,7 @@ class SavedConfigTests(unittest.TestCase):
                 self.write('HotelTask', {'旅馆选牌策略': old, '催化剂流派': '技能', '自动刷新三选一': False,
                                          '自动放支援技': False, '支援技顺序': '4 号优先'})
                 expected = {'旅馆选牌策略': mode, '伤害类型偏向': '技能', '自动刷新三选一': False,
-                            '自动放支援技': False, '支援技顺序': '4 号优先', '大招 Q': False, '技能 E': False}
+                            '自动放支援技': False, '支援技顺序': '4 号优先'}
                 for config in (self.load('HotelTask').config, self.load('HotelTask').config):
                     self.assertEqual({k: config[k] for k in expected}, expected)
 
@@ -670,9 +715,10 @@ class SavedConfigTests(unittest.TestCase):
         config = task.config
         self.assertIs(config.get(AUTO), True)
         self.assertEqual((config[tr.BUDGET], config[tr.ALLOW], config[tr.RESERVE]), (90, True, 30))
-        for key in (combat.OPTIONAL['parry'], '侦探行令', '邮件'):
+        self.assertFalse(prefs.effective(task)[prefs.PARRY])
+        for key in ('侦探行令', '邮件'):
             self.assertIs(config[key], False, key)  # 用户已关的开关保持关闭
-        self.assertIs(config[combat.OPTIONAL['dodge']], True)  # 缺失字段补新默认
+        self.assertIs(prefs.effective(task)[prefs.DODGE], True)  # 缺失字段补新默认
         self.assertTrue(getattr(task, 'migration_notes', None))
         on_disk = json.loads(self.path('DailyUnifiedTask').read_text(encoding='utf-8'))
         self.assertNotIn(tr.RUNS, on_disk)
@@ -703,15 +749,19 @@ class SavedConfigTests(unittest.TestCase):
         self.assertEqual(tr.estimate(dict(config, **{AUTO: True}), daily=True).max_energy, 0)
 
     def test_old_dodge_key_value_moves_to_new_key(self):
+        from ok.util.config import Config
         for name in ('CombatTask', 'TrainingTask'):
             for saved in (False, True):
-                with self.subTest(task=name, saved=saved):
-                    self.write(name, {OLD_DODGE: saved, combat.OPTIONAL['parry']: False, combat.ATTACK: False})
-                    config = self.load(name).config
-                    self.assertIs(config[combat.OPTIONAL['dodge']], saved)
-                    self.assertIs(config[combat.OPTIONAL['parry']], False)
-                    self.assertIs(config[combat.ATTACK], False)
-                    self.assertNotIn(OLD_DODGE, json.loads(self.path(name).read_text(encoding='utf-8')))
+                with self.subTest(task=name, saved=saved), TemporaryDirectory() as folder, \
+                        patch.object(Config, 'config_folder', folder), patch.object(self, 'folder', folder):
+                    self.write(name, {OLD_DODGE: saved, prefs.PARRY: False, prefs.ATTACK: False})
+                    config = prefs.effective(self.load(name))
+                    self.assertIs(config[prefs.DODGE], saved)
+                    self.assertIs(config[prefs.PARRY], False)
+                    self.assertIs(config[prefs.ATTACK], False)
+                    disk = json.loads(self.path(name).read_text(encoding='utf-8'))
+                    self.assertNotIn(OLD_DODGE, disk)
+                    self.assertTrue(disk.keys().isdisjoint(prefs.DEFAULTS))
 
     def test_saved_expanded_state_is_collapsed_in_memory_on_restart(self):
         self.write('CoffeeTask', {ADVANCED: True, '领取次数': 2})
@@ -918,16 +968,16 @@ class OffscreenFormTests(unittest.TestCase):
         self.assertEqual(saved[ui.LINES], [])
         self.assertEqual(saved[ui.LINE_DIGEST], harvest_lines.catalog().digest)
 
-    def test_minimap_switch_and_tip_are_visible_before_expanding(self):
+    def test_minimap_scope_lives_in_one_global_selector(self):
         for name in ('StreetHuntTask', 'BountyTask', 'GatherTask', 'HerdTask'):
             with self.subTest(task=name):
-                task, form = self.form(name, {'操作方式':'巡逻点路线'} if name=='GatherTask' else None)
-                self.assertIn(MAP_LOCK, self.visible(form))
-                row = form.config_widget_by_key[MAP_LOCK]
-                self.assertFalse(row.switch_button.isChecked())
-                self.assertIn('锁定玩家视角', task.config_description[MAP_LOCK])
-                self.assertIn('游戏会保留', task.config_description[MAP_LOCK])
-                self.assertIn('设置 → 其他 → 小地图锁定', row.toolTip())
+                task, form = self.form(name, {'操作方式': '巡逻点路线'} if name == 'GatherTask' else None)
+                self.assertNotIn(MAP_LOCK, form.config_widget_by_key)
+                option = task.executor.global_config.config_options[settings().MAP_SECTION]
+                self.assertEqual(option.config_type[MAP_LOCK]['type'], 'multi_selection')
+                self.assertEqual(option.config_type[MAP_LOCK]['options'], list(MAP_TASKS.values()))
+                self.assertIn('锁定玩家视角', option.config_description[MAP_LOCK])
+                self.assertIn('游戏会保留', option.config_description[MAP_LOCK])
 
     def test_tooltips_reach_rows(self):
         task, form = self.form('VineTask')

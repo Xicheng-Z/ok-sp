@@ -20,7 +20,7 @@ class Choices(unittest.TestCase):
     def test_native_config_can_refuse_a_write(self):
         class RefuseMode(dict):
             def __setitem__(self, key, value):
-                if key != cp.TRAIN_MODE_KEY:
+                if key not in (cp.TRAIN_MODE_KEY, cp.WEEK_MODE_KEY):
                     super().__setitem__(key, value)
 
         original = {FIRST: 1, cp.TRAIN_MODE_KEY: cp.MODE_ALL, cp.ALLOW: False}
@@ -40,14 +40,14 @@ class Choices(unittest.TestCase):
                     task = SimpleNamespace(config=original.copy())
                     self.assertEqual(plain.missing(task, WEEK), '选打几次')
                     plain.answer(task, WEEK, None)
-                    weekly = {**original, cp.ALLOW: True, cp.TRAIN_MODE_KEY: cp.MODE_NONE,
-                              cp.WEEK_MODE_KEY: cp.MODE_ALL}
+                    weekly = {**original, cp.WEEK_MODE_KEY: cp.MODE_ALL}
                     self.assertEqual(task.config, weekly)
-                    self.assertFalse(cp.training_plan(task.config).ok)
+                    self.assertIs(task.config[cp.ALLOW], False)
+                    self.assertTrue(cp.weekly_plan(task.config).ok)
                     self.assertEqual(plain.missing(task, TRAIN), '选花多少精力')
                     self.assertEqual(plain.summary(task, WEEK), '一周打 3 次')
                     plain.answer(task, TRAIN, choice)
-                    both = {**weekly, cp.TRAIN_MODE_KEY: mode}
+                    both = {**weekly, cp.TRAIN_MODE_KEY: mode, cp.ALLOW: True}
                     self.assertEqual(task.config, both)
                     self.assertEqual(plain.missing(task, TRAIN), '' if choice == 'all' else '选打哪个副本')
 

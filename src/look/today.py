@@ -68,26 +68,10 @@ class Item(Tile):
         text = plain.advice(self.owner.task, self.key) if self.kind == 'look' else ''
         if self.key == cp.AUTO and not text:
             return Ask(sheet, self)
-        text = text or (f'一周一共最多 {cp.WEEKLY_MAX_COUNT} 次，每次 {cp.WEEKLY_COST} 精力。' if self.key == WEEKLY else '')
         return Note(sheet, text) if text else None
 
     def settings(self):
-        from src.look.desk_meta import common
-        if self.task is not self.owner.task:
-            return list(dict.fromkeys([*common(self.task), *getattr(self.task, 'advanced_keys', ())]))
-        keys = list(self.every)
-        if self.key in (cp.AUTO, WEEKLY):
-            from src.daily_flow import battle_mode
-            if self.key == WEEKLY:
-                from src.daily_flow.modules import weekly_review
-                from src.look.desk_meta import fighting
-                keys.extend(k for k in fighting() if k in self.task.advanced_keys)
-                keys.extend((cp.ALLOW, '保存执行报告', weekly_review.LEDGER_UI_KEY))
-            keys.extend((battle_mode.RESTORE, '总超时（秒）'))
-            mode = cp.TRAIN_MODE_KEY if self.key == cp.AUTO else cp.WEEK_MODE_KEY
-            keys.remove(mode)
-            keys.insert(0, mode)
-        return keys
+        return list(self.every)
 
     def full_page(self):
         """平时看得见的超过四条就进整页，四条以内开小窗；打开某一条才跟着出现的不算。"""
@@ -100,7 +84,7 @@ class Item(Tile):
             own = mode == cp.MODE_COUNT or mode == cp.MODE_ALL and config.get(cp.GOAL) is not True
             return [*([cp.EDIT_TRAIN_PLAN_KEY] if own else ()), cp.GOAL]
         if self.key == WEEKLY:
-            return list(cp.WEEK_COUNT_KEYS.values())
+            return self.settings()
 
     def edited(self, key):
         if self.key == WEEKLY and key in cp.WEEK_COUNT_KEYS.values():

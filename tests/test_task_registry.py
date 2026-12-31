@@ -544,36 +544,35 @@ class PageTests(unittest.TestCase):
 
     def test_advanced_row_uses_saved_manual_task(self):
         from ok import og
+        from src import look
         from src.look import desk
+        from src.look.advanced import Group, sections
         from src.look.motion import clock
         from src.log_overlay import _task_name
         from src.overlay_keys import running_task
         page, live, once, path = self.combat_page()
         view = page.desk
-        body = view.cards.body
-        row = body.action
+        # 辅助页会登记控件还原动作，不能让下一个窗口误以为新界面已经装好。
+        self.addCleanup(look.uninstall)
+        view.show_shelf('辅助')
+        clock.settle()
+        tile = next(t for t in view.shelf.tiles if t.task is live)
+        row, = tile.options
         self.assertTrue(row.isVisible())
-        self.assertTrue(row.settings.isVisible())
-        self.assertGreaterEqual(row.y(), body.fields[-1].geometry().bottom())
-        self.assertEqual((row.name, row.text), ('只打一场', '打完这一场就停，开打前会自己切成简化模式'))
-        key = '总超时（秒）'
-        self.assertEqual(next(f.control.value for f in body.fields if f.key == key), 300)
-        self.assertIsNone(view.sheet)       # 所有设置都在这一页，不再另开小窗
-        row.settings.click()
-        clock.settle()
-        self.assertIs(view.task, once)
-        single = view.cards.body
-        self.assertTrue(all(f.task is once for f in single.fields))
-        self.assertCountEqual([*(f.key for f in single.fields), *single.combat_keys], [*desk.common(once), *once.advanced_keys])
-        timeout = next(f.control for f in single.fields if f.key == key)
-        self.assertEqual(timeout.value, 123)
-        timeout.turn(1)
-        self.assertEqual(json.loads(path.read_text(encoding='utf-8'))[key], 183)
-        page.select_task(live)
-        clock.settle()
-        self.assertEqual(next(f.control.value for f in view.cards.body.fields if f.key == key), 300)
-        row = view.cards.body.action
-        row.go.click()
+        self.assertEqual(row.accessibleName(), '只打一场')
+        tasks = {'CombatAssist': live, 'CombatTask': once}
+        for _, task, keys in sections('战斗', tasks):
+            if task is once or task is live:
+                group = Group(task, keys, lambda key: None, page)
+                timeout = next(f.control for f in group.fields if f.key == '总超时（秒）')
+                if task is live:
+                    self.assertEqual(timeout.value, 300)
+                else:
+                    self.assertEqual(timeout.value, 123)
+                    timeout.turn(1)
+                    self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['总超时（秒）'], 183)
+        self.assertEqual(live.config['总超时（秒）'], 300)
+        row.click()
         og.app.start_controller.start.assert_called_once_with(once)
         self.assertFalse(live.enabled)
         once._enabled = True
@@ -582,9 +581,9 @@ class PageTests(unittest.TestCase):
         self.assertEqual(_task_name('CombatTask'), '自动战斗')
         view.refresh()
         self.assertTrue(view.timer.isActive())
-        self.assertEqual(row.go.accessibleName(), '停止')
+        self.assertEqual(row.accessibleName(), '停止')
         with patch.object(desk.base, 'stop_task') as stop_task:
-            row.go.click()
+            row.click()
             stop_task.assert_called_once_with(once)
 
     def test_original_page_has_one_auto_combat(self):
@@ -677,8 +676,14 @@ class PageTests(unittest.TestCase):
                 self.assertIn(tasklist.symbol_of(task), SYMBOLS)
                 self.assertNotEqual(tasklist.symbol_of(task), 'dots')
                 self.assertTrue(desk.summary(task))
-                advanced = [k for _, _, keys, _ in desk.groups(task) for k in keys]
-                self.assertCountEqual(advanced, getattr(task, 'advanced_keys', ()))
+        from src.look.advanced import CATEGORIES, sections
+        for category in CATEGORIES:
+            for title, task, keys in sections(category, tasks):
+                if task is None or type(task).__name__ not in tasks:
+                    continue
+                with self.subTest(section=title):
+                    self.assertFalse(set(keys) - task.config.keys() - task.config_type.keys())
+                    self.assertEqual(len(set(keys)), len(keys))
         daily = tasks['DailyUnifiedTask']
         self.assertEqual(daily_order.DEFAULT, ('城市地产', '地产协助', '邮件', '声望奖励', '成就奖励', '自动重案回顾', '自动历练', '每日送礼', '城中漫游/足迹',
                                                '侦探行令', '咖啡工坊', '速清空闲行程', '红藤秘弈', '自动刷狼人', '希尔伯特旅馆', '自动悬赏'))
@@ -689,14 +694,13 @@ class PageTests(unittest.TestCase):
             self.assertIs(other, tasks[extras.TASKS[key]])
             self.assertEqual(symbol, tasklist.symbol_of(other))
             self.assertTrue(text(other, quick))
-            self.assertEqual(full, desk.common(other))
+            self.assertEqual(full, quick)
             self.assertLessEqual(set(quick), other.default_config.keys())
         vine = tasks['VineTask']
-        cards = next(keys for title, _, keys, _ in desk.groups(vine) if title == '出牌')
+        cards, keys = [keys for _, owner, keys in sections('活动', tasks) if owner is vine]
         quick = next(row[4] for row in after if row[0] == '红藤秘弈')
-        for keys in (cards, quick):
-            self.assertEqual(keys.index('自动更换商品'), keys.index('使用秘密线索升级牌型') + 1)
-        keys = next(keys for title, _, keys, _ in desk.groups(vine) if title == '换关和换人')
+        self.assertNotIn('自动更换商品', quick)
+        self.assertEqual(cards.index('自动更换商品'), cards.index('使用秘密线索升级牌型') + 1)
         self.assertNotIn('末关额外次数', desk.shown(vine, keys))
         vine.config['当前关为末关'] = True
         self.assertEqual(desk.shown(vine, keys).count('末关额外次数'), 1)

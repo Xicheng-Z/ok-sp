@@ -317,10 +317,10 @@ class _FakeGameCase(TestCase):
 
 @skipIf(tr is None, '需要 NumPy')
 class WeeklyBuildModulesTests(TestCase):
-    def test_weekly_options_default_and_assemble_is_off(self):
+    def test_weekly_options_omit_unsupported_assembly(self):
         task, _ = load_task()
-        self.assertIs(task.default_config[runner.ASSEMBLE_KEY], False)
-        self.assertIn('尚未适配', task.config_description[runner.ASSEMBLE_KEY])
+        self.assertNotIn(runner.ASSEMBLE_KEY, task.default_config)
+        self.assertNotIn(runner.ASSEMBLE_KEY, task.config_description)
 
     def test_enabled_weekly_or_training_without_new_mode_is_explicitly_blocked(self):
         task, _ = load_task()
@@ -608,7 +608,7 @@ class WeeklyRunnerFlowTests(_FakeGameCase):
         return result
 
     def test_weekly_boss_text_unlocks_attack_until_settlement(self):
-        self.task.config.pop(runner.combat.ATTACK)
+        self.assertNotIn(runner.combat.ATTACK, self.task.config)
         result = self._fight([(44, '未知'), (44.1, '首领'), (44.14, '首领'), (44.18, '结算')])
         self.assertIn('已识别结算', result)
         self.assertEqual(self.events, [(44.14, 'down', 'left'), (44.18, 'up', 'left')])

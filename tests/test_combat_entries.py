@@ -90,11 +90,16 @@ def call_options(path, task, person):
 
 @cache
 def defaults(name):
+    from src import combat_preferences as prefs
     from tests.test_task_settings import make
     if name == 'CombatAssist':
         from src.tasks.AssistTask import CombatAssist
-        return CombatAssist(executor=SimpleNamespace(scene=None), app=None).default_config
-    return make(name).default_config
+        task = CombatAssist(executor=SimpleNamespace(scene=None), app=None)
+    else:
+        task = make(name)
+    task.config = dict(task.default_config)
+    task.shared_preferences = prefs.DEFAULTS.copy()
+    return prefs.effective(task)
 
 
 def settings(entry, **switches):
@@ -509,13 +514,10 @@ class BaselineTests(unittest.TestCase):
                 state.update(ultimate_ready=True, skill_ready=True, ultimate_dim=False, skill_dim=False)
             return state
 
-        # 演出前按过 Q，恢复后仍亮，不能重按。只开启各入口已有的手动技能。
+        # 演出前按过 Q，恢复后仍亮，不能重按。直接使用各入口的默认设置。
         for entry in ENTRIES:
             with self.subTest(entry=entry), patch.object(combat.Player, 'step', new=ready):
                 config = settings(entry)
-                for key in ('大招 Q', '技能 E'):
-                    if key in config:
-                        config[key] = True
                 sim, result, shown = play(entry, frames('4A 5I 4R 14A 5P 6A 5D 6A C W'), config=config)
                 self.assertNotIsInstance(result, Exception)
                 self.assertEqual([(t, key) for t, kind, key in sim.events if kind == 'down'],
@@ -525,10 +527,9 @@ class BaselineTests(unittest.TestCase):
                 self.assertEqual(shown.history.count(('战斗识别', '计时仍在，已松键等候战斗提示恢复')),
                                  int(entry in ('独立历练', '一键日常历练')))
 
-    def test_daily_fights_leave_lock_and_skills_to_the_game_by_default(self):
-        """日常里多出来的开场锁敌、大招和技能默认都关，不改的话和以前一样只按普攻、格挡和闪避。"""
+    def test_daily_fights_use_ready_skills_without_toggling_lock(self):
         config = settings('一键日常历练')
-        self.assertEqual([config[key] for key in (combat.LOCK_ONCE, '大招 Q', '技能 E')], [False] * 3)
+        self.assertEqual([config[key] for key in (combat.LOCK_ONCE, '大招 Q', '技能 E')], [False, True, True])
 
     def test_training_recorder_and_hotel_handoff(self):
         from src.daily_flow.modules import training_combat_nav as nav

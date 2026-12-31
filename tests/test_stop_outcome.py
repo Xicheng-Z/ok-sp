@@ -251,8 +251,10 @@ class CombatTests(RunCase):
 
     def fight(self, sequence='30A', **options):
         """用 tests/test_combat_entries.py 的画面和按键替身，但从 CombatTask.run 进入。"""
+        from src import combat_preferences
         real = combat.run_combat
         task = self.make('CombatTask')
+        task.shared_preferences = combat_preferences.DEFAULTS.copy()
         self.task = task
         self.enterContext(patch.object(importlib.import_module('src.tasks.CombatTask').battle_mode, 'available',
                                        return_value=False))

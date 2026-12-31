@@ -55,9 +55,13 @@ class DailyTrainingTests(TestCase):
         self.assertEqual(default[tr.BUDGET], 180)
         self.assertEqual(default[tr.RESERVE], 0)
         self.assertIs(default[tr.ALLOW], False)
-        for key in ('城市地产', '邮件', '城中漫游/足迹', '侦探行令', '保存执行报告', tr.combat.ATTACK,
-                    tr.combat.OPTIONAL['parry'], tr.combat.OPTIONAL['dodge']):
+        for key in ('城市地产', '邮件', '城中漫游/足迹', '侦探行令', '保存执行报告'):
             self.assertIs(default[key], True, key)
+        from src import combat_preferences as prefs
+        self.task.shared_preferences = prefs.DEFAULTS.copy()
+        for key in (prefs.ATTACK, prefs.PARRY, prefs.DODGE):
+            self.assertNotIn(key, default)
+            self.assertIs(prefs.effective(self.task)[key], True, key)
         self.task.config = dict(default, **{'自动执行授权': True, tr.TARGET: '日常筹备', '日常筹备': tr.EXERCISE,
                                             tr.ALLOW: True})
         self.assertNotIn('training', [m.module_id for m in self.task.build_modules()])  # 开关关闭

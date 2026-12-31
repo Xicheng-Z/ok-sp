@@ -1,6 +1,12 @@
 """内置任务，按原版界面登记顺序排列。不加载任务或界面。"""
 from typing import NamedTuple
 
+MAP_ACCESS = '允许自动修改小地图锁定'
+MAP_TASKS = {
+    'StreetHuntTask': '刷狼人', 'BountyTask': '悬赏', 'HerdTask': '刷怪物材料',
+    'GatherTask': '采集', 'WorkshopRouteTask': '跑图',
+}
+
 MANUAL, PAGE, ASSIST = '手动', '专页', '常驻'
 TOOL, BACKGROUND, LAUNCH = '诊断', '后台', '启动'
 DAILY, GROW, COINS, REST, LIVE = '日常', '角色培养', '古董币获取', '其他任务', '实时辅助'

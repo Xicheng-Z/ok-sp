@@ -8,9 +8,12 @@
 """
 
 import threading
+from pathlib import Path
+
+from src import combat_preferences as prefs
 
 from src.atomic_io import atomic_write_json
-from src.task_registry import ADVANCED
+from src.task_registry import ADVANCED, MAP_ACCESS, MAP_TASKS
 
 
 ADVANCED_TIP = '展开或收起不改变任何设置和运行结果；每次打开助手默认收起。'
@@ -67,6 +70,58 @@ def collapse(config):
         dict.__setitem__(config, ADVANCED, False)
 
 
+COMBAT_SECTION = '自动战斗'
+MAP_SECTION = '路线授权'
+COMBAT_HELP = {
+    prefs.ATTACK: '关掉后可自己控制普攻，仍会按设置放技能和防御。',
+    prefs.SKILL: '技能就绪后自动按 E。',
+    prefs.ULTIMATE: '大招就绪后自动按 Q，想留给首领时可关闭。',
+    prefs.PARRY: '看到化解提示时按右键。',
+    prefs.DODGE: '看到闪避提示时按 Shift。',
+    prefs.FINISH: '出现红圈时按 F，旅馆除外。',
+    prefs.LOCK_ONCE: '从未锁定状态开始，看到提示时按一次中键。',
+    prefs.SINGLE: '自动战斗也接手没有倒计时的单目标战斗。',
+    prefs.RESTORE: '本轮自动切到简化模式后，结束时改回经典模式。',
+}
+
+
+def _shared_config(task, section):
+    """Read all old choices before OK prunes unknown keys from the first task."""
+    from ok.util.GlobalConfig import GlobalConfig
+    from ok.util.config import Config, ConfigOption
+    from ok.util.file import read_json_file
+
+    registry = getattr(task.executor, 'global_config', None)
+    if not isinstance(registry, GlobalConfig):
+        registry = GlobalConfig([])
+        task.executor.global_config = registry
+    if section in registry.configs:
+        return registry.get_config(section)
+
+    folder = Path(Config.config_folder)
+    path = folder / (section + '.json')
+    saved = read_json_file(path)
+    if path.exists() and not isinstance(saved, dict):
+        raise ValueError(f'{section}设置读取失败，已保留原文件')
+    if section == MAP_SECTION:
+        if saved is None:
+            allowed = []
+            for name, label in MAP_TASKS.items():
+                old = read_json_file(folder / (name + '.json'))
+                if isinstance(old, dict) and old.get(MAP_ACCESS) is True:
+                    allowed.append(label)
+            _write(path, {MAP_ACCESS: allowed})
+        option = ConfigOption(section, {MAP_ACCESS: []},
+                              config_description={MAP_ACCESS: '仅所选任务可改为锁定玩家视角，游戏会保留改动。'},
+                              config_type={MAP_ACCESS: {'type': 'multi_selection', 'options': list(MAP_TASKS.values())}})
+    else:
+        if not saved or not all(isinstance(saved.get(key), bool) for key in prefs.DEFAULTS):
+            legacy = {name: read_json_file(folder / (name + '.json')) for name in prefs.TASKS}
+            _write(path, prefs.migrate(saved or {}, legacy))
+        option = ConfigOption(section, prefs.DEFAULTS.copy(), config_description=COMBAT_HELP, config_type={})
+    return registry.get_config(option)
+
+
 def load(task, load_config, migrate=None, fail_safe=None):
     """迁移旧 json 后交给 OK 加载，「高级设置」只留在内存。
 
@@ -74,6 +129,10 @@ def load(task, load_config, migrate=None, fail_safe=None):
     并整份原子写回，再交给 OK：任一步中断都只会留下旧文件（下次重做）或已迁移的新文件，
     不会出现「旧键已丢、新值未写」的中间状态。迁移出错时按 fail_safe 写回（如关闭消费授权）后继续加载。
     """
+    if type(task).__name__ in prefs.TASKS:
+        task.shared_preferences = _shared_config(task, COMBAT_SECTION)
+    if type(task).__name__ in MAP_TASKS:
+        task.map_permissions = _shared_config(task, MAP_SECTION)
     full = task.default_config
     raw = _read(task) if migrate is not None else None
     if isinstance(raw, dict):

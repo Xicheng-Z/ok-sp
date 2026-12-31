@@ -28,7 +28,10 @@ from src.daily_flow.modules import combat
 assert issubclass(ok.TriggerTask, ok.BaseTask)
 assert CombatAssist.__mro__.count(ok.BaseTask) == 1
 task = CombatAssist(executor=SimpleNamespace(scene=None), app=None)
-assert task.default_config[combat.ATTACK] is True
+from src import combat_preferences as prefs
+assert combat.ATTACK not in task.default_config
+task.shared_preferences = prefs.DEFAULTS.copy()
+assert combat.Player().options(task)[combat.ATTACK] is True
 """)
 
     def test_stub_does_not_remain_on_task_package(self):
