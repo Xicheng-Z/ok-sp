@@ -20,7 +20,7 @@ from src.daily_flow.modules.exploration import chest_read, chest_watch, step_sce
 STOP = 'nearby'  # 只用来让 read_scene 核对提示，不代表认出了哪个箱子
 STILL_SECONDS, FRAMES = .5, 3  # 与同一张基准相比没动满这么久，其间至少这么多张画面都确认过
 GAP = 1.  # 两张画面相隔超过它，中间发生过什么不知道，重新计数
-LEFT_SECONDS = .5  # 没有提示、也不在原处，连续满这么久才算离开
+LEFT_SECONDS = .5  # 没有提示、也不在原处，连续满这么久、至少 FRAMES 张才算离开
 # 小地图转到最像的方向后的相关系数。录像里原地转镜头一整圈不低于 .82，走开后停下不高于 .57（近处）。
 SAME_SPOT, STEADY_MAP = .6, .9
 SIZE, REACH = chest_watch.PATCH, chest_watch.REACH
@@ -77,7 +77,7 @@ class Nearby:
     def __init__(self, task):
         self.task = task
         self._time, self._sample = -inf, None  # 上一张新画面
-        self._run = None  # 连续的证据。答过之前为 (基准灰度图, 基准小地图, 起始时间, 张数)，答过之后为没有提示的起始时间
+        self._run = None  # 连续的证据。答过之前为 (基准灰度图, 基准小地图, 起始时间, 张数)，答过之后为没有提示的 (起始时间, 张数)
         self._spot = None  # 答过的那一处的小地图；确认离开后清空
 
     def look(self, frame, now, *, hold=False) -> Answer:
@@ -120,14 +120,18 @@ class Nearby:
         self._run = first, spot, since, count + 1
         return '' if count + 1 >= FRAMES and now - since >= STILL_SECONDS else '正在核对是否停稳'
 
-    def _leaving(self, frame, now, since):
-        if _alike(self._spot, _around(frame)) >= SAME_SPOT:  # 站着不走时到此为止
+    def _leaving(self, frame, now, run):
+        around = _around(frame)
+        if around.std() < chest_watch.CONTRAST:
+            return '这一处已经答过，小地图没有内容，不能确认离开'
+        if _alike(self._spot, around) >= SAME_SPOT:  # 站着不走时到此为止
             return '这一处已经答过，玩家还没离开'
         scene = step_scene.read_scene(frame, self.task)  # 任何提示、读不准或不是大世界都不算
         if not scene.clear:
             return f'这一处已经答过，不能确认离开：{scene.reason}'
-        if since is None or now - since < LEFT_SECONDS:
-            self._run = now if since is None else since
+        since, count = run or (now, 0)
+        if count + 1 < FRAMES or now - since < LEFT_SECONDS:
+            self._run = since, count + 1
             return '这一处已经答过，正在确认离开'
         self._spot = None
         return '没有开箱提示'

@@ -283,6 +283,25 @@ class NearbyTests(unittest.TestCase):
         self.leave()
         self.answered()
 
+    def test_blank_minimap_is_not_leaving(self):
+        """人没动、提示没了、小地图内容暂时空白：对不上原处，但也不能说明离开。"""
+        for grey in (0, 40, 90, 200):
+            with self.subTest(grey=grey):
+                self.setUp()
+                self.answered()
+                for _ in range(6):
+                    frame = scene(shown=False)
+                    cv2.circle(frame, (190, 143), 70, (grey,) * 3, -1)
+                    self.look(frame, shown=False)
+                self.assertEqual(self.ready(6), [False] * 6)
+
+    def test_leaving_needs_three_frames(self):
+        self.answered()
+        self.assertIn('正在确认离开', self.leave(2, after=.9).reason)
+        self.assertEqual(self.ready(6), [False] * 6)
+        self.leave(3, after=.9)
+        self.answered()
+
     def test_unreadable_frames_never_count_as_leaving(self):
         self.answered()
         for _ in range(8):

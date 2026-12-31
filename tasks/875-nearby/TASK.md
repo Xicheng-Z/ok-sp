@@ -3,7 +3,7 @@
 - 需求方：维护者，Part of #875
 - 目标：玩家停稳在一处普通宝箱提示前时，答「可以处理」，否则写明原因。不发送输入，未接入任何任务。
 - 执行者（负责 HANDOFF.md）：yyan160
-- 文件边界：`src/daily_flow/modules/exploration/nearby.py`、`tests/test_nearby.py`、本目录。
+- 文件边界：`src/daily_flow/modules/exploration/nearby.py`、`tests/test_nearby.py`、本目录；`chest_read.py` 只把已有图标判断提成公开的 `plain_icon`；`test_step_scene`、`test_chest_read`、`test_chest_watch` 只在「谁在用」名单里加一项。
 - 不做：入口、设置、界面、按键、解谜、寻路；不改 #879 的文件，不改 `chest_open.py`。
 - 复用：`step_scene.read_scene`、`chest_read`、`key_vision.f_prompt`。
 
