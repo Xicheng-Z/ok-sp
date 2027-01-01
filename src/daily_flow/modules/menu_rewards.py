@@ -31,6 +31,9 @@ class MenuReader:
         return region_is(frame, task, (874, 182, 1046, 284), '获得道具')
 
     def __call__(self, frame, task, hit, home, menu, label):
+        if self.mode not in TURNS:
+            # 待核退页时下一项也可能没有翻页逻辑。首页仍由它自己的入口识别。
+            return read_menu(frame, task, hit, self.mode, bool(label)) if menu and not home else None
         title = hit('rep_title' if self.mode == 'reputation' else 'achievement_title', 94, 37, 183, 96)
         if title:
             if home or menu or label or frame[51:81, 108:162, :3].max() < 200:
@@ -98,6 +101,8 @@ def read_menu(frame, task, hit, mode, first):
         return page(SECOND, (Target('menu_back', back), Target('achievement_entry', entry)))
     if not first:
         return Snapshot()
+    if mode not in TURNS:
+        return None
     if mode == 'reputation':
         # 国际服 4K 切到 1080p 后文字略大。只重试静态标签，保留原门槛和等级核对。
         reputation = 'rep_entry', 914, 251, 1006, 300
@@ -326,9 +331,11 @@ class MenuReward(RewardModule):
 class ReputationModule(MenuReward):
     module_id = mode = 'reputation'
     title = config_key = '声望奖励'
+    exit_title = '履迹'
     order = 31
 
 class AchievementModule(MenuReward):
     module_id = mode = 'achievement'
     title = config_key = '成就奖励'
+    exit_title = '成就'
     order = 32

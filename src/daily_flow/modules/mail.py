@@ -9,6 +9,7 @@ from src.daily_flow.modules.reward_cycle import RewardModule
 
 class MailModule(RewardModule):
     module_id, title, config_key, order = 'mail', '邮件', '邮件', 30
+    exit_title = title
     mode, page, claim_key = 'mail', MAIL, 'mail_claim'
 
     def decision(self, before):

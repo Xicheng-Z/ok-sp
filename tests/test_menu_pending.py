@@ -138,6 +138,22 @@ class Cases:
 class MenuPendingTests(Cases, Fixture):
     """加上只看记录和归档的用例，与用哪种驱动无关，只跑一遍。"""
 
+    def test_unconfirmed_reputation_does_not_block_achievement_claim(self):
+        game = Game()
+        game.page, game.ready, game.bulk = MENU, {38}, True
+        game.native = base.Native(game)
+        game.native.clickable = game.native.check
+        game.late[2] = None  # 点击后按钮一直亮着，没有弹窗或到账证据。
+        with patch('src.daily_flow.modules.go_home.full_page',
+                   lambda *_: '履迹' if game.page == REPUTATION else None):
+            report = self.play(game, REP, ACH)
+        self.assertEqual(game.sent, ['rep_entry', 'rep_claim', ESC, 'menu_arrow', 'achievement_entry',
+                                     'achievement_claim', CLOSE, ESC, 'menu_back'])
+        self.assertEqual(report.unconfirmed_modules, [REP])
+        self.assertEqual(report.modules[1].verified_actions, 1)
+        self.assertEqual(set(game.journal.scoped_records()), {REP})
+        self.assertFalse(report.round_stopped)
+
     def test_focus_loss_after_verified_claim_does_not_reopen_the_module(self):
         for mode, back in ((ACH, HOME), (REP, MENU), (REP, OVERLAY)):
             with self.subTest(mode=mode, back=back):

@@ -66,12 +66,21 @@ class Progress:
 
 class RewardModule:
     supports_menu = False
+    exit_title = None
     turns = ()
     resume_pages = frozenset()
     page_reader = collect = empty_gap = claim_gap = None
     # 分阶段报告与提交前有限复核，只由声明 staged 的模块启用（#80，侦探行令）。
     staged = False
     jitter_retries = 0
+
+    @classmethod
+    def pending_exit_page(cls, frame, task) -> str | None:
+        """只允许从本项无遮挡的领奖整页退出，不能借用其他项目的标题。"""
+        from src.daily_flow.modules.go_home import full_page
+        if cls.exit_title and full_page(frame, task) == cls.exit_title:
+            return cls.exit_title
+        return None
 
     def __init__(self, profile=None):
         self.profile = profile or Profile()

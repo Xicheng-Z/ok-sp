@@ -792,8 +792,13 @@ class DetectiveOrchestratorTests(StageHarness):
 
     def pending_claim(self, back):
         calls = []
-        report, later = self.run_daily([MENU_VIEW], [TASKS_READY], [U], recover=lambda *a: calls.append(a) or back)
-        self.assertEqual(len(calls), 1)
+
+        def recover(next_module, lease, gateway, *, exit_page, pending):
+            calls.append((next_module, exit_page, pending))
+            return back
+
+        report, later = self.run_daily([MENU_VIEW], [TASKS_READY], [U], recover=recover)
+        self.assertEqual(calls, [(later, DetectiveModule.pending_exit_page, self.journal.for_module('detective').current)])
         self.assertTrue(report.pending)
         self.assertEqual(report.modules[0].status, ModuleStatus.PARTIAL if back == "home" else ModuleStatus.UNCERTAIN)
         self.assertEqual(self.driver.sent, ['pass_entry', 'pass_tasks_claim'])

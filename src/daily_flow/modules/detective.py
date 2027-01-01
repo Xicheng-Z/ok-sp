@@ -82,6 +82,7 @@ def stage_note(progress, error, pending, verified):
 
 class DetectiveModule(RewardModule):
     module_id, title, config_key, order = 'detective', '侦探行令', '侦探行令', 50
+    exit_title = title
     mode, page = 'detective', TRACK
     staged, jitter_retries = True, 2
     # 窗口恢复后从已确认的行令页面接手（run_pc 先切到纪事页并重读状态，已领不会再点）。

@@ -5,9 +5,10 @@ from unittest.mock import patch
 
 from src.daily_flow.actions import ActionGateway
 from src.daily_flow.contracts import ActionPlan, ModuleStatus
+from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules.mail import MailModule
 from src.daily_flow.modules.pc_ui import page
-from src.daily_flow.modules.reward_ui import HOME, MAIL, MENU, PC, Profile, Snapshot, Target
+from src.daily_flow.modules.reward_ui import ESC, HOME, MAIL, MENU, PC, Profile, Snapshot, Target
 from src.daily_flow.orchestrator import DailyOrchestrator
 from src.daily_flow.report import result_rows
 from src.daily_flow.window_retry import INTERRUPTIONS, blocked, hard_stop
@@ -60,6 +61,123 @@ class ReturnVisionTests(unittest.TestCase):
             for page_title in ('商城', '内幕交换', '剧情', '侦探行令等级购买', ''):
                 title.return_value = page_title
                 self.assertIsNone(self.home.full_page(self.frame, self.task))
+
+
+@unittest.skipIf(np is None, '需要图像库')
+class PendingRewardTests(Fixture):
+    """领取后始终没有回执。退页走真实读帧、页面判断、调度和输入保护。"""
+
+    def setUp(self):
+        super().setUp()
+        INTERRUPTIONS.clear()
+        self.addCleanup(INTERRUPTIONS.clear)
+
+    def play(self, module, screens, claim, title, *, obstruction='', second=False):
+        from src.daily_flow.modules import go_home, pc_ui
+        from src.daily_flow.modules.menu_rewards import SECOND
+
+        journal = ActionJournal(self.journal.path)
+        task, _ = load_task()
+        task.config = {'自动执行授权': True}
+        task.ocr = lambda **_: []
+        native = FakeDriver()
+        task.executor = FakeExecutor(native)
+        task.executor.feature_set = SimpleNamespace(check_size=lambda _: True, feature_exists=lambda _: True)
+        native.clickable = native.check
+        sent = []
+        here = title
+
+        def send(key, point, guard):
+            nonlocal here
+            guard()
+            sent.append(key)
+            if key == ESC:
+                here = HOME if here == SECOND else SECOND if second else MENU
+
+        native.send_reward_point = send
+        native.send_reward_esc = lambda guard: send(ESC, None, guard)
+        read_pc = pc_ui.read_pc
+
+        def read(*args, **kwargs):
+            if journal.skipped(module.module_id):
+                return read_pc(*args, **kwargs)
+            return Snapshot() if claim in sent else screens[len(sent)]
+
+        def hit(frame, features, spec, *args, **kwargs):
+            shown = {
+                MENU: {'menu_anchor', 'pass_entry', 'mail_entry'},
+                SECOND: {'menu_anchor', 'menu_arrow', 'achievement_entry'},
+                HOME: {'hud_h', 'hud_tab', 'hud_esc'},
+                '开幕签到': {'events_anchor', 'sign_anchor'},
+                '十四日推演': {'events_anchor', 'calendar'},
+                '其他活动': {'events_anchor', 'sign_entry'},
+            }
+            if spec.name.removeprefix('sp_auto_') in shown.get(here, ()):
+                return (240, 518)
+
+        def words(*_):
+            return [('获得道具', (960, 230))] if obstruction and obstruction == here else []
+
+        later = FakeModule('later', '下一项', 60)
+        later.mode, later.supports_menu = 'mail', True
+        with patch.object(pc_ui, 'read_pc', read), patch.object(pc_ui, 'unique_hit', hit), \
+                patch.object(pc_ui, 'hud_key', return_value=None), patch.object(pc_ui, '_estate_home', return_value=False), \
+                patch('src.daily_flow.template_match.unique_hit', return_value=None), \
+                patch.object(go_home, 'page_icons', return_value=True), patch.object(go_home, '_text', lambda *_: here), \
+                patch('src.daily_flow.ocr.read', words):
+            report = DailyOrchestrator(task, [module(Profile(execution_scope=PC)), later],
+                                       ActionGateway(task, journal), lease_manager=self.leases,
+                                       propagate_exceptions=(AssertionError, AttributeError, TypeError, ImportError)).run()
+        self.assertEqual(sent.count(claim), 1, (sent, report.modules))
+        self.assertEqual(report.unconfirmed_modules, [module.module_id])
+        self.assertIn('没看清结果', report.modules[0].note)
+        self.assertEqual(journal.for_module(module.module_id).current.target, claim)
+        self.assertTrue(journal.skipped(module.module_id))
+        self.assertEqual(report.verified_count, 0)
+        self.assertTrue(report.pending)
+        self.assertEqual(later.calls, int(not report.round_stopped))
+        return sent, later.calls
+
+    def test_unconfirmed_rewards_keep_the_record_and_run_next_item(self):
+        from src.daily_flow.modules.detective import DetectiveModule
+        from src.daily_flow.modules.menu_rewards import AchievementModule, ReputationModule
+        from src.daily_flow.modules.signin import SignInModule
+        from tests import test_detective as detective, test_menu_rewards as menu, test_signin_entry_recheck as signin
+
+        mail = page(MAIL, (Target('mail_all', (380, 980)),), ('all_ready',))
+        for module, screens, claim, title, keys in (
+                (ReputationModule, [menu.FIRST, menu.level(ready=True)], 'rep_claim', '履迹', ['rep_entry']),
+                (AchievementModule, [menu.FIRST, menu.OTHER, menu.READY], 'achievement_claim', '成就',
+                 ['menu_arrow', 'achievement_entry']),
+                (MailModule, [signin.MAIL_MENU, mail], 'mail_all', '邮件', ['mail_entry']),
+                (DetectiveModule, [detective.MENU_VIEW, detective.TASKS_READY], 'pass_tasks_claim', '侦探行令纪事',
+                 ['pass_entry']),
+                (SignInModule, [signin.MENU_V, signin.SG_READY], 'signin_claim', '开幕签到', ['events_entry']),
+                (SignInModule, [signin.MENU_V, signin.EV_READY], 'calendar_claim', '十四日推演', ['events_entry'])):
+            with self.subTest(title=title):
+                second = module is AchievementModule
+                result = self.play(module, screens, claim, title, second=second)
+                self.assertEqual(result, (keys + [claim, ESC] + ([ESC] if second else []), 1))
+
+    def test_pending_claim_never_escapes_through_overlay_or_unknown_page(self):
+        from src.daily_flow.modules.signin import SignInModule
+        from tests import test_signin_entry_recheck as signin
+
+        mail = page(MAIL, (Target('mail_all', (380, 980)),), ('all_ready',))
+        for title, cover in (('邮件', '邮件'), ('未知', ''), ('成就', '')):
+            with self.subTest(title=title):
+                result = self.play(MailModule, [signin.MAIL_MENU, mail], 'mail_all', title, obstruction=cover)
+                self.assertEqual(result, (['mail_entry', 'mail_all'], 0))
+        result = self.play(SignInModule, [signin.MENU_V, signin.SG_READY], 'signin_claim', '其他活动')
+        self.assertEqual(result, (['events_entry', 'signin_claim'], 0))
+
+    def test_overlay_on_second_menu_blocks_escape_and_handoff(self):
+        from src.daily_flow.modules.menu_rewards import AchievementModule, SECOND
+        from tests import test_menu_rewards as menu
+
+        result = self.play(AchievementModule, [menu.FIRST, menu.OTHER, menu.READY], 'achievement_claim', '成就',
+                           second=True, obstruction=SECOND)
+        self.assertEqual(result, (['menu_arrow', 'achievement_entry', 'achievement_claim', ESC], 0))
 
 
 @unittest.skipIf(np is None, '需要图像库')

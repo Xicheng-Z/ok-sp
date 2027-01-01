@@ -92,13 +92,14 @@ def obstructed(frame, task):
     return any(key in text for text, _ in read(frame, task, (350, 155, 1570, 915)) for key in blocked)
 
 
-def reward_exit_page(frame, task, mode: str, expected: str) -> str | None:
+def reward_exit_page(frame, task, mode: str, expected: str, *other_pages: str) -> str | None:
     """仅从当前帧确认指定领奖整页且无遮挡时，交付可安全退出的页面名。"""
     from src.daily_flow.modules.pc_ui import read_pc
 
     view = read_pc(frame, task, task.executor.feature_set, mode)
-    if view.page == expected and not obstructed(frame, task):
-        return expected
+    # 活动页可能只露出左侧签到入口，不能据此退出其他活动。
+    if view.page in (expected, *other_pages) and view.payload != ('other',) and not obstructed(frame, task):
+        return view.page
     return None
 
 

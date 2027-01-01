@@ -417,6 +417,8 @@ class DailyUnifiedTask(BaseSPTask):
 
     def recover_daily(self, next_module, lease, gateway, *, exit_page=None, pending=None, can_return=None):
         from src.daily_flow.loading import Loading, loading_percent
+        from src.daily_flow.modules.go_home import obstructed
+        from src.daily_flow.modules.menu_rewards import MenuReader, SECOND
         # 先只读确认下一项入口。仅导航时可按已识别的返回键，有待核记录时仍限原来的退出页。
         from src.daily_flow.modules.pc_ui import ENTRY, PENDING_EXIT
         from src.daily_flow.modules.reward_types import same_snapshot
@@ -428,10 +430,12 @@ class DailyUnifiedTask(BaseSPTask):
             return None
         with task_input(self) as native:
             driver = NativeRewardDriver(native, self, lease, gateway, allowed_actions=())
-            read = NativeReader(self, driver, Profile(execution_scope=PC), mode,
-                                page_reader=getattr(next_module, 'page_reader', None))
             if getattr(native, 'is_child_session', False):
                 exit_page = None
+            reader = getattr(next_module, 'page_reader', None)
+            if exit_page and reader is None:
+                reader = MenuReader
+            read = NativeReader(self, driver, Profile(execution_scope=PC), mode, page_reader=reader)
 
             def guard():
                 gateway.journal.assert_clear()
@@ -461,6 +465,8 @@ class DailyUnifiedTask(BaseSPTask):
                              and view.target(ENTRY[mode]) is not None else None)
                 if exit_page:
                     guard()
+                    if view.page in (MENU, SECOND) and obstructed(read.frame, self):
+                        return None
                 if loader.wait(loading_percent(read.frame, self)):
                     previous = None
                     continue
@@ -471,7 +477,7 @@ class DailyUnifiedTask(BaseSPTask):
                         loading, previous = loading-1, None
                         self.sleep(.25)
                         continue
-                    if presses >= 3 or view.page not in (PENDING_EXIT, MENU):
+                    if presses >= 3 or view.page not in (PENDING_EXIT, MENU, SECOND):
                         return None
                     if loader.spent and view.page == exited:
                         return None
