@@ -954,3 +954,417 @@ class GlobalLauncherTests(unittest.TestCase):
             self.assertEqual(global_title_target(self.title[:i] + self.title[i+1:]), (None, None))
         for extra in (self.box("确认", 800, 710), self.box("Europe", 910, 871)):
             self.assertEqual(global_title_target(self.title + [extra]), (None, None))
+
+
+class UpdateRestartLauncherTests(unittest.TestCase):
+    @staticmethod
+    def box(name, x, y, width=60, height=28, confidence=.99):
+        return SimpleNamespace(name=name, x=x, y=y, width=width, height=height, confidence=confidence)
+
+    def setUp(self):
+        self.dialog = ("other", (
+            self.box("提示", 934, 375, 60, 36, 1.0),
+            self.box("更新已完成，请重新启动游戏", 816, 522, 288, 26, .9997),
+            self.box("确认", 940, 697, 46, 32, .9999),
+        ))
+
+    def run_enter(self, screens, *, already_running=False, allow_update_restart=True,
+                  title_fn=None, home_at=None, faults=None, click_faults=None):
+        h = TitleHarness(already_running=already_running, home_at=home_at)
+        h.driver.identity.pid = 4321
+        h.driver.identity.started = 100.0
+        if title_fn is not None:
+            h.title = title_fn
+        else:
+            h.title = lambda frame, task: False
+        if faults:
+            h.faults.update(faults)
+        if click_faults:
+            h.click_faults.extend(click_faults)
+        live = ModuleType("src.estate_live")
+        live.window_ready = h.ready
+        INTERRUPTIONS.clear()
+        result = None
+        with (
+            patch.dict(sys.modules, {"src.estate_live": live}),
+            patch.object(launcher, "time", SimpleNamespace(monotonic=h.now, time=h.now)),
+            patch("src.title_readonly.title_entry_snapshot", side_effect=h.title),
+            patch("src.title_readonly.task_start_page", side_effect=h.home),
+            patch("src.title_readonly.title_screen", side_effect=screens),
+        ):
+            try:
+                result = launcher.enter_game(
+                    h.interaction,
+                    h.task,
+                    already_running=already_running,
+                    allow_update_restart=allow_update_restart,
+                )
+            except Exception as exc:  # noqa: BLE001 - 由测试断言判断
+                h.error = exc
+            else:
+                h.error = None
+        INTERRUPTIONS.clear()
+        return h, result
+
+    def test_single_frame_update_dialog_never_clicks(self):
+        # 仅出现一帧（或非连续两帧）时绝不点击，随后正常进入游戏。
+        screens = chain([self.dialog, ("other", ()), self.dialog, ("other", ())], repeat(("other", ())))
+        h, result = self.run_enter(screens, home_at=5)
+        self.assertIsNone(h.error)
+        self.assertIsNone(result)
+        h.driver.click_client.assert_not_called()
+
+    def test_similar_dialog_never_clicks(self):
+        for body_text, extra in (
+            ("登录状态已失效，请重新登录", ()),
+            ("网络连接已断开，请重新连接", ()),
+            ("服务器正在维护中，请稍后再试", ()),
+            ("发现新版本，是否下载更新", (self.box("取消", 760, 697, 46, 32),)),
+            ("更新已完成，请重新启动游戏", (self.box("取消", 760, 697, 46, 32),)),
+        ):
+            with self.subTest(body=body_text, extra=bool(extra)):
+                similar = ("other", (
+                    self.box("提示", 934, 375, 60, 36),
+                    self.box(body_text, 816, 522, 288, 26),
+                    self.box("确认", 940, 697, 46, 32),
+                    *extra,
+                ))
+                h, result = self.run_enter(repeat(similar), home_at=5)
+                self.assertIsNone(h.error)
+                self.assertIsNone(result)
+                h.driver.click_client.assert_not_called()
+
+    def test_two_consecutive_frames_clicks_confirm_once_and_returns_restart(self):
+        for already_running in (False, True):
+            with self.subTest(already_running=already_running):
+                h, result = self.run_enter(repeat(self.dialog), already_running=already_running)
+                self.assertIsNone(h.error)
+                self.assertIsInstance(result, launcher.UpdateRestart)
+                self.assertIs(result.identity, h.driver.identity)
+                h.driver.click_client.assert_called_once()
+                self.assertEqual(h.driver.click_client.call_args.args[:2], ("update_confirm", (963, 713)))
+                self.assertEqual(len(h.clicks), 1)
+                self.assertEqual(h.driver.hwnd_window.visible_monitors, [])
+
+    def test_screen_change_before_click_cancels_click(self):
+        # 连续两帧确认后，点击前守卫帧画面变化，必须取消点击。
+        screens = chain([self.dialog, self.dialog, ("other", ())], repeat(("other", ())))
+        h, result = self.run_enter(screens, home_at=5)
+        self.assertIsNone(h.error)
+        self.assertIsNone(result)
+        self.assertEqual(h.clicks, [])
+        self.assertEqual(h.driver.click_client.call_count, 1)
+
+    def test_focus_lost_before_click_resets_consecutive_frames_and_recovers(self):
+        # 点击前短暂失焦未发出点击，恢复后重新确认两帧才点一次。
+        h, result = self.run_enter(
+            repeat(self.dialog),
+            click_faults=[lambda: blocked("所选窗口不在前台，已停止输入。")],
+        )
+        self.assertIsNone(h.error)
+        self.assertIsInstance(result, launcher.UpdateRestart)
+        self.assertEqual(h.driver.click_client.call_count, 2)
+        self.assertEqual(len(h.clicks), 1)
+
+    def test_f10_stops_during_dialog_wait_and_click_guard(self):
+        from src.daily_flow.window_retry import hard_stop
+
+        h1, res1 = self.run_enter(
+            repeat(self.dialog),
+            faults={"start": [hard_stop("按下 F10，停止本次前台操作")]},
+        )
+        self.assertIsNone(res1)
+        self.assertIn("F10", str(h1.error))
+        self.assertEqual(h1.clicks, [])
+
+        h2, res2 = self.run_enter(
+            repeat(self.dialog),
+            click_faults=[lambda: hard_stop("按下 F10，停止本次前台操作")],
+        )
+        self.assertIsNone(res2)
+        self.assertIn("F10", str(h2.error))
+        self.assertEqual(h2.clicks, [])
+
+    def test_second_appearance_after_restart_stops_without_clicking(self):
+        h, result = self.run_enter(repeat(self.dialog), allow_update_restart=False)
+        self.assertIsNone(result)
+        self.assertIsInstance(h.error, RuntimeError)
+        self.assertEqual(str(h.error), launcher.UPDATE_RESTART_REPEAT)
+        h.driver.click_client.assert_not_called()
+
+    def test_wait_for_game_exit_success_timeout_and_f10(self):
+        from src.daily_flow.failure import Kind, known_cause, redact
+
+        now = [0.0]
+        task = Mock()
+        task.sleep.side_effect = lambda s: now.__setitem__(0, now[0] + s)
+        identity = SimpleNamespace(pid=4321, started=100.0)
+
+        with patch.object(launcher.time, "monotonic", side_effect=lambda: now[0]):
+            launcher.wait_for_game_exit(identity, task, exited=lambda _: now[0] >= 1.0, timeout=5.0)
+        self.assertGreaterEqual(now[0], 1.0)
+
+        now[0] = 0.0
+        with patch.object(launcher.time, "monotonic", side_effect=lambda: now[0]):
+            with self.assertRaises(RuntimeError) as ctx:
+                launcher.wait_for_game_exit(identity, task, exited=lambda _: False, timeout=1.0)
+        self.assertEqual(str(ctx.exception), launcher.UPDATE_EXIT_FAILED)
+
+        now[0] = 0.0
+        with patch.object(launcher.time, "monotonic", side_effect=lambda: now[0]):
+            with self.assertRaisesRegex(RuntimeError, "F10"):
+                launcher.wait_for_game_exit(
+                    identity, task, exited=lambda _: False, f10_pressed=lambda: now[0] >= 0.5, timeout=5.0
+                )
+        self.assertLess(now[0], 1.0)
+
+        # 三条新增玩家提示都能被 failure.py 准确归类且不被误脱敏。
+        for message, expected_kind in (
+            (launcher.UPDATE_RESTART_REPEAT, Kind.STOPPED),
+            (launcher.UPDATE_EXIT_FAILED, Kind.TIMEOUT),
+            (launcher.UPDATE_RELAUNCH_FAILED, Kind.STOPPED),
+        ):
+            with self.subTest(message=message):
+                self.assertEqual(redact(message), message)
+                self.assertEqual(known_cause(message).kind, expected_kind)
+
+    def test_child_session_does_not_run_host_update_restart(self):
+        from src.tasks import LauncherTask as launcher_task_mod
+        dm = SimpleNamespace(child_session_config={'enabled': True}, _active_capture=lambda: 'ChildSession')
+        with (patch('ok.og', SimpleNamespace(device_manager=dm)),
+              patch.object(launcher_task_mod, '_start_game_device') as start):
+            launcher_task_mod.LauncherTask.run(SimpleNamespace())
+            start.assert_not_called()
+
+    def test_launcher_task_restarts_once_then_enters_normally(self):
+        import threading
+        from src import windows
+        from src.tasks import LauncherTask as launcher_task_mod
+
+        executor, daily = Mock(), Mock()
+        executor.lock = threading.Lock()
+        executor.paused = False
+        executor.onetime_task_queue = [daily]
+        executor.interaction.post_enabled.return_value = False
+        executor.interaction.capture.hwnd_window.is_foreground.return_value = True
+        controller = SimpleNamespace(
+            exit_event=SimpleNamespace(is_set=lambda: False),
+            _cancelled=lambda: False,
+            _oksp_last_launch=10.0,
+            _oksp_last_play=12.0,
+        )
+        task = launcher_task_mod.LauncherTask(executor, SimpleNamespace(start_controller=controller))
+        task._enabled = True
+        task.start_time = 1.0
+        executor.onetime_tasks = [task, daily]
+        now = [0.0]
+        task.sleep = lambda s: now.__setitem__(0, now[0] + s)
+
+        starts, marks = [], []
+
+        def fake_start(ctrl, *, task):
+            starts.append((ctrl._oksp_last_launch, ctrl._oksp_last_play))
+            marks.append(getattr(ctrl, '_oksp_update_restart', False))
+            task.already_running = len(starts) == 1
+            return True
+
+        old_identity = SimpleNamespace(pid=4321, started=100.0)
+        enter_calls = []
+
+        def fake_enter(interaction, run_task, **kwargs):
+            enter_calls.append(kwargs)
+            return launcher.UpdateRestart(old_identity) if len(enter_calls) == 1 else None
+
+        with (
+            patch.object(launcher_task_mod, "_start_game_device", side_effect=fake_start),
+            patch.object(launcher_task_mod, "enter_game", side_effect=fake_enter),
+            patch.object(windows, "_game_exited", side_effect=lambda target: now[0] >= 0.5),
+            patch.object(windows, "_f10_pressed", return_value=False),
+            patch.object(launcher.time, "monotonic", side_effect=lambda: now[0]),
+        ):
+            task.run()
+
+        self.assertEqual(starts, [(10.0, 12.0), (-999.0, -999.0)])
+        self.assertEqual(marks, [False, True])  # 只在更新重启期间不关启动器
+        self.assertFalse(controller._oksp_update_restart)
+        self.assertEqual(enter_calls, [
+            {"already_running": True},
+            {"already_running": False, "allow_update_restart": False},
+        ])
+        self.assertEqual(executor.interaction.on_run.call_count, 2)
+        daily.disable.assert_not_called()
+
+    def test_launcher_task_stops_on_relaunch_failure_or_second_update_prompt(self):
+        import threading
+        from src import windows
+        from src.tasks import LauncherTask as launcher_task_mod
+
+        for case in ("exit_timeout", "relaunch_failed", "second_prompt", "f10_on_relaunch"):
+            with self.subTest(case=case):
+                executor, daily = Mock(), Mock()
+                executor.lock = threading.Lock()
+                executor.paused = False
+                executor.onetime_task_queue = [daily]
+                executor.interaction.post_enabled.return_value = False
+                executor.interaction.capture.hwnd_window.is_foreground.return_value = True
+                controller = SimpleNamespace(
+                    exit_event=SimpleNamespace(is_set=lambda: False),
+                    _cancelled=lambda: False,
+                )
+                task = launcher_task_mod.LauncherTask(executor, SimpleNamespace(start_controller=controller))
+                task._enabled = True
+                task.start_time = 1.0
+                executor.onetime_tasks = [task, daily]
+                now = [0.0]
+                task.sleep = lambda s: now.__setitem__(0, now[0] + s)
+                starts = [0]
+
+                def fake_start(_ctrl, *, task):
+                    starts[0] += 1
+                    task.already_running = False
+                    if starts[0] == 2 and case in ("relaunch_failed", "f10_on_relaunch"):
+                        return False
+                    return True
+
+                old_identity = SimpleNamespace(pid=4321, started=100.0)
+                calls = [0]
+
+                def fake_enter(_interaction, _task, **kwargs):
+                    calls[0] += 1
+                    if calls[0] == 1:
+                        return launcher.UpdateRestart(old_identity)
+                    self.assertFalse(kwargs.get("allow_update_restart", True))
+                    raise RuntimeError(launcher.UPDATE_RESTART_REPEAT)
+
+                with (
+                    patch.object(launcher_task_mod, "_start_game_device", side_effect=fake_start),
+                    patch.object(launcher_task_mod, "enter_game", side_effect=fake_enter),
+                    patch.object(windows, "_game_exited", return_value=(case != "exit_timeout")),
+                    patch.object(
+                        windows, "_f10_pressed",
+                        side_effect=lambda: case == "f10_on_relaunch" and starts[0] == 2,
+                    ),
+                    patch.object(launcher.time, "monotonic", side_effect=lambda: now[0]),
+                ):
+                    with self.assertRaises(RuntimeError) as ctx:
+                        task.run()
+
+                expected = {
+                    "exit_timeout": launcher.UPDATE_EXIT_FAILED,
+                    "relaunch_failed": launcher.UPDATE_RELAUNCH_FAILED,
+                    "second_prompt": launcher.UPDATE_RESTART_REPEAT,
+                    "f10_on_relaunch": "按下 F10，停止本次前台操作",
+                }[case]
+                self.assertEqual(str(ctx.exception), expected)
+                self.assertEqual(starts[0], 1 if case == "exit_timeout" else 2)
+                daily.disable.assert_called_once()
+                executor.pause.assert_called_once()
+
+    def test_launcher_task_end_to_end_real_enter_game_restart_and_repeat_stop(self):
+        import threading
+        from src import windows
+        from src.tasks import LauncherTask as launcher_task_mod
+
+        for second_round_dialog, background in ((False, False), (False, True), (True, False)):
+            with self.subTest(second_round_dialog=second_round_dialog, background=background):
+                now = [0.0]
+                frame_time = [0]
+                clicks = []
+                exited = [False]
+                round_no = [0]
+
+                driver = Mock()
+                driver.size = (1280, 720)
+                driver.hwnd_window.visible_monitors = [driver]
+                driver.identity = SimpleNamespace(pid=4321, started=100.0, path="D:/Game/client.exe")
+                driver.check.return_value = None
+
+                def click_client(action, point, guard):
+                    guard()
+                    clicks.append((round_no[0], action, point))
+                    if action == "update_confirm":
+                        exited[0] = True
+
+                driver.click_client.side_effect = click_client
+
+                executor, daily = Mock(), Mock()
+                executor.lock = threading.Lock()
+                executor.paused = False
+                executor._last_frame_time = 0
+                executor.onetime_task_queue = [daily]
+                daily.enabled = True
+                daily.wants_background = lambda bg=background: bg
+                executor.interaction.post_enabled.return_value = False
+                executor.interaction.capture.hwnd_window.is_foreground.return_value = False
+                if background:
+                    executor.interaction.background_input.return_value = driver
+                else:
+                    executor.interaction.foreground_input.return_value = driver
+
+                controller = SimpleNamespace(
+                    exit_event=SimpleNamespace(is_set=lambda: False),
+                    _cancelled=lambda: False,
+                )
+                task = launcher_task_mod.LauncherTask(executor, SimpleNamespace(start_controller=controller))
+                task._enabled = True
+                task.start_time = 1.0
+                executor.onetime_tasks = [task, daily]
+                task.ocr = lambda **_: []
+                task.sleep = lambda s: now.__setitem__(0, now[0] + s)
+
+                def next_frame():
+                    frame_time[0] += 1
+                    executor._last_frame_time = frame_time[0]
+                    return np.zeros((720, 1280, 3), np.uint8)
+
+                task.next_frame = next_frame
+
+                def fake_start(_ctrl, *, task):
+                    round_no[0] += 1
+                    task.already_running = False
+                    if round_no[0] == 2:
+                        driver.identity = SimpleNamespace(pid=5432, started=200.0, path="D:/Game/client.exe")
+                    return True
+
+                def fake_screen(_frame, _task):
+                    if round_no[0] == 1 or second_round_dialog:
+                        return self.dialog
+                    return ("other", ())
+
+                def fake_title(_frame, _task):
+                    return round_no[0] == 2 and not second_round_dialog and not any(
+                        a == "title_entry" for _, a, _ in clicks
+                    )
+
+                def fake_home(_frame, _task):
+                    return "reward_home" if any(a == "title_entry" for _, a, _ in clicks) else None
+
+                live = ModuleType("src.estate_live")
+                live.window_ready = lambda: None
+                with (
+                    patch.dict(sys.modules, {"src.estate_live": live}),
+                    patch.object(launcher_task_mod, "_start_game_device", side_effect=fake_start),
+                    patch.object(windows, "_game_exited", side_effect=lambda _: exited[0]),
+                    patch.object(windows, "_f10_pressed", return_value=False),
+                    patch.object(launcher, "time", SimpleNamespace(monotonic=lambda: now[0], time=lambda: now[0])),
+                    patch("src.title_readonly.title_screen", side_effect=fake_screen),
+                    patch("src.title_readonly.title_entry_snapshot", side_effect=fake_title),
+                    patch("src.title_readonly.task_start_page", side_effect=fake_home),
+                ):
+                    if second_round_dialog:
+                        with self.assertRaises(RuntimeError) as ctx:
+                            task.run()
+                        self.assertEqual(str(ctx.exception), launcher.UPDATE_RESTART_REPEAT)
+                        self.assertEqual(clicks, [(1, "update_confirm", (963, 713))])
+                        daily.disable.assert_called_once()
+                    else:
+                        task.run()
+                        self.assertEqual(clicks, [
+                            (1, "update_confirm", (963, 713)),
+                            (2, "title_entry", (960, 660)),
+                        ])
+                        daily.disable.assert_not_called()
+                        if background:
+                            executor.interaction.capture.hwnd_window.bring_to_front.assert_not_called()
+                        else:
+                            self.assertEqual(executor.interaction.capture.hwnd_window.bring_to_front.call_count, 2)

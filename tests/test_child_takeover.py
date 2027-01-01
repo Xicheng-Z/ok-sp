@@ -68,6 +68,48 @@ class LiveTakeover(unittest.TestCase):
             dest=t.archive_conflicts()
             self.assertTrue((dest/'pending.json').is_file())
 
+    def test_normal_authorized_shortcut_restored_after_disconnect(self):
+        from ok.child_session import win_api
+        from types import SimpleNamespace
+        t = self.t
+        item = self.root / 'sample.lnk'
+        data = bytes.fromhex('4c0000000114020000000000c000000000000046') + b'test'
+        item.write_bytes(data)
+        row = ['启动文件夹', item.name, 'Demo.exe']
+        t.guard.save(self.root / 'selection.json', dict(version=1, rows=[row]))
+        tab = SimpleNamespace(settings={'startup_isolation': True})
+        with patch.object(t, 'launch') as launch:
+            launch.return_value.poll.return_value = None
+            with patch.object(t, 'wait_for_ready'), patch.object(t, 'read_backup'), patch.object(t, 'verify'):
+                token = t.begin(t.selected(), tab)
+
+        def connected():
+            self.assertFalse(item.exists())
+            self.assertTrue(t.journal_path().exists())
+            self.assertEqual(t.held(0).read_bytes(), data)
+            t.connected(token)
+            t.release(token)
+            return 7
+
+        with (patch.object(t, 'link', return_value=item),
+              patch.object(t, 'check_link', return_value=t.guard.fingerprint(item)),
+              patch('win32api.OpenProcess'), patch('win32event.WaitForSingleObject', return_value=258),
+              patch.object(win_api, 'child_session_id', side_effect=connected), patch.object(t.time, 'sleep')):
+            t.supervise(123, token)
+        self.assertEqual(item.read_bytes(), data)
+        self.assertFalse(t.held(0).exists())
+        self.assertFalse(t.journal_path().exists())
+
+    def test_portable_worker_imports_before_validating_request(self):
+        import subprocess
+        import sys
+        # 无效令牌在打开锁文件或执行任何接管操作前即被拒绝。
+        result = subprocess.run([sys.executable, '-I', '-B', '-X', 'utf8', self.t.__file__, '0', 'invalid'],
+                                cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                encoding='utf8', errors='replace', timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('badly formed hexadecimal UUID', result.stdout)
+
     def test_partial_rollback(self):
         t=self.t
         entries=[dict(row=['Run',str(i),'sample.exe']) for i in range(3)]

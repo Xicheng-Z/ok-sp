@@ -1149,6 +1149,8 @@ def install_launcher_closer(app):
             _log(f'关闭官方启动器：收到退出事件 {message}')
         elif message == 'Game Exited':
             controller = getattr(app, 'start_controller', None)
+            if getattr(controller, '_oksp_update_restart', False):
+                return  # 更新后马上要用启动器重新打开游戏，这次退出不关启动器
             recent = getattr(controller, '_oksp_recent_resize', None)
             if recent and time.monotonic() - recent[1] < 30 and _game_exited(recent[0]):
                 from src.game_start import GAME_EXITED

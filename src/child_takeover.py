@@ -9,6 +9,10 @@ import time
 import uuid
 from xml.etree import ElementTree as ET
 
+if __name__ == '__main__' and not __package__:
+    # 便携版隔离解释器不搜索工作目录。仅在独立恢复进程中加入脚本所属的项目。
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from src import child_msix_lab as guard, child_startup_isolation as isolation
 from src import child_startup_preview as inventory
 from src.child_startup_plan import eligible, load_plan
@@ -400,7 +404,7 @@ def supervise(parent, token):
 def launch(parent, token):
     ROOT.mkdir(parents=True,exist_ok=True)
     with (ROOT/'worker.log').open('ab') as log:
-        return subprocess.Popen([sys.executable,'-E','-s','-B','-X','utf8','-m','src.child_takeover',
+        return subprocess.Popen([sys.executable,'-I','-B','-X','utf8',str(Path(__file__).resolve()),
                                  str(parent),token],cwd=Path(__file__).resolve().parents[1],
                                 stdin=subprocess.DEVNULL,stdout=log,stderr=log,
                                 creationflags=subprocess.CREATE_NO_WINDOW)
