@@ -66,7 +66,8 @@ NEAR_REACQUIRE = (180, 140) # 同一目标须在上次确认位置附近（横�
 NEAR_HANDOFF_CAP = 4        # 同一场近点交回转向的次数
 SPRINTS = 3                 # 同一场最多冲刺几次。途中漏看星芒会提前松键，停在离奖励几米处
 STILL_WALKING = 10          # 松键后连着这么多帧都能走动，才说明刚才的 F 没有打开领奖窗口
-APPROACH_SECONDS = 60.      # 从第一次对中算起，超过这么久不再补走
+APPROACH_SECONDS = 60.      # 从第一次对中算起的绝对截止点。补走时的转向、冲刺和按 F 都不能超过它
+OUT_OF_REACH = 4            # 离奖励至少这么多米才补走。#1013 实测 4 米处按 F 没有反应，更近时说不准
 UNCLEAR_STOPS = 3           # 转动找星芒时，最多几次因画面认不出而停转再看
 UNCLEAR_LOOKS = 8           # 停转后最多看几张，要连续两张看清才继续
 AIM_FINE_DISTANCE = 260.0  # 星芒离中线这么近时改走末段慢速，避免一次识别延迟冲过中线
@@ -2214,6 +2215,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         guide_sweeps = 0
         # 搜索与对中共用同一个总截止时间，不因找到/丢失星芒重新续期。
         guide_deadline = clock() + STAR_SECONDS
+        if short_sprints:
+            guide_deadline = min(guide_deadline, approach_started + APPROACH_SECONDS)
         guide_direction = None
         crossings = 0
         unclear = 0
@@ -2648,6 +2651,12 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 return False
             return should_release()
 
+        if short_sprints:
+            check_budget()
+            walk_seconds = min(walk_seconds, guide_deadline - clock())
+            if walk_seconds < 1.:
+                raise hard_stop(f'重新接近奖励超过 {APPROACH_SECONDS:.0f} 秒，停止移动，未领取')
+        epoch = recoveries()    # 按键之前取：F 发出后到松键前断过线，也说不准它有没有生效
         walk_started = clock()
         walk_deadline = monotonic() + walk_seconds
         native.activity_keys(('w', 'shift'), walk_seconds, check_budget,
@@ -2657,7 +2666,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         task.info_set('历练星芒', f'冲刺一段已释放：{walked:.2f} 秒，连点 F {taps[0]} 次，{released}')
         until = clock() + 8.0
         last = None
-        epoch, walking = recoveries(), 0
+        walking = 0
         # 放开按键后只观察，既限制墙钟时间也限制采样次数。
         for index in range(PANEL_FRAMES):
             if clock() >= until:
@@ -2675,6 +2684,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 lost[0] = False     # 中间有过认不出的画面，说不准 F 有没有生效，只继续看
             walking += 1
             if (lost[0] and walking >= STILL_WALKING and seen.reward_star and short_sprints < SPRINTS-1
+                    and seen.reward_distance is not None and seen.reward_distance >= OUT_OF_REACH
                     and clock()-approach_started < APPROACH_SECONDS):
                 short_sprints += 1
                 task.info_set('历练星芒', f'提前松键后仍可走动，重新对准再接近（第 {short_sprints+1} 次）')
