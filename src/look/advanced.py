@@ -65,6 +65,7 @@ def sections(category, tasks):
             '经典预警方式', prefs.PARRY, prefs.DODGE, prefs.FINISH, TIME]
     elif category == '日常':
         yield '一键日常', daily, [TIME, '保存执行报告', reward_budget.ENABLED]
+        yield '历练、重案回顾和旅馆 · 仅用紫色稳定剂（每瓶 +60）', global_settings('高级'), ['体力不足时使用体力瓶', '每轮体力瓶上限']
         yield '历练和重案回顾', daily, ['仅显示当前危情等级所需材料', '查看历练试算', weekly_review.LEDGER_UI_KEY]
         yield '单独运行历练', tasks.get('TrainingTask'), [TIME]
         yield '单独运行重案回顾', tasks.get('WeeklyReviewTask'), [TIME, '保存执行报告']

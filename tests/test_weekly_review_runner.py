@@ -945,6 +945,33 @@ class WeeklyClaimTests(_FakeGameCase):
         self.assertGreater(len(self._activities('f')), 1)
         self.assertEqual(self.native.calls[-1][:2], ('activity', ('f',)))
 
+    def test_refill_before_weekly_entry(self):
+        def refill(*args, **kwargs):
+            self.assertEqual(self.game.state, 'detail')
+            self.game.energy += 60
+            return self.game.energy
+
+        with (patch.object(runner.energy_refill, 'remaining', return_value=1),
+              patch.object(runner, '_claim_detail_energy', side_effect=lambda *_: runner.energy_refill.Balance(self.game.energy, self.game.cap)),
+              patch.object(runner.energy_refill, 'replenish', side_effect=refill) as use):
+            result = self._run_claim(energy=1)
+        use.assert_called_once()
+        self.assertIs(result.status, ModuleStatus.COMPLETED, result.note)
+        self.assertEqual(self.game.claim_clicks, 1)
+
+    def test_refill_then_verify_weekly_reward(self):
+        def refill(*args, **kwargs):
+            self.game.energy += 60
+            return self.game.energy
+
+        with (patch.object(runner.energy_refill, 'remaining', return_value=1),
+              patch.object(runner.energy_refill, 'replenish', side_effect=refill) as use):
+            result = self._run_claim(energy=1)
+        use.assert_called_once()
+        self.assertIs(result.status, ModuleStatus.COMPLETED, result.note)
+        self.assertEqual(self.game.energy, 1)
+        self.assertEqual(self.game.claim_clicks, 1)
+
     def test_insufficient_energy_stops_without_confirm(self):
         result = self._run_claim(energy=59)
         self.assertIs(result.status, ModuleStatus.UNCONFIRMED)

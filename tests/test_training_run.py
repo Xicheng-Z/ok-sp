@@ -404,6 +404,47 @@ class TrainingRunTest(unittest.TestCase):
             return tr.execute(self.task,driver,Mock(),self.journal,sample,guard,receipt=receipt,
                               measure_turn=changed if isinstance(measure_turn, tr.Scene) else measure_turn)
 
+    def test_auto_rate_rechecks_double_after_one_bottle(self):
+        energy = [1]
+
+        def refill(*args, **kwargs):
+            energy[0] += 60
+            return energy[0]
+
+        def payout(page):
+            other = 611 if page == 'single' else 477
+            return tr.Scene(page, (1132, 762), energy[0], alternate=(1314, other), energy_cap=240)
+
+        receipt = tr.TrainingReceipt()
+        with (patch.object(tr.energy_refill, 'remaining', return_value=1),
+              patch.object(tr.energy_refill, 'replenish', side_effect=refill) as use):
+            self.play(tr.replace(self.first, energy=1, energy_cap=240), initial='single',
+                      energy=1, receipt=receipt, payout_sample=payout, auto_rate=True,
+                      policy=tr.RunPolicy(30, 1, 30, 0, True), direct_only=False)
+        use.assert_called_once()
+        self.assertEqual(receipt.charged, 60)
+        self.assertTrue(receipt.verified)
+        self.assertEqual(self.moves.count('training_confirm'), 1)
+
+    def test_short_reward_rechecks_after_one_bottle(self):
+        energy = [1]
+        def refill(*args, **kwargs):
+            energy[0] += 60
+            return energy[0]
+
+        def payout(page):
+            return tr.Scene(page, (1132, 762), energy[0], alternate=(1314, 477), energy_cap=240)
+
+        receipt = tr.TrainingReceipt()
+        with (patch.object(tr.energy_refill, 'remaining', return_value=1),
+              patch.object(tr.energy_refill, 'replenish', side_effect=refill) as use):
+            self.play(tr.replace(self.first, energy=1, energy_cap=240), initial='double',
+                      energy=1, receipt=receipt, payout_sample=payout)
+        use.assert_called_once()
+        self.assertEqual(receipt.energy_before, 61)
+        self.assertTrue(receipt.verified)
+        self.assertEqual(self.moves.count('training_confirm'), 1)
+
     def test_daily_chain_only_travels_once_and_obeys_verified_budget(self):
         for budget, outcome, count in ((180,None,3),(120,None,2),(180,'wrong_deduction',1)):
             self.moves.clear()

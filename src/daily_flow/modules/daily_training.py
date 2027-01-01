@@ -469,6 +469,12 @@ class DailyTrainingAll(_Training):
                     continue
                 previous_remaining = _settled_balance(
                     task, native, lease, gateway, target, last, back_guard, shared, original_reserve)
+                if (last.energy_after is not None and last.energy_after + training_run.energy_refill.GAIN <= last.energy_cap
+                        and training_run.energy_refill.can_cover(
+                            task, lease, last.energy_after, 30, original_reserve, shared)):
+                    previous_remaining = training_run.available_energy(
+                        last.energy_after + training_run.energy_refill.GAIN, original_reserve, shared)
+                    task.info_set('历练余额', '下一场领奖时复核精力，按需使用稳定剂')
                 if previous_remaining < 30:
                     if training_return.back(task, native, lease, gateway, target,
                                             keep_menu=False, home_only=False, settings=back_guard) != 'world':

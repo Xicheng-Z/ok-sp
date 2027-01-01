@@ -38,7 +38,7 @@ def training_config(config, missing):
     """把本次目标和整场费用交给原有单目标历练，保留授权、倍率和预留。"""
     opts = training.training_options
     # 补足迹只用手选副本。按培养目标执行的日常计划可能没有手选清单。
-    settings = {**config, opts.AUTO: True, opts.GOAL: False, opts.ONLY: False, energy_refill.LIMIT: 0}
+    settings = {**config, opts.AUTO: True, opts.GOAL: False, opts.ONLY: False, energy_refill.LIMIT: 0, energy_refill.SWITCH: False}
     target = opts.selected(settings, daily=True)
     rate = settings.get(training.RATE)
     if plan.new_plan_active(settings):

@@ -51,7 +51,7 @@ class ClaimOnceTests(TestCase):
         guard()
         self.pressed.append((label, point))
 
-    def claim(self, *pages, last=None, seconds=.125):
+    def claim(self, *pages, last=None, seconds=.125, lease=None, settings=None):
         """依次给出各帧；用完后一直停在 last。"""
         shown = [*pages, last or {}]
         order = iter(range(len(pages)))
@@ -67,10 +67,68 @@ class ClaimOnceTests(TestCase):
             self.assertFalse(det)
             return [[(shown[crop[0, 0, 0]-100].get('energy', ''), .99)]]
         task = NS(config=self.config, sleep=Mock(), executor=NS(ocr_lib=lambda name: NS(ocr=line)))
+        task.info_set = Mock()
+        task.executor.global_config = NS(get_config=lambda _: settings)
         with patch.object(reward, 'monotonic', new=lambda: self.frames*seconds), \
              patch.object(reward, '_read', new=lambda frame, _, *box: tuple(
                 filter(None, [shown[frame[0, 0, 0]-100].get(box, '')]))):
-            return reward.claim_once(task, self.native, self.journal, read, Mock())
+            return reward.claim_once(task, self.native, self.journal, read, Mock(), lease=lease)
+
+    def test_hotel_refills_one_at_a_time_and_rechecks_offer(self):
+        er = reward.energy_refill
+        for mode, start, count in ((SINGLE, 1, 1), (DOUBLE, 61, 1), (DOUBLE, 1, 2)):
+            with self.subTest(mode=mode, start=start):
+                self.pressed.clear()
+                self.config[special.CFG_REWARD_MULT] = mode
+                lease = NS()
+                pages = [offer(start)]*3
+                views = []
+                for i in range(count):
+                    value = start + 60*i
+                    views += [er.Refill('choose', 3-i, er.Balance(value, 240))]*4 + [er.Refill()]*2
+                    pages += [offer(value+60)]*3
+                pages += [offer(start+60*count), GOT, GOT]
+                screens = iter([np.broadcast_to(np.uint8(100+3*i), (1080, 1920, 3))
+                                for i in range(count+1)])
+                frames = [next(screens)]
+                for i in range(count):
+                    frames += [frames[-1]]*5 + [next(screens)]*2
+                    if i+1 < count:
+                        frames.append(frames[-1])
+                with (patch.object(er, 'reader', return_value=Mock(side_effect=frames)),
+                      patch.object(er, 'read', side_effect=views)):
+                    result = self.claim(*pages, lease=lease, settings={er.SWITCH: True, er.MAXIMUM: 2})
+                self.assertEqual(result, (reward.BUTTONS[mode][0], ''))
+                self.assertEqual(lease._sp_bottles, count)
+                self.assertEqual([label for label, point in self.pressed],
+                                 ['energy_reward_open', 'energy_choose']*count + ['hotel_'+mode])
+                self.assertFalse(self.journal.has_pending())
+
+    def test_hotel_rejects_insufficient_stock_and_changed_selection(self):
+        er = reward.energy_refill
+        self.config[special.CFG_REWARD_MULT] = DOUBLE
+        frame = np.broadcast_to(np.uint8(100), (1080, 1920, 3))
+        for owned in (1, 2):
+            with self.subTest(owned=owned):
+                self.pressed.clear()
+                views = [er.Refill('choose', owned, er.Balance(1, 240))]*3 + [er.Refill()]
+                with (patch.object(er, 'reader', return_value=lambda: frame),
+                      patch.object(er, 'read', side_effect=views),
+                      patch.object(reward, 'read_offer', side_effect=lambda *_: None if len(self.pressed) else
+                                   reward.Offer(1, 240, 120, (1355, 760))),
+                      self.assertRaisesRegex(RuntimeError, '库存|选择')):
+                    self.claim(*[offer(1)]*3, lease=NS(), settings={er.SWITCH: True, er.MAXIMUM: 2})
+                self.assertEqual(self.pressed, [('energy_reward_open', (1355, 760))])
+
+    def test_hotel_no_partial_refill(self):
+        er = reward.energy_refill
+        self.config[special.CFG_REWARD_MULT] = DOUBLE
+        for enabled, used in ((False, 0), (True, 1)):
+            with self.subTest(enabled=enabled):
+                result = self.claim(*[offer(1)]*3, lease=NS(_sp_bottles=used),
+                                    settings={er.SWITCH: enabled, er.MAXIMUM: 2})
+                self.assertIsNone(result[0])
+                self.assertFalse(self.pressed)
 
     def test_single_and_double_with_deduction_and_receipt(self):
         for name, cost, x in ((SINGLE, 60, 1007), (DOUBLE, 120, 1355)):
@@ -238,7 +296,7 @@ class ClaimOnceTests(TestCase):
 
 def after_popup(result):
     """领奖替身：读到弹窗关掉为止，再给出结果。"""
-    def claim_once(task, native, journal, read, guard):
+    def claim_once(task, native, journal, read, guard, *, lease=None):
         while read()[0] == 'popup':
             pass
         if isinstance(result, Exception):
