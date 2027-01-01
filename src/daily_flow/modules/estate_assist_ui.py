@@ -23,6 +23,7 @@ LIMIT_AREA, NAMES_AREA, BUTTONS_AREA = (1570, 128, 1850, 172), (335, 190, 800, 1
 START_AREA, PRICE_AREA = (1410, 961, 1838, 1017), (1400, 560, 1880, 961)    # 选人页的按钮；按钮和奖励之间，平时没有字
 DONE_AREA, AGAIN_AREA = (553, 285, 900, 850), (1060, 961, 1368, 1017)   # 协助报告里的地产名，下面到完整的最后一行；「一键协助」
 DONE_REWARD, DONE_FACES = (556, 69), ((1089, 44), (1209, 44))   # 协助报告一行里第一件奖励和两个头像：横坐标，比地产名低多少
+DONE_STEP = 165                             # 协助报告相邻两行的纵向间距
 BUTTON_X, NAME_Y, TIME_Y, BUTTON_Y = 1697, 232, 256, 320    # 总览第一行
 ROWS, ROW_STEP = 4, 197.5                   # 按行距一屏放得下四行，实录里只有两行
 ROW_REWARD, ROW_FACES = (344, 318), ((1245, 290), (1365, 290))  # 第一行的第一件奖励和两个头像
@@ -57,7 +58,7 @@ class Row:
 
 @dataclass(frozen=True)
 class Done:
-    """协助报告里的一行。"""
+    """协助报告里的一行。读不全的行只占位，地名留空，不能用于续派。"""
     name: str                   # 哪处地产完成了
     reward: Any = field(default=None, compare=False, repr=False)
     faces: tuple = field(default=(), compare=False, repr=False)
@@ -67,6 +68,7 @@ class Done:
 class Overview:
     count: Count
     rows: tuple[Row, ...]
+    has_unnamed_row: bool = False
 
 
 @dataclass(frozen=True)
@@ -79,7 +81,7 @@ class Team:
 
 _TITLE_EDGE_RE = re.compile(r'^[^0-9A-Za-z\u4e00-\u4e27\u4e29-\u9fff]+|[^0-9A-Za-z\u4e00-\u4e27\u4e29-\u9fff]+$')
 _BUTTON_BARS = '|丨｜'
-_COUNT_RE = re.compile(r'[xX×+]?\d[\d,]*', re.ASCII)
+_COUNT_RE = re.compile(r'[xX×+]?\d[\d,.]*|[xX×+]+', re.ASCII)
 _ROW_TIME_RE = re.compile(r'(?<![0-9:])[0-9]{1,2}:[0-5][0-9]:[0-5][0-9](?![0-9:])', re.ASCII)
 
 
@@ -114,19 +116,42 @@ def _textured(patch):
     return patch.std(axis=(0, 1)).max() > 10
 
 
+def _icon_texture(patch, *, lit: bool) -> bool:
+    """横纵两个方向都要有纹理，避免把暗地图上的亮分隔线当作头像或奖励。"""
+    for axis in (0, 1):
+        varied = patch.std(axis=axis).max(axis=1) > (6 if lit else 1)
+        if lit:
+            varied &= (patch.max(axis=2) > 170).any(axis=axis)
+        if varied.sum() < 4:
+            return False
+    return True
+
+
 def _portrait(frame, x, y):
     patch = _cut(frame, x, y)
-    return patch if patch.max() > 170 and _textured(patch) else None
+    return patch if patch.max() > 170 and _textured(patch) and _icon_texture(patch, lit=True) else None
 
 
 def alike(one, other):
     """两张小图是不是同一张，允许错开 4 像素。一片纯色和什么都对得上，不算。"""
     import cv2
-    return other.std() > 10 and cv2.matchTemplate(one, other[4:-4, 4:-4], cv2.TM_CCOEFF_NORMED).max() > .9
+    template = other[4:-4, 4:-4]
+    if other.std() <= 10 or (template == template[0, 0]).all():
+        return False
+    return cv2.matchTemplate(one, template, cv2.TM_CCOEFF_NORMED).max() > .9
 
 
 def same_team(one, other):
     return bool(one) and len(one) == len(other) and all(map(alike, one, other))
+
+
+def same_report(now: tuple[Done, ...], locked: tuple[Done, ...]) -> bool:
+    """同一报告逐行复读，地名、奖励、队伍缺一不可。跨页面的地名补核不适用于这里。"""
+    return bool(now) and len(now) == len(locked) and all(
+        row.name and row.name == original.name and same_team(row.faces, original.faces)
+        and row.reward is not None and original.reward is not None and alike(row.reward, original.reward)
+        for row, original in zip(now, locked)
+    )
 
 
 def page(frame, task):
@@ -169,18 +194,22 @@ def overview(frame, task):
     if count is None or count.total <= 0 or count.busy > count.total:
         return None
     names, buttons, rows = _read(frame, task, NAMES_AREA), _read(frame, task, BUTTONS_AREA), []
+    has_unnamed_row = False
     for i in range(ROWS):
         down = round(ROW_STEP*i)
 
         def at(texts, y):
             return _join_x(item for item in texts if abs(item[1][1] - y - down) < 20)
 
+        button = at(buttons, BUTTON_Y).strip(_BUTTON_BARS)
+        timed = bool(_ROW_TIME_RE.search(at(buttons, TIME_Y)))
         if name := at(names, NAME_Y):
             faces = tuple(patch for x, y in ROW_FACES if _textured(patch := _cut(frame, x, y + down)))
-            rows.append(Row(name, at(buttons, BUTTON_Y).strip(_BUTTON_BARS),
-                            bool(_ROW_TIME_RE.search(at(buttons, TIME_Y))),
+            rows.append(Row(name, button, timed,
                             (BUTTON_X, BUTTON_Y + down), _cut(frame, ROW_REWARD[0], ROW_REWARD[1] + down), faces))
-    return Overview(count, tuple(rows)) if rows else None
+        elif timed or button in ('召回', '协助'):
+            has_unnamed_row = True
+    return Overview(count, tuple(rows), has_unnamed_row) if rows else None
 
 
 def running(view, done):
@@ -190,6 +219,8 @@ def running(view, done):
 
 def match_running(view: Overview, reports: tuple[Done, ...]) -> tuple[bool, str]:
     """逐处核对原队伍是否在计时，返回能否一一对应和本帧的核对详情。"""
+    if view.has_unnamed_row:
+        return False, '总览存在地名漏读的行，无法完整核对'
     active = [i for i, row in enumerate(view.rows) if row.state == RUNNING]
     names = [row.name for row in view.rows]
     reported = [item.name for item in reports]
@@ -227,18 +258,46 @@ def match_running(view: Overview, reports: tuple[Done, ...]) -> tuple[bool, str]
     return bool(reports) and not problems, '；'.join([detail, *problems])
 
 
-def report(frame, task):
-    """协助报告的每一行。后面地图上的地名会暗暗地透出来，奖励的数量也在这一列，所以只认亮着的、旁边至少有一个头像的名字。"""
+def _unread_slot(frame, y: int, dark_names: list[int]) -> bool:
+    """没有读到亮地名时查相同行位的图标。透出的暗地图文字单独不能证明有一行。"""
+    icons = (*DONE_FACES, DONE_REWARD)
+    if any(_portrait(frame, x, y + down) is not None for x, down in icons):
+        return True
+    # 整行淡入时连地名也可能漏读，至少要同时有暗头像和暗奖励，或暗地名与其中一项。
+    dim_name = any(abs(other - y) <= 12 for other in dark_names)
+    dim_face = any(_icon_texture(_cut(frame, x, y + down), lit=False) for x, down in DONE_FACES)
+    dim_reward = _icon_texture(_cut(frame, DONE_REWARD[0], y + DONE_REWARD[1]), lit=False)
+    return sum((dim_name, dim_face, dim_reward)) >= 2
+
+
+def report(frame, task) -> tuple[Done, ...]:
+    """按亮地名和头像定位报告，再向上、向下检查漏读行，保留整份报告的行数。"""
     if page(frame, task) != REPORT:
         return ()
-    rows = []
-    for name, (x, y) in _read(frame, task, DONE_AREA):
-        if _COUNT_RE.fullmatch(name) or _cut(frame, x, y).max() <= 170:
+    rows, dark_names, unfaced = [], [], []
+    for name, (x, y) in sorted(_read(frame, task, DONE_AREA), key=lambda item: item[1][1]):
+        if _COUNT_RE.fullmatch(name):
+            continue
+        if _cut(frame, x, y).max() <= 170:
+            dark_names.append(y)
             continue
         faces = tuple(patch for left, down in DONE_FACES if (patch := _portrait(frame, left, y + down)) is not None)
         if faces:
-            rows.append(Done(name, _cut(frame, DONE_REWARD[0], y + DONE_REWARD[1]), faces))
-    return tuple(rows)
+            rows.append((y, Done(name, _cut(frame, DONE_REWARD[0], y + DONE_REWARD[1]), faces)))
+        else:
+            unfaced.append(y)
+    if not rows:
+        return ()
+
+    # 同行附注不另算一处。没有地名框的行也要检查，首个读到的地名不一定在第一行。
+    anchor = rows[0][0]
+    first = anchor - (anchor - DONE_AREA[1]) // DONE_STEP * DONE_STEP
+    for y in range(first, DONE_AREA[3], DONE_STEP):
+        if any(abs(y - other) < 120 for other, _ in rows):
+            continue
+        if any(abs(y - other) <= 12 for other in unfaced) or _unread_slot(frame, y, dark_names):
+            rows.append((y, Done('')))
+    return tuple(row for _, row in rows)
 
 
 def again(frame, task):

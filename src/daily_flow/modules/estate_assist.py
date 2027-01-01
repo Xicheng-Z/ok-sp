@@ -52,14 +52,14 @@ class EstateAssistRun(PageSession):
         if self.task.config.get(ENABLED) is not True:
             raise RuntimeError('地产协助已关闭，停止派人')
 
-    def wait(self, check, seconds, missing=None):
+    def wait(self, check, seconds, missing=None, *, matches=same):
         """连续两帧结果相同才算数，读得再慢也至少看两帧。超时返回 None；给了 missing 就抛出。"""
         end, previous, seen = monotonic() + seconds, None, 0
         while seen < 2 or monotonic() < end:
             value, seen = check(self.frame()), seen + 1
             if self.gate.resumed:
                 previous, seen = None, 1
-            if value and previous and same(value, previous):
+            if value and previous and matches(value, previous):
                 return value
             previous = value
             self.task.sleep(.15)
@@ -211,21 +211,42 @@ class EstateAssistRun(PageSession):
     def claim(self):
         """点协助图标领取，再点「一键协助」让原来的人接着去。返回看到他们都在计时的总览。"""
         self.part, self.claimed = CLAIM, ''
-        task, report = self.task, lambda frame: ui.report(frame, self.task)
+        task = self.task
+        most_rows = 0
+
+        def report(frame):
+            # 从第一帧开始记，第二行可能只出现一次，不能等连续两帧相同才记行数。
+            nonlocal most_rows
+            rows = ui.report(frame, task)
+            most_rows = max(most_rows, len(rows))
+            return rows
+
+        def complete_report(frame):
+            rows = report(frame)
+            return rows if len(rows) == most_rows and all(row.name for row in rows) else ()
+
         # 打开总览时，看完最后一眼到按下之间正好完成的，报告已经弹出来了，不用再点
-        done = self.wait(report, .5) or self.submit(
-            'assist_claim', ESTATE, '协助奖励已领取', ui.ICON, lambda frame: ui.finished(frame, task),
-            lambda: self.wait(report, 15, '点了协助图标，没看到协助报告'))
-        done = self.wait(report, 5) or done     # 几处一起完成时，后面的行可能晚一点才出来
-        self.claimed = f'已领取{"、".join(row.name for row in done)}'
-        self.wait(lambda frame: ui.again(frame, task), 5, '协助报告上没认出「一键协助」，没有让原来的人接着去')
-        missing = '点了「一键协助」，没看到原来的人开始计时，没有再点'
+        if not self.wait(report, .5):
+            self.submit('assist_claim', ESTATE, '协助奖励已领取', ui.ICON, lambda frame: ui.finished(frame, task),
+                        lambda: self.wait(report, 15, '点了协助图标，没看到协助报告'))
+
+        # 报告弹出可以核实领取。续派还要等整份报告稳定，超时不能退回领取时的快照。
+        incomplete = '协助报告没有读全或内容有变化，没有让原来的人接着去'
+        done = self.wait(complete_report, 5, incomplete, matches=ui.same_report)
+        unchanged = False
 
         def ready(frame):
-            now = report(frame)
-            return (len(now) == len(done) and all(ui.same_team(one.faces, other.faces) for one, other in zip(now, done))
-                    and ui.again(frame, task))
+            nonlocal unchanged
+            unchanged = ui.same_report(complete_report(frame), done)
+            return unchanged and ui.again(frame, task)
 
+        button_ready = self.wait(ready, 5)
+        if not button_ready and not unchanged:
+            raise UnstableEvidence(incomplete)
+        self.claimed = f'已领取{"、".join(row.name for row in done)}'
+        if not button_ready:
+            raise UnstableEvidence('协助报告上没认出「一键协助」，没有让原来的人接着去')
+        missing = '点了「一键协助」，没看到原来的人开始计时，没有再点'
         started, previous = None, None
         all_timed = False
 
