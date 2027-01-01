@@ -35,7 +35,8 @@ class RefillTest(unittest.TestCase):
             back = er.Refill('back', energy=Balance(61, 240))
             pages = iter([before]*3 + [amount]*3*second + [back]*2)
             with patch.object(er, 'reader', return_value=Mock()), patch.object(er, 'read', lambda *_: next(pages)):
-                result = er.replenish(task, native, lease, journal, Mock(), before.energy, (1131, 763))
+                result = er.replenish(task, native, lease, journal, Mock(), before.energy, (1131, 763),
+                                      offer_balance=lambda _: before.energy)
             self.assertEqual(result, 61)
             journal.confirm.assert_called_once()
             self.assertEqual([c.args[0] for c in native.click_client.call_args_list],
@@ -44,6 +45,20 @@ class RefillTest(unittest.TestCase):
         self.assertFalse(er.can_cover(task, SimpleNamespace(), 60, 60))
         settings[er.SWITCH] = False
         self.assertFalse(er.can_cover(task, SimpleNamespace(), 1, 60))
+
+    def test_old_training_limit_and_new_shared_authorization(self):
+        settings = {er.SWITCH: False, er.MAXIMUM: 4}
+        owner = SimpleNamespace(_sp_bottles=1)
+        task = SimpleNamespace(config={er.LIMIT: 2}, within=owner, executor=SimpleNamespace(
+            global_config=SimpleNamespace(get_config=lambda _: settings)))
+        # 旧历练入口仍可按自己的限额用药；未开启全局开关不能授权新的领奖入口。
+        self.assertEqual((er.allowed(task.config), er.remaining(task, SimpleNamespace())), (2, 0))
+        settings[er.SWITCH] = True
+        for old, remaining in ((0, 3), (2, 1), (8, 3)):
+            task.config[er.LIMIT] = old
+            self.assertEqual(er.remaining(task, SimpleNamespace()), remaining)
+        owner._sp_bottles = 4
+        self.assertEqual(er.remaining(task, SimpleNamespace()), 0)
 
     def test_daily_count_survives_new_window_lease(self):
         settings = {er.SWITCH: True, er.MAXIMUM: 3}
@@ -65,7 +80,8 @@ class RefillTest(unittest.TestCase):
 
         native.click_client.side_effect = interrupt
         with patch.object(er, 'reader', return_value=Mock()), self.assertRaisesRegex(RuntimeError, '窗口变化'):
-            er.replenish(task, native, SimpleNamespace(), journal, Mock(), Balance(59, 240), (1131, 763))
+            er.replenish(task, native, SimpleNamespace(), journal, Mock(), Balance(59, 240), (1131, 763),
+                         offer_balance=lambda _: Balance(59, 240))
         native.click_client.assert_called_once()
         journal.mark_uncertain.assert_called_once()
         journal.confirm.assert_not_called()
@@ -79,9 +95,91 @@ class RefillTest(unittest.TestCase):
         with (patch.object(er, 'reader', return_value=Mock()),
               patch.object(er, 'read', side_effect=[before, before, er.Refill()]),
               patch.object(er, '_text', return_value=''), self.assertRaises(RuntimeError)):
-            er.replenish(task, native, SimpleNamespace(), journal, Mock(), before.energy, (1131, 763))
+            er.replenish(task, native, SimpleNamespace(), journal, Mock(), before.energy, (1131, 763),
+                         offer_balance=lambda _: before.energy)
         self.assertEqual(native.click_client.call_count, 1)
         journal.mark_uncertain.assert_called_once()
+
+    def test_only_matching_source_can_open_refill(self):
+        for entry in ('offer_balance', 'detail_balance'):
+            for change in ('page', 'balance', 'permission', 'shared_limit'):
+                with self.subTest(entry=entry, change=change):
+                    settings = {er.SWITCH: True}
+                    task = SimpleNamespace(config={}, executor=SimpleNamespace(
+                        global_config=SimpleNamespace(get_config=lambda _: settings)), sleep=Mock())
+                    lease = SimpleNamespace()
+                    original = Balance(1, 240)
+                    screen = {'page': 'source', 'balance': original}
+                    sent = []
+                    native = SimpleNamespace(point=None)
+
+                    def source(image):
+                        if change == 'permission' and native.point is not None:
+                            settings[er.SWITCH] = False  # 授权在核对最新画面期间被撤销。
+                        return image['balance'] if image['page'] == 'source' else None
+
+                    def press(name, point, guard):
+                        guard()
+                        if change == 'page':
+                            screen['page'] = 'popup'
+                        elif change == 'balance':
+                            screen['balance'] = Balance(2, 240)
+                        elif change == 'shared_limit':
+                            lease._sp_bottles = 1
+                        native.point = point
+                        guard()
+                        sent.append(name)
+                        raise AssertionError('guard did not stop the send')
+
+                    native.click_client = press
+                    journal = Mock(spec=ActionJournal)
+                    with (patch.object(er, 'reader', return_value=lambda: screen),
+                          self.assertRaises(RuntimeError)):
+                        er.replenish(task, native, lease, journal,
+                                     Mock(), original, (1131, 763), **{entry: source})
+                    self.assertEqual(sent, [])
+                    journal.withdraw_unsent.assert_called_once()
+                    journal.mark_uncertain.assert_not_called()
+
+    def test_dismissing_refill_requires_the_same_page_at_press(self):
+        initial, topped = Balance(1, 240), Balance(61, 240)
+        for stopped in ('obtained_before_close', 'close', 'obtained_after_close'):
+            with self.subTest(stopped=stopped):
+                task = SimpleNamespace(config={}, executor=SimpleNamespace(global_config=SimpleNamespace(
+                    get_config=lambda _: {er.SWITCH: True})), sleep=Mock(), info_set=Mock())
+                screen = [initial]
+                sent = []
+                before, after = er.Refill('choose', 3, initial), er.Refill('choose', 2, topped)
+                got = er.Refill('obtained')
+                native, journal = SimpleNamespace(point=None), Mock(spec=ActionJournal)
+                forbidden = 'energy_close' if stopped == 'close' else 'energy_obtained'
+
+                def press(name, point, guard):
+                    native.point = None
+                    guard()
+                    if name == forbidden:
+                        screen[0] = er.Refill()  # 在悬停期间换页。
+                    native.point = point
+                    guard()
+                    sent.append(name)
+                    if name == forbidden:
+                        raise AssertionError('clicked on a different screen')
+                    screen[0] = {'energy_reward_open': before, 'energy_choose':
+                                 got if stopped == 'obtained_before_close' else after,
+                                 'energy_close': got}[name]
+
+                native.click_client = press
+                with (patch.object(er, 'reader', return_value=lambda: screen[0]),
+                      patch.object(er, 'read', side_effect=lambda image, _: image if isinstance(image, er.Refill) else er.Refill()),
+                      self.assertRaises(RuntimeError)):
+                    er.replenish(task, native, SimpleNamespace(), journal, Mock(), initial, (1131, 763),
+                                 offer_balance=lambda image: image if isinstance(image, Balance) else None)
+                self.assertNotIn(forbidden, sent)
+                if stopped == 'obtained_before_close':
+                    journal.mark_uncertain.assert_called_once()
+                    journal.confirm.assert_not_called()
+                else:
+                    journal.confirm.assert_called_once()  # (+60, -1) 已确认，未乱点关闭。
 
     def test_obtained_hint(self):
         words = {(890, 208, 1030, 262): '已获得'}

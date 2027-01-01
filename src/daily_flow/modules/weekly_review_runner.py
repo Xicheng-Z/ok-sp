@@ -959,18 +959,31 @@ class WeeklyReviewModule:
         if panel.energy is None:
             return stop(ModuleStatus.UNCONFIRMED,
                         '领奖面板已确认，但右上角当前精力没读清；未写待核记录、未点击确认，需人工核对。')
+        refill_shared = reward_budget.shared_resource(task, 'energy')
         if (panel.energy < CLAIM_COST and panel.cap and lease is not None
-                and energy_refill.can_cover(task, lease, panel.energy, CLAIM_COST,
-                                            shared=reward_budget.shared_resource(task, 'energy'))):
+                and energy_refill.can_cover(task, lease, panel.energy, CLAIM_COST, shared=refill_shared)):
+            refill_stage = task.config.get(STAGE_KEY, STAGE)
+
             def check_claim():
                 guard_inflight()
-                if not self._authorize_claim(task, claim_allowed)[0]:
+                if (not self._authorize_claim(task, claim_allowed)[0]
+                        or os.environ.get('OK_SP_WEEKLY_DRY_RUN') == '1'
+                        or reward_budget.shared_resource(task, 'energy') is not refill_shared
+                        or (self.dungeon is None and task.config.get(DUNGEON_KEY, DUNGEONS[0]) != dungeon)
+                        or task.config.get(STAGE_KEY, STAGE) != refill_stage):
                     raise RuntimeError('周本领奖授权变化，停止补充')
 
             if _claim_panel(task, capture()) != panel:
                 return stop(ModuleStatus.UNCONFIRMED, '用药前周本面板变化，已停止')
+            def offer_balance(image):
+                seen = _claim_panel(task, image)
+                if (seen and seen.cost == panel.cost and seen.cap == panel.cap
+                        and seen.visually_confirmed == panel.visually_confirmed and seen.energy is not None):
+                    return energy_refill.Balance(seen.energy, seen.cap)
+
             after = energy_refill.replenish(task, native, lease, gateway.journal.for_module('training'),
-                                            check_claim, energy_refill.Balance(panel.energy, panel.cap), CLAIM_POINT)
+                                            check_claim, energy_refill.Balance(panel.energy, panel.cap), CLAIM_POINT,
+                                            offer_balance=offer_balance, price=panel.cost)
             fresh = _claim_panel(task, capture())
             if not fresh or fresh.cost != CLAIM_COST or fresh.cap != panel.cap or fresh.energy != after:
                 return stop(ModuleStatus.UNCONFIRMED, '用药后未确认周本领奖面板，已停止')
@@ -1446,24 +1459,31 @@ class WeeklyReviewModule:
                 if reading and energy_refill.can_cover(task, lease, reading[0], CLAIM_COST, shared=shared):
                     def potion_guard():
                         guard(False)
-                        if not self._authorize_claim(task, self.claim_allowed)[0]:
+                        if (not self._authorize_claim(task, self.claim_allowed)[0]
+                                or os.environ.get('OK_SP_WEEKLY_DRY_RUN') == '1'
+                                or reward_budget.shared_resource(task, 'energy') is not shared
+                                or (self.dungeon is None and task.config.get(DUNGEON_KEY, DUNGEONS[0]) != dungeon)
+                                or task.config.get(STAGE_KEY, STAGE) != stage):
                             raise RuntimeError('周本领奖授权变化，停止补充')
 
-                    frame = capture()
-                    if (read_weekly_view(task, frame) != view or _claim_detail_energy(task, frame) != reading
-                            or '进入历练' not in _joined(task, frame, DETAIL_ENTER)):
-                        raise RuntimeError('周本详情或精力变化，未补充')
+                    # 即使设置为最高已解锁，也固定这次实际选中的阶段，而不只核对副本标题。
+                    selected_stage = _selected_stage(task, frame)
+
                     def detail_balance(image):
-                        if '进入历练' in _joined(task, image, DETAIL_ENTER) and read_weekly_view(task, image) == view:
+                        if (selected_stage is not None and _selected_stage(task, image) == selected_stage
+                                and '进入历练' in _joined(task, image, DETAIL_ENTER)
+                                and read_weekly_view(task, image) == view):
                             return _claim_detail_energy(task, image)
+
+                    if (stage != STAGE and selected_stage != stage
+                            or detail_balance(capture()) != reading):
+                        raise RuntimeError('周本详情、阶段或精力变化，未补充')
 
                     after = energy_refill.replenish(
                         task, native, lease, gateway.journal.for_module('training'), potion_guard,
                         energy_refill.Balance(*reading), energy_refill.PLUS['difficulty'], detail_balance=detail_balance)
                     frame = capture()
-                    if (read_weekly_view(task, frame) != view or _claim_detail_energy(task, frame) != (after, reading[1])
-                            or '进入历练' not in _joined(task, frame, DETAIL_ENTER)
-                            or stage != STAGE and _selected_stage(task, frame) != stage):
+                    if detail_balance(frame) != (after, reading[1]):
                         raise RuntimeError('补充后未确认原周本和精力，停止入场')
             guard()
             native.click_client('weekly_enter', ENTER_POINT, guard)

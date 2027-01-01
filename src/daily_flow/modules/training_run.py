@@ -2441,8 +2441,26 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     if baseline < limit:
         if not may_refill(baseline) or not view.energy_cap or view.energy != baseline:
             raise RuntimeError('精力不足或体力瓶未授权，停止领取')
+        offer = view
+
+        def offer_balance(image):
+            check_budget()
+            features = task.executor.feature_set
+
+            def hit(name, x, y, r, b, threshold=.90):
+                return unique_hit(image, features, Feature.auto(name, x, y, r, b), threshold)
+
+            seen = recognize(image, task, hit, True, target, features=features)
+            check_budget()
+            if (seen.energy is None or replace(seen, energy=offer.energy) != offer
+                    or seen.energy < limit and not may_refill(seen.energy)):
+                return None
+            check_shared(seen.energy)
+            return energy_refill.Balance(seen.energy, seen.energy_cap)
+
         updated = energy_refill.replenish(task, native, lease, journal, check_budget,
-                                         energy_refill.Balance(baseline, view.energy_cap), view.point, price=limit)
+                                         energy_refill.Balance(baseline, view.energy_cap), view.point,
+                                         price=limit, offer_balance=offer_balance)
         view = wait({'single', 'double'})
         # 自动倍率在用药后重新计算，仍受本场授权、单倍末场及共享预留限制。
         if (auto_rate and not single_only and charge_limit != 30 and remaining_authorization >= 60

@@ -191,7 +191,9 @@ def replenish(task, native, lease, journal, guard, balance, point, *, detail_bal
     """每次只补一瓶。补充页可能直接生效，也可能再要求核对数量。"""
     frame = reader(task, native, guard)
     reward = detail_balance is None
-    read_back = offer_balance or detail_balance
+    if (offer_balance is None) == (detail_balance is None):
+        raise RuntimeError('体力瓶入口缺少唯一原页面核验，未点击')
+    read_back = offer_balance if reward else detail_balance
     budget = automatic(task)
     run = counter(task, lease)
     used = getattr(run, '_sp_bottles', 0)
@@ -199,20 +201,34 @@ def replenish(task, native, lease, journal, guard, balance, point, *, detail_bal
             or balance.amount + (budget-used)*GAIN < price):
         raise RuntimeError('精力读数不符合用药条件')
 
+    reserved = False
+
     def check():
         guard()
-        if budget <= used or automatic(task) != budget:
+        if (budget <= used or automatic(task) != budget or counter(task, lease) is not run
+                or getattr(run, '_sp_bottles', 0) != used + int(reserved)):
             raise RuntimeError('体力瓶授权或上限变化，停止补充')
 
-    def click(name, where, expected=None):
+    open_refusal = None
+
+    def click(name, where, expected):
         def last_look():
-            check()
-            if getattr(native, 'point', None) is None:
-                return
-            if expected is not None and observe() != expected:
-                raise RuntimeError('点击前稳定剂选择或数量变化，停止使用')
-            if name == 'energy_reward_open' and offer_balance and offer_balance(frame()) != balance:
-                raise RuntimeError('点击前住宿激励或余额变化，停止补充')
+            nonlocal open_refusal
+            try:
+                check()
+                if native.point is None:   # 两种输入驱动都会在悬停后、真正按下前再次执行此回调。
+                    return
+                image = frame()
+                if expected is None:
+                    if read_back(image) != balance:
+                        raise RuntimeError('点击前原页面或精力变化，未打开补充页')
+                elif read(image, task) != expected:
+                    raise RuntimeError('点击前稳定剂选择或数量变化，停止使用')
+                check()  # 取帧和识别期间也可能撤销授权。
+            except Exception as error:
+                if expected is None:
+                    open_refusal = error  # 驱动尚处于按下前核验，只有此时可撤销未发送记录。
+                raise
 
         check()
         native.click_client(name, where, last_look)
@@ -222,13 +238,10 @@ def replenish(task, native, lease, journal, guard, balance, point, *, detail_bal
         check()
         image = frame()
         state = read(image, task)
-        if state.page == 'unknown' and read_back is not None:
+        if state.page == 'unknown':
             reading = read_back(image)
             if reading:
                 return Refill('back', energy=Balance(*reading))
-        if state.page == 'unknown' and read_back is None and _text(image, task, (470, 268, 640, 318)) == '领取奖励':
-            if _text(image, task, (1040, 711, 1223, 813)) == '领取奖励':
-                return Refill('back', energy=parse_balance(_text(image, task, (1742, 34, 1841, 83))))
         return state
 
     def stable(until, accept):
@@ -243,8 +256,9 @@ def replenish(task, native, lease, journal, guard, balance, point, *, detail_bal
         raise RuntimeError('未确认紫色稳定剂或补充结果，停止操作')
 
     journal.assert_clear()
-    if offer_balance is not None and offer_balance(frame()) != balance:
-        raise RuntimeError('住宿激励弹窗或精力变化，未点击')
+    check()
+    if read_back(frame()) != balance:
+        raise RuntimeError('原页面或精力变化，未打开补充页')
     check()
     # 点领奖也可能恰逢自然恢复而直接扣费。先记账，未核实弹窗前不允许第二次点击。
     token = journal.begin(ActionPlan('training', 'energy_potion', 'amount', 'energy_confirm',
@@ -252,10 +266,11 @@ def replenish(task, native, lease, journal, guard, balance, point, *, detail_bal
     if not token:
         raise RuntimeError('未取得体力药使用记录')
     try:
-        click('energy_reward_open' if reward else 'energy_plus', point)
+        click('energy_reward_open' if reward else 'energy_plus', point, None)
         before = stable(monotonic()+6, lambda v: v.page == 'choose')
-    except Exception:
-        journal.mark_uncertain(token, '未确认进入补充页，请核对精力和奖励，不重复点击')
+    except Exception as error:
+        if error is not open_refusal or not journal.withdraw_unsent(token):
+            journal.mark_uncertain(token, '未确认进入补充页，请核对精力和奖励，不重复点击')
         raise
     if (not before.energy or before.energy.cap != balance.cap
             or not 0 <= before.energy.amount - balance.amount <= 1):
@@ -268,7 +283,9 @@ def replenish(task, native, lease, journal, guard, balance, point, *, detail_bal
     try:
         if observe() != before:
             raise RuntimeError('稳定剂选中状态或余额变化，未确认')
+        check()
         run._sp_bottles = used + 1
+        reserved = True
         click('energy_choose', (1131, 763), before)
         deadline = monotonic()+15
         submitted = False
@@ -282,7 +299,7 @@ def replenish(task, native, lease, journal, guard, balance, point, *, detail_bal
                 click('energy_confirm', (1131, 719), state)
             elif state.page == 'obtained' and not dismissed:
                 dismissed = True
-                click('energy_obtained', (960, 900))
+                click('energy_obtained', (960, 900), state)
             elif (state.page in ('choose', 'back') and state.energy and state.energy.cap == balance.cap
                   and GAIN <= state.energy.amount - before.energy.amount <= GAIN+1
                   and (state.page == 'back' or state.owned == before.owned-1)):
@@ -297,16 +314,16 @@ def replenish(task, native, lease, journal, guard, balance, point, *, detail_bal
     if state.page == 'choose':
         if observe() != state:
             raise RuntimeError('补充页面变化，未点击关闭')
-        click('energy_close', (1449, 294))
+        click('energy_close', (1449, 294), state)
         until = monotonic()+10
         while monotonic() < until:
             image = frame()
-            if read(image, task).page == 'obtained' and not dismissed:
+            screen = read(image, task)
+            if screen.page == 'obtained' and not dismissed:
                 dismissed = True
-                click('energy_obtained', (960, 900))
-            x = 1742 if reward else point[0]-111
-            returned = read_back(image) if read_back else parse_balance(_text(image, task, (x, 34, x+99, 83)))
-            if returned == state.energy:
+                click('energy_obtained', (960, 900), screen)
+                continue
+            if screen.page == 'unknown' and read_back(image) == state.energy:
                 return state.energy.amount
             task.sleep(.15)
         raise RuntimeError('用药后未确认返回，停止')
