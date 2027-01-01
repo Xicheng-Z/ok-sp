@@ -150,6 +150,9 @@ PENDING_KINDS = (Kind.SUBMITTED, Kind.UNCLEAR)
 QUIET_KINDS = (Kind.VERIFIED, Kind.FINISHED)
 PENDING_ACTION = '没看清结果，本轮跳过。'
 NO_RECORD_ACTION = NO_RECORD_DAILY = GLOBAL_PENDING_ACTION = PENDING_ACTION
+# 花精力或空闲行程的项目。没看清的那笔只在本轮记着，重新启动后不再知道（#974），所以要先告诉玩家。
+_PAID = re.compile(r'历练|重案回顾|希尔伯特旅馆|旅馆宝箱|咖啡|红藤秘弈|骑术|刷狼人')
+MAYBE_PAID = '这笔可能已经扣了。重新启动会从头计数，启动前先在游戏里核对余额和奖励。'
 _ACTIONS = {
     Kind.FOCUS: '把游戏窗口切回前台并移开遮挡，看清停留的画面后再决定是否继续',
     Kind.TAKEOVER: '看清停留的画面，需要继续时再手动启动',
@@ -206,6 +209,13 @@ class Failure:
     def quiet(self) -> bool:
         return self.kind in QUIET_KINDS and not self.pending and not self.notice  # 另有需核验的项目时仍要提示
 
+    @property
+    def warning(self) -> str:
+        """付费项目没看清结果时的提醒。没有点击、没有执行的，以及只花局内货币的商店不算。"""
+        names = [name for name in (self.task, self.step, self.also) if name]
+        paid = self.pending and self.kind not in (Kind.NOT_SUBMITTED, Kind.NOT_RUN) and '局内商店' not in self.step
+        return MAYBE_PAID if paid and _PAID.search(' '.join(names)) else ''
+
     def brief(self) -> str:
         extra = f'（{self.retries}）' if self.retries else ''
         return f'{self.kind.value}：{redact(self.reason, 80)}{extra}'
@@ -216,9 +226,10 @@ class Failure:
         if self.pending and self.kind not in (Kind.TAKEOVER, Kind.FOCUS, Kind.TIMEOUT):
             subject = self.step if self.task == '一键日常' and self.step else place
             if MISSED_REWARD in self.reason:
-                return f'{redact(subject, 70)}，{MISSED_REWARD}，本轮不再领奖。'
-            return f'{redact(subject, 70)}没看清结果，本轮跳过。'
-        return f'{place}｜{self.brief()}｜建议：{self.suggestion()}'
+                return f'{redact(subject, 70)}，{MISSED_REWARD}，本轮不再领奖。{self.warning}'
+            return f'{redact(subject, 70)}没看清结果，本轮跳过。{self.warning}'
+        said = f'{place}｜{self.brief()}｜建议：{self.suggestion()}'
+        return f"{said.rstrip('。')}。{self.warning}" if self.warning else said
 
     def suggestion(self) -> str:
         if self.notice and self.kind in QUIET_KINDS and not self.pending:
@@ -232,7 +243,7 @@ class Failure:
         rows = [('状态', self.kind.value), ('停在', redact(self.step, 60) or '未确定'), ('原因', redact(self.reason, DETAIL_LIMIT)),
                 ('首次原因', redact(self.first, DETAIL_LIMIT)), ('次数', self.retries),
                 ('另有未确认', redact(self.also, DETAIL_LIMIT)),
-                ('建议', self.suggestion())]
+                ('建议', self.suggestion()), ('提醒', self.warning)]
         return [f'{name}：{value}' for name, value in rows if value]
 
     def report(self) -> str:
