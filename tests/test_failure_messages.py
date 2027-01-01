@@ -14,7 +14,7 @@ from unittest.mock import patch
 import numpy as np
 
 from src import tasks
-from src.daily_flow import activities
+from src.daily_flow import activities, failure as messages
 from src.daily_flow.actions import ActionGateway, WindowLeaseManager
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.journal import ActionJournal, NoPendingJournal, PendingOperationError
@@ -413,14 +413,14 @@ class MaybePaidTests(unittest.TestCase):
     """#1015：付费领取没看清结果时，提醒重新启动前先核对，不锁定也不写文件。"""
     NOTICE = '这笔可能已经扣了'
 
-    def failure(self, task, step='', kind=failure.Kind.UNCLEAR, **fields):
-        return failure.Failure(task, step, kind, '无法确认刚才的操作是否已发出', **{'pending': True, **fields})
+    def failure(self, task, step='', kind=messages.Kind.UNCLEAR, **fields):
+        return messages.Failure(task, step, kind, '无法确认刚才的操作是否已发出', **{'pending': True, **fields})
 
     def test_paid_claims_warn_before_a_restart(self):
         for task, step in (('自动历练', '领奖'), ('一键日常', '历练 · 按培养目标 · 燃烧实验'), ('一键日常', '重案回顾'),
                            ('希尔伯特旅馆', '旅馆宝箱'), ('咖啡工坊', '结算领奖'), ('红藤秘弈', '结算领奖'), ('一键日常', '自动刷狼人')):
-            for kind in (failure.Kind.UNCLEAR, failure.Kind.SUBMITTED, failure.Kind.TAKEOVER, failure.Kind.FOCUS,
-                         failure.Kind.TIMEOUT):
+            for kind in (messages.Kind.UNCLEAR, messages.Kind.SUBMITTED, messages.Kind.TAKEOVER, messages.Kind.FOCUS,
+                         messages.Kind.TIMEOUT):
                 with self.subTest(task=task, step=step, kind=kind):
                     found = self.failure(task, step, kind)
                     self.assertEqual(found.headline().count(self.NOTICE), 1)
@@ -430,17 +430,17 @@ class MaybePaidTests(unittest.TestCase):
 
     def test_free_unsent_or_settled_items_do_not_warn(self):
         for found in (self.failure('一键日常', '邮件'), self.failure('一键日常', '城市地产'),
-                      self.failure('一键日常', '自动历练', failure.Kind.NOT_SUBMITTED),
-                      self.failure('一键日常', '自动历练', failure.Kind.NOT_RUN),
-                      self.failure('自动历练', '领奖', failure.Kind.STOPPED, pending=False),
-                      self.failure('自动历练', '本轮结束', failure.Kind.VERIFIED, pending=False),
+                      self.failure('一键日常', '自动历练', messages.Kind.NOT_SUBMITTED),
+                      self.failure('一键日常', '自动历练', messages.Kind.NOT_RUN),
+                      self.failure('自动历练', '领奖', messages.Kind.STOPPED, pending=False),
+                      self.failure('自动历练', '本轮结束', messages.Kind.VERIFIED, pending=False),
                       self.failure('红藤秘弈', '局内商店')):
             with self.subTest(step=found.step, kind=found.kind):
                 self.assertNotIn(self.NOTICE, found.headline() + found.report())
 
     def test_paid_item_named_next_to_another_failure_still_warns(self):
-        top = failure.Failure('一键日常', '邮件', failure.Kind.UNRECOGNIZED, '没有读清')
-        found = failure.with_claims(top, [self.failure('一键日常', '自动历练')], False)
+        top = messages.Failure('一键日常', '邮件', messages.Kind.UNRECOGNIZED, '没有读清')
+        found = messages.with_claims(top, [self.failure('一键日常', '自动历练')], False)
         self.assertEqual(found.headline().count(self.NOTICE), 1)
 
 
