@@ -852,7 +852,7 @@ def _blocker_snapshot(path: Path) -> PendingRecord:
                              '已阻止所有新的自动输入。请恢复 configs 目录的读取权限后刷新。')
     created, released = '', ''
     try:
-        data = json.loads(path.read_bytes()[:_MAX_RECORD_BYTES].decode('utf8'))
+        data = json.loads((_read_capped(path) or b'').decode('utf8'))
         if isinstance(data, dict):
             value = data.get('created_at')
             created = value if _valid_time(value) else ''
@@ -1238,7 +1238,7 @@ def _exists(path: Path) -> bool | None:
 
 def _guard_data(guard: Path) -> dict | None:
     try:
-        data = json.loads(guard.read_bytes()[:_MAX_RECORD_BYTES].decode('utf8'))
+        data = json.loads((_read_capped(guard) or b'').decode('utf8'))
     except (OSError, ValueError, RecursionError):
         return None
     names = data.get('record_files', []) if isinstance(data, dict) else None
@@ -1260,7 +1260,7 @@ def _verified_archive_hashes(folder: Path) -> set[str]:
         return hashes  # 列不出归档目录：不据此判定已解决，标记继续阻止
     for result in results:
         try:
-            data = json.loads(result.read_bytes()[:_MAX_RECORD_BYTES].decode('utf8'))
+            data = json.loads((_read_capped(result) or b'').decode('utf8'))
         except (OSError, ValueError, RecursionError):
             continue
         if (isinstance(data, dict) and data.get('status') == '已归档' and isinstance(data.get('sha256'), str)
