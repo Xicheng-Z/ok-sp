@@ -683,16 +683,86 @@ class WeeklyRunnerFlowTests(_FakeGameCase):
         self.game.title = wr.DUNGEONS[0]
         result = self._run(重案回顾副本=wr.DUNGEONS[1])
         self.assertIs(result.status, ModuleStatus.FAILED)
-        self.assertIs(result.returned_home, False)
         self.assertIn('不符', result.note)
         self.assertEqual(self._clicks(), ['weekly_category', 'weekly_card'])
-        self.assertEqual(self.game.state, 'detail')
+        # 还没开战：退回大世界，只放弃周本，不停后面的项目。
+        self.assertIs(result.returned_home, True)
+        self.assertIs(self.module.halt_on_failure, False)
+        self.assertEqual(self.game.state, 'world')
+
+    def test_entry_that_stays_unreadable_gives_up_only_the_weekly(self):
+        words = self._read
+        with patch.object(runner, '_read', side_effect=lambda task, frame, region: (
+                [] if tuple(region) == runner.DETAIL_ENTER else words(task, frame, region))):
+            result = self._run()
+        self.assertIs(result.status, ModuleStatus.FAILED)
+        self.assertIn('进入历练前复核失败', result.note)
+        self.assertEqual(self._clicks(), ['weekly_category', 'weekly_card'])
+        self.assertIs(result.returned_home, True)
+        self.assertIs(self.module.halt_on_failure, False)
+
+    def test_one_frame_that_looks_like_the_world_is_not_home(self):
+        self.game.title = wr.DUNGEONS[0]
+        self.native.send_reward_esc = lambda guard: guard()     # 一直停在详情页
+        original, seen = self.task.executor.next_frame, [0]
+
+        def frame():
+            current = original()
+            if current.state == 'detail':
+                seen[0] += 1
+                if seen[0] % 7 == 0:
+                    current.state = 'world'
+            return current
+
+        self.task.executor.next_frame = frame
+        result = self._run(重案回顾副本=wr.DUNGEONS[1])
+        self.assertIs(result.returned_home, False)
+        self.assertIs(self.module.halt_on_failure, True)
+
+    def test_stage_changed_during_the_last_look_is_not_entered(self):
+        words, enters = self._read, [0]
+
+        def read(task, frame, region):
+            if tuple(region) == runner.DETAIL_ENTER:
+                enters[0] += 1
+                if enters[0] == 1:
+                    self.game.stage = '一阶'        # 玩家这时改选了别的阶段
+                    return []
+            return words(task, frame, region)
+
+        with patch.object(runner, '_read', side_effect=read):
+            result = self._run(重案回顾阶段='三阶')
+        self.assertIs(result.status, ModuleStatus.FAILED)
+        self.assertNotIn('weekly_enter', self._clicks())
+
+    def test_last_look_that_takes_too_long_is_not_used(self):
+        now, values = [0.], iter([False, True, True, True])
+        task = SimpleNamespace(sleep=lambda seconds: now.__setitem__(0, now[0]+seconds))
+
+        def sample(cost):
+            now[0] += cost
+            return next(values)
+
+        with patch.object(runner, 'monotonic', lambda: now[0]):
+            self.assertFalse(runner._still(task, lambda: sample(2.), True))
+            values = iter([False, True, True])
+            self.assertTrue(runner._still(task, lambda: sample(.1), True))
+            values = iter([True]*9)
+            self.assertFalse(runner._still(task, lambda: sample(4.), True))      # 第一眼就对上，但画面已经旧了
+
+    def test_entry_failure_that_cannot_get_home_still_stops_the_round(self):
+        self.game.title = wr.DUNGEONS[0]
+        self.native.send_reward_esc = lambda guard: guard()     # 按了没有反应
+        result = self._run(重案回顾副本=wr.DUNGEONS[1])
+        self.assertIs(result.returned_home, False)
+        self.assertIs(self.module.halt_on_failure, True)
 
     def test_missing_todo_after_f2_times_out_without_further_input(self):
         self.game.f2_works = False
         result = self._run()
         self.assertIs(result.status, ModuleStatus.FAILED)
-        self.assertIs(result.returned_home, False)
+        self.assertIs(result.returned_home, True)       # 一直在大世界，不用按 Esc
+        self.assertIs(self.module.halt_on_failure, False)
         self.assertIn('F2', result.note)
         self.assertEqual(self.native.calls, [('key', 'f2'),
                                               ('click', 'weekly_training_tab',
@@ -945,6 +1015,65 @@ class WeeklyClaimTests(_FakeGameCase):
         self.assertEqual(self.game.state, 'panel')
         self.assertEqual(self.game.claim_clicks, 0)
         self.assertFalse(self.gateway.journal.has_pending())
+
+    def test_any_single_unread_frame_changes_nothing(self):
+        """从进本到领完奖，逐张抹掉一张画面：点的东西和结果都不变。领完直接回大世界时也一样。"""
+        def run(skip, **fields):
+            self.setUp()
+            taken, original = [0], self.task.executor.next_frame
+
+            def frame():
+                current = original()
+                if self.game.result_clicks and current.state == 'detail':
+                    current.state = 'claim_return_detail'
+                if taken[0] == skip:
+                    current = SimpleNamespace(shape=current.shape, state='blank', percent=None, mean=lambda: 100.)
+                taken[0] += 1
+                return current
+
+            self.task.executor.next_frame = frame
+            result = self._run_claim(**fields)
+            return result, [call for call in self.native.calls if call[0] != 'activity'], taken[0]
+
+        with patch('src.daily_flow.mode_prompt.dialog_buttons', return_value=False):
+            for fields in ({}, {'result_returns_detail': False}):
+                whole, calls, frames = run(-1, **fields)
+                self.assertIs(whole.status, ModuleStatus.COMPLETED, whole.note)
+                for skip in range(frames):
+                    with self.subTest(skip=skip, **fields):
+                        result, now, _ = run(skip, **fields)
+                        self.assertIs(result.status, ModuleStatus.COMPLETED, result.note)
+                        self.assertEqual(now, calls)
+
+    def test_panel_energy_that_appears_late_is_waited_for(self):
+        reads, words = [0], self._read
+
+        def read(task, frame, region):
+            if frame.state == 'panel' and tuple(region) == runner.PANEL_ENERGY_REGION:
+                reads[0] += 1
+                if reads[0] <= 4:
+                    return []
+            return words(task, frame, region)
+
+        with patch.object(runner, '_read', side_effect=read):
+            result = self._run_claim()
+        self.assertIs(result.status, ModuleStatus.COMPLETED, result.note)
+        self.assertEqual(self.game.claim_clicks, 1)
+
+    def test_panel_that_keeps_changing_is_never_confirmed(self):
+        reads, words = [0], self._read
+
+        def read(task, frame, region):
+            if frame.state == 'panel' and tuple(region) == runner.PANEL_ENERGY_REGION:
+                reads[0] += 1
+                return [SimpleNamespace(text=f'{100+reads[0] % 2}/240', x=.93, y=.055)]
+            return words(task, frame, region)
+
+        with patch.object(runner, '_read', side_effect=read):
+            result = self._run_claim()
+        self.assertIs(result.status, ModuleStatus.UNCONFIRMED)
+        self.assertIn('复核面板不一致', result.note)
+        self.assertEqual(self.game.claim_clicks, 0)
 
     def test_unreadable_energy_stops_without_confirm(self):
         result = self._run_claim(energy=None)

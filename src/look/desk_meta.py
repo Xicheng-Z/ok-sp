@@ -86,6 +86,21 @@ def summary(task, translate=None):
     return translate(text) if translate is not None else text
 
 
+def supply_summary(config: dict) -> str:
+    """只列一键日常当前生效的共享限制和历练每轮用药上限。"""
+    from src.daily_flow import reward_budget as budget
+    from src.daily_flow.modules import energy_refill
+
+    shared = config.get(budget.ENABLED) is True
+    energy = (f'本次最多花 {config.get(budget.ENERGY_LIMIT, 0)} 精力 · 至少留 {config.get(budget.ENERGY_RESERVE, 0)}'
+              if shared else '各玩法按自己设置花精力')
+    text = f'精力与补给 · {energy} · 历练体力药 {energy_refill.allowed(config)} 瓶'
+    limit, reserve = config.get(budget.TRIP_LIMIT, 0), config.get(budget.TRIP_RESERVE, 0)
+    if shared and (limit or reserve):
+        text += f' · 空闲行程最多花 {limit}，至少留 {reserve}'
+    return text
+
+
 SYMBOL = {
     '重案回顾精力消耗': 'bolt', '重案回顾阶段': 'bars',
     '按培养目标选副本': 'star', '历练目标': 'sword', '允许消耗精力领奖': 'bolt', '领取倍率': 'coins', '领奖倍率': 'coins',

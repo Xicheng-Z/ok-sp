@@ -329,12 +329,118 @@ class CoffeeJoinedTest(unittest.TestCase):
         with patch.dict(END, {'stars': (0, 0)}):
             shop, said = self.join(2)
         self.assertEqual((said, shop.clicks), ('未确认本关通关，不自动进入下一关', []))
+        self.assertGreaterEqual(shop.now, 5.0)
         with patch(__name__+'.COSTS', (5,)*7):
             shop, said = self.join(2)
         self.assertEqual((said, shop.clicks), ('到达结算页，未领取。本轮核验消耗 0 点空闲行程', []))
         for off in ({'通关后进入下一关': False}, {'当前关为末关': True}):
             with self.subTest(off):
                 self.assertEqual(self.join(2, **off)[0].clicks, [])
+
+    def test_waits_for_stars_animation_then_continues_without_duplicate_click(self):
+        """标题先出、星星动画滞后几帧出现时，不立刻放弃，也不重复点击。"""
+        shop = Shop(4, cleared=True, page='list')
+        stars_misses = [2]
+        orig_hit = shop.hit
+
+        def delayed_stars(name, *args, **kwargs):
+            if name == 'sp_auto_coffee_stars' and shop.page == 'full' and shop.stage == 4 and stars_misses[0] > 0:
+                stars_misses[0] -= 1
+                return None
+            return orig_hit(name, *args, **kwargs)
+
+        shop.hit = delayed_stars
+        said = shop.run()
+        self.assertEqual(said, self.FINAL)
+        self.assertEqual(shop.started, [4, 5, 6])
+        self.assertEqual(sum(1 for page, _ in shop.clicks if page == 'full'), 2)
+
+    def test_stars_wait_does_not_extend_on_frame_flicker(self):
+        """等星星动画期间夹杂黑屏闪烁，同一步骤仍共用 5 秒截止时间。"""
+        player = coffee.Player()
+        player.campaign_level = 2
+        player.campaign_played = True
+        player.next_was_locked = False
+        now = [100.0]
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        task = NS(config={'通关后进入下一关': True, '领取次数': 0, '当前关为末关': False})
+
+        def hit_no_stars(name, *args, **kwargs):
+            return (959, 202) if name == 'coffee_complete' else None
+
+        with patch.object(coffee, 'monotonic', lambda: now[0]):
+            self.assertEqual(player.step(frame, task, hit_no_stars), {'page': 'transition'})
+            now[0] = 102.0
+            self.assertEqual(player.step(frame, task, lambda *a, **k: None), {'page': 'unknown'})
+            now[0] = 104.5
+            self.assertEqual(player.step(frame, task, hit_no_stars), {'page': 'transition'})
+            now[0] = 105.0
+            self.assertEqual(player.step(frame, task, hit_no_stars),
+                             {'page': 'stuck', 'label': '未确认本关通关，不自动进入下一关'})
+
+    def test_stars_wait_does_not_reset_on_single_frame_stars_flicker(self):
+        """单帧亮起星星（无论是否读到跳过按钮）不重置 5 秒截止时间；真正进入下一步后才重置。"""
+        player = coffee.Player()
+        player.campaign_level = 2
+        player.campaign_played = True
+        player.next_was_locked = False
+        now = [100.0]
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        task = NS(config={'通关后进入下一关': True, '领取次数': 0, '当前关为末关': False}, ocr=Mock())
+
+        def hit_no_stars(name, *args, **kwargs):
+            return (959, 202) if name == 'coffee_complete' else None
+
+        def hit_stars_only(name, *args, **kwargs):
+            return {'coffee_complete': (959, 202), 'coffee_stars': (1046, 248)}.get(name)
+
+        def hit_stars_with_skip(name, *args, **kwargs):
+            return {'coffee_complete': (959, 202), 'coffee_stars': (1046, 248), 'coffee_skip': (618, 990)}.get(name)
+
+        with patch.object(coffee, 'monotonic', lambda: now[0]), \
+             patch.object(coffee, 'read_region_words', return_value=('跳过并退出',)):
+            self.assertEqual(player.step(frame, task, hit_no_stars), {'page': 'transition'})
+            now[0] = 102.0
+            self.assertEqual(player.step(frame, task, hit_stars_only), {'page': 'transition'})
+            now[0] = 103.0
+            self.assertEqual(player.step(frame, task, hit_no_stars), {'page': 'transition'})
+            now[0] = 104.5
+            exiting = player.step(frame, task, hit_stars_with_skip)
+            self.assertEqual(exiting['page'], 'campaign_exit')
+            now[0] = 105.0
+            self.assertEqual(player.step(frame, task, hit_no_stars),
+                             {'page': 'stuck', 'label': '未确认本关通关，不自动进入下一关'})
+            # 真正点击进入下一步后，下一关重新获得完整 5 秒窗口。
+            player.after_click(exiting, task)
+            player.after_click({'page': 'list', 'level': 3, 'next_locked': False}, task)
+            player.campaign_played = True
+            now[0] = 110.0
+            self.assertEqual(player.step(frame, task, hit_no_stars), {'page': 'transition'})
+            now[0] = 114.5
+            self.assertEqual(player.step(frame, task, hit_no_stars), {'page': 'transition'})
+            now[0] = 115.0
+            self.assertEqual(player.step(frame, task, hit_no_stars),
+                             {'page': 'stuck', 'label': '未确认本关通关，不自动进入下一关'})
+
+    def test_alternating_stars_flicker_stops_within_limit_in_run_activity(self):
+        """结算页星星隔帧闪烁时，run_activity 不会点击也不会突破 5 秒上限。"""
+        shop = Shop(2, cleared=True, page='making')
+        shop.arrive_at_result()
+        orig_hit = shop.hit
+        checks = [0]
+
+        def flicker_stars(name, *args, **kwargs):
+            if name == 'sp_auto_coffee_stars' and shop.page == 'full':
+                checks[0] += 1
+                if checks[0] % 2 == 1:
+                    return None
+            return orig_hit(name, *args, **kwargs)
+
+        shop.hit = flicker_stars
+        said = shop.run()
+        self.assertEqual(said, '未确认本关通关，不自动进入下一关')
+        self.assertEqual(shop.clicks, [])
+        self.assertLess(shop.now, 7.0)
 
 
 class CoffeePriceTest(unittest.TestCase):

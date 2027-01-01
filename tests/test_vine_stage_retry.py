@@ -292,7 +292,7 @@ class StageBeginRetryTests(_Flow):
             patch('src.daily_flow.modules.vine_roles.next_role_arrow', return_value=(1848, 533)),
         ])
 
-        self.assertIn('红藤点击前复核未通过', result)
+        self.assertIn('出现确认提示', result)
         self.assertEqual(self.keys(), ['vine_next_role', 'activity_challenge', 'activity_stage'])
 
     def test_stage_begin_retry_exhausted_stops_with_screenshot_and_failure_cause(self):

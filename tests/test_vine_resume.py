@@ -296,7 +296,7 @@ class ResumeTests(unittest.TestCase):
         self.enterContext(patch.object(vine_shop, '_all_offers', new=lambda *a, **kw: [
             replace(wanted, owned=4, clues=29)]))
         self.enterContext(patch.object(vine_sale, 'execute_sale', new=lambda *a, **kw: 29))
-        self.enterContext(patch.object(vine_shop, '_buy_one', new=lambda *a: (True, {})))
+        self.enterContext(patch.object(vine_shop, '_buy_one', new=lambda *a, **kw: (True, {})))
         receipts = []
 
         def verified():

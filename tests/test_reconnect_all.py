@@ -618,6 +618,8 @@ class ReconnectTests(unittest.TestCase):
         def sleep(seconds):
             self.assertFalse(case.game.walking)
             g.sleep(seconds)
+            if case.clock[0] < case.game.loaded_at:     # 读盘画面按用例自己的时钟结束
+                case.clock[0] += seconds
 
         case.task.sleep, case.task.info_set = sleep, g.info_set
         return case
