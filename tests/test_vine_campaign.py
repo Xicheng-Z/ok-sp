@@ -101,6 +101,36 @@ class CampaignTests(unittest.TestCase):
         self.simulate([self.end]*3)
         self.assertFalse(self.inputs)
 
+    def test_one_unread_frame_before_or_after_any_click_changes_nothing(self):
+        """一局通关后换下一位角色，逐张抹掉一张画面：点的东西和结果都不变。"""
+        from src.daily_flow.modules.vine_roles import AUTO_ROLE_OPTION
+        first = dict(page='challenge', label='挑战红蔷薇', chapter=(1, 8), chapter_progress=(7, 8), click=(1680, 940))
+        skip = dict(page='skip_reward', label='跳过行程奖励', click=(799, 989))
+        leave = dict(page='exit_win', label='退出结算，前往下一关', click=(799, 989))
+        done = dict(first, chapter_progress=(8, 8))
+        other = dict(first, label='挑战阿芙', chapter=(2, 3), chapter_progress=(0, 3))
+        order = [first, skip, leave, done, other, dict(page='stuck', label='结束')]
+        for broken in (dict(page='unknown'), dict(page='stuck', label='角色归属没读清', role_unlocked=None)):
+            expected = None
+            for skipped in (-1, *range(1, 26)):       # 第一张决定要不要走进活动，不在这里测
+                with self.subTest(broken=broken['page'], skipped=skipped):
+                    self.setUp()
+                    self.settings[AUTO_ROLE_OPTION] = True
+                    taken = [0]
+
+                    def frames():
+                        # 点了才换页：第几页由已经发出的点击数决定。
+                        while True:
+                            taken[0] += 1
+                            yield broken if taken[0]-1 == skipped else order[min(len(self.inputs), len(order)-1)]
+
+                    with patch('src.daily_flow.modules.vine_roles.next_role_arrow', return_value=(1848, 533)):
+                        result = self.simulate(frames())
+                    if expected is None:
+                        expected = list(self.inputs), result
+                        self.assertEqual(len(self.inputs), 5)
+                    self.assertEqual((self.inputs, result), expected)
+
     def test_reward_cannot_replace_retry_on_hover(self):
         changed = dict(self.end, again=(1213, 989))
         with self.assertRaises(RuntimeError):
@@ -539,7 +569,7 @@ class SettlementCampaignTests(unittest.TestCase):
             with self.subTest(name):
                 game = self.play([*self.ENTER, self.preview(), self.items(), 'challenge'], on_hover=hover)
                 self.assertEqual(game.keys, ['challenge', 'stage', 'round', 'skip_reward'])
-                self.assertIn('复核未通过', game.result)
+                self.assertRegex(game.result, '复核未通过|未确认活动画面')
 
     def test_animation_must_settle_for_two_new_frames(self):
         # 退出文字隔帧出现，始终没有连续两帧。

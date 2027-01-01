@@ -66,6 +66,11 @@ class _VineRecheckMiss(Exception):
     """发送前复核帧仍在同页或过渡（回合胜利提示闪动、位置微移；入口页单帧证据暂缺）：本次不点，继续观察。"""
 
 
+class _VineUnread(_VineRecheckMiss):
+    """发送前那一眼没认清。本次不点，只等原来那一页重新出现；先出现别的页面就停下，不按新页面继续。"""
+
+
+UNREAD_PAGES = ('unknown', 'transition', 'stuck')
 # 回合胜利发送前复核连续未通过的上限；超过即停止，不点击。
 VINE_RECHECK_MISSES = 3
 # 红藤角色页、关卡页证据暂缺（按钮偏移、过渡动画、单帧 OCR 漏读）时读取新帧的上限（#61）。
@@ -366,6 +371,9 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
         task.vine_hand_count = None
         task.vine_paid_receipt = False
     previous = last_click = None
+    doubt, look = None, 0       # 上一张画面里想停下的原因，和看到第几张
+    awaited = None              # 点击前没认清或断过线的页面。点成之前先出现别的页面就停下
+    awaited_claim = False       # 只是断线或切出过：换成别的页面照常处理，只有能领奖的结算页要停
     starting = True
     pending_hand = None
     # 新手牌已确认、本程序在这手牌上尚未发出任何点击。确认到首次点击按当前选牌计时（自确认起 18 秒）。
@@ -565,6 +573,15 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
             # ok-script 保存时经 screenshot_processor 遮挡一次，这里交原始帧。
             save(name='红藤未识别', frame=frame)
 
+    def sure(reason):
+        """一张画面就要停下时先再看一张：紧接着的下一张还是同一个原因，才真的停。"""
+        nonlocal doubt, previous
+        if doubt == (reason, look-1):
+            return True
+        doubt, previous = (reason, look), None
+        task.sleep(.12)
+        return False
+
     def wait_retry():
         nonlocal previous
         previous = None
@@ -641,6 +658,13 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
         if settlement_sent and (state['page'], state.get('label')) == ('stage', '结算'):
             state = entry_gap('stage', '按钮', '已点过一次结算，关卡页仍在等待结算')
         page = state['page']
+        look += 1
+        if (awaited is not None and page not in UNREAD_PAGES and (page, state.get('chapter')) != awaited
+                and (not awaited_claim or page == 'result')):
+            reason = f'红藤点击前复核未通过：{awaited[0]} → {page}，角色 {awaited[1]} → {state.get("chapter")}，未点击'
+            if sure(reason):
+                return reason
+            continue
         stage_begin = mode == 'vine' and page == 'stage' and state.get('label') == '开始竞秘'
         if last_click == ('stage', '开始竞秘') and stage_retry_target is not None:
             # 证据中断后只等自然入局，不再补点。保留首点目标，仍能识别后续明确的变更。
@@ -750,12 +774,22 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                             return
                         recent=recheck()
                         now_state = read_state(recent, matcher(recent))
+                        if now_state.get('page') in UNREAD_PAGES:
+                            raise _VineUnread
                         if (now_state.get('page')!='challenge' or now_state.get('chapter')!=chapter
                                 or now_state.get('chapter_progress')!=progress
                                 or not same_arrow(next_role_arrow(recent), arrow)):
                             raise RuntimeError('未复核当前角色通关与右箭头，未切换')
                     try:
                         native.click_client('vine_next_role',arrow,role_guard)
+                    except _VineUnread:
+                        # 还没点：重新凑两张稳定画面再试，从第一次要切换算起最多 6 秒。
+                        if monotonic()-role_flow.since >= 6:
+                            return '未复核当前角色通关与右箭头，未切换'
+                        awaited, awaited_claim = (page, chapter), False
+                        role_flow.arm = previous = None
+                        task.sleep(.22)
+                        continue
                     except WindowTemporarilyBlocked as blocked:
                         if stop := pause_window(blocked):
                             return stop
@@ -763,6 +797,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                     except Reconnected:
                         continue
                     role_flow.dispatch(chapter,monotonic())
+                    awaited = None
                     entry_misses = 0
                     entry_arrived = True
                     task.info_set('红藤挑战角色','已点击下一位角色，等待核对角色和解锁进度')
@@ -777,14 +812,18 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
             allowed = {'reward': ('skip_reward','exit_win'), 'skipped': ('skip_reward','exit_win'),
                        'exited': ('exit_win','challenge','stage'), 'select': ('challenge','stage')}
             if page not in allowed[advancing]:
-                return '未确认通关后的下一步，已停止切关'
+                if sure('未确认通关后的下一步，已停止切关'):
+                    return '未确认通关后的下一步，已停止切关'
+                continue
             chapter = state.get('chapter', (1, 8))
             if page in ('challenge', 'stage'):
                 confirmed_chapter = getattr(player, 'chapter', None)
                 if confirmed_chapter is None:
                     return '本局开始前未确认挑战角色，已退出结算，不自动开启另一挑战'
                 if confirmed_chapter != chapter:
-                    return '结算后角色已切换，未开启另一挑战'
+                    if sure('结算后角色已切换，未开启另一挑战'):
+                        return '结算后角色已切换，未开启另一挑战'
+                    continue
             count_in_chapter = chapter[1]
             progress = state.get('chapter_progress')
             if page == 'challenge' and progress and progress[0] == progress[1]:
@@ -801,12 +840,22 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                             return
                         probe = recheck()
                         new_state = read_state(probe, matcher(probe))
+                        if new_state.get('page') in UNREAD_PAGES:
+                            raise _VineUnread
                         if (new_state.get('label') != '开始竞秘'
                                 or new_state.get('chapter', (1, 8)) != chapter
                                 or next_stage_selection(probe, count_in_chapter, allow_first=role_switched) != candidate):
                             raise RuntimeError('左栏下一关标记已变化，未点击')
                     try:
                         native.click_client('vine_next_stage_row', candidate, verify_stage_row)
+                    except _VineUnread:
+                        # 还没点：重新凑两张稳定画面再试，时限沿用下面的 8 秒。
+                        if monotonic() - changed >= 8:
+                            return '左栏下一关标记已变化，未点击'
+                        awaited, awaited_claim = (page, state.get('chapter')), False
+                        previous = stage_proposed = None
+                        task.sleep(.25)
+                        continue
                     except WindowTemporarilyBlocked as blocked:
                         if stop := pause_window(blocked):
                             return stop
@@ -815,6 +864,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                         continue
                     task.info_set('通关进度', '已选中左栏下一关，等待核对开始竞秘')
                     stage_selection_sent = True
+                    awaited = None
                     changed = monotonic()
                 stage_proposed = candidate
                 if monotonic() - changed >= 8:
@@ -1010,6 +1060,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
             task.sleep(.08)
             continue
         if page in ('stuck', 'lap_unknown', 'lap_done'):
+            if 'role_unlocked' in state and not sure(state['label']):
+                continue        # 切角色的过场里角色名可能读错一张
             return state['label']
         if rereads and (page != 'hand' or previous is not None):
             task.info_set('重新识别', f'已恢复 · 复核 {rereads} 次')
@@ -1571,6 +1623,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                             else:
                                 ok = False
                             if not ok:
+                                if current.get('page') in UNREAD_PAGES:
+                                    raise _VineUnread('结算按钮没读清')
                                 raise RuntimeError('红藤结算按钮变化，未重开')
                             return
                         if page == 'round' and current.get('page') == 'hand':
@@ -1602,6 +1656,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                             if observed != stage_retry_target:
                                 raise RuntimeError('新关卡选择已变化，未进入竞秘')
                         if not same_entry_action(state, current):
+                            if current.get('page') in UNREAD_PAGES:
+                                raise _VineUnread('画面没读清')
                             raise RuntimeError(f'红藤点击前复核未通过：{page} → {current.get("page")}，'
                                                f'角色 {state.get("chapter")} → {current.get("chapter")}，未点击')
                         if (advancing or stage_advance_retry is not None) and page == 'stage':
@@ -1621,6 +1677,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                         # 商店「下一回合」坐标区与结算领奖按钮重叠，按下前须复核仍在商店页且目标未变。
                         current = read_state(fresh, matcher(fresh))
                         guard()
+                        if current.get('page') in UNREAD_PAGES:
+                            raise _VineUnread('商店画面没读清')
                         if current.get('page') != 'shop' or current.get('click') != point:
                             raise RuntimeError(f'红藤点击前复核未通过：{page} → {current.get("page")}，'
                                                f'角色 {state.get("chapter")} → {current.get("chapter")}，未点击')
@@ -1630,10 +1688,16 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
             except WindowTemporarilyBlocked as blocked:
                 if stop := pause_window(blocked):
                     return stop
+                if mode == 'vine' and awaited is None:
+                    awaited, awaited_claim = (page, state.get('chapter')), True
                 continue
             except Reconnected:
+                if mode == 'vine' and awaited is None:
+                    awaited, awaited_claim = (page, state.get('chapter')), True
                 continue
             except _VineRecheckMiss as miss:
+                if isinstance(miss, _VineUnread):
+                    awaited, awaited_claim = (page, state.get('chapter')), False
                 if stage_begin and retry:
                     stage_retry_allowed = False
                 recheck_misses += 1
@@ -1646,6 +1710,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                 task.sleep(.06)
                 continue
             window_retry.clear()
+            awaited = None
             if sync_coffee:
                 list_candidate = dict(state) if page == 'list' and not retry else None
             recheck_misses = 0
@@ -1817,6 +1882,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
             window_retry.clear()
             last_click = previous = None
             changed = now
+            awaited = None
         else:
             previous = None
             if now-changed > (90 if page == 'loading' else 25):
