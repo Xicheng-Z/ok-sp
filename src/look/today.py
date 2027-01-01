@@ -16,7 +16,7 @@ from src.look.motion import LIGHT, OUT, PAGE, POP, SLIDE, Spring, clock, cut, mi
 TIGHT, LOOSE = (68, 47, 8), (82, 56, 11)
 HEAD, LEAST, MOST = 42, 300, 400    # 下面每组的名字占的高度，一张卡最窄、最宽
 WEEKLY = '自动重案回顾'
-DO = 58     # 「▶」离卡片右边多远；最右边那一格留给「›」
+DO = 82     # 单跑按钮和点击区域一起给「小窗 › / 整页 ›」留位，悬停时不挪动。
 TONES = dict(ok='success', look='warning', now='warning', none='text_secondary')
 
 
@@ -81,6 +81,14 @@ class Item(Tile):
     def full_page(self):
         """平时看得见的超过四条就进整页，四条以内开小窗；打开某一条才跟着出现的不算。"""
         return len(self.settings()) + (self.key == cp.AUTO) > 4
+
+    def open_hint(self) -> str:
+        board = self.owner
+        if board.running or board.desk.sheet or board.held:
+            return ''
+        if board.hovered is self or (board.focus is self and board.hasFocus()):
+            return '整页' if self.full_page() else '小窗'
+        return ''
 
     def wanted(self):
         config = self.owner.task.config
@@ -160,6 +168,15 @@ class Item(Tile):
         x = box.right() + mix(12, 14, m)
         cleared_k = cut(self.owner.triangle.x)
         room = rect.right() - x - mix(42 + (DO + 26 - 42) * cleared_k, 42, m)
+        hint = self.open_hint() if not turn and arrow > .01 else ''
+        if hint:
+            hint_width = wide(hint, 12)
+            p.setFont(font(12))
+            p.setPen(tone('text_secondary'))
+            p.setOpacity(whole * arrow * .85)
+            hint_x = rect.right() - 34 - hint_width
+            p.drawText(QRectF(hint_x, mid - 10, hint_width + 2, 20), LEFT, hint)
+            room = min(room, hint_x - x - 10)
         y = mix(mid - 11, mid - 23, m)
         if self.kind:
             y = mid - 22 - m
