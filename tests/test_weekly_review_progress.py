@@ -1,6 +1,8 @@
 """重案回顾的本机周进度。模拟战斗、到账和退页，使用临时账本。"""
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import json
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from src.daily_flow import consumption_plan as cp, plain, reward_budget
@@ -13,9 +15,10 @@ from tests import test_weekly_review_runner as fixtures
 from tests.test_plain import run_task
 
 A, B = wr.DUNGEONS
-RESET = datetime(2027, 1, 4, 5)
+TZ = timezone(timedelta(hours=8))
+RESET = datetime(2027, 1, 4, 5, tzinfo=TZ)
 BEFORE = RESET - timedelta(minutes=1)
-FULL = '本周已满 3/3 · 等周一刷新'
+FULL = '上次核对已领 3/3'
 KEY = '自动重案回顾'
 
 
@@ -27,6 +30,9 @@ class WeeklyProgressTests(fixtures._FakeGameCase):
             reward_budget.ENABLED: True, reward_budget.ENERGY_LIMIT: 60, reward_budget.ENERGY_RESERVE: 0,
         })
         self.gateway = ActionGateway(self.task, ActionJournal(self.ledger.path.with_name('pending.json')))
+        self.game.remaining = 3
+        self.native.identity = SimpleNamespace(path='C:/SilverPalaceLauncherCN/game.exe')
+        self.uid = self.enterContext(patch('src.daily_flow.ocr.uid', return_value='12345678'))
         self.battles = []
         self.native.click_client = self.click
         self.enterContext(patch.object(runner.combat, 'run_combat', side_effect=self.fight))
@@ -53,7 +59,74 @@ class WeeklyProgressTests(fixtures._FakeGameCase):
         with acquire_window_lease() as lease:
             return module.run(self.task, lease, self.gateway)
 
-    def test_three_separate_runs_resume_split_then_skip_until_monday_five(self):
+    def verified_reset(self):
+        # 合成的已知规则，仅验证换算逻辑，不是国服刷新时刻的证据。
+        self.enterContext(patch.dict(wr.SERVER_RESETS, {'cn': (TZ, 5)}))
+
+    def test_unknown_boundary_rechecks_full_and_new_week_in_game(self):
+        self.task.config[reward_budget.ENERGY_LIMIT] = 180
+        self.assertEqual(self.run_plan().verified_actions, 3)
+        self.native.calls.clear()
+        self.assertIs(self.run_plan().status, ModuleStatus.SKIPPED_COOLDOWN)
+        self.assertIn(('key', 'f2'), self.native.calls)
+        self.time.return_value = RESET
+        self.game.remaining = 1
+        self.assertEqual(self.run_plan().verified_actions, 1)
+        self.assertEqual(self.game.claim_clicks, 4)
+
+    def test_account_client_and_unknown_identity_do_not_inherit_full_or_partial(self):
+        self.task.config[reward_budget.ENERGY_LIMIT] = 180
+        self.assertEqual(self.run_plan().verified_actions, 3)
+        self.task.config[reward_budget.ENERGY_LIMIT] = 60
+        for client, number in (('CN', '12345679'), ('Global', '12345678'), ('CN', None), ('', '12345678')):
+            with self.subTest(client=client, number=number):
+                self.native.identity.path = f'C:/SilverPalaceLauncher{client}/game.exe'
+                self.uid.return_value = number
+                self.game.remaining = 3
+                self.assertEqual(self.run_plan().verified_actions, 1)
+                self.assertEqual(self.battles[-1], A)
+                self.assertNotIn('3/3', plain.summary(self.task, KEY))
+        self.assertNotIn('12345678', self.ledger.path.read_text(encoding='utf8'))
+
+    def test_manual_claim_limits_next_run_without_assigning_a_dungeon(self):
+        self.assertEqual(self.run_plan().verified_actions, 1)
+        self.game.remaining = 1
+        self.task.config[reward_budget.ENERGY_LIMIT] = 180
+        self.assertEqual(self.run_plan().verified_actions, 1)
+        self.assertEqual(self.battles, [A, A])
+        self.assertIn('3/3', plain.summary(self.task, KEY))
+        self.assertEqual(self.ledger.claims(), {A: 2})
+
+    def test_write_failure_after_payment_preserves_file_and_stops(self):
+        self.assertEqual(self.run_plan().verified_actions, 1)
+        before = self.ledger.path.read_bytes()
+        self.task.config[reward_budget.ENERGY_LIMIT] = 180
+        replace = Path.replace
+
+        def fail_ledger_replace(source, target):
+            if target == self.ledger.path:
+                raise PermissionError('private-path')
+            return replace(source, target)
+
+        with patch.object(Path, 'replace', fail_ledger_replace):
+            result = self.run_plan()
+        self.assertIs(result.status, ModuleStatus.PARTIAL)
+        self.assertNotIn('private-path', result.note)
+        self.assertEqual((result.verified_actions, self.game.claim_clicks), (1, 2))
+        self.assertEqual(self.ledger.path.read_bytes(), before)
+        self.assertEqual(list(self.ledger.path.parent.glob('*.tmp')), [])
+        self.assertFalse(self.gateway.journal.has_pending())
+        self.assertEqual(self.task.shared_budget.energy.spent, 60)
+
+    def test_timezone_change_requires_live_count_even_at_same_instant(self):
+        self.task.config[reward_budget.ENERGY_LIMIT] = 180
+        self.assertEqual(self.run_plan().verified_actions, 3)
+        self.time.return_value = BEFORE.astimezone(timezone.utc)
+        self.game.remaining = 1
+        self.assertEqual(self.run_plan().verified_actions, 1)
+
+    def test_three_separate_runs_resume_split_then_verify_at_server_reset(self):
+        self.verified_reset()
         saved = dict(self.task.config)
         self.time.return_value = BEFORE - timedelta(hours=6)
         for i, dungeon in enumerate((A, A, B), 1):
@@ -61,23 +134,21 @@ class WeeklyProgressTests(fixtures._FakeGameCase):
             result = self.run_plan()
             self.assertIs(result.status, ModuleStatus.COMPLETED, result.note)
             self.assertEqual(self.battles[-1], dungeon)
-            self.assertEqual(plain.summary(self.task, KEY), FULL if i == 3 else f'本周已领 {i}/3')
+            self.assertEqual(plain.summary(self.task, KEY), FULL if i == 3 else f'上次核对已领 {i}/3')
             self.assertEqual(self.task.config, saved)
         self.time.return_value = BEFORE
         self.native.calls.clear()
-        self.task.executor.interaction.foreground_input.reset_mock()
-        with patch.object(self.task, 'next_frame', side_effect=AssertionError('不应取帧')):
-            for module in (self.run_plan, lambda: self.module.run(self.task, None, None)):
-                skipped = module()
-                self.assertIs(skipped.status, ModuleStatus.SKIPPED_COOLDOWN)
-                self.assertIn('本周已领满 3/3，等周一刷新', skipped.note)
-                self.assertEqual((skipped.actions, skipped.verified_actions), (0, 0))
-        self.task.executor.interaction.foreground_input.assert_not_called()
-        self.assertEqual(self.native.calls, [])
+        with acquire_window_lease() as lease:
+            single = self.module.run(self.task, lease, self.gateway)
+        for skipped in (single, self.run_plan()):
+            self.assertIs(skipped.status, ModuleStatus.SKIPPED_COOLDOWN)
+            self.assertIn(wr.FULL_NOTE, skipped.note)
+            self.assertEqual((skipped.actions, skipped.verified_actions), (0, 0))
         self.assertEqual(self.battles, [A, A, B])
         self.assertEqual(self.task.config, saved)
         self.time.return_value = RESET
         self.assertEqual(plain.summary(self.task, KEY), '一周打 3 次')
+        self.game.remaining = 3
         self.task.config[reward_budget.ENERGY_LIMIT] = 180
         self.assertEqual(self.run_plan().verified_actions, 3)
         self.assertEqual(self.battles, [A, A, B] * 2)
@@ -89,8 +160,12 @@ class WeeklyProgressTests(fixtures._FakeGameCase):
         standalone.config = {k: v for k, v in self.task.config.items() if k != KEY}
         report = run_task(ModuleResult('weekly_review', ModuleStatus.SKIPPED_COOLDOWN, note=wr.FULL_NOTE))
         report.config = self.task.config
-        for dungeon in (A, A, B):
-            self.ledger.record_claim(dungeon)
+        self.verified_reset()
+        self.game.remaining = 0
+        self.assertIs(self.run_plan().status, ModuleStatus.SKIPPED_COOLDOWN)
+        self.assertNotIn(KEY, plain.cards(report))
+        self.assertNotIn('3/3', desk_meta.summary(standalone))
+        standalone._weekly_owner = report._weekly_owner = self.task._weekly_owner
         for show in (lambda: plain.summary(self.task, KEY), lambda: card(self.task, ()),
                      lambda: desk_meta.summary(standalone), lambda: plain.cards(report)[KEY].text):
             self.assertEqual(show(), FULL)
@@ -108,12 +183,14 @@ class WeeklyProgressTests(fixtures._FakeGameCase):
         self.time.return_value = BEFORE
         self.assertEqual(self.ledger.clear_current_week(), 1)
         check_plan()
+        self.game.remaining = 3
         self.assertIs(self.run_plan().status, ModuleStatus.COMPLETED)
         self.assertEqual(self.battles, [A])
 
     def test_changed_split_cannot_exceed_weekly_quota_or_hide_pending(self):
-        self.ledger.record_claim(B)
-        self.ledger.record_claim(B)
+        self.task.config.update({cp.WEEK_COUNT_KEYS[A]: 0, cp.WEEK_COUNT_KEYS[B]: 2, reward_budget.ENERGY_LIMIT: 120})
+        self.assertEqual(self.run_plan().verified_actions, 2)
+        self.battles.clear()
         self.task.config.update({cp.WEEK_COUNT_KEYS[A]: 3, cp.WEEK_COUNT_KEYS[B]: 0, reward_budget.ENERGY_LIMIT: 180})
         self.assertEqual(self.run_plan().verified_actions, 1)
         self.assertEqual(self.battles, [A])
@@ -122,9 +199,11 @@ class WeeklyProgressTests(fixtures._FakeGameCase):
         report.config = self.task.config
         self.assertEqual(plain.cards(report)[KEY].kind, 'look')
         with self.assertRaises(ValueError):
-            self.ledger.record_claim(A)
+            self.ledger.record_claim(A, remaining=0, counts=self.ledger.claims(), observed_at=BEFORE)
 
     def test_cross_reset_after_click_does_not_credit_new_week_or_restart(self):
+        self.verified_reset()
+
         def click(action, point, guard):
             self.click(action, point, guard)
             if action == 'weekly_claim_confirm':
@@ -139,6 +218,8 @@ class WeeklyProgressTests(fixtures._FakeGameCase):
         self.assertEqual(self.ledger.claims(now=BEFORE), {})
 
     def test_week_changes_during_battle_revokes_submission(self):
+        self.verified_reset()
+
         def fight(*args, **kwargs):
             self.time.return_value = RESET
             return self.fight(*args, **kwargs)
@@ -171,27 +252,69 @@ class WeeklyProgressTests(fixtures._FakeGameCase):
                 with self.assertRaises(ValueError):
                     self.ledger.clear_current_week()
                 with self.assertRaises(ValueError):
-                    self.ledger.record_claim(A)
+                    self.ledger.record_claim(A, remaining=0, counts=self.ledger.claims(), observed_at=BEFORE)
                 self.assertEqual(self.ledger.path.read_text(encoding='utf-8'), raw)
         self.assertEqual(self.native.calls, [])
 
     def test_new_year_reset_refuses_cross_week_writes_and_preserves_old_fields(self):
-        self.assertEqual(wr.until_reset(), timedelta(minutes=1))
-        self.time.return_value = RESET
-        self.assertEqual(wr.until_reset(), timedelta(days=7))
-        self.assertEqual(wr.week_key(BEFORE), '2026-W53')
-        self.assertEqual(wr.week_key(RESET), '2027-W01')
+        self.verified_reset()
+        self.assertIsNone(wr.week_key(RESET, server='global'))
+        self.assertIsNone(wr.week_key(RESET.replace(tzinfo=None), server='cn'))
+        self.assertEqual(wr.week_key(BEFORE.astimezone(timezone.utc), server='cn'), '2026-W53')
+        self.assertEqual(wr.week_key(RESET.astimezone(timezone.utc), server='cn'), '2027-W01')
         self.ledger.path.write_text('{"other": 42}', encoding='utf-8')
-        self.ledger.record_exhausted(B, '三阶', wr.WeeklyView(B, 0, 3), now=BEFORE)
-        self.ledger.record_claim(A, now=BEFORE)
+        self.assertEqual(self.run_plan().verified_actions, 1)
         with self.assertRaisesRegex(ValueError, '跨周'):
-            self.ledger.record_claim(A, observed_at=BEFORE, now=RESET)
-        with self.assertRaisesRegex(ValueError, '跨周'):
-            self.ledger.record_exhausted(B, '三阶', wr.WeeklyView(B, 0, 3), observed_at=BEFORE, now=RESET)
-        self.assertFalse(self.ledger.exhausted(B, '三阶', now=RESET))
+            self.ledger.record_claim(A, remaining=1, counts={A: 1}, observed_at=BEFORE, now=RESET)
         self.assertEqual(self.ledger.claims(now=RESET), {})
-        self.ledger.record_claim(B, now=RESET)
-        self.assertEqual(self.ledger.clear_current_week(now=RESET), 1)
         self.assertEqual(self.ledger.claims(now=BEFORE), {A: 1})
-        self.assertTrue(self.ledger.exhausted(B, '三阶', now=BEFORE))
         self.assertEqual(json.loads(self.ledger.path.read_text(encoding='utf-8'))['other'], 42)
+
+    def test_partial_progress_does_not_deduct_from_different_account_or_client(self):
+        self.task.config.update({cp.WEEK_COUNT_KEYS[A]: 1, cp.WEEK_COUNT_KEYS[B]: 1})
+        self.assertEqual(self.run_plan().verified_actions, 1)
+        original = self.task._weekly_owner
+        for client, number in (('CN', '12345679'), ('Global', '12345678')):
+            self.native.identity.path = f'C:/SilverPalaceLauncher{client}/game.exe'
+            self.uid.return_value = number
+            self.game.remaining = 2
+            self.assertEqual(self.run_plan().verified_actions, 1)
+            self.assertEqual(self.battles[-1], A)
+        self.assertEqual(self.ledger.entry(original)['remaining'], 2)
+        self.assertEqual(self.ledger.clear_current_week(), 1)
+        self.assertEqual(self.ledger.claims(), {})
+        self.assertEqual(self.ledger.entry(original)['counts'], {A: 1})
+
+    def test_inconsistent_uid_cannot_reuse_or_overwrite_the_previous_account(self):
+        self.task.config.update({cp.WEEK_COUNT_KEYS[A]: 1, cp.WEEK_COUNT_KEYS[B]: 1})
+        self.assertEqual(self.run_plan().verified_actions, 1)
+        before = self.ledger.path.read_bytes()
+        self.uid.side_effect = ('12345678', '12345679')
+        self.assertEqual(self.run_plan().verified_actions, 1)
+        self.assertEqual(self.battles, [A, A])
+        self.assertEqual(self.ledger.path.read_bytes(), before)
+        self.assertEqual(plain.summary(self.task, KEY), '一周打 2 次')
+
+    def test_malformed_account_record_stops_before_input(self):
+        self.assertEqual(self.run_plan().verified_actions, 1)
+        data = json.loads(self.ledger.path.read_bytes())
+        data['accounts'][self.task._weekly_owner]['remaining'] = 3
+        raw = json.dumps(data).encode()
+        self.ledger.path.write_bytes(raw)
+        self.native.calls.clear()
+        self.assertIs(self.run_plan().status, ModuleStatus.FAILED)
+        self.assertEqual(self.native.calls, [])
+        self.assertEqual(self.ledger.path.read_bytes(), raw)
+
+    def test_stale_count_after_success_does_not_verify_or_retry(self):
+        def click(action, point, guard):
+            self.click(action, point, guard)
+            if action == 'weekly_claim_confirm':
+                self.game.remaining += 1
+
+        self.native.click_client = click
+        result = self.run_plan()
+        self.assertIs(result.status, ModuleStatus.UNCERTAIN)
+        self.assertTrue(self.gateway.journal.has_pending())
+        self.assertEqual(self.game.claim_clicks, 1)
+        self.assertEqual(self.ledger.claims(), {})

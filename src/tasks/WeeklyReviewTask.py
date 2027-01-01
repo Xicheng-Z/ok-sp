@@ -37,7 +37,7 @@ class WeeklyReviewTask(DailyUnifiedTask):
             weekly_review_runner.STAGE_KEY: {
                 'type': 'drop_down', 'options': [weekly_review_runner.STAGE, *weekly_review_runner.STAGE_NAMES]},
             TIMEOUT: {'min': 60, 'max': 3600},
-            weekly_review.LEDGER_UI_KEY: {'type': 'button', 'buttons': weekly_ledger_ui.ledger_buttons()},
+            weekly_review.LEDGER_UI_KEY: {'type': 'button', 'buttons': weekly_ledger_ui.ledger_buttons(self)},
         })
         task_settings.arrange(
             self,

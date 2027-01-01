@@ -100,7 +100,7 @@ def weekly_summary(task, *_args) -> str:
         return '已开启 · 还没选消耗方式'
     plan = cp.weekly_plan(config)
     if plan.ok:
-        if text := weekly_review.progress_summary():
+        if text := weekly_review.progress_summary(task):
             return text
         count = sum(n for _, n in plan.allocations)
         return f'计划 {count} 次 · 最多 {count * cp.WEEKLY_COST} 精力'

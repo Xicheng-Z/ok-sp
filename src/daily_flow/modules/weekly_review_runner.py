@@ -15,7 +15,7 @@
   本笔符合 60 的费用（两次读数间只容许恢复 0–2 点；不精确时按已核验固定
   费用入共享账）。若直接回到大世界，最多打开一次同关详情复读。到账与退页分开，
   已经核实扣费后退页失败只记为未返回，不重开战斗、不重复领奖。
-  详情页剩余次数仅作记录，不据此推算本次次数变化。
+  详情页还须确认同一副本可领取次数减少一次。
 - 阶段支持「最高已解锁」以及一阶至六阶；选择具体阶段时在详情页点左栏阶段行，
   再用右上标题 OCR 复核。自动一键装配开启、账本异常都在发送任何输入之前停止。
 """
@@ -26,9 +26,9 @@ import re
 from src.daily_flow.reconnect import monotonic, recoveries, release_on_reconnect
 
 from src import combat_preferences as prefs
-from src.daily_flow import battle_mode
-from src.daily_flow import reward_budget, turn_rate
+from src.daily_flow import battle_mode, ocr, reward_budget, turn_rate
 from src.daily_flow.actions import check_task_runtime
+from src.daily_flow.checkpoint_identity import account_mark
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.key_runtime import check_key_runtime
@@ -61,6 +61,7 @@ from src.daily_flow.modules.weekly_review_vision import (
     roof_point as _roof_point,
 )
 from src.daily_flow.window_retry import INTERRUPTIONS
+from src.launcher_readonly import launcher_edition
 from src.resolution import supported_size
 
 STAGE = '最高已解锁'
@@ -346,6 +347,25 @@ def _claim_result_visible(task, frame):
     return _vision.claim_result_visible(task, frame, read=_read, visual_state=_claim_visual_state)
 
 
+def _weekly_owner(task, native, capture, ledger) -> str:
+    """只使用绑定客户端和两张新画面一致的 UID，不读取历史抽卡账号。"""
+    client = launcher_edition(getattr(getattr(native, 'identity', None), 'path', None))
+    if not client:
+        return ''
+    first = None
+    for _ in range(2):
+        frame = capture()
+        try:
+            number = ocr.uid(frame, task)
+        except (AttributeError, TypeError, ValueError, IndexError, OSError):
+            return ''
+        if not isinstance(number, str) or not re.fullmatch('[0-9]{6,24}', number) or (first and first != number):
+            return ''
+        first = number
+    mark = account_mark(ledger, first, create=True)
+    return f'{client}:{mark}' if mark else ''
+
+
 class WeeklyReviewModule:
     """在 DailyTraining 之前检查并进入一次周本；失败/未确认时由编排器硬停。
 
@@ -370,6 +390,9 @@ class WeeklyReviewModule:
         # 周本计划在构造本模块后注入：每次领奖前按当前入口配置重核授权与
         # 本轮计划；返回 (是否允许, 拒绝原因)。旧单场调用无此回调。
         self.claim_authorizer = None
+        self.plan_count = None
+        self.remaining_after = None
+        self.dungeon_claims = 0
 
     def _authorize_claim(self, task, claim_allowed):
         """返回 (是否允许, 原因, 是否动态入口授权)。"""
@@ -401,7 +424,7 @@ class WeeklyReviewModule:
                             actions=actions, verified_actions=verified,
                             returned_home=home, returned_menu=False, note=note)
 
-    def _claim(self, task, native, gateway, *, dungeon, guard, guard_inflight, capture,
+    def _claim(self, task, native, gateway, *, dungeon, view_before, counts, guard, guard_inflight, capture,
                capture_inflight, outcome, actions, claim_allowed=None, loader=None):
         """战后领奖状态机：只在 OCR 证据齐全时前进，任何缺口都停在原地。
 
@@ -1128,6 +1151,7 @@ class WeeklyReviewModule:
 
         def energy_verified(sample):
             return (sample is not None and recoveries() == check_epoch
+                    and sample[1:] == (view_before.remaining - 1, view_before.limit)
                     and 0 <= sample[0] - expected_after <= CLAIM_ENERGY_REGEN_MAX)
 
         sample = _wait_for(task, read_detail_energy, energy_verified, limit=CLAIM_DETAIL_ENERGY_FRAMES)
@@ -1135,7 +1159,7 @@ class WeeklyReviewModule:
             observed = f'最后读到精力 {last_energy}' if last_energy else '未能从右上角读到精力数字'
             where = '周本详情页'
             note = (f'{where}，但未读到符合本次消耗 {panel.cost} 的精力扣减'
-                    f'（领奖前 {panel.energy}，{observed}）；不重试、未发送其他输入，'
+                    f'或次数未确认减少一次（领奖前 {panel.energy}，{observed}）；不重试、未发送其他输入，'
                     '本轮不再消耗精力。')
             gateway.journal.mark_uncertain(token, note)
             return self._result(ModuleStatus.UNCERTAIN, note, home=False, actions=actions)
@@ -1171,14 +1195,18 @@ class WeeklyReviewModule:
                             '不重试、未发送其他输入，本轮跳过。')
 
         evidence = (f'已识别「历练成功／获得」，{dungeon}详情页连续两帧核对精力由 {panel.energy} '
-                    f'变为 {post_energy}（核对消耗 {panel.cost}）')
+                    f'变为 {post_energy}（核对消耗 {panel.cost}），可收取次数 {view_before.remaining} → {remaining}/{limit}')
         gateway.journal.confirm(token, evidence)
         # 一次确认只记一场。退页失败或被接管也不能丢掉已经到账的这一笔。
         try:
-            self.ledger.record_claim(dungeon, observed_at=submitted_at)
+            self.ledger.record_claim(dungeon, remaining=remaining, counts=counts, observed_at=submitted_at)
+            self.remaining_after = remaining
+            self.dungeon_claims = counts.get(dungeon, 0) + 1
         except (OSError, ValueError) as error:
+            task._weekly_owner = ''
+            reason = type(error).__name__ if isinstance(error, OSError) else str(error)
             return self._result(ModuleStatus.PARTIAL,
-                                f'周本奖励已核验，但进度未保存（{error}），请先核对游戏次数。',
+                                f'周本奖励已核验，但进度未保存（{reason}），请先核对游戏次数。',
                                 home=False, actions=actions, verified=actions)
         # 已到账的操作不能因退页异常再变成未确认，尤其不能在失焦恢复后重进战斗。
         try:
@@ -1200,6 +1228,7 @@ class WeeklyReviewModule:
             ModuleStatus.COMPLETED,
             f'已领取周本奖励并确认返回大世界（面板点击前精力 {panel.energy}、'
             f'消耗 {panel.cost}，周本详情页读到精力 {post_energy}{shared_note}；'
+            f'可收取次数 {view_before.remaining} → {remaining}/{limit}；'
             f'已识别「历练成功／获得」并点击「确认」，回到周本难度界面后按 Esc 返回大世界）。',
             home=True, actions=actions, verified=actions)
 
@@ -1223,13 +1252,10 @@ class WeeklyReviewModule:
             return self._result(ModuleStatus.NOT_AUTHORIZED,
                                 f'「{ASSEMBLE_KEY}」设置无效（{type(assemble).__name__}），应为开或关；未发送输入。',
                                 home=True)
-        try:
-            reason = ledger.skip_reason(dungeon, stage)
-        except (OSError, ValueError) as error:
+        task._weekly_owner = ''
+        if problem := ledger.problem():
             return self._result(ModuleStatus.FAILED,
-                                f'周本次数账本异常：{error}；未发送输入。', home=True)
-        if reason:
-            return self._result(ModuleStatus.SKIPPED_COOLDOWN, reason, home=True)
+                                f'周本次数账本异常：{problem}；未发送输入。', home=True)
         if stage != STAGE and stage not in STAGE_POINTS:
             return self._result(ModuleStatus.NOT_IMPLEMENTED,
                                 f'周本阶段「{stage}」无效或未适配：支持「{STAGE}」或 '
@@ -1315,6 +1341,9 @@ class WeeklyReviewModule:
                     return self._result(ModuleStatus.FAILED,
                                         '主菜单按 Esc 后未确认回到大世界，已停止。', home=False)
 
+            ledger.owner = _weekly_owner(task, native, capture, ledger)
+            task._weekly_owner = ledger.owner
+
             # ---- 2. 简化模式：与历练相同的确认步骤；未确认时不进入周本 ----
             simple = getattr(task, '_daily_simple_confirmed', False)
             prepared = False
@@ -1396,27 +1425,24 @@ class WeeklyReviewModule:
                                     '未点击进入，已停止。', home=False)
             observed_at = weekly_review.local_now()
 
-            # ---- 5. 次数为 0：记账并回大世界后退避 ----
-            if view.remaining == 0:
-                record_error = None
-                try:
-                    ledger.record_exhausted(dungeon, stage, view, observed_at=observed_at,
-                                            now=weekly_review.local_now())
-                except (OSError, ValueError) as error:
-                    record_error = str(error)
+            # 旧文件、未知账号或刷新时刻均不能替代这次实测。手动领取只影响共享次数。
+            self.remaining_after = view.remaining
+            try:
+                counts = ledger.observe(view, now=observed_at)
+            except (OSError, ValueError) as error:
+                task._weekly_owner = ''
+                reason = type(error).__name__ if isinstance(error, OSError) else str(error)
                 home = escape_to_world()
-                suffix = f'；账本未写入：{record_error}' if record_error else ''
+                return self._result(ModuleStatus.FAILED if home else ModuleStatus.NOT_RETURNED,
+                                    f'周本次数未能核对或保存（{reason}），未开战。', home=home)
+            self.dungeon_claims = counts.get(dungeon, 0)
+            if not view.remaining or (self.plan_count is not None and self.dungeon_claims >= self.plan_count):
+                home = escape_to_world()
+                note = (f'「{dungeon}」本周可收取次数为 0/{view.limit}，{weekly_review.FULL_NOTE}。'
+                        if not view.remaining else f'「{dungeon}」{weekly_review.PLAN_DONE}')
                 if not home:
-                    return self._result(ModuleStatus.NOT_RETURNED,
-                                        f'「{dungeon}」本周可收取次数为 0/{view.limit}，未确认回到大世界，'
-                                        f'停止后续自动模块{suffix}。', home=False)
-                if record_error is not None:
-                    return self._result(ModuleStatus.SKIPPED_COOLDOWN,
-                                        f'「{dungeon}」本周可收取次数为 0/{view.limit}，已回到大世界；'
-                                        f'但账本未写入（{record_error}），下次会重新检查。', home=True)
-                return self._result(ModuleStatus.SKIPPED_COOLDOWN,
-                                    f'「{dungeon}」本周可收取次数为 0/{view.limit}，已记录本周已用尽并回到大世界。',
-                                    home=True)
+                    return self._result(ModuleStatus.NOT_RETURNED, note + '未确认回到大世界。', home=False)
+                return self._result(ModuleStatus.SKIPPED_COOLDOWN, note, home=True)
 
             # ---- 5b. 指定了具体阶段：在详情页点阶段行，并读右上标题确认选中 ----
             if stage != STAGE:
@@ -1476,7 +1502,7 @@ class WeeklyReviewModule:
             # 战斗控制器按「总超时（秒）」独立计时，可能已经用完导航阶段的 120 秒预算；
             # 回来之后给领奖阶段一段新的时间预算，超时仍然 fail-closed。
             deadline = max(deadline, loader.now() + CLAIM_DEADLINE_SECONDS)
-            return self._claim(task, native, gateway, dungeon=dungeon,
+            return self._claim(task, native, gateway, dungeon=dungeon, view_before=view, counts=counts,
                                guard=guard, guard_inflight=lambda: guard(False),
                                capture=capture, capture_inflight=lambda: capture(False),
                                outcome=outcome, actions=actions,

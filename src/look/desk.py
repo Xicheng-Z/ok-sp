@@ -15,7 +15,6 @@ from ok.ui.qt.kit import Label, theme
 from ok.ui.qt.tasks import tasks_page as base
 from src import task_registry as registry
 from src.daily_flow import daily_order, roam_topup
-from src.daily_flow.modules import weekly_review
 from src.look import glass, weekly
 from src.look.controls import LEFT, Field, Menu, Pill, Roll, Segments, Toggle, font, ramp, solid, symbol, tone
 from src.look.desk_meta import (
@@ -1096,8 +1095,6 @@ class Desk(QWidget):
         self.said, self.undone, self.strip, self.busy, self.moved = 0, None, None, False, []
         self.timer = QTimer(self, interval=1000)
         self.timer.timeout.connect(self.refresh)
-        self.weekly_reset = QTimer(self, singleShot=True, timerType=Qt.PreciseTimer)
-        self.weekly_reset.timeout.connect(self.refresh)
         self.wait_single = QTimer(self, interval=200, singleShot=True)
         self.wait_single.timeout.connect(self.refresh)
         self.setMinimumSize(0, 0)
@@ -2184,11 +2181,6 @@ class Desk(QWidget):
         tasks.extend(once for host in self.page.trigger_tasks if (once := registry.advanced_task(host)))
         busy = any(base.task_active(t) for t in tasks if not getattr(t, 'paused', False))
         visible = self.isVisible() and not self.window().isMinimized()
-        if visible and (self.daily or getattr(self.task, 'weekly_only', False) is True):
-            if not self.weekly_reset.isActive():
-                self.weekly_reset.start(int(weekly_review.until_reset().total_seconds() * 1000) + 1)
-        else:
-            self.weekly_reset.stop()
         if busy and visible:
             if not self.timer.isActive():
                 self.timer.start()
@@ -2208,7 +2200,6 @@ class Desk(QWidget):
 
     def hideEvent(self, _):
         self.timer.stop()
-        self.weekly_reset.stop()
         self.stage.stop()
         self.close_sheet(True)
 

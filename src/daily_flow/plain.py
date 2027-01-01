@@ -93,7 +93,7 @@ def missing(task, key):
 def summary(task, key):
     need, text = _choice(task.config, key)
     if key == _WEEK and not need:
-        return weekly_review.progress_summary() or text
+        return weekly_review.progress_summary(task) or text
     return f'还差一步：{need}' if need else text
 
 
@@ -156,7 +156,7 @@ def _result(module, status, note='', verified=0, actions=0):
         return Say('none', {'gift': '今天送过了', 'estate_assist': '人都派出去了',
                             'training': '精力不够，没打'}.get(module, '没有可领的'))
     if status == 'skipped_cooldown':
-        if module == 'weekly_review' and note in (weekly_review.FULL_NOTE, weekly_review.PLAN_DONE):
+        if module == 'weekly_review' and (weekly_review.FULL_NOTE in note or weekly_review.PLAN_DONE in note):
             return Say('ok', '本周计划已完成')
         clock = re.search(r'([0-9]{1,2}):([0-5][0-9])', note)
         return Say('none', f'还要等 {int(clock[1])}:{clock[2]}' if clock else '还没到时间')
@@ -311,7 +311,7 @@ def cards(task):
     # 最近一轮的普通结果会盖住卡片小结。刷新或清缓存后恢复计划，保留运行中和待核提醒。
     weekly = cards.get(_WEEK)
     if weekly and weekly.kind == 'ok' and cp.weekly_plan(task.config).ok:
-        if text := weekly_review.progress_summary():
+        if text := weekly_review.progress_summary(task):
             cards[_WEEK] = Say('ok', text)
         else:
             del cards[_WEEK]

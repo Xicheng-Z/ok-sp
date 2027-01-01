@@ -127,6 +127,7 @@ class _FakeGameCase(TestCase):
             self.game.claim_clicks += 1
             if self.game.claim_closes:
                 self.game.state = 'claimed'
+                self.game.remaining -= 1
                 if self.game.energy is not None:
                     self.game.energy -= self.game.cost
         elif action == 'weekly_leave_paused' and state == 'paused':
@@ -392,19 +393,16 @@ class WeeklyRunnerFlowTests(_FakeGameCase):
         return [call[1] for call in self.native.calls
                 if call[0] == 'click' and call[1] != 'weekly_training_tab']
 
-    def test_exhausted_ledger_skips_without_frames_or_input(self):
-        self.task.executor.next_frame = Mock()
+    def test_unscoped_exhausted_ledger_cannot_skip_current_account(self):
         self.ledger.record_exhausted(self.game.title, '最高已解锁',
                                      wr.WeeklyView(self.game.title, 0, 3),
                                      now=datetime.now().astimezone())
-        result = self._run()
-        self.assertIs(result.status, ModuleStatus.SKIPPED_COOLDOWN)
-        self.assertIs(result.returned_home, True)
-        self.assertEqual((result.actions, result.verified_actions), (0, 0))
-        self.assertIn('账本', result.note)
-        self.task.executor.interaction.foreground_input.assert_not_called()
-        self.assertEqual(self.native.calls, [])
-        self.assertFalse(self.task.executor.next_frame.called)
+        with patch.object(runner.combat, 'run_combat', autospec=True, return_value='战斗结束') as battle:
+            result = self._run()
+        self.assertIs(result.status, ModuleStatus.UNCONFIRMED)
+        battle.assert_called_once()
+        self.assertIn('weekly_enter', self._clicks())
+        self.assertEqual(self.game.claim_clicks, 0)
 
     def test_ledger_problem_fails_closed_before_input(self):
         with open(self.ledger.path, 'w', encoding='utf-8') as handle:
@@ -465,7 +463,7 @@ class WeeklyRunnerFlowTests(_FakeGameCase):
         self.assertTrue(result.returned_home)
         self.assertEqual(len(reads), 4)
 
-    def test_zero_remaining_records_and_returns_world(self):
+    def test_zero_remaining_with_unknown_owner_rechecks_and_returns_world(self):
         self.game.remaining = 0
         result = self._run(重案回顾副本=wr.DUNGEONS[1], 重案回顾阶段='最高已解锁')
         self.assertIs(result.status, ModuleStatus.SKIPPED_COOLDOWN)
@@ -475,15 +473,11 @@ class WeeklyRunnerFlowTests(_FakeGameCase):
         self.assertEqual(self.game.state, 'world')
         self.assertEqual(self._clicks(), ['weekly_category', 'weekly_card'])
         self.assertEqual([c[0] for c in self.native.calls][-3:], ['esc', 'esc', 'esc'])
-        now = datetime.now().astimezone()
-        self.assertTrue(self.ledger.exhausted(wr.DUNGEONS[1], '最高已解锁', now=now))
-        self.assertFalse(self.ledger.exhausted(wr.DUNGEONS[1], '三阶', now=now))
-        self.assertFalse(self.ledger.exhausted(wr.DUNGEONS[0], '最高已解锁', now=now))
-        # 第二轮直接由账本跳过，不再取帧/输入
-        calls_before = list(self.native.calls)
+        self.assertFalse(self.ledger.path.exists())
+        self.native.calls.clear()
         again = self._run()
         self.assertIs(again.status, ModuleStatus.SKIPPED_COOLDOWN)
-        self.assertEqual(self.native.calls, calls_before)
+        self.assertEqual(self._clicks(), ['weekly_category', 'weekly_card'])
 
     def test_positive_remaining_enters_formation_and_battle_then_unconfirmed(self):
         outcome = '战斗画面消失，已停止。共操作 3 次'
@@ -1292,7 +1286,9 @@ class WeeklyClaimTests(_FakeGameCase):
     def test_prompt_beside_the_glow_is_pressed_without_aiming(self):
         """跑到光点旁边，提示已经出来，光点却偏在一边：松开方向键原地按，不去对准。"""
         keys, tap = self.native.activity_keys, self.native.activity_tap_during_hold
-        works = lambda: setattr(self.game, 'f_works', not self.game.walking)
+
+        def works():
+            self.game.f_works = not self.game.walking
 
         def standing(names, seconds, guard, release_when=None):
             works()
@@ -1302,8 +1298,13 @@ class WeeklyClaimTests(_FakeGameCase):
             works()                     # 跑着时按的 F 不管用
             tap(key, guard, **options)
         self.native.activity_keys, self.native.activity_tap_during_hold = standing, running
-        beside = lambda frame: (1260, 248) if self.game.prompt else (960, 300)
-        state = lambda frame: 'reward_panel' if frame.state == 'panel' else 'other'
+
+        def beside(frame):
+            return (1260, 248) if self.game.prompt else (960, 300)
+
+        def state(frame):
+            return 'reward_panel' if frame.state == 'panel' else 'other'
+
         with patch.object(runner, '_current_glow', side_effect=beside), \
                 patch.object(runner, '_claim_visual_state', side_effect=state):
             result = self._run_claim(prompt_shown=True, prompt_at=2.)
@@ -1321,8 +1322,13 @@ class WeeklyClaimTests(_FakeGameCase):
             self.game.f_works = True
             return turned(guard, units)
         self.native.weekly_scan_turn = face
-        beside = lambda frame: (1260, 248) if self.game.prompt and not self.game.f_works else (960, 300)
-        state = lambda frame: 'reward_panel' if frame.state == 'panel' else 'other'
+
+        def beside(frame):
+            return (1260, 248) if self.game.prompt and not self.game.f_works else (960, 300)
+
+        def state(frame):
+            return 'reward_panel' if frame.state == 'panel' else 'other'
+
         with patch.object(runner, '_current_glow', side_effect=beside), \
                 patch.object(runner, '_claim_visual_state', side_effect=state):
             result = self._run_claim(prompt_shown=True, prompt_at=1., f_works=False)
@@ -1507,7 +1513,10 @@ class WeeklyClaimTests(_FakeGameCase):
                 self.assertFalse(report.pending)
 
     def test_no_claims_left_leaves_by_the_notice(self):
-        state = lambda frame: 'exhausted_notice' if frame.state == 'exhausted' else 'other'
+
+        def state(frame):
+            return 'exhausted_notice' if frame.state == 'exhausted' else 'other'
+
         with patch.object(runner, '_claim_visual_state', side_effect=state), \
                 patch.object(runner, '_claim_exhausted_notice', side_effect=lambda task, frame: frame.state == 'exhausted'):
             result = self._run_claim(f_exhausts=True, prompt_at=2.)
@@ -1941,6 +1950,7 @@ class WeeklySharedBudgetTests(_FakeGameCase):
             with self.subTest(delta=delta):
                 self.game.state = 'world'
                 self.game.energy = 106
+                self.game.remaining = 2
                 self.game.claim_clicks = 0
                 self.game.glow = (960, 300)
                 self.game.prompt = False

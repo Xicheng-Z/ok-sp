@@ -207,7 +207,7 @@ class DailyUnifiedTask(BaseSPTask):
             'sub_configs': {True: [consumption.WEEK_MODE_KEY, weekly_review_runner.STAGE_KEY]},
         }
         self.config_type[weekly_review.LEDGER_UI_KEY] = {
-            'type': 'button', 'buttons': weekly_ledger_ui.ledger_buttons()}
+            'type': 'button', 'buttons': weekly_ledger_ui.ledger_buttons(self)}
         self.config_type[weekly_review_runner.STAGE_KEY] = {
             'type': 'drop_down', 'options': [weekly_review_runner.STAGE, *weekly_review_runner.STAGE_NAMES]}
         task_settings.arrange(

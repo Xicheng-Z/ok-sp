@@ -3,7 +3,7 @@
 本模块只做页面识别与本地记录，不发送输入。战斗接入见 weekly_review_runner。
 """
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 import json
 from pathlib import Path
 import re
@@ -15,9 +15,11 @@ GROUP = '重案回顾'
 # v0.34 的历练目录只保留「永恒与瞬息」，但实测周本页仍有两张副本卡；周本独立维护。
 DUNGEONS = ('永恒与瞬息', '告别与焚毁')
 WEEKLY_MAX_COUNT = 3
-RESET_HOUR = 5
-FULL_NOTE = f'本周已领满 {WEEKLY_MAX_COUNT}/{WEEKLY_MAX_COUNT}，等周一刷新'
-PLAN_DONE = '本周计划已完成，等周一刷新。'
+# 仅登记已核实的周本刷新规则（服务器时区、周一刷新小时）。
+# 国服日常时刻不能证明周本刷新时间，国际服客户端也不能确定区服。
+SERVER_RESETS: dict[str, tuple[timezone, int]] = {}
+FULL_NOTE = f'本周已领满 {WEEKLY_MAX_COUNT}/{WEEKLY_MAX_COUNT}'
+PLAN_DONE = '本周计划已完成。'
 COUNT_PATTERN = re.compile(r'本周可收取奖励次数[:：]?(\d+)[/／](\d+)')
 LEDGER_UI_KEY = '重案回顾耗尽记录'
 LEGACY_LEDGER_UI_KEY = '周本耗尽记录'
@@ -63,24 +65,19 @@ def local_now() -> datetime:
     return datetime.now().astimezone()
 
 
-def week_key(now: datetime | None = None) -> str:
-    """按本地时间周一 05:00 换周，沿用 ISO 周年和周号。"""
-    return _iso_week((now or local_now()) - timedelta(hours=RESET_HOUR))
-
-
-def until_reset() -> timedelta:
-    """任务页空闲时只需在下一次周一刷新时更新一次。"""
-    now = local_now()
-    monday = now.replace(hour=RESET_HOUR, minute=0, second=0, microsecond=0) - timedelta(days=now.weekday())
-    return (monday if now < monday else monday + timedelta(days=7)) - now
+def week_key(now: datetime | None = None, *, server: str = '') -> str | None:
+    """只按已核实的服务器时钟换周。未知时回游戏核对。"""
+    rule = SERVER_RESETS.get(server)
+    stamp = now or local_now()
+    if rule is None or stamp.utcoffset() is None:
+        return None
+    zone, hour = rule
+    return _iso_week(stamp.astimezone(zone) - timedelta(hours=hour))
 
 
 def _cache_week(entry):
-    # 旧版在周一凌晨写的是新 ISO 周号。用原始观测时间还原所属游戏周，避免刷新后误跳过。
-    try:
-        return week_key(datetime.fromisoformat(entry['recorded_at']))
-    except (KeyError, TypeError, ValueError):
-        return entry.get('week')
+    # 无账号的旧缓存只供查看和清理，不参与计划。
+    return entry.get('week')
 
 
 def _valid_claims(claims):
@@ -100,25 +97,50 @@ def _valid_claims(claims):
     return True
 
 
-def progress_summary() -> str:
-    """卡片只展示本机确认到账的次数。没有记录时沿用计划文案。"""
+def _valid_accounts(accounts):
+    if not isinstance(accounts, dict):
+        return False
+    for owner, entry in accounts.items():
+        if not re.fullmatch(r'(cn|global):[a-f0-9]{24}', owner) or not isinstance(entry, dict):
+            return False
+        remaining = entry.get('remaining')
+        counts = entry.get('counts')
+        if type(remaining) is not int or not 0 <= remaining <= WEEKLY_MAX_COUNT or not isinstance(counts, dict):
+            return False
+        if any(k not in DUNGEONS or type(n) is not int or n <= 0 for k, n in counts.items()):
+            return False
+        if sum(counts.values()) + remaining > WEEKLY_MAX_COUNT:
+            return False
+        try:
+            if datetime.fromisoformat(entry['recorded_at']).utcoffset() is None:
+                return False
+        except (KeyError, TypeError, ValueError):
+            return False
+    return True
+
+
+def progress_summary(task) -> str:
+    """卡片不读取游戏，只显示任务上次核对的次数。"""
+    ledger = WeeklyLedger()
     try:
-        count = sum(WeeklyLedger().claims().values())
+        entry = ledger.entry(getattr(task, '_weekly_owner', ''))
     except ValueError:
         return '账本异常，请检查重案回顾记录'
-    if count == WEEKLY_MAX_COUNT:
-        return f'本周已满 {count}/{WEEKLY_MAX_COUNT} · 等周一刷新'
-    return f'本周已领 {count}/{WEEKLY_MAX_COUNT}' if count else ''
+    if not entry:
+        return ''
+    return f"上次核对已领 {WEEKLY_MAX_COUNT - entry['remaining']}/{WEEKLY_MAX_COUNT}"
 
 
 class WeeklyLedger:
-    """到账次数在两个副本间共享，旧版次数为零的观测仍只对同副本、同阶段有效。
+    """按客户端和本机加盐的账号标记保存最近一次实测。旧账本不参与计划。"""
 
-    文件损坏时 claims() 拒绝读取，不能把异常当成还有次数。
-    """
-
-    def __init__(self, path='configs/weekly-review.json'):
+    def __init__(self, path='configs/weekly-review.json', *, owner: str = ''):
         self.path = Path(path)
+        self.owner = owner
+
+    @property
+    def server(self) -> str:
+        return self.owner.partition(':')[0]
 
     def _read(self):
         """返回 (data, problem)：文件缺失/正常时 problem 为 None，损坏或形状异常时给出说明。"""
@@ -143,6 +165,8 @@ class WeeklyLedger:
             return {}, '账本中存在未知形状的记录'
         if not _valid_claims(data.get('claims', {})):
             return {}, '账本中的每周领奖次数无效'
+        if not _valid_accounts(data.get('accounts', {})):
+            return {}, '账本中的账号进度无效'
         return data, None
 
     def problem(self):
@@ -158,51 +182,70 @@ class WeeklyLedger:
     def _save(self, data):
         atomic_write_json(self.path, data, ensure_ascii=False, indent=2, trailing_newline=True, fsync=True)
 
-    def claims(self, *, now=None) -> dict[str, int]:
-        """返回本游戏周按副本累计的已核验领奖次数，账本异常时拒绝提供计划依据。"""
-        return self._load().get('claims', {}).get(week_key(now), {})
+    def entry(self, owner: str, *, now=None) -> dict:
+        """读取最近实测，仅用于展示或与新画面对照。"""
+        entry = self._load().get('accounts', {}).get(owner, {})
+        if not entry:
+            return {}
+        server = owner.partition(':')[0]
+        recorded = datetime.fromisoformat(entry['recorded_at'])
+        now = now or local_now()
+        # 即便游戏剩余次数恰好相同，也不能拿相隔一周以上的旧分关记录抵扣。
+        if now.utcoffset() is None or not timedelta(0) <= now - recorded < timedelta(days=7):
+            return {}
+        if week_key(recorded, server=server) != week_key(now, server=server):
+            return {}
+        return entry
 
-    def record_claim(self, dungeon: str, *, observed_at=None, now=None) -> None:
-        """每笔到账核验成功后调用一次。提交与核验跨周时不归入新周。"""
-        if dungeon not in DUNGEONS:
-            raise ValueError('无效的重案回顾副本')
+    def claims(self, *, now=None) -> dict[str, int]:
+        """上次核实的分关次数，不含无法确定副本的手动领取。"""
+        return self.entry(self.owner, now=now).get('counts', {})
+
+    def _store(self, remaining, counts, stamp):
+        if not self.owner:
+            return
         data = self._load()
-        week = week_key(now)
-        if observed_at is not None and week_key(observed_at) != week:
-            raise ValueError('领奖与核验跨周，拒绝写入')
-        counts = data.setdefault('claims', {}).setdefault(week, {})
-        if sum(counts.values()) >= WEEKLY_MAX_COUNT:
-            raise ValueError(FULL_NOTE)
-        counts[dungeon] = counts.get(dungeon, 0) + 1
+        entry = {'recorded_at': stamp.isoformat(), 'remaining': remaining, 'counts': counts}
+        accounts = data.setdefault('accounts', {})
+        accounts[self.owner] = entry
+        if not _valid_accounts(accounts):
+            raise ValueError('周本次数或账号信息无效')
         self._save(data)
 
-    def exhausted(self, dungeon, stage, *, now=None):
-        try:
-            return bool(self.skip_reason(dungeon, stage, now=now))
-        except ValueError:
-            return False
+    def observe(self, view: WeeklyView, *, now: datetime) -> dict[str, int]:
+        """每次先读游戏。次数回升时丢弃旧分配，手动消耗只减少总余量。"""
+        if view.limit != WEEKLY_MAX_COUNT or not 0 <= view.remaining <= view.limit:
+            raise ValueError('游戏周本次数与已知上限不符')
+        entry = self.entry(self.owner, now=now)
+        if entry and view.remaining == entry['remaining']:
+            return entry['counts']
+        counts = entry['counts'] if entry and view.remaining < entry['remaining'] else {}
+        if entry or view.remaining < view.limit:
+            self._store(view.remaining, counts, now)
+        return counts
 
-    def skip_reason(self, dungeon: str, stage: str, *, now=None) -> str:
-        """单次读取同时检查账本、全周上限和单关缓存，异常时拒绝执行。"""
-        data = self._load()
+    def record_claim(self, dungeon: str, *, remaining: int, counts: dict[str, int],
+                     observed_at: datetime, now=None) -> None:
+        """只在游戏次数减一、成功页和精力扣费均核验后写入。"""
         now = now or local_now()
-        if sum(data.get('claims', {}).get(week_key(now), {}).values()) == WEEKLY_MAX_COUNT:
-            return FULL_NOTE
-        entry = data.get('exhausted', {}).get(dungeon)
-        # 保留旧的单副本 ISO 周隔离，并且不让周一凌晨的缓存跨过 05:00。
-        if not entry or entry.get('week') != _iso_week(now) or _cache_week(entry) != week_key(now):
-            return ''
-        if (entry.get('stage') == stage and entry.get('remaining') == 0
-                and isinstance(entry.get('limit'), int) and entry['limit'] > 0):
-            return f'本地账本记录本周「{dungeon}」（{stage}）可收取次数已用尽，跳过；未取新帧、未发送输入。'
-        return ''
+        if week_key(observed_at, server=self.server) != week_key(now, server=self.server):
+            raise ValueError('领奖与核验跨周，拒绝写入')
+        if dungeon not in DUNGEONS or not 0 <= remaining < WEEKLY_MAX_COUNT:
+            raise ValueError('无效的重案回顾领奖记录')
+        self._store(remaining, {**counts, dungeon: counts.get(dungeon, 0) + 1}, now)
+
+    def exhausted(self, dungeon, stage, *, now=None):
+        """仅供查询旧版单关记录，不能作为跳过依据。"""
+        entry = self._read()[0].get('exhausted', {}).get(dungeon, {})
+        return (_cache_week(entry) == _iso_week(now or local_now()) and entry.get('stage') == stage
+                and entry.get('remaining') == 0)
 
     def record_exhausted(self, dungeon, stage, view, *, now=None, observed_at=None):
         """记录一次「本周可收取次数为 0」的观测。
 
         只接受同副本的 WeeklyView，且 remaining 必须为 0。周次取自观测时刻
         observed_at（缺省为 now 或当前时间）；如果同时给出 now（写入时刻）且两者
-        跨了 ISO 周或游戏周，拒绝写入，避免把上一周的耗尽记到新一周。
+        跨了 ISO 周，拒绝写入，避免把上一周的耗尽记到新一周。
         """
         if not isinstance(view, WeeklyView) or view.title != dungeon or dungeon not in DUNGEONS:
             raise ValueError('无效的重案回顾记录')
@@ -210,8 +253,7 @@ class WeeklyLedger:
             raise ValueError('只有本周可收取次数为 0 才能记录为已用尽')
         if view.limit <= 0:
             raise ValueError('无效的重案回顾记录')
-        if now is not None and observed_at is not None and (
-                _iso_week(now) != _iso_week(observed_at) or week_key(now) != week_key(observed_at)):
+        if now is not None and observed_at is not None and _iso_week(now) != _iso_week(observed_at):
             raise ValueError('观测与写入跨周，拒绝写入')
         stamp = observed_at or now or local_now()
         data = self._load()
@@ -231,11 +273,13 @@ class WeeklyLedger:
         data, problem = self._read()
         if problem is not None:
             return f'账本异常：{problem}。请勿直接清除未知格式的文件。'
-        current_week = week_key(now)
+        current_week = _iso_week(now or local_now())
         rows = []
-        counts = data.get('claims', {}).get(current_week, {})
-        if counts:
-            rows.append(f'本周已领 {sum(counts.values())}/{WEEKLY_MAX_COUNT}（周一 {RESET_HOUR:02d}:00 刷新）')
+        owner = self.owner
+        if entry := self.entry(owner, now=now):
+            counts = entry['counts']
+            rows.append(f"上次核对的账号（{owner.partition(':')[0]}）已领 "
+                        f"{WEEKLY_MAX_COUNT - entry['remaining']}/{WEEKLY_MAX_COUNT}，运行时重新核对。")
             rows.extend(f'{name} · 已领 {counts[name]} 次' for name in DUNGEONS if name in counts)
         for dungeon in DUNGEONS:
             entry = data.get('exhausted', {}).get(dungeon)
@@ -244,16 +288,19 @@ class WeeklyLedger:
             rows.append(f"{dungeon} · {entry.get('stage', '未知阶段')}：已记录用尽"
                         f"（0/{entry.get('limit', '?')}）")
         if not rows:
-            return f'{current_week} 暂无本周重案回顾耗尽缓存。'
-        return f'{current_week} 重案回顾\n' + '\n'.join(rows) + '\n\n仅代表本机记录，不是游戏实际次数。'
+            return '暂无可核对的重案回顾缓存。'
+        return '重案回顾\n' + '\n'.join(rows) + '\n\n仅代表本机记录，不是游戏实际次数。'
 
     def clear_current_week(self, *, now=None):
         """只清除当前游戏周的进度和耗尽缓存，返回移除的条目数。"""
         data = self._load()
-        current_week = week_key(now)
+        current_week = _iso_week(now or local_now())
         exhausted = data.get('exhausted', {})
         kept = {dungeon: entry for dungeon, entry in exhausted.items() if _cache_week(entry) != current_week}
         removed = len(exhausted) - len(kept)
+        if self.entry(self.owner, now=now):
+            del data['accounts'][self.owner]
+            removed += 1
         if data.get('claims', {}).pop(current_week, None):
             removed += 1
         if removed == 0:
