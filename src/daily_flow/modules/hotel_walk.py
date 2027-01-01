@@ -38,6 +38,7 @@ FIRST = 3.               # 不用转就能起跑时，也先转这么多度，�
 DRAG = 15.               # 横着、斜着跑过 .35 秒以后镜头每秒跟着转多少度，松键后约一秒才转完
 STUCK = .15              # 按着键而画面不动，累计这么多秒算被挡住
 NEAR = 2.6               # 离要去的东西这么近以后，只一下一下地走
+SHORT_STEP = .18         # 连续轻点没有位移时，多留一点起步时间，按住期间仍逐帧复核
 CLOSE = 3.3              # 离门这么近时，门标已经到了画面顶上，看不到是正常的
 SCAN = -34, 54, 108, 162, 216, 268   # 环视时依次看哪些方向。先往左一点：门可能正好在自己的头后面
 TRIES = 5                # 一个方向最多认几张：图标、名字每张重新认；门洞要几张放在一起看，头两张里什么都没动就不再看
@@ -731,6 +732,7 @@ class ThingWalker(DoorWalker):
         self.moves = 0 if seconds > 20 else len(MOVES)       # 时间短的只原地看一圈，不换地方再找
         self.waits, self.backs = 0, 0            # 停下以后看过几张；连着退了几下
         self.faced = False                       # 上一下是不是朝着它走的
+        self.tap_mark, self.taps = None, 0       # 停稳后标记还在原处，连续试了几步
         self.close = True
         self.found = False                       # 见过标记或提示没有
 
@@ -795,11 +797,10 @@ class ThingWalker(DoorWalker):
                 return self._send(LOOK, '没看到标记，停下重新认')
             self.lost += 1
             if self.lost > 1+near:               # 以为到了旁边，停着看了几次都没有它：走过头了，重新找
-                self.doors.remove(self.goal)
-                self.goal = None
-                return self._search(look)
+                return self._find_again(look)
         if near:
             return self._near(look, ahead, side)
+        self.tap_mark, self.taps = None, 0
         self.waits = self.backs = 0
         spot = self.goal.spot
         if self.bumps:
@@ -809,8 +810,20 @@ class ThingWalker(DoorWalker):
         return self._head(look, bearing(self._ahead(spot, self.final, LEAD)), side, far,
                           f'走向{self.name}' if spot == self.goal.spot else f'绕着走向{self.name}')
 
+    def _find_again(self, look):
+        self.doors.remove(self.goal)
+        self.goal = self.tap_mark = None
+        self.taps = self.waits = self.backs = 0
+        self.faced = False
+        return self._search(look)
+
     def _near(self, look, ahead, side):
         if self.keys:
+            if self.taps >= 3:
+                # 短步期间仍逐帧看提示；房号或标记丢了、目标转出正前方就松键。
+                if look.here and look.doors and abs(side) <= 20 and look.t-self.since < SHORT_STEP:
+                    return self.sent
+                return self._send(LOOK, '停下看有没有 F 提示')
             speed = hypot(*self.v)               # 现在松键还会往前多少米：只点一下也有一米多
             slip = max(speed*(.1+speed/2/SLOW), 1.2-speed**2/2/GAIN)
             if self.keys != 'w' or ahead-slip < .9:
@@ -821,6 +834,7 @@ class ThingWalker(DoorWalker):
             return self._send(LOOK, '停稳了看有没有 F 提示')
         if ahead < (.4 if self.faced else 1.5) and self.backs < 2:
             self.waits, self.backs, self.faced = 0, self.backs+1, False
+            self.tap_mark, self.taps = None, 0
             return self._send('s', '没有 F 提示，退一步')
         if ahead < 1.5 and self.backs == 2 and look.doors:       # 退了也没变远：背后是墙，镜头被顶到了身上，它离镜头多远就离人多远
             right, ahead = self._ground(look.doors[0])
@@ -829,7 +843,26 @@ class ThingWalker(DoorWalker):
         if abs(side) > 10:
             return self._send(TURN, f'转向{self.name}', side)
         self.waits, self.backs, self.faced = 0, 0, True
-        return self._send('w', f'走向{self.name}')
+        return self._step_closer(look)
+
+    def _step_closer(self, look):
+        # 特效会让静止画面也在动。只比较停稳后的标记，不把发过 W 当作走出了一步。
+        old = self.tap_mark
+        mark = look.doors[0] if look.here and look.doors else None
+        if mark and (not old or hypot(mark.x-old.x, mark.y-old.y) >= .5*old.size
+                     or abs(mark.size-old.size) >= .08*old.size):
+            self.tap_mark, self.taps = mark, 0
+        self.taps += 1
+        if self.taps <= 2:
+            return self._send('w', f'走向{self.name}')
+        if not look.here:
+            return self._send(LOOK, '没看到房号，停下重新认')
+        if not mark or self.taps > 4:            # 跟踪时偶尔认到、停稳后却看不到，也不能反复按原方向走
+            return self._find_again(look)
+        # 首张跟踪帧可能在按下十几毫秒后就到，游戏还没起步。两次没动就多走一小步，再不动横移换角度。
+        key, reason = ('w', '标记没动，向前走一小步') if self.taps == 3 else ('a', '仍没靠近，横移再对准')
+        self.sent = Intent(key, reason, seconds=SHORT_STEP)
+        return self.sent
 
 
 class ChestSearch(ThingWalker):
