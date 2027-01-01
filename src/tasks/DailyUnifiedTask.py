@@ -492,15 +492,24 @@ class DailyUnifiedTask(BaseSPTask):
                 return 'home' if here == HOME else 'menu' if here == MENU else None
             return None
 
-    def wait_window_ready(self, lease, gateway):
+    def wait_window_ready(self, lease, gateway, *, pending=None):
         """弹窗或失焦后只读等待：不切前台、不发送输入。窗口连续 2 秒可用才继续。"""
         from src.estate_live import window_ready
+
+        journal = gateway.journal
+        locks = journal.orchestration_locks() if pending is not None else None
 
         def check():
             self.check_runtime()
             lease.assert_valid()
-            if gateway.journal.has_pending() or gateway.expired():
-                raise RuntimeError('存在未确认操作或已超时，不再等待')
+            if pending is not None:
+                if (not journal.daily_active or locks.get(pending.kind) != pending
+                        or journal.orchestration_locks() != locks or journal.current not in (None, pending)):
+                    raise RuntimeError('本轮记录变化，停止等待窗口恢复')
+            elif journal.has_pending():
+                raise RuntimeError('存在未确认操作，不再等待')
+            if gateway.expired():
+                raise RuntimeError('已超时，不再等待')
 
         try:
             return WindowRetry(self, check=check).wait(INTERRUPTIONS.probe or window_ready, gateway)

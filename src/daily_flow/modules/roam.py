@@ -17,6 +17,15 @@ class RoamModule(RewardModule):
     resume_pages = frozenset({ROAM, TODO_TRAINING})
 
     @staticmethod
+    def pending_exit_page(frame, task):
+        """领取结果不明时，只允许从重新认出的漫游整页退回。"""
+        from src.daily_flow.modules.go_home import obstructed
+        from src.daily_flow.modules.pc_ui import read_pc
+        view = read_pc(frame, task, task.executor.feature_set, 'roam')
+        if view.page == ROAM and not obstructed(frame, task):
+            return ROAM
+
+    @staticmethod
     def verified(before, after):
         # 足迹增量等于已消失行合计、目标行已消失、礼盒档位合法；足迹已满时走列表变化分支。
         # 连同看不到的行一起领取的，还要看足迹是否停稳，见 Arrival。

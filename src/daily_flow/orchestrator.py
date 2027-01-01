@@ -147,11 +147,11 @@ class DailyOrchestrator:
         return result
 
     def _run_resumable(self, module: DailyModule, lease, options: dict,
-                       report: DailyReport) -> tuple[ModuleResult, bool]:
+                       report: DailyReport) -> tuple[ModuleResult, bool, int]:
         """弹窗或失焦打断本步骤时，只读等待窗口恢复，再从本步骤继续。
 
-        已发出的领取或结算留有待核记录时不继续；F10、用户按键或移动鼠标不继续。
-        返回 (结果, 是否停止整轮)。手动停止、继续次数用尽和等待失败都停止整轮：
+        已提交未确认的项目交给返回流程，不能重进。F10、玩家接管仍立即停。
+        返回 (结果, 是否停止整轮, 已用恢复次数)。手动停止、继续次数用尽和等待失败都停止整轮：
         调用方不再走通用恢复，也不执行后续模块。普通失败保持原有处理。
         """
         wait = getattr(self.task, 'wait_window_ready', None)
@@ -183,30 +183,58 @@ class DailyOrchestrator:
                 report.notes.append(f'「{module.title}」：{INTERRUPTIONS.hard_stop}，停止整轮自动输入。')
                 if INTERRUPTIONS.hard_stop == UNCLEAR_INPUT and result.status in _DONE:
                     result.status = ModuleStatus.UNCONFIRMED  # 有操作结果不明，不能算完成
-                return result, True
+                return result, True, resumes
             if (not INTERRUPTIONS.resumable() or result.status in _DONE
                     or result.status is ModuleStatus.UNCERTAIN or not callable(wait)
                     or self.actions.journal.has_pending() or self.actions.expired()):
-                return result, False
+                return result, False, resumes
             if resumes >= MAX_RESUMES:
                 report.notes.append(f'「{module.title}」多次被窗口遮挡或失焦打断，连续恢复仍无新进展，停止整轮自动输入。')
-                return result, True
+                return result, True, resumes
             resumes += 1
             if hasattr(self.task, 'info_set'):
                 self.task.info_set('窗口打断', f'「{module.title}」：{reason}，等待窗口恢复')
             daily_order.waiting(self.task, reason)
-            ready = wait(lease, self.actions)
-            daily_order.waiting(self.task)
+            try:
+                ready = wait(lease, self.actions)
+            finally:
+                daily_order.waiting(self.task)
             if (not ready or self.actions.journal.has_pending() or self.actions.expired()):
                 result.note = (result.note + '；' if result.note else '') + '窗口持续遮挡或失焦，未继续输入'
                 report.notes.append(f'「{module.title}」被打断后窗口未恢复，停止后续自动输入。')
-                return result, True
+                return result, True, resumes
             # 只有真正再进入一次时才把被打断那次计入报告；否则由调用方按最终结果计一次。
             # 带回执身份的计数已并入之后的结果，这里不再先加，避免同一回执计两次（#105）。
             if receipts is None:
                 report.action_count += own[0]
                 report.verified_count += own[1]
             report.notes.append(f'「{module.title}」被打断（{reason}），窗口恢复后从该项继续（第 {resumes} 次）。')
+
+    def _return_after_skip(self, module, lease, options, report, resumes, pending, unchanged, recover, following):
+        """只重识别返回路线，绝不重新运行结果不明的项目。与本项共用无进展恢复次数。"""
+        wait = getattr(self.task, 'wait_window_ready', None)
+        while not INTERRUPTIONS.hard_stop and not self.actions.expired() and unchanged():
+            if INTERRUPTIONS.resumable():
+                if not callable(wait) or resumes >= MAX_RESUMES:
+                    return None
+                resumes += 1
+                daily_order.waiting(self.task, INTERRUPTIONS.blocked)
+                try:
+                    ready = wait(lease, self.actions, pending=pending) if pending else wait(lease, self.actions)
+                finally:
+                    daily_order.waiting(self.task)
+                if not ready or INTERRUPTIONS.hard_stop or self.actions.expired() or not unchanged():
+                    return None
+                INTERRUPTIONS.finish_wait()
+                report.notes.append(f'「{module.title}」窗口已恢复，只复核返回页面，不重复操作。')
+            try:
+                result = recover(following, lease, self.actions, **options)
+            except Exception as error:
+                if not INTERRUPTIONS.resumable() or isinstance(error, self.propagate_exceptions):
+                    raise
+                continue
+            if not INTERRUPTIONS.resumable():
+                return result
 
     def run(self) -> DailyReport:
         report = DailyReport.create()
@@ -406,7 +434,7 @@ class DailyOrchestrator:
                 handed = ''
                 scope = root.for_module(module.module_id) if isinstance(root, ActionJournal) else root
                 self.actions.journal = scope
-                result, stop_round = self._run_resumable(module, lease, options, report)
+                result, stop_round, resumes = self._run_resumable(module, lease, options, report)
                 self.actions.journal = root
                 # 仅进入识别逻辑不能证明继续执行。只读完成与真正派发的动作都算进展。
                 if locks and (result.status in _DONE or result.actions > 0 or result.verified_actions > 0):
@@ -425,9 +453,11 @@ class DailyOrchestrator:
                     root.skip(module.module_id)
                     result.note = f'{module.title}没看清结果，本轮跳过。'
                     report.mark_unconfirmed(module.module_id)
-                # 仅导航时仍接受原有的安全返回复核。带有未确认操作时失焦不再发输入。
-                if INTERRUPTIONS.hard_stop or (INTERRUPTIONS.blocked and (own or uncertain)):
+                if INTERRUPTIONS.hard_stop:
                     stop_round = True
+                if uncertain and INTERRUPTIONS.blocked:
+                    # 失焦前的页面不能用于交接。只允许等原窗口恢复、重新认路，绝不重进领奖模块。
+                    result.returned_home = result.returned_menu = False
 
                 # 模块已经用新画面确认停在主菜单时，不因为“本项部分完成”就把
                 # 交接降级成回大世界。结果不明只允许交给能从该菜单启动的无关项目。
@@ -466,17 +496,25 @@ class DailyOrchestrator:
                                               ModuleStatus.NOT_AUTHORIZED, ModuleStatus.NOT_IMPLEMENTED))
                         and result.returned_home is not True and not result.returned_menu
                         and not self.actions.journal.has_pending() and not self.actions.expired()):
+                    resume = None
                     try:
                         exit_page = getattr(module, 'pending_exit_page', None) if own else None
                         options = dict(exit_page=exit_page, pending=own) if exit_page else {}
                         if navigation_only or (uncertain and (not own or len(locks) > 1)):
                             # 原有的分项锁仍只挡相关项目。返回途中记录有任何变化就停手。
                             options['can_return'] = lambda: records() == locks
-                        resume = recover(can_follow, lease, self.actions, **options)
+                        if uncertain:
+                            resume = self._return_after_skip(module, lease, options, report, resumes, own,
+                                                             lambda: records() == locks, recover, can_follow)
+                        else:
+                            resume = recover(can_follow, lease, self.actions, **options)
                     except Exception as error:
                         if self.propagate_exceptions and isinstance(error, self.propagate_exceptions):
                             raise
-                        resume = None
+                    if uncertain and (INTERRUPTIONS.blocked or INTERRUPTIONS.hard_stop):
+                        stop_round = True
+                        why = INTERRUPTIONS.hard_stop or '窗口未能恢复'
+                        report.notes.append(f'「{module.title}」{why}，停止后续自动输入。')
                     menu_ok = can_follow is None or getattr(can_follow, 'supports_menu', False)
                     if (not self.actions.journal.has_pending() and not self.actions.expired()
                             and INTERRUPTIONS.hard_stop is None and records() == locks

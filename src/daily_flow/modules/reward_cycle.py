@@ -68,7 +68,7 @@ class RewardModule:
     supports_menu = False
     turns = ()
     resume_pages = frozenset()
-    page_reader = collect = None
+    page_reader = collect = empty_gap = None
     # 分阶段报告与提交前有限复核，只由声明 staged 的模块启用（#80，侦探行令）。
     staged = False
     jitter_retries = 0
@@ -185,6 +185,10 @@ class RewardModule:
                         ((view.page == EVENTS and view.payload in (('unknown',), ('other',))) or
                          (self.mode == 'detective' and view.payload[:1] == ('unknown',)))):
                     previous = None
+                elif (previous is not None and self.empty_gap and not progress.claims
+                      and self.empty_gap(previous, view)):
+                    # 漏字帧不计入两次一致的无奖励读数。换页、有可领目标或点击后仍须连续新帧。
+                    pass
                 elif predicate(view):
                     matched += 1
                     if previous is not None and equal(previous, view):
@@ -224,7 +228,9 @@ class RewardModule:
                 return matches(before, view) and view.target(key) is not None
 
             kwargs = {'continuation_token': continuation} if continuation else {}
-            retries = self.jitter_retries if staged else 0
+            # 声望、成就仅在真正的领取动作前漏读时复核，不重试翻页或弹层。
+            retry_claim = pc and claim and (before.page, key) not in self.turns and self.jitter_retries
+            retries = self.jitter_retries if staged or retry_claim else 0
             effect = (self.claim_effect(before, key, task, gateway.journal, getattr(read, 'frame', None))
                       if claim else '等待界面回执')
             for attempt in range(retries + 1):
@@ -234,6 +240,12 @@ class RewardModule:
                 seen = []
                 def fresh():
                     current = sample()
+                    if key == ESC and self.empty_gap and not progress.claims:
+                        for _ in range(2):
+                            if not self.empty_gap(before, current):
+                                break
+                            task.sleep(.15)
+                            current = sample()
                     seen.append(current)
                     return current, current.targets
                 at_home = False
@@ -256,8 +268,8 @@ class RewardModule:
                         progress.claim_record = 'unsent'
                     # 只重试网关自身的提交前拒绝：原文精确一致、复读帧确与已确认页面不同、
                     # 没有待核验记录、本次未发生失焦或用户接管。其余异常原样抛出。
-                    unsent = (staged and rejected
-                              and len(seen) == 1
+                    unsent = (rejected and len(seen) == 1
+                              and (staged or (retry_claim and seen[0].page == UNREAD))
                               and not unchanged(seen[0])
                               and INTERRUPTIONS.blocked is None and INTERRUPTIONS.hard_stop is None
                               and not gateway.journal.has_pending())

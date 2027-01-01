@@ -69,7 +69,7 @@ class HistoryTests(unittest.TestCase):
                 task.recover_daily.assert_called_once()
 
     def test_stop_signals_and_missing_safe_return_prevent_following_actions(self):
-        for signal in ('F10', '人工接管', '窗口身份变化', '失焦', '无法返回'):
+        for signal in ('F10', '人工接管', '窗口身份变化', '无法返回'):
             with self.subTest(signal=signal):
                 INTERRUPTIONS.clear()
                 one = FakeModule('training', '训练', 1)
@@ -78,8 +78,6 @@ class HistoryTests(unittest.TestCase):
                 def submit(task, lease, gateway):
                     token = gateway.journal.begin(ENERGY)
                     gateway.journal.mark_uncertain(token, signal)
-                    if signal == '失焦':
-                        raise blocked('失焦')
                     if signal != '无法返回':
                         raise hard_stop(signal)
                     return ModuleResult('training', ModuleStatus.UNCERTAIN, '训练')
@@ -89,6 +87,82 @@ class HistoryTests(unittest.TestCase):
                 self.assertEqual(follow.calls, 0)
                 self.assertTrue(report.round_stopped)
                 self.assertEqual(task.recover_daily.call_count, int(signal == '无法返回'))
+
+    def test_loss_after_claim_waits_only_to_return_and_never_replays(self):
+        import sys
+        from src.daily_flow import window_retry
+        from tests.test_daily_resume import load_live
+
+        for case in ('恢复', '切回时按键', '超时', 'F10', '换进程', '记录变化', '无法返回', '返回时再次失焦'):
+            with self.subTest(case=case):
+                INTERRUPTIONS.clear()
+                task, _ = load_task()
+                task.config = {'自动执行授权': True}
+                root = self.journal()
+                gateway = ActionGateway(task, root)
+                now = [0.]
+                gateway.clock = lambda: now[0]
+                state = dict(foreground=99, keys={18}, cursor=(110, 60), under=42, minimized=False,
+                             size=(1920, 1080), pid=7, path=r'C:\Game\SilverPalaceClient-Win64-Shipping.exe')
+                live = load_live(state)
+                live._selected = live.Window.identify(42)
+                calls = []
+                one = FakeModule('training', '训练', 1)
+                related = FakeModule('weekly_review', '重案', 2)
+                other = FakeModule('mail', '邮件', 3)
+
+                def submit(task, lease, gateway):
+                    token = gateway.journal.begin(ENERGY)
+                    calls.append(token)
+                    gateway.journal.mark_uncertain(token, '未确认')
+                    blocked('失焦', probe=live.window_ready)
+                    return ModuleResult('training', ModuleStatus.UNCERTAIN, actions=1, returned_home=True)
+
+                def sleep(seconds):
+                    now[0] += seconds
+                    if now[0] >= 3 and case != '超时':
+                        state.update(foreground=42, keys=set())
+                    if case == '切回时按键' and now[0] == 4:
+                        state['keys'] = {1}
+                    if now[0] == 1:
+                        if case == 'F10':
+                            state['keys'] = {0x79}
+                        if case == '换进程':
+                            state['pid'] += 1
+                        if case == '记录变化':
+                            root.for_module('coffee').begin(COFFEE)
+
+                returns = []
+
+                def recover(*args, **kwargs):
+                    returns.append(now[0])
+                    if case == '返回时再次失焦' and len(returns) == 1:
+                        raise blocked('遮挡', probe=live.window_ready)
+                    return None if case == '无法返回' else 'home'
+
+                one.run, task.sleep, task.recover_daily = submit, sleep, recover
+                with patch.dict(sys.modules, {'src.estate_live': live}), \
+                        patch.object(window_retry, 'monotonic', lambda: now[0]), \
+                        patch('src.daily_flow.player_input.last_input_tick', return_value=0):
+                    report = DailyOrchestrator(task, [one, related, other], gateway, lease_manager=self.leases).run()
+                self.assertEqual((len(calls), related.calls, report.action_count), (1, 0, 1))
+                self.assertEqual(root.for_module('training').current.token, calls[0])
+                ok = case in ('恢复', '切回时按键', '返回时再次失焦')
+                self.assertEqual((other.calls, report.round_stopped), (int(ok), not ok))
+                self.assertEqual(returns, [5., 7.] if case == '返回时再次失焦' else [6.5] if case == '切回时按键'
+                                 else [5.] if ok or case == '无法返回' else [])
+                if case in ('F10', '换进程', '记录变化', '超时'):
+                    self.assertEqual(now[0], 120 if case == '超时' else 1.)
+
+    def test_skip_roam_returns_only_from_the_confirmed_full_page(self):
+        from src.daily_flow.modules.reward_types import OVERLAY, ROAM, UNKNOWN, Snapshot
+        from src.daily_flow.modules.roam import RoamModule
+
+        for page, covered in ((ROAM, False), (ROAM, True), (OVERLAY, False), (UNKNOWN, False)):
+            with self.subTest(page=page, covered=covered), \
+                    patch('src.daily_flow.modules.pc_ui.read_pc', return_value=Snapshot(page)), \
+                    patch('src.daily_flow.modules.go_home.obstructed', return_value=covered):
+                self.assertEqual(RoamModule.pending_exit_page(object(), Mock()), ROAM if page == ROAM and not covered else None)
 
     def test_hotel_refresh_requires_the_exact_previous_record_to_start_again(self):
         journal = self.journal()

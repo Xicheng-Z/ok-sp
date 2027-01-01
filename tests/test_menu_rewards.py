@@ -60,7 +60,7 @@ class MenuRun(unittest.TestCase):
             if late and self.sent and self.sent[-1] == CLOSE:
                 late -= 1
                 return GOT
-            return current
+            return next(current) if hasattr(current, '__next__') else current
 
         def send(key, targets):
             nonlocal current
@@ -75,6 +75,39 @@ class MenuRun(unittest.TestCase):
                 task, lease, ActionGateway(task, journal), SimpleNamespace(send=send), read, keep_menu=keep)
         self.assertEqual(records, [key for key in self.sent if key != ESC])
         return result
+
+    def test_two_empty_views_across_missing_ocr_then_recheck_before_escape(self):
+        gap = Snapshot(UNREAD, payload=('成就', '漏字'))
+        frames = iter([GONE, gap, gap, GONE, gap, GONE])
+        result = self.play(AchievementModule, FIRST, OTHER, frames, OTHER, FIRST, keep=True)
+        self.assertTrue(result.returned_menu)
+        self.assertEqual(self.sent, ['menu_arrow', 'achievement_entry', ESC, 'menu_back'])
+        gap = Snapshot(UNREAD, payload=('履迹', '漏字', 38, 38))
+        frames = iter([level(), gap, level(), level()])
+        result = self.play(ReputationModule, FIRST, frames, FIRST, keep=True)
+        self.assertTrue(result.returned_menu)
+        self.assertEqual(self.sent, ['rep_entry', ESC])
+
+    def test_empty_gap_never_confirms_a_click_or_bridges_a_different_page(self):
+        gap = Snapshot(UNREAD, payload=('成就', '漏字'))
+        for previous, unread in ((READY, gap), (GONE, GOT), (GONE, Snapshot(UNREAD, payload=('成就',))),
+                                 (level(ready=True), gap), (level(), Snapshot(UNREAD, payload=('履迹', '漏字', 38, 37)))):
+            self.assertFalse(AchievementModule.empty_gap(previous, unread))
+        frames = iter([READY, gap, READY, GONE, GONE, GONE])
+        result = self.play(AchievementModule, FIRST, OTHER, frames, OTHER, FIRST, keep=True)
+        self.assertTrue(result.returned_menu)
+        self.assertNotIn('achievement_claim', self.sent)
+
+    def test_ready_achievement_rereads_only_before_dispatch(self):
+        gap = Snapshot(UNREAD, payload=('成就',))
+        frames = iter([READY, READY, gap, READY, READY, READY])
+        result = self.play(AchievementModule, OTHER, frames, GOT, GONE, OTHER, FIRST, keep=True)
+        self.assertEqual(self.sent.count('achievement_claim'), 1)
+        self.assertEqual(result.verified_actions, 1)
+        self.assertTrue(result.returned_menu)
+        frames = iter([READY, READY, gap] + [GONE]*36)
+        self.play(AchievementModule, OTHER, frames, keep=True)
+        self.assertNotIn('achievement_claim', self.sent)
 
     def test_shared_menu_exit_retries_once(self):
         rep = self.play(ReputationModule, FIRST, level(), FIRST, FIRST, WORLD)
@@ -417,6 +450,15 @@ class MenuVision(unittest.TestCase):
         del self.marks['achievement_total']
         self.assertEqual(self.read('achievement'), Snapshot(UNREAD, payload=('成就',)))
 
+    def test_overview_missing_total_requires_a_confirmed_local_read_for_claim(self):
+        self.ach(box('一键领取', 1500, 980))
+        self.words['overview'] = [box('一键领取', 1500, 980)]
+        self.assertIsNone(self.read('achievement').target('achievement_claim'))
+        self.words[106, 224] = [box('达成总数', 56, 26)]
+        self.assertIsNotNone(self.read('achievement').target('achievement_claim'))
+        self.words[106, 224] = [box('成就', 56, 26)]
+        self.assertIsNone(self.read('achievement').target('achievement_claim'))
+
     def test_current_client_calls_the_button_claim_all(self):
         button = box('全部领取', 1752, 988)
         self.assertEqual(self.ach(button), Snapshot(UNREAD, payload=('成就',)))  # 总览和单独看按钮读到的字不一样，不点
@@ -431,7 +473,10 @@ class MenuVision(unittest.TestCase):
         self.assertIsNone(self.ach(box('一键领取', 300, 300)).target('achievement_claim'))
         self.assertEqual(self.ach(button, bright=120), Snapshot(UNREAD, payload=('成就',)))
         self.words.clear()
+        self.assertEqual(self.read('achievement'), Snapshot(UNREAD, payload=('成就', '漏字')))
+        self.words['overview'] = [box('领取', 1500, 980)]
         self.assertEqual(self.read('achievement'), Snapshot(UNREAD, payload=('成就',)))
+        self.assertEqual(self.rep(bright=45), Snapshot(UNREAD, payload=('履迹', '漏字', 38, 38)))
 
     def test_small_price_only_seen_up_close(self):
         self.assertEqual(self.ach(box('一键领取', 1520, 990)), READY)
