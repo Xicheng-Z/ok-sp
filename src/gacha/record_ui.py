@@ -1,7 +1,6 @@
 """「破幕记录」要读的画面：主菜单里的入口、破幕页的记录图标、记录页的卡池、页码和每一行。只读画面，不发输入。
 
 坐标为 1920×1080，取自 4K 实录（未入库）。记录页是不透明的平面，同一页再打开一次，一个像素都不差。"""
-from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 import re
@@ -9,7 +8,7 @@ from unicodedata import normalize
 
 from src.daily_flow.ocr import UID_AREA, find, read, uid
 from src.daily_flow.template_match import Feature, unique_hit
-from src.gacha.names import STARS, closest, matches_star, strip_noise
+from src.gacha.names import STARS, closest, confirms_reread, matches_star, strip_noise
 from src.gacha.sheets import Row
 
 POOLS = {'2001': '限时剧目', '3001': '限时独白', '1001': '固定剧目', '1002': '固定独白', '4001': '首演剧目'}   # 游戏里的叫法
@@ -328,40 +327,29 @@ def _read_text(cell, task, scale):
                                               key=lambda word: word[1]))
 
 
-def _overlaps(seen: str, target: str) -> bool:
-    """1.5x 原始读数与 2.5x 命中的已知全名有足够字面重叠，排除整行漂移或仅靠「之谜」后缀重合。"""
-    clean = strip_noise(seen)
-    if not clean:
-        return False
-    own = target.removesuffix('之谜')
-    if target.endswith('之谜') and not (set(clean) & set(own)):
-        return False
-    common = sum((Counter(clean) & Counter(target)).values())
-    if len(target) <= 2:
-        return common >= 1 and len(clean) <= 3
-    return (len(clean) >= 2 and (target.startswith(clean) or clean.startswith(target))) or common >= 2
-
-
 def _row(task, cell, star, up, name, time, again, raw=None):
     """一条记录；认不清时是「名字」或「时间」。"""
     raw_name = re.sub(r'\s', '', normalize('NFKC', name))
     if raw_name and raw_name[-1] in '·•・-—':
         return '名字'
-    name, digits = closest(raw_name, star=star, strict=up), re.sub(r'\D', '', time)
+    digits = re.sub(r'\D', '', time)
     if len(digits) != 14 or digits != re.sub(r'\D', '', again):
         return '时间'
+    name = closest(raw_name, star=star, strict=True) if up else strip_noise(raw_name)
     if not matches_star(name, star):
         return '名字'
-    if name not in STARS:       # 名单里没有的名字：换个大小再读一次，一样才照着存
+    if name not in STARS:
         other_raw = re.sub(r'\s', '', normalize('NFKC', _read_text(cell, task, 2.5)))
         if not other_raw or other_raw[-1] in '·•・-—':
             return '名字'
-        other = closest(other_raw, star=star, strict=up)
-        if not up and other in STARS and matches_star(other, star) and _overlaps(raw_name, other):
-            name = other
-        elif not name or other != name:
-            return '名字'
-        elif up and raw is not None:
+        if raw_name == other_raw:
+            name = raw_name  # 新名字可能恰好是旧名字的前缀，保留两次一致的原文。
+        else:
+            other_exact = strip_noise(other_raw)
+            if up or not confirms_reread(raw_name, other_exact, star):
+                return '名字'
+            name = other_exact
+        if up and raw is not None:
             # 无法仅凭原格更长字符串区分「真实 UP 末字漏读」与「非 UP 金色末字误擦」；
             # 已知名字的严格前缀或原格命中已知名字一律拒认，绝不静默将 UP 改判为非 UP。
             if any(known.startswith(name) and len(known) > len(name) for known in STARS):

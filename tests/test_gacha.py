@@ -644,20 +644,22 @@ class PageTests(unittest.TestCase):
                 self.assertIsNone(self._page_with_tail(sheet, cell_25, raw_25, color=color))
 
     def test_non_up_name_recovers_from_truncation_noise_and_clear_enlarged_reread(self):
-        # 1.5x 截断/漏字/多字/标点尾标直接按同星级恢复，无需依赖 2.5x
-        for seen in ('心跳率', '心率之谜', '心跳率之谜»', '心跳率·之谜', '心跳率1之谜'):
+        # 仅清理杂符就命中全名，无需放大。
+        for seen in ('心跳率之谜»', '心跳率·之谜'):
             with self.subTest(direct=seen):
                 self.lines = [(seen, self.BLACK, False)]
                 self.times = self.again = [self.times[0]]
                 self.number, self.arrows, self.second = '1/1', {ui.BACK: False, ui.NEXT: False}, None
                 got = self.page()
                 self.assertEqual(got and got.rows, (Row('心跳率之谜', self.times[0], 3, False),))
-        # 1.5x 模糊读偏未命中词表，2.5x 放大清晰命中同星级已知全名且字面重叠 → 采信 2.5x
+        # 截断、插删或错字，放大后同一格确切读到同星级全名。
         for seen, second, color, star, expected in (
+                ('心跳率', '心跳率之谜', self.BLACK, 3, '心跳率之谜'),
+                ('心率之谜', '心跳率之谜', self.BLACK, 3, '心跳率之谜'),
+                ('心跳率1之谜', '心跳率之谜', self.BLACK, 3, '心跳率之谜'),
                 ('心跳', '心跳率之谜', self.BLACK, 3, '心跳率之谜'),
                 ('心跳丰之迷', '心跳率之谜', self.PURPLE, 4, '心跳率之谜'),
                 ('心率谜', '心跳率之谜»', self.BLACK, 3, '心跳率之谜'),
-                ('蓝古', '蓝舌', self.PURPLE, 4, '蓝舌'),
                 ('红蔷', '红蔷薇', self.GOLD, 5, '红蔷薇')):
             with self.subTest(reread=(seen, second)):
                 self.lines = [(seen, color, False)]
@@ -665,6 +667,29 @@ class PageTests(unittest.TestCase):
                 self.number, self.arrows, self.second = '1/1', {ui.BACK: False, ui.NEXT: False}, second
                 got = self.page()
                 self.assertEqual(got and got.rows, (Row(expected, self.times[0], star, False),))
+
+    def test_matching_unknown_readings_take_priority_over_name_completion(self):
+        for seen in ('心跳率之谜一', '心跳率', '心率之谜', '心跳率1之谜', '凯撒·兰'):
+            with self.subTest(seen=seen), patch.object(ui, '_read_text', return_value=seen) as reread:
+                cell = object()
+                row = ui._row(self.task, cell, 3, False, seen, self.times[0], self.times[0])
+                self.assertEqual(row, Row(seen, self.times[0], 3, False))
+                reread.assert_called_once_with(cell, self.task, 2.5)
+
+    def test_similar_names_cannot_confirm_each_other_by_shared_characters(self):
+        for seen, second, star in (
+                ('蓝古', '蓝舌', 4), ('海其', '海基', 5), ('蓝舌头', '蓝舌', 4),
+                ('率跳心之谜', '心跳率之谜', 3), ('流火石中之谜', '石中流火之谜', 5),
+                ('心动之谜', '心跳率之谜', 3), ('心跳率', '假真心之谜', 3)):
+            with self.subTest(seen=seen, second=second), patch.object(ui, '_read_text', return_value=second):
+                self.assertEqual(ui._row(self.task, None, star, False, seen, self.times[0], self.times[0]), '名字')
+
+    def test_fuzzy_readings_require_an_exact_enlarged_name(self):
+        for seen, second in (
+                ('心跳率', ''), ('心跳率', '心跳率之'), ('心率之谜', '心跳率之谜一'),
+                ('心跳', '心跳率'), ('心跳率', '心跳率之迷'), ('心跳率', '石中流火之谜')):
+            with self.subTest(seen=seen, second=second), patch.object(ui, '_read_text', return_value=second):
+                self.assertEqual(ui._row(self.task, None, 3, False, seen, self.times[0], self.times[0]), '名字')
 
     def test_enlarged_reread_rejects_drift_cross_star_and_keeps_unknown_double_check(self):
         # 整行漂移、仅「之谜」后缀重合、1.5x 读空、以及跨星级命中：一律拒认

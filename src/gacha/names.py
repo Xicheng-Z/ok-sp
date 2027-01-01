@@ -41,7 +41,7 @@ def _allow_fuzzy(name: str, text: str) -> bool:
 
 
 def closest(text: str, *, star: int | None = None, strict: bool = False) -> str:
-    """认出来的字 → 名单里的名字；名单里没有就原样返回，不猜。
+    """给出首读的候选名。截断和插删补全须由同一格的放大读数确认。
 
     先清洗空白与常见 OCR 杂符/标点/尾标；未命中名单时保留原串（仅 NFKC 与去空白）。
     等长只差一字且唯一匹配时改正；strict=False 时还允许长度 >= 3 的唯一前缀截断或编辑距离 1 唯一匹配。
@@ -68,3 +68,24 @@ def closest(text: str, *, star: int | None = None, strict: bool = False) -> str:
     if len(ed1) == 1 and _allow_fuzzy(ed1[0], compact):
         return ed1[0]
     return raw
+
+
+def confirms_reread(seen: str, target: str, star: int) -> bool:
+    """放大读数仅去杂符后须命中同星级全名，再核对首读的候选或字序。"""
+    if target not in STARS or not matches_star(target, star) or len(target) <= 2:
+        return False
+    candidate = closest(seen, star=star)
+    if candidate in STARS:
+        return candidate == target
+
+    clean = strip_noise(seen)
+    if len(clean) == 2:
+        return target.startswith(clean)
+    if target.endswith('之谜') and clean.endswith('之迷'):
+        # 首读可能同时错了词干的一字和「谜」，放大读数不做这种纠错。
+        return closest(clean[:-1]+'谜', star=star, strict=True) == target
+    # 漏字时只接受有序子序列，且「之谜」不能凑足词干的两个字。
+    stem = target.removesuffix('之谜')
+    letters = iter(target)
+    return (3 <= len(clean) < len(target) and clean[0] in stem and clean[1] in stem
+            and all(char in letters for char in clean))
