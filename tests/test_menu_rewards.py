@@ -572,6 +572,15 @@ class MenuVision(unittest.TestCase):
         self.assertEqual(self.rep('领取', bright=50), Snapshot(UNREAD, payload=('履迹',)))
         self.assertEqual(self.rep('领取', selected=39), Snapshot(UNREAD, payload=('履迹',)))
 
+    def test_reputation_ignores_end_diamonds_but_rejects_nearby_digits(self):
+        self.rep('领取')
+        self.words[60, 320] = [box('1', 50, 30), box('领取', 160, 30), box('1', 270, 30)]
+        self.assertEqual(self.read(), level(ready=True))
+        for text in ('1', '100'):
+            with self.subTest(text=text):
+                self.words[60, 320] = [box('领取', 160, 30), box(text, 210, 30)]
+                self.assertEqual(self.read(), Snapshot(UNREAD, payload=('履迹',)))
+
     def ach(self, *buttons, bright=230, alone='一键领取'):
         self.marks.update(achievement_title=True, achievement_total=True)
         self.frame[440, 0, :2], self.frame[440, 760, :2], self.frame[0, 760, :2] = (0, 1), (1, 1), (1, 0)
@@ -604,6 +613,32 @@ class MenuVision(unittest.TestCase):
         button = box('全部领取', 1752, 988)
         self.assertEqual(self.ach(button), Snapshot(UNREAD, payload=('成就',)))  # 总览和单独看按钮读到的字不一样，不点
         self.assertEqual(self.ach(button, alone='全部领取').target('achievement_claim').point, (1752, 988))
+
+    def test_achievement_ignores_only_end_diamonds_on_local_read(self):
+        self.ach(box('全部领取', 1754, 988), alone='全部领取')
+        label = box('全部领取', 160, 30)
+        left, right = box('1', 50, 30), box('1', 270, 30)
+        for words in ([left, label], [label, right], [left, label, right]):
+            with self.subTest(words=words):
+                self.words[60, 320] = words
+                self.assertEqual(self.read('achievement'), page(
+                    ACHIEVEMENT, (Target('achievement_claim', (1754, 988)),), ('ready',)))
+
+    def test_achievement_price_still_conflicts_after_ready(self):
+        self.ach(box('全部领取', 1754, 988), alone='全部领取')
+        reader = AchievementModule.page_reader('achievement')
+
+        def read():
+            return pc_ui.read_pc(self.frame, self.task, None, 'achievement', read_page=reader)
+
+        self.assertEqual(read().payload, ('ready',))
+        label = box('全部领取', 160, 30)
+        for words in ([label, box('1', 220, 30)], [box('100', 90, 30), label],
+                      [box('1', 50, 30), label, box('60', 230, 30)], [label, box('60', 270, 30)],
+                      [box('全部领取 60', 160, 30)]):
+            with self.subTest(words=words):
+                self.words[60, 320] = words
+                self.assertEqual(read(), Snapshot(payload=('成就', '冲突')))
 
     def test_no_paid_or_ambiguous_achievement_target(self):
         button = box('一键领取', 1500, 980)

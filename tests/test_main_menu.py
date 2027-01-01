@@ -66,7 +66,7 @@ class MainMenuTests(unittest.TestCase):
         self.add('menu_label', (740, 468))
         self.assertEqual(self.read(), pc_ui.page(pc_ui.MENU))
         self.add('close_text')
-        self.assertEqual(self.read(), pc_ui.Snapshot())
+        self.assertEqual(self.read(), pc_ui.Snapshot(payload=('弹窗',)))
 
     def test_unique_todo_follows_the_tile(self):
         self.add('menu_anchor')

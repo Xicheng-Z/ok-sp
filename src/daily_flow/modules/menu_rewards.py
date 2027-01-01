@@ -131,6 +131,17 @@ def button_state(frame, x, y):
     return 'unknown'
 
 
+def _claim_words(frame, task, x, y):
+    crop = frame[max(0, y-30):y+30, max(0, x-160):x+160]
+    words = _words(crop, task)
+    # 画面已归一到 1920×1080。保留整块查价格，只排除距中心约 110 像素的菱形误读。
+    if crop.shape[:2] != (60, 320) or not any(
+            w.text in ('领取', *CLAIM_ALL) and abs(w.x*320-160) <= 8 for w in words):
+        return words
+    return tuple(w for w in words if not (
+        w.text == '1' and 102 <= abs(w.x*320-160) <= 118 and abs(w.y*60-30) <= 8))
+
+
 def read_reputation(frame, task, hit, wanted=None):
     from src.daily_flow.ocr import region_is
     current = (89, 133, 260, 183)
@@ -141,7 +152,7 @@ def read_reputation(frame, task, hit, wanted=None):
     if level and not selected and _level(frame[670:726, 1765:1836], task) == level:
         # 列表里夹着危情等级升级的徽章，刚升过级时打开就停在它上面，没有大号数字和「已领取」。当前等级在它下面一行。
         return page(REPUTATION, (Target('rep_level', (1798, 698)),), ('badge', level, None, level))
-    words = _words(frame[960:1020, 1380:1700], task)
+    words = _claim_words(frame, task, 1540, 990)
     if level and selected and not words:
         state = button_state(frame, 1540, 990)
         if state == 'grey':
@@ -230,7 +241,7 @@ def read_achievement(frame, task, hit):
         return page(ACHIEVEMENT, payload=('grey',))
     if state == 'ready':
         # 再单独看按钮，防止总览缩小识别时漏读旁边的小字或价格。
-        local = _words(frame[max(0, y-30):y+30, max(0, x-160):x+160], task)
+        local = _claim_words(frame, task, x, y)
         if local and (len(local) != 1 or local[0].text != button.text):
             return CONFLICT
         if not has_total or not local:
