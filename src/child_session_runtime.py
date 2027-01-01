@@ -2429,6 +2429,8 @@ def keep_auto_start_game(host):
         current['game_muted'] = saved.get('game_muted') is True
         size = saved.get('game_size')
         current['game_size'] = size if isinstance(size, str) and size in CHILD_SIZES else ''
+        current.default['startup_isolation'] = False
+        current['startup_isolation'] = saved.get('startup_isolation') is True
         current.default['backup_resolution'] = False
         current.default['confirmed_startup_selection'] = ''
         selection = saved.get('confirmed_startup_selection')
@@ -2454,7 +2456,12 @@ def install():
     from src.child_session_paths import configure as configure_child_state
     configure_child_state(child_project_dir())
     from src import child_startup_isolation
-    if child_startup_isolation.LAB:
+    if not child_startup_isolation.LAB:
+        # 上次异常退出的备份即使已关闭开关也需要恢复。
+        from src import child_takeover
+        if child_takeover.journal_path().exists():
+            child_takeover.recover()
+    else:
         from src.child_msix_lab import recover_pending
         if child_startup_isolation.TAKEOVER:
             from src.child_takeover import recover
@@ -2478,7 +2485,6 @@ def install():
             from src.child_startup_preview import add_preview
             from src.child_startup_ui import add_manager
             add_preview(self)
-            add_manager(self)
             from PySide6.QtWidgets import QHBoxLayout, QWidget
             from ok.ui.qt.kit import ComboBox, Label, Switch
             from ok.ui.qt.kit.cards import SettingRow
@@ -2521,6 +2527,7 @@ def install():
                 self.backup_resolution.toggled.connect(self._set_backup_resolution)
                 self.settings_group.add_row(SettingRow(
                     '备份游戏分辨率配置', '注销后恢复启动前的配置，检测到其他尺寸时保留修改。', self.backup_resolution))
+            add_manager(self)
             # 留出子会话预览空间，保留框架对长说明的自动换行。
             self.aspect_view.setMinimumSize(224, 126)
             for row in self.settings_group.rows:
@@ -2576,9 +2583,9 @@ def install():
 
         def start_session(self, ask_password=False):
             from src import child_startup_isolation as isolation
+            if getattr(self, '_takeover', None) or getattr(self, '_preparing', False):
+                return
             if isolation.LAB:
-                if getattr(self, '_takeover', None):
-                    return
                 clear_consent(self)
                 trial = getattr(self, '_msix_trial', None)
                 if trial is not None:
@@ -2588,31 +2595,35 @@ def install():
                     return
                 if not self._manual_button and not ask_password:
                     return
-                from ok.ui.qt.kit.dialogs import confirm
-                if isolation.TAKEOVER:
-                    from src import child_takeover
-                    if self._starting or self.view.is_connected or self._preparing:
+                if not isolation.TAKEOVER:
+                    from ok.ui.qt.kit.dialogs import confirm
+                    if not confirm(self, '启动测试子会话？',
+                                   '启动项方案仅供预览。Clash、TranslucentTB 等仍可能启动，影响主桌面。',
+                                   ok_text='继续启动'):
                         return
-                    self._preparing = True
-                    try:
-                        rows = child_takeover.selected()
-                        note = ('登录前将临时禁用 ' + str(len(rows)) + ' 项，注销后自动恢复。' if rows else
+            enabled = isolation.TAKEOVER if isolation.LAB else self.settings.get('startup_isolation') is True
+            if enabled:
+                from src import child_takeover
+                if self._starting or self.view.is_connected:
+                    return
+                self._preparing = True
+                try:
+                    rows = child_takeover.selected()
+                    if rows or isolation.LAB:
+                        note = (f'登录前将临时禁用 {len(rows)} 项，注销后自动恢复。' if rows else
                                 '尚未选择启动项，本次不会禁用任何入口。')
                         if not _confirm_child_start(self, rows, note):
                             return
-                        if not self._select_child_capture():
-                            return
-                        self._takeover = child_takeover.begin(rows, self)
-                    except Exception as exc:
-                        _switch_user_message('启动项接管失败，未登录。请检查管理启动项与备份。' + str(exc))
+                    if not self._select_child_capture():
                         return
-                    finally:
-                        self._preparing = False
-                elif not confirm(self, '启动测试子会话？',
-                                 '启动项方案仅供预览。Clash、TranslucentTB 等仍可能启动，影响主桌面。',
-                                 ok_text='继续启动'):
+                    if rows or isolation.LAB:
+                        self._takeover = child_takeover.begin(rows, self)
+                except Exception as exc:
+                    _switch_user_message('启动项接管失败，未登录。请检查管理启动项与备份。' + str(exc))
                     return
-            if not (isolation.LAB and isolation.TAKEOVER) and not self._select_child_capture():
+                finally:
+                    self._preparing = False
+            elif not self._select_child_capture():
                 return
             self._ok_user_connect = True
             try:

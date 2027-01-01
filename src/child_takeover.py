@@ -1,4 +1,4 @@
-"""Reversible, current-user startup entries for the dedicated manual test build."""
+"""Reversible, explicitly selected current-user startup entries."""
 import base64
 import json
 import os
@@ -345,8 +345,8 @@ def supervise(parent, token):
     import msvcrt
     import win32api
     import win32event
-    if not isolation.TAKEOVER or uuid.UUID(token).hex != token:
-        raise ValueError('manual build only')
+    if (isolation.LAB and not isolation.TAKEOVER) or uuid.UUID(token).hex != token:
+        raise ValueError('不支持的启动项接管请求')
     with (ROOT/'worker.lock').open('a+b') as lock:
         msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
         def pending():
@@ -362,7 +362,7 @@ def supervise(parent, token):
             raise RuntimeError('pending recovery')
         try:
             names = selected()
-            if [list(r) for r in names] != protocol.read_json(ROOT/(token+'.request')):
+            if _request(names) != protocol.read_json(ROOT/(token+'.request')):
                 raise ValueError('selection changed')
             (ROOT/'failed.json').unlink(missing_ok=True)
             prepared = prepare(names) if names else []
@@ -470,6 +470,15 @@ def wait_for_ready(process, token, tab):
         raise RuntimeError('准备失败，请检查入口权限和备份')
 
 
+def _request(names):
+    rows = [list(r) for r in names]
+    if isolation.TAKEOVER:
+        return rows
+    if not rows or isolation.LAB:
+        raise ValueError('未选择启动项或当前仅支持预览')
+    return {'approved': rows}
+
+
 def begin(names, tab=None):
     if journal_path().exists() or (ROOT/'game-size.json').exists():
         raise RuntimeError('仍有备份未恢复，请先在管理启动项中检查')
@@ -477,8 +486,10 @@ def begin(names, tab=None):
         raise RuntimeError('选择已变化，请重新启动')
     if not names and not getattr(tab, 'settings', {}).get('backup_resolution'):
         return None
+    if not isolation.TAKEOVER and getattr(tab, 'settings', {}).get('startup_isolation') is not True:
+        raise ValueError('启动前隔离未开启')
     token = uuid.uuid4().hex
-    guard.save(ROOT/(token+'.request'), [list(r) for r in names])
+    guard.save(ROOT/(token+'.request'), _request(names))
     process = launch(os.getpid(), token)
     try:
         wait_for_ready(process, token, tab)

@@ -113,7 +113,7 @@ def _read_tasks(names):
                         exe = ''
                         if actions.Count == 1 and actions.Item(1).Type == 0:
                             exe = _exe(actions.Item(1).Path, display=True)
-                        if isolation.TAKEOVER and (task.Definition.Triggers.Count != 1 or
+                        if (not isolation.LAB or isolation.TAKEOVER) and (task.Definition.Triggers.Count != 1 or
                                 (task.Definition.Principal.UserId or '').casefold() not in accounts):
                             exe = ''
                         names.append((task.Path.replace(sid, '当前用户'), exe))

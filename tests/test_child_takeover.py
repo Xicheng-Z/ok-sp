@@ -30,6 +30,29 @@ class LiveTakeover(unittest.TestCase):
             self.assertIsNone(self.t.begin([]))
             start.assert_not_called()
 
+    def test_normal_worker_requires_approved_current_selection(self):
+        from types import SimpleNamespace
+        from ok.child_session import protocol
+        t = self.t
+        rows = [('Run', 'Demo', 'Demo.exe')]
+        t.guard.save(self.root / 'selection.json', dict(version=1, rows=[list(rows[0])]))
+        tab = SimpleNamespace(settings={})
+        with patch.object(t, 'launch') as launch:
+            with self.assertRaises(ValueError):
+                t.begin(rows, tab)
+            launch.assert_not_called()
+            tab.settings['startup_isolation'] = True
+            launch.return_value.poll.return_value = None
+            with patch.object(t, 'wait_for_ready'), patch.object(t, 'read_backup'), patch.object(t, 'verify'):
+                token = t.begin(rows, tab)
+        request = self.root / (token + '.request')
+        self.assertEqual(protocol.read_json(request), {'approved': [list(rows[0])]})
+        with (patch('win32api.OpenProcess'), patch.object(t, 'prepare') as prepare,
+              patch.object(t, 'selected', return_value=[('Run', 'Other', 'Other.exe')])):
+            with self.assertRaisesRegex(ValueError, 'selection changed'):
+                t.supervise(123, token)
+            prepare.assert_not_called()
+
     def test_restore_waits_and_keeps_conflicts(self):
         t=self.t
         rows=[dict(row=[kind,'demo','app.exe'],started=True) for kind in ('Run','登录任务')]

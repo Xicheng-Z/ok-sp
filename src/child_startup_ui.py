@@ -7,15 +7,44 @@ from src.child_startup_plan import ACTIONS, eligible, load_plan
 
 def add_manager(tab):
     from src import child_startup_isolation as isolation
+    from ok.ui.qt.kit.cards import SettingRow
+    from ok.ui.qt.kit.buttons import Button
+    check = Button('管理启动项', size='small', parent=tab)
+    check.clicked.connect(lambda: manage(tab))
     if isolation.LAB:
-        from ok.ui.qt.kit.cards import SettingRow
-        from ok.ui.qt.kit.buttons import Button
-        check = Button('管理启动项', size='small', parent=tab)
         tab.settings_group.add_row(SettingRow(
             '启动前隔离 · 实际接管' if isolation.TAKEOVER else '启动前隔离 · 验证版',
             '登录前禁用勾选项，注销后自动恢复。与上方进程关闭名单独立。' if isolation.TAKEOVER else
             '预览四类启动项的隔离方案。真实配置只读，仅可恢复实验样本。', check))
-        check.clicked.connect(lambda: manage(tab))
+        return
+
+    from ok.ui.qt.kit import Switch
+    expand = Button('展开', size='small', parent=tab)
+    expand.setCheckable(True)
+    header = tab.settings_group.add_row(SettingRow('高级设置', '启动前隔离', expand))
+    enabled = Switch(tab.settings.get('startup_isolation') is True, tab)
+    option = tab.settings_group.add_row(SettingRow(
+        '启动前隔离', '仅登录前临时禁用已勾选项，注销后恢复。会影响同一账号的其他登录。', enabled))
+    plan = tab.settings_group.add_row(SettingRow(
+        '启动项方案', '保存选择不会开启隔离。关闭后仍可检查和恢复备份。', check))
+
+    def show_options(opened):
+        expand.setText('收起' if opened else '展开')
+        option.setVisible(opened)
+        plan.setVisible(opened)
+
+    def show_status(value):
+        header.description_label.setText('启动前隔离 · 已开启' if value else '启动前隔离 · 已关闭')
+
+    def change(value):
+        tab.settings['confirmed_startup_selection'] = ''
+        tab.settings['startup_isolation'] = value
+        show_status(value)
+
+    show_options(False)
+    show_status(enabled.isChecked())
+    expand.toggled.connect(show_options)
+    enabled.toggled.connect(change)
 
 
 def manage(tab):
@@ -28,9 +57,7 @@ def manage(tab):
     from src import child_msix_lab as guard, child_startup_isolation as isolation
     from src.child_startup_preview import preview, protected_entry, mark_protected
 
-    if not isolation.LAB:
-        return
-    live_mode = isolation.TAKEOVER
+    live_mode = not isolation.LAB or isolation.TAKEOVER
     if live_mode:
         from src import child_takeover as takeover
         takeover.ROOT.mkdir(parents=True, exist_ok=True)
@@ -43,7 +70,7 @@ def manage(tab):
 
     dialog = PlanDialog(tab, '启动前隔离 · 管理启动项', ok_text='保存方案', cancel_text='关闭', width=820)
     dialog.ok_button.setEnabled(False)
-    note = ('勾选后保存，下次手动登录前临时禁用，注销后恢复。影响同一账户的其他登录，不关闭已运行的程序。'
+    note = ('开启隔离后，登录前临时禁用已勾选项，注销后恢复。影响同一账户的其他登录，不关闭已运行的程序。'
             if live_mode else '方案仅供预览，不会阻止自启动。灰色项受保护或无法确认。MSIX 仅显示清单声明。')
     dialog.body.addWidget(Label(note,
                                 'secondary', dialog, word_wrap=True))
@@ -170,7 +197,7 @@ def manage(tab):
         try:
             guard.save(path, dict(version=1, rows=[list(row) for row in sorted(selection())]))
         except (ValueError, OSError):
-            status.setText('保存失败，请检查验证版目录权限。')
+            status.setText('保存失败，请检查启动项方案目录权限。')
             return False
         return True
 

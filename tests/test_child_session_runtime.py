@@ -1624,6 +1624,8 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         cases = (({'auto_start_game': False, 'elevate': False}, False), ({'auto_start_game': True}, True),
                  ({'elevate': False}, True), ({'auto_start_game': 'false'}, True), (['bad'], True), (None, True),
                  ({'close_apps': []}, True), ({'close_apps': ['Manual.exe']}, True),
+                 ({'startup_isolation': True, 'auto_start_game': False}, False),
+                 ({'startup_isolation': 'true'}, True),
                  ({'game_size': '1600×900', 'game_muted': True, 'desktop_size': '720p', 'game_fullscreen': True,
                    'confirmed_startup_selection': 'a'*64}, True))
         for saved, expected in cases:
@@ -1636,6 +1638,8 @@ class ChildSessionRuntimeTests(unittest.TestCase):
                     host._settings = None
                     current = host.settings()
                     self.assertIs(current['auto_start_game'], expected)
+                    self.assertIs(current['startup_isolation'],
+                                  isinstance(saved, dict) and saved.get('startup_isolation') is True)
                     if isinstance(saved, dict):
                         self.assertEqual(current['game_size'], saved.get('game_size', ''))
                         self.assertIs(current['game_muted'], saved.get('game_muted', False))
@@ -1796,6 +1800,43 @@ class ChildSessionRuntimeTests(unittest.TestCase):
                 self.assertEqual(tab.device_manager.config["capture"], "ChildSession")
                 connect.assert_called_once_with(tab, False)
                 self.assertFalse(tab._manual_button)
+
+    def test_normal_startup_isolation_requires_switch_selection_and_consent(self):
+        from src import child_takeover as t
+        from ok.ui.qt.child_session import child_session_tab as ui
+        self.save_host_hooks()
+        rt.install()
+        cls = ui.ChildSessionTab
+        tab = cls.__new__(cls)
+        tab.device_manager = fake_manager({"child_session": child_session_config()})
+        tab.view = SimpleNamespace(is_connected=False)
+        tab._starting = False
+        tab._launch_generation = 0
+        tab.settings = {'auto_start_game': True}
+        rows = [('Run', 'Demo', 'Demo.exe')]
+        with (tempfile.TemporaryDirectory() as folder, patch.object(t, 'ROOT', Path(folder)),
+              patch.object(rt, '_confirm_child_start', return_value=False) as confirm,
+              patch.object(t, 'begin', return_value='ticket') as begin,
+              patch.object(t, 'release') as release, patch.object(cls.__base__, 'start_session') as connect):
+            tab.settings['startup_isolation'] = True
+            tab.toggle_session()
+            connect.assert_called_once()
+            t.guard.save(t.ROOT / 'selection.json', dict(version=1, rows=[list(r) for r in rows]))
+            tab.settings['startup_isolation'] = False
+            tab.toggle_session()
+            self.assertEqual(connect.call_count, 2)
+            confirm.assert_not_called()
+            tab.settings['startup_isolation'] = True
+            tab.toggle_session()
+            self.assertEqual(confirm.call_args.args[1], rows)
+            self.assertEqual(connect.call_count, 2)
+            begin.assert_not_called()
+            confirm.return_value = True
+            tab.toggle_session()
+            begin.assert_called_once_with(rows, tab)
+            self.assertEqual(connect.call_count, 3)
+            release.assert_called_once_with('ticket')
+            self.assertTrue(tab.settings['auto_start_game'])
 
     def test_takeover_blocks_on_failure_and_releases_on_native_error(self):
         from src import child_startup_isolation as iso, child_takeover as t
