@@ -110,7 +110,7 @@ class ExtraTests(unittest.TestCase):
         extras.run(self.daily(**{HOTEL: ending(Kind.SUBMITTED, pending=True)}), self.report, [HOTEL])
         self.assertTrue(self.report.pending)
         self.assertEqual(self.report.overall_status, 'uncertain')
-        self.assertTrue(self.rows()[HOTEL].startswith('待核验'))
+        self.assertTrue('没看清结果，本轮跳过' in self.rows()[HOTEL])
 
     def test_stops_when_the_world_is_not_reached(self):
         self.away = 2
@@ -211,8 +211,8 @@ class ExtraTests(unittest.TestCase):
         self.assertTrue(view.pending)
         self.assertEqual(view.locked_files, (estate.kind,))
         self.assertIn('城市地产', view.headline)
-        self.assertIn('分项待核记录 1 笔', view.note)
-        self.assertIn('结果待核验', self.report.summary())
+        self.assertIn('没看清结果，本轮跳过', view.note)
+        self.assertIn('部分项目未确认', self.report.summary())
         self.assertEqual(estate.current, raw)
 
     @unittest.skipUnless(HAS_OK, '需要 OK 和 numpy')
@@ -499,7 +499,7 @@ class HomeTests(unittest.TestCase):
                 self.assertEqual(journal.orchestration_locks(), before)
                 if old:
                     message = '停在还没领的结算页，先处理这一笔'
-                    self.assertIn(message, report.to_observation().headline)
+                    self.assertIn(message, report.to_observation().detail)
                     note = report.modules[min(after, 1)].note
                     self.assertIn(message, note)
                     self.assertIs(known_cause(note).kind, Kind.STOPPED)
@@ -707,7 +707,7 @@ class ClaimAgainTests(unittest.TestCase):
                 self.assertIn('80 → 120', task.info['结果 · 足迹补满'])
 
     def test_topup_only_explains_itself_while_a_claim_is_unverified(self):
-        """地产待核验、其他项目照做以后：不补，写明还差多少（#548）。"""
+        """地产未确认、其他项目照做以后：不补，写明还差多少（#548）。"""
         from src.tasks import DailyUnifiedTask as module
         from src.daily_flow.modules import roam_list
         from tests.test_roam_topup import W
@@ -729,10 +729,10 @@ class ClaimAgainTests(unittest.TestCase):
             journal.for_module.return_value.has_pending.return_value = False
             with patch.object(module, 'DailyOrchestrator', orchestrator), patch.object(module.og, 'my_app', MagicMock(), create=True), \
                  patch.object(module, 'ActionJournal', return_value=journal), patch.object(task, 'check_runtime'), \
-                 patch.object(extras, 'run_one', side_effect=AssertionError('待核验时不该补')), patch.object(extras, 'go_home'), \
+                 patch.object(extras, 'run_one', side_effect=AssertionError('未确认时不该补')), patch.object(extras, 'go_home'), \
                  patch.object(roam_list, 'scan', return_value=(W,)):
                 task.run()
-            self.assertEqual(task.info.get('结果 · 足迹补满'), None if stopped else '还差 20，有结果待核验，没有补')
+            self.assertEqual(task.info.get('结果 · 足迹补满'), None if stopped else '还差 20，有结果未确认，没有补')
 
     def test_long_extra_and_hotel_have_their_own_time_limits(self):
         from src.tasks import DailyUnifiedTask as module
@@ -931,7 +931,7 @@ class ClaimAgainTests(unittest.TestCase):
         second = self.later(ModuleStatus.UNCERTAIN, ModuleStatus.SKIPPED_NO_WORK).finish('uncertain')
         second.pending = True
         _, report, info = self.play(second)
-        self.assertTrue(info['结果 · 城中漫游/足迹'].startswith('待核验'), info)
+        self.assertTrue('本轮跳过' in info['结果 · 城中漫游/足迹'], info)
         self.assertEqual((report.overall_status, report.pending), ('uncertain', True))
 
     def test_only_what_the_user_switched_on(self):

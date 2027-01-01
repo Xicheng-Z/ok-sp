@@ -374,7 +374,7 @@ class DailyGoalTests(TestCase):
 
 
 class PendingJournal(NoPendingJournal):
-    """已提交未核验时由领奖流程写下的待核记录（只在内存中模拟）。"""
+    """已提交未核验时由领奖流程写下的操作回执（只在内存中模拟）。"""
     pending = False
 
     def has_pending(self):

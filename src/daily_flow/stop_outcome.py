@@ -19,7 +19,7 @@ from src.daily_flow.window_retry import INTERRUPTIONS
 
 SHOP = '局内商店'
 SHOP_ACTION = '看一眼库存和线索就行，这一局不再买东西，确认进入新局后才恢复'
-SHOP_NO_RECORD = '没有留下待核验记录；先在本局商店核对库存和线索，再决定是否继续'
+SHOP_NO_RECORD = '商店没看清结果，本局跳过购物'
 _VINE_START = '停在大世界、主菜单或红藤的关卡选择、牌局画面后再启动'
 # 与咖啡共用的原文在红藤里换成自己的说法：原因 → (原因, 建议)。
 _VINE_WORDS = {'启动后未认出活动画面': ('启动后未认出活动画面', _VINE_START),
@@ -27,7 +27,7 @@ _VINE_WORDS = {'启动后未认出活动画面': ('启动后未认出活动画�
                '停在结算页，未确认是本次完成的营业': ('停在结算页，未确认是本次完成的牌局', '在游戏内处理完结算页，回到关卡选择页后再启动'),
                '活动导航模板不完整': ('活动导航模板不完整', '从红藤的关卡选择页启动，或完整解压、修复安装后重启助手')}
 def _records(journal):
-    """当前待核验记录，只读。替身记录或读不出时为空：之后有疑问写「提交结果不明」。"""
+    """当前操作回执，只读。替身记录或读不出时为空：之后有疑问写「提交结果不明」。"""
     if not isinstance(journal, ActionJournal):
         return ()
     try:
@@ -154,10 +154,10 @@ def _settle(task, outcome, run, step, *, own='', claim=None, wrapper=(), words=N
         foreign.remove(named)
     elif error is not None and (block.kind or isinstance(error, PendingOperationError)):
         if run.blocked_at_start(block.file_name):
-            found = Failure(task, step, Kind.NOT_SUBMITTED, '已有操作尚未核验，没有继续操作', GLOBAL_PENDING_ACTION, retries,
+            found = Failure(task, step, Kind.NOT_SUBMITTED, '本轮已跳过此项', GLOBAL_PENDING_ACTION, retries,
                             record=block.file_name, pending=True)
         else:
-            found = Failure(task, step, Kind.UNCLEAR, '运行中发现待核验记录异常，无法确认相关操作是否已发出',
+            found = Failure(task, step, Kind.UNCLEAR, '运行中发现操作回执异常，无法确认相关操作是否已发出',
                             PENDING_ACTION if block.file_name else NO_RECORD_DAILY, retries, record=block.file_name,
                             pending=True)
     else:
@@ -208,7 +208,7 @@ def hotel_result(task, outcome, info, run):
     cut = bool(lap) and not lap.endswith('/1') and not str(outcome).startswith('已完成')  # 要刷多轮，停在半路
     refresh = next((record for record in run.fresh() if record.kind == 'hotel_refresh'), None)
     if refresh:
-        sent = str(info.get('旅馆刷新待核') or '').startswith('已点击') or '付费刷新' in str(info.get('旅馆刷新待核') or '')
+        sent = str(info.get('旅馆刷新结果') or '').startswith('已点击') or '付费刷新' in str(info.get('旅馆刷新结果') or '')
         claim = Claim('旅馆三选一刷新', sent=sent, what='付费刷新')
     result = _settle(task, outcome, run, _after(info, '旅馆操作'), own='hotel_refresh' if refresh else 'hotel', claim=claim,
                      retries=f'停在第 {lap} 轮' if cut else '')

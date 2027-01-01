@@ -645,9 +645,9 @@ class LimitReportTests(StateCase):
             with patch('src.daily_flow.activities.unique_hit', lambda *a: None), \
                     patch('src.daily_flow.activities.monotonic', new=lambda: game.clock.now):
                 line = self.finish(task, activities.VineStop)
-        self.assertIn('红藤秘弈 · 局内商店｜提交结果不明：', line)
+        self.assertIn('红藤秘弈 · 局内商店没看清结果', line)
         self.assertEqual([key for key, _ in game.inputs].count('vine_sell'), 1)
-        self.assertEqual(self.shown[-1].record, 'daily-pending-vine-shop.json')
+        self.assertEqual(self.shown[-1].record, 'vine_shop')
         self.assertIn('本次任务总时限已到', self.shown[-1].detail)
 
     def test_limit_during_a_purchase_ends_normally_with_the_record_kept(self):
@@ -667,9 +667,10 @@ class LimitReportTests(StateCase):
             line = self.drive(game, **{TIMEOUT: 60, vine_shop.OPTION: True})
         self.assertEqual([key for key, _ in game.inputs], ['vine_upgrade'])
         self.assertTrue(self.journal.vine_shop().has_pending())
-        self.assertIn('｜运行停止：本次任务总时限已到', line)
-        self.assertIn('当前步骤：局内商店｜另需先核对：「局内商店」提交结果不明｜建议：先核对「局内商店」', line)
-        self.assertEqual(self.shown[-1].record, 'daily-pending-vine-shop.json')
+        self.assertIn('没看清结果，本轮跳过', line)
+        self.assertIn('本次任务总时限已到', self.shown[-1].detail)
+        self.assertIn('局内商店', self.shown[-1].detail)
+        self.assertEqual(self.shown[-1].record, 'vine_shop')
 
     def test_limit_after_a_claim_click_stays_uncertain(self):
         before = vine_reward.Reward('ready', '竞秘失败', 50, 300, (1306, 989))
@@ -685,7 +686,7 @@ class LimitReportTests(StateCase):
                 self.assertRaises(vine_reward.RewardUncertain):
             self.drive(game, 领取次数=1, **{TIMEOUT: 60})
         line = self.task.info['结果']
-        self.assertIn('红藤秘弈 · 结算领奖｜已提交待核验：', line)
+        self.assertIn('红藤秘弈 · 结算领奖没看清结果', line)
         self.assertTrue(self.journal.for_module('vine').has_pending())
         self.assertEqual([key for key, _ in game.inputs].count('vine_claim'), 1)
 

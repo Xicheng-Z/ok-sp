@@ -1023,7 +1023,7 @@ class HuntRun(BountyRun):
                     budget.withdraw_unsent(token)
                 raise
             self.journal.mark_uncertain(token, '自动刷狼人领奖未核验：' + type(error).__name__)
-            raise RuntimeError('自动刷狼人领奖结果不明，保留待核验记录，不重试') from error
+            raise RuntimeError('自动刷狼人领奖结果不明，本轮不再尝试') from error
         self.claimed.append(price)
         task.info_set(CLAIMED, f'{len(self.claimed)} 次，花了 {sum(self.claimed)} 点空闲行程')
 

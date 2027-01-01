@@ -500,7 +500,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
             refresh_journal.confirm(refresh_token, f'{kind}新牌组，剩余次数 {left} → {now_left}，'
                                                     f'入住招待券 {tickets} → {now_tickets}')
             refresh_waiting = refresh_token = None
-            task.info_set('旅馆刷新待核', '已核验本次付费刷新')
+            task.info_set('旅馆刷新结果', '已核验本次付费刷新')
             return None
         anomaly = ((now_left is not None and now_left < left - 1)
                    or (now_tickets is not None and now_tickets < tickets - cost))
@@ -513,7 +513,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                   f'招待券 {now_tickets if now_tickets is not None else "未确认"}。')
         refresh_journal.mark_uncertain(refresh_token, detail)
         task._hotel_refresh_page_blocked = True
-        task.info_set('旅馆刷新待核', detail)
+        task.info_set('旅馆刷新结果', detail)
         return detail + '本局不再刷新，重新识别后直接选牌。'
 
     def free_choice(frame, reason):
@@ -1894,7 +1894,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     refresh_token = refresh_journal.begin(ActionPlan(
                         'hotel_refresh', 'refresh', r_kind + '选择', '刷新', expected_effect, mutating=True))
                     if not refresh_token:
-                        raise RuntimeError('付费刷新待核验记录缺失，未提交')
+                        raise RuntimeError('付费刷新操作回执缺失，未提交')
                 try:
                     if card_action and label.startswith('选择'):
                         # 目标已连续复核三帧。用槽位快捷键，避免移鼠触发金边动画。
@@ -1910,7 +1910,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     if refresh_token is not None:
                         # 仅点击前画面复核失败才能撤回本次记录，还没有发出。
                         if not refresh_journal.withdraw_unsent(refresh_token):
-                            raise RuntimeError('付费刷新未点击，但待核验记录无法撤回，本局不再刷新') from None
+                            raise RuntimeError('付费刷新未点击，但操作回执无法撤回，本局不再刷新') from None
                         refresh_token = None
                     if register_retry and click_point == REGISTER_FALLBACK_POINT:
                         register_fallback_blocked = True
@@ -1923,7 +1923,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                         refresh_journal.mark_uncertain(refresh_token, '付费刷新提交结果不明：' + type(error).__name__)
                         if str(error) == hotel_special.MODALS['客房寻珍']:
                             raise  # 同宝箱领奖：保留待核记录，但不能掩盖结算弹窗的硬停原因。
-                        raise RuntimeError('付费刷新提交结果不明，已保留待核验记录，不重试') from error
+                        raise RuntimeError('付费刷新提交结果不明，本轮不再尝试') from error
                     raise
                 if action == hotel_special.SUMMARY_EXIT:
                     task.info_set('旅馆操作',label)
@@ -1942,7 +1942,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     task._hotel_refresh_blocked.add((r_kind, r_exact))
                     refresh_waiting = (r_kind, r_exact, r_left, r_cost, r_coins, step_time())
                     if refresh_token is not None:
-                        task.info_set('旅馆刷新待核', '已点击付费刷新，等待扣费、次数和新牌组核验')
+                        task.info_set('旅馆刷新结果', '已点击付费刷新，等待扣费、次数和新牌组核验')
                     task.info_set('旅馆选牌', f'{label}（第 {task._hotel_refresh_used} 次）')
                     continue
                 if card_action:

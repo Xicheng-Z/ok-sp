@@ -218,7 +218,7 @@ class Game:
 
 
 class Fakes(unittest.TestCase):
-    """真的模块、流程、识别规则、输入入口和待核验记录，只换掉时间、截图、文字识别和键鼠。"""
+    """真的模块、流程、识别规则、输入入口和操作回执，只换掉时间、截图、文字识别和键鼠。"""
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -290,7 +290,7 @@ class Fakes(unittest.TestCase):
         self.assertEqual((result.status, result.note, result.actions, result.verified_actions), (status, note, actions, verified))
 
     def kept(self):
-        """留下的那笔记录：是哪个动作，待核验记录里怎么说明。"""
+        """留下的那笔记录：是哪个动作，操作回执里怎么说明。"""
         record = snapshot(self.own)
         self.assertTrue(record['uncertain'])
         self.assertEqual(record['module_id'], 'estate_assist')
@@ -377,7 +377,7 @@ class DispatchTests(Fakes):
             with self.subTest(**case):
                 game = Game('召回', '协助', **case)
                 self.check(self.play(game), ModuleStatus.UNCERTAIN, '点了「开始协助」，没看到「仲夏夜宴会厅」开始计时，没有再点；'
-                           f'领取或派遣结果不明，已保留待核验记录；{NONE}', 1, 0)
+                           f'领取或派遣结果不明，本轮跳过；{NONE}', 1, 0)
                 self.assertEqual((game.clicks.count('start'), game.escapes), (1, 1))  # 只在大世界按过一次 Esc
                 self.assertIn('结果不明', self.info['协助派遣'])
                 self.assertEqual(self.kept(), ('assist_start', '「仲夏夜宴会厅」开始计时，协助次数 1/2 → 2'))
@@ -609,7 +609,7 @@ class ClaimTests(Fakes):
 
     def test_a_claim_without_a_result_is_kept_and_not_repeated(self):
         game = Game('召回', '召回', done=(0,), icon='popup')
-        self.check(self.play(game), ModuleStatus.UNCERTAIN, '点了协助图标，没看到协助报告；领取或派遣结果不明，已保留待核验记录', 1, 0)
+        self.check(self.play(game), ModuleStatus.UNCERTAIN, '点了协助图标，没看到协助报告；领取或派遣结果不明，本轮跳过', 1, 0)
         self.assertEqual((game.clicks.count('claim'), self.kept()), (1, ('assist_claim', '协助奖励已领取')))
 
     def test_going_again_without_a_result_is_kept_and_not_repeated(self):
@@ -617,10 +617,10 @@ class ClaimTests(Fakes):
             with self.subTest(**case):
                 game = Game('召回', '召回', done=(0,), **case)
                 self.check(self.play(game), ModuleStatus.UNCERTAIN, '点了「一键协助」，没看到原来的人开始计时，没有再点；'
-                           '领取或派遣结果不明，已保留待核验记录；协助领取：已领取滨河公园', 2, 1)
+                           '领取或派遣结果不明，本轮跳过；协助领取：已领取滨河公园', 2, 1)
                 self.assertEqual((game.clicks.count('again'), self.kept()), (1, ('assist_again', '原来的人接着去协助')))
                 self.assertEqual(self.info['协助领取'], '已领取滨河公园；点了「一键协助」，没看到原来的人开始计时，没有再点；'
-                                 '领取或派遣结果不明，已保留待核验记录')
+                                 '领取或派遣结果不明，本轮跳过')
 
     def test_every_help_on_the_report_must_be_counting_again(self):
         game = Game('召回', '召回', done=(0, 1), swap=[7, 8])

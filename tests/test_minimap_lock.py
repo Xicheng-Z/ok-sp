@@ -385,20 +385,22 @@ class SettingsTests(unittest.TestCase):
     def test_harvest_pending_record_blocks_before_first_frame_without_touching_record(self):
         from src.daily_flow.journal import PendingOperationError
         check,session,journal = self.material_check()
-        journal.legacy_path.write_bytes(b'test unknown reward')
+        from src.daily_flow.contracts import ActionPlan
+        token = journal.begin(ActionPlan('daily', 'check', 'home', 'go', '测试'))
         self.task.config[ALLOW] = True
         with self.assertRaises(PendingOperationError):
             check(session)
         self.read_material_frame.assert_not_called()
         self.assertEqual(self.actions,[])
-        self.assertEqual(journal.legacy_path.read_bytes(),b'test unknown reward')
+        self.assertEqual(journal.current.token, token)
 
     def test_harvest_pending_record_appearing_while_reading_stops_before_settings(self):
         from src.daily_flow.journal import PendingOperationError
         check,session,journal = self.material_check()
 
         def frame(*args, **kwargs):
-            journal.legacy_path.write_bytes(b'test record appeared')
+            from src.daily_flow.contracts import ActionPlan
+            journal.begin(ActionPlan('daily', 'check', 'home', 'go', '测试'))
             return False
 
         self.read_material_frame.side_effect = frame
@@ -407,7 +409,7 @@ class SettingsTests(unittest.TestCase):
             check(session)
         self.read_material_frame.assert_called_once()
         self.assertEqual(self.actions,[])
-        self.assertEqual(journal.legacy_path.read_bytes(),b'test record appeared')
+        self.assertTrue(journal.has_pending())
 
     def test_harvest_f10_before_frame_and_during_settings_stops(self):
         check,session,_ = self.material_check()

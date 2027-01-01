@@ -594,7 +594,7 @@ class RangeTests(Fixture):
         plain = self.gateway()
         token = self.claim(plain)
         raw = plain.journal.current
-        with self.assertRaisesRegex(RuntimeError, '非法待核验续步'):
+        with self.assertRaisesRegex(RuntimeError, '非法未确认续步'):
             self.close(plain, token)                  # 没有声明
         self.assertEqual(plain.journal.current, raw)
         self.close(plain, token, key=CLOSE)
@@ -603,12 +603,12 @@ class RangeTests(Fixture):
         raw = gateway.journal.current
         for options in (dict(token='other'), dict(token=''), dict(key='pass_track_tab'), dict(page=TRACK),
                         dict(mutating=True)):
-            with self.subTest(options), self.assertRaisesRegex(RuntimeError, '非法待核验续步'):
+            with self.subTest(options), self.assertRaisesRegex(RuntimeError, '非法未确认续步'):
                 self.close(gateway, **{'token': token, **options})
         with self.assertRaises(PendingOperationError):
             self.close(gateway, token, module='signin')
         # 重启后不记得声明，只剩原来的「点击空白区域关闭」
-        with self.assertRaisesRegex(RuntimeError, '非法待核验续步'):
+        with self.assertRaisesRegex(RuntimeError, '非法未确认续步'):
             self.close(self.gateway(), token)
         self.assertEqual(gateway.journal.current, raw)
         with self.assertRaises(PendingOperationError):
@@ -619,7 +619,7 @@ class RangeTests(Fixture):
         self.claim(gateway, closes=(CLOSE, PASS_CONFIRM))
         gateway.journal = self.gateway().journal
         token = self.claim(gateway, 'signin', 'reward_sign', 'signin_claim')
-        with self.assertRaisesRegex(RuntimeError, '非法待核验续步'):
+        with self.assertRaisesRegex(RuntimeError, '非法未确认续步'):
             self.close(gateway, token, module='signin')
 
     def test_declared_close_needs_a_fixed_area(self):

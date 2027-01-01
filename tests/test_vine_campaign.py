@@ -259,7 +259,7 @@ class CampaignTests(unittest.TestCase):
 
 
 class RewardReasonCampaignTests(unittest.TestCase):
-    """#66：真实活动循环、FrameGate、claim_once 与待核记录；只替换 read_reward 的读数。"""
+    """#66：真实活动循环、FrameGate、claim_once 与操作回执；只替换 read_reward 的读数。"""
     click = CampaignTests.click
     simulate = CampaignTests.simulate
 
@@ -356,7 +356,7 @@ class RewardReasonCampaignTests(unittest.TestCase):
                 self.assertIsInstance(raised.exception, RewardUncertain)
                 self.assertEqual(raised.exception.stage, PENDING)
                 text = str(raised.exception)
-                for part in ('结果不明', '已提交待核验', '提交后回执不明', '不重发',
+                for part in ('结果不明', '已提交未确认', '提交后回执不明', '不重发',
                              '本笔行程消耗未确认', '已核验领取 0/1', '不含本笔'):
                     self.assertIn(part, text)
                 self.assertNotIn('奖励或行程未确认', text)

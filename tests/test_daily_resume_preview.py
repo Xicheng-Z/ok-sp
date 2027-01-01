@@ -410,7 +410,7 @@ class ResumePreviewOffscreenUITests(unittest.TestCase):
         self.assertNotIn('逐笔处理', locked_text)
 
     def test_overview_coexists_with_footprint_advice_and_single_pending_entry(self):
-        """核对与 #415 足迹缺口建议及待核入口共存：两块同现、无断点、进度未知、有待核记录均无重复提示或丢失入口。"""
+        """核对与 #415 足迹缺口建议及待核入口共存：两块同现、无断点、进度未知、有操作回执均无重复提示或丢失入口。"""
         from PySide6.QtWidgets import QVBoxLayout, QWidget
         from src.daily_flow.contracts import ActionPlan
         from src.daily_flow.failure import ResultView
@@ -486,7 +486,7 @@ class ResumePreviewOffscreenUITests(unittest.TestCase):
         obs = gap_report.to_observation()
         rv = ResultView(
             '一键日常', obs.items, obs.source, obs.note,
-            headline='一键日常已停止：存在待核验记录',
+            headline='一键日常已停止：存在操作回执',
             detail='已有操作尚未核验。',
             record='daily-pending.json',
             locked_files=('daily-pending.json',),

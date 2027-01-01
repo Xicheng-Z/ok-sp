@@ -1,4 +1,4 @@
-"""用当前日常的窗口租约、超时和待核记录执行所选历练。"""
+"""用当前日常的窗口租约、超时和操作回执执行所选历练。"""
 from dataclasses import dataclass, field
 from src.daily_flow.menu import TODO_LOCKED
 from src.daily_flow import battle_mode, consumption_plan as consumption, reward_budget
@@ -252,7 +252,7 @@ class DailyTraining(_Training):
         try:
             if preparation_error is not None:
                 if gateway.journal.has_pending():
-                    return result(ModuleStatus.UNCERTAIN, '操作模式检查后有待核验记录')
+                    return result(ModuleStatus.UNCERTAIN, '操作模式检查后存在未确认操作')
                 return result(ModuleStatus.FAILED, f'操作模式检查失败：{preparation_error}',
                               home=_back_in_world(task, native, lease, gateway))
             try:
@@ -264,7 +264,7 @@ class DailyTraining(_Training):
                 return result(ModuleStatus.NOT_RETURNED, str(error))
             except training_run.TrainingSkip as error:
                 if gateway.journal.has_pending() or self.receipt.submitted:
-                    return result(ModuleStatus.UNCERTAIN, '已有待核验操作，未执行返回')
+                    return result(ModuleStatus.UNCERTAIN, '已有未确认操作，未执行返回')
                 if self.receipt.entered:
                     return result(ModuleStatus.FAILED, '已进入历练，未执行自动返回')
                 page = training_return.back(task, native, lease, gateway, self.target,
@@ -290,7 +290,7 @@ class DailyTraining(_Training):
             return result(ModuleStatus.COMPLETED, message, True)
         except RuntimeError as error:
             if gateway.journal.has_pending():
-                return result(ModuleStatus.UNCERTAIN, '历练领取结果不明，已保留待核记录')
+                return result(ModuleStatus.UNCERTAIN, '历练没看清结果，本轮跳过')
             if isinstance(error, training_return.ReturnStopped):
                 return result(ModuleStatus.NOT_RETURNED, str(error))
             return result(ModuleStatus.FAILED, str(error))
@@ -420,7 +420,7 @@ class DailyTrainingAll(_Training):
                 except training_run.TrainingSkip as error:
                     task.info_set('历练停止', str(error))
                     if gateway.journal.has_pending() or receipt.entered or receipt.submitted:
-                        return result(ModuleStatus.UNCERTAIN, '已有待核验操作，未执行返回')
+                        return result(ModuleStatus.UNCERTAIN, '已有未确认操作，未执行返回')
                     # 不论第几组、第几个副本，未入场都要先核实现场并沿已知页面退回：
                     # 上一场结束时的页面不能被沿用来声称此次已回到大世界。
                     page = training_return.back(task, native, lease, gateway, target,
@@ -460,7 +460,7 @@ class DailyTrainingAll(_Training):
                 if shared is not original_shared or training_run.RunPolicy._reserve(task) != original_reserve:
                     raise RuntimeError('历练共享预算或预留变化，未追加历练')
                 if shared is not None and (shared.pending or shared.journal_locked):
-                    raise RuntimeError('共享精力存在待核记录，未追加历练')
+                    raise RuntimeError('共享精力存在操作回执，未追加历练')
                 if shared is not None and shared.remaining < 30:
                     task.info_set('历练停止', '共享剩余额度不足 30，未追加历练')
                     continue
@@ -478,7 +478,7 @@ class DailyTrainingAll(_Training):
         except RuntimeError as error:
             task.info_set('历练停止', f'{type(error).__name__}: {error}')
             if gateway.journal.has_pending():
-                return result(ModuleStatus.UNCERTAIN, '历练领取结果不明，已保留待核记录')
+                return result(ModuleStatus.UNCERTAIN, '历练没看清结果，本轮跳过')
             if isinstance(error, training_return.ReturnStopped):
                 return result(ModuleStatus.NOT_RETURNED, str(error))
             return result(ModuleStatus.FAILED, str(error))
@@ -555,7 +555,7 @@ class DailyTrainingCount(_Training):
                 except training_run.TrainingSkip as error:
                     task.info_set('历练停止', str(error))
                     if gateway.journal.has_pending() or receipt.entered or receipt.submitted:
-                        return result(ModuleStatus.UNCERTAIN, '已有待核验操作，未执行返回')
+                        return result(ModuleStatus.UNCERTAIN, '已有未确认操作，未执行返回')
                     # 第一场与后续副本一视同仁：先按新计划核对设置并核实现场/退回，
                     # 只有真正确认回到大世界或主菜单时才在结果里报对应交接；否则停止后续日常。
                     page = training_return.back(task, native, lease, gateway, target,
@@ -588,7 +588,7 @@ class DailyTrainingCount(_Training):
         except RuntimeError as error:
             task.info_set('历练停止', f'{type(error).__name__}: {error}')
             if gateway.journal.has_pending():
-                return result(ModuleStatus.UNCERTAIN, '历练领取结果不明，已保留待核记录')
+                return result(ModuleStatus.UNCERTAIN, '历练没看清结果，本轮跳过')
             if isinstance(error, training_return.ReturnStopped):
                 return result(ModuleStatus.NOT_RETURNED, str(error))
             return result(ModuleStatus.FAILED, str(error))

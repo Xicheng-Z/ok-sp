@@ -328,7 +328,7 @@ class DailyFlowTests(unittest.TestCase):
         first = FakeModule('a','A',10,ModuleResult('a',ModuleStatus.UNCERTAIN,returned_home=True))
         next_step = FakeModule('b','B',20)
         def recover(*args):
-            self.fail('提交待核验时不可调用恢复')
+            self.fail('提交未确认时不可调用恢复')
         r = DailyOrchestrator(SimpleNamespace(recover_daily=recover),[first,next_step],self.gateway,
                               config={'自动执行授权':True},lease_manager=self.manager).run()
         self.assertTrue(r.pending)
@@ -408,7 +408,7 @@ class DailyFlowTests(unittest.TestCase):
                     self.assertFalse(any(title in note for note in report.notes), report.notes)
 
     def test_false_authorization_with_legacy_record_matches_main(self):
-        """授权为 False 时与 main 相同：在查待核验记录之前就返回，旧记录不迁移。"""
+        """授权为 False 时与 main 相同：在查操作回执之前就返回，旧记录不迁移。"""
         from tests.test_pending_records import coffee_record
         self.journal.path.write_text(json.dumps(coffee_record()), encoding='utf8')
         report = self.refused({'自动执行授权': False}, [FakeModule()])

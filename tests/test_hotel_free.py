@@ -277,7 +277,8 @@ class LobbyTests(unittest.TestCase):
         self.mode, self.dots = 'lost', {WEEKLY}
         note = self.collect()
         result = stop_outcome.hotel_result('旅馆', '旅馆已完成，' + note, {}, run)
-        self.assertIn('旅馆已完成，每周报酬领取结果不明', result.headline())
+        self.assertIn('退房后领取免费奖励没看清结果，本轮跳过', result.headline())
+        self.assertEqual(result.record, WEEKLY)
         self.assertTrue(result.pending)
         self.journal.assert_clear()
         self.dots.add(POINTS)
@@ -301,7 +302,7 @@ class LobbyTests(unittest.TestCase):
             if auth:
                 self.assertIn('旅馆积分兑换', '，'.join(report.notes))
         self.assertIs(report.modules[0].status, ModuleStatus.COMPLETED)
-        self.assertEqual(report.lock_note, '已锁定旅馆积分兑换，其他项目已继续执行')
+        self.assertEqual(report.lock_note, '旅馆积分兑换没看清结果，本轮跳过。')
         self.assertTrue(self.journal.for_module(POINTS).has_pending())
 
     def test_tick_alone_or_popup_alone_is_not_enough(self):

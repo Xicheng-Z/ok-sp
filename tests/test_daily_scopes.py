@@ -1,4 +1,4 @@
-"""待核验按操作隔离。只在临时目录落盘，恢复结果和输入驱动由测试提供。"""
+"""未确认按操作隔离。只在临时目录落盘，恢复结果和输入驱动由测试提供。"""
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -70,7 +70,7 @@ class Daily(Fixture):
         self.assertIn('旅馆宝箱', report.lock_note)
         self.assertNotIn('其他项目已继续', report.to_observation().headline)
         self.assertIn('城市地产', report.to_observation().headline)
-        self.assertIn('分项待核记录 1 笔', format_results(report))
+        self.assertEqual(set(report.locks), {'hotel'})
         self.assertEqual(self.tree(), before)
 
     def test_prior_lock_does_not_hide_a_successful_readonly_item(self):
@@ -79,8 +79,9 @@ class Daily(Fixture):
         before = self.tree()
         report = self.daily(self.free)
         self.assertEqual(report.action_count, 0)
-        self.assertIn('其他项目已继续执行', report.lock_note)
-        self.assertIn('分项待核记录 1 笔', format_results(report))
+        self.assertEqual(self.free.calls, 1)
+        self.assertIn('没看清结果，本轮跳过', report.lock_note)
+        self.assertEqual(set(report.locks), {'hotel'})
         self.assertEqual(self.tree(), before)
 
     def test_recovery_skips_energy_and_uses_next_free_menu_entry(self):
@@ -134,7 +135,7 @@ class Daily(Fixture):
         self.assertEqual(self.free.calls, 1)
         self.journal.for_module('gift').begin(GIFT)     # 别的记录照旧提醒
         report = self.daily(self.free)
-        self.assertEqual(report.lock_note, '已锁定每日送礼，其他项目已继续执行')
+        self.assertEqual(report.lock_note, '每日送礼没看清结果，本轮跳过。')
         self.assertEqual((self.dir / 'daily-pending-vine-shop.json').read_bytes(), raw)
 
 class EstateExit(Fixture):
@@ -196,7 +197,7 @@ class EstateExit(Fixture):
         self.assertTrue(report.returned_home)
         self.assertEqual(self.record('estate'), self.original)
         self.assertFalse(self.tree())
-        for text in ('城市地产', '核对', '其他项目已继续'):
+        for text in ('城市地产', '没看清结果，本轮跳过'):
             self.assertIn(text, report.to_observation().headline)
 
     def test_title_confirmed_but_amount_unreadable(self):

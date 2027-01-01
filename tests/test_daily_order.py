@@ -224,19 +224,6 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual((shown[ESTATE][0], shown[LETTER][:2]), ('done', ('fail', '中途停止')))
         self.assertNotIn(ROAM, shown)
 
-    def test_old_record_blocks_the_whole_round(self):
-        class Busy(NoPendingJournal):
-            def has_pending(self):
-                return True
-
-            def pending_message(self):
-                return '存在未核验的操作，待核文件=daily-pending.json 操作=mail:mail-1'
-
-        task = self.task()
-        DailyOrchestrator(task, steps([]), ActionGateway(task, Busy()), config=task.config,
-                          lease_manager=WindowLeaseManager()).run()
-        self.assertEqual({value[:2] for value in order.progress(task).values()}, {('skip', '未开始')})
-
     def test_skipped_while_building_is_shown_at_once(self):
         task = self.task()
         task._build_skips = [ModuleResult('training', ModuleStatus.NOT_AUTHORIZED, '历练', note='请选择分类和副本')]

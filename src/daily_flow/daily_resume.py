@@ -361,7 +361,7 @@ class CheckpointStore:
         return DailyCheckpoint.from_dict(data)
 
     def clear(self) -> None:
-        """只清除进度文件，绝不触碰任何待核验记录文件。"""
+        """只清除进度文件，绝不触碰任何操作回执文件。"""
         with _io_guard('断点文件'):
             self.path.unlink(missing_ok=True)
 
@@ -481,7 +481,7 @@ def preview_resume(
     in_progress: bool = False,
     load_error: CheckpointError | None = None,
 ) -> ResumePreview:
-    """只读生成续跑预览，区分已完成/未开始/部分完成/待核验/失败，并检查是否可安全沿用旧进度。"""
+    """只读生成续跑预览，区分已完成/未开始/部分完成/未确认/失败，并检查是否可安全沿用旧进度。"""
     records = resolve_pending_records(journal, live_pending_records)
 
     if load_error is not None:
@@ -553,7 +553,7 @@ def preview_resume(
 
     msg = (
         f'上轮进度可继续：已完成 {len(groups["done"])} · 未开始 {len(groups["not_started"])} · '
-        f'部分完成 {len(groups["partial"])} · 待核验 {len(groups["pending"])} · 失败 {len(groups["failed"])}。'
+        f'部分完成 {len(groups["partial"])} · 未确认 {len(groups["pending"])} · 失败 {len(groups["failed"])}。'
         '需手动点击「继续剩余任务」或「开始新一轮」。'
     )
     return ResumePreview(
@@ -656,7 +656,7 @@ def decide_resume(
 
     label = '新一轮' if mode == 'new_round' else '续跑'
     msg = (
-        f'{label}计划已就绪：待执行 {len(runnable)} 项，待核验阻断 {len(blocked_pending)} 项，'
+        f'{label}计划已就绪：待执行 {len(runnable)} 项，未确认阻断 {len(blocked_pending)} 项，'
         f'预算未核实阻断 {len(blocked_budget)} 项。'
     )
     return ResumePlan(

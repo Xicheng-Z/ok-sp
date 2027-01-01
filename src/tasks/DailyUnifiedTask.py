@@ -26,7 +26,7 @@ from src.daily_flow.modules.daily_training import DailyTraining, DailyTrainingAl
 from src.daily_flow.orchestrator import DailyOrchestrator
 from src.daily_flow.contracts import ModuleResult, ModuleStatus
 from src.daily_flow.daily_checkpoint_runtime import create_recorder_for_task, plan_order_and_digest
-from src.daily_flow.report import (HEADLINE, PENDING_ROW, RESULT_COUNTS, RESULT_PREFIX, display_reason, insert_skipped,
+from src.daily_flow.report import (HEADLINE, RESULT_COUNTS, RESULT_PREFIX, display_reason, insert_skipped,
                                    final_modules, report_failure, result_rows)
 from src.daily_flow.window_retry import INTERRUPTIONS, WindowRetry
 
@@ -386,7 +386,7 @@ class DailyUnifiedTask(BaseSPTask):
         def check():
             driver.guard(input_required=True)
             if not can_return():
-                raise RuntimeError('待核验记录与本次回执不匹配，保留原记录。')
+                raise RuntimeError('回执与当前操作不匹配。')
 
         home = DailyHome(self, driver.native, driver.lease, driver.gateway.journal, check)
         return home.run(world_only=world_only)
@@ -437,7 +437,7 @@ class DailyUnifiedTask(BaseSPTask):
                 gateway.journal.assert_clear()
                 expected = {} if pending is None else {pending.kind: pending}
                 if not (can_return() if can_return else gateway.journal.orchestration_locks() == expected):
-                    raise RuntimeError('待核验记录与本次回执不匹配，保留原记录。')
+                    raise RuntimeError('回执与当前操作不匹配。')
                 if INTERRUPTIONS.hard_stop or INTERRUPTIONS.blocked:
                     raise RuntimeError(INTERRUPTIONS.hard_stop or INTERRUPTIONS.blocked)
                 driver.guard(input_required=True)
@@ -500,7 +500,7 @@ class DailyUnifiedTask(BaseSPTask):
             self.check_runtime()
             lease.assert_valid()
             if gateway.journal.has_pending() or gateway.expired():
-                raise RuntimeError('有待核验记录或已超时，不再等待')
+                raise RuntimeError('存在未确认操作或已超时，不再等待')
 
         try:
             return WindowRetry(self, check=check).wait(INTERRUPTIONS.probe or window_ready, gateway)
@@ -747,7 +747,7 @@ class DailyUnifiedTask(BaseSPTask):
         """去掉上一轮的逐项结果，避免本轮未出现的项目残留。"""
         info = getattr(self, 'info', None)
         if isinstance(info, dict):
-            for key in [key for key in info if key in (HEADLINE, RESULT_COUNTS, PENDING_ROW, *estate_assist.RESULTS,
+            for key in [key for key in info if key in (HEADLINE, RESULT_COUNTS, *estate_assist.RESULTS,
                                                       '足迹补满预览', '共享精力预览', '共享行程预览', '共享精力结算', '共享行程结算')
                         or str(key).startswith(RESULT_PREFIX)]:
                 del info[key]

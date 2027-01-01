@@ -382,6 +382,21 @@ class DailyReturnTests(Fixture):
                 self.assertEqual(INTERRUPTIONS.hard_stop, reason)
                 self.assertEqual((self.sent, self.later.calls), (['Esc'], 0))
 
+    def test_focus_loss_after_sent_escape_never_repeats_or_hands_over(self):
+        self.start_on('履迹')
+        executor = self.task.executor
+
+        def capture():
+            if self.sent:
+                raise blocked('窗口失焦')
+            return executor._frame()
+
+        executor.next_frame.side_effect = capture
+        report = self.daily(self.later)
+        self.assertTrue(report.round_stopped)
+        self.assertEqual(self.sent, ['Esc'])
+        self.assertEqual(self.later.calls, 0)
+
     def test_start_never_clicks_settlement_unknown_or_changed_page(self):
         for screen in ('结算', '未知', '续订无箭头'):
             with self.subTest(screen=screen):

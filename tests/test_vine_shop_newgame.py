@@ -1,4 +1,4 @@
-"""#147 红藤商店待核记录的跨局隔离：四条进入路径、归档范围和归档失败。
+"""#147 红藤商店操作回执的跨局隔离：四条进入路径、归档范围和归档失败。
 
 仅合成测试：run_activity、vine.Player、FrameGate、handle_shop 和 ActionJournal 均为真实实现，
 记录写在临时目录。画面、时钟、点击和商品读数为替身，不含真实游戏截图或玩家记录。
@@ -21,7 +21,7 @@ STAGE_EFFECT, WIN_TITLE = (1464, 255, 1565, 285), (880, 175, 1048, 225)
 STAGE = {'stage_title': .9, 'stage_rose': .9, 'stage_rules': .9}
 SHOP = {'shop': .9, 'refresh': .9, 'next': .9, 'shop_ledger': .95}
 OFFER = vine_shop.Offer('同族', (15, 3), 10, (0, 0), (894, 475), name='同心拉格')
-KEPT = '有旧局内购买未核清，本局不自动补买，继续牌局'
+KEPT = '商店没看清结果，本局跳过购物，继续牌局'
 
 
 class Interrupted(BaseException):
@@ -220,7 +220,7 @@ class NewGameCase(unittest.TestCase):
         shop = self.journal.vine_shop()
         action = ('shop_sell', 'vine_sell') if sale else ('shop_upgrade', 'vine_upgrade')
         token = shop.begin(ActionPlan('vine', action[0], 'shop', action[1], effect, mutating=True))
-        shop.mark_uncertain(token, '红藤升级待核验')
+        shop.mark_uncertain(token, '红藤升级未确认')
         return shop.current
 
     def play(self, script, **kw):

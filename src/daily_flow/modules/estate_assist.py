@@ -95,7 +95,7 @@ class EstateAssistRun(PageSession):
         self.native.send_reward_esc(self.guard)
 
     def submit(self, action, page, effect, point, ready, receipt):
-        """会提交的点击都走这里：用新画面再核对一遍 ready，留下待核验记录，只点一次，receipt 看到结果才销掉记录。
+        """会提交的点击都走这里：用新画面再核对一遍 ready，留下操作回执，只点一次，receipt 看到结果才销掉记录。
 
         没看到、中途被打断都留着记录，由玩家核对。总调度看到它就不会重进这一步，同一笔不会再点第二次。"""
         def observe():
@@ -409,7 +409,7 @@ class EstateAssistModule:
             if gateway.journal.has_pending():
                 if allow_return(gateway, lease):
                     return result(ModuleStatus.UNCERTAIN, run.retreat(), why)
-                return result(ModuleStatus.UNCERTAIN, False, why, '领取或派遣结果不明，已保留待核验记录')
+                return result(ModuleStatus.UNCERTAIN, False, why, '领取或派遣结果不明，本轮跳过')
             failed = result(ModuleStatus.PARTIAL if run.verified else ModuleStatus.FAILED, run.retreat(), why)
             failed.navigation_only = not run.actions and isinstance(error, UnstableEvidence)
             return failed

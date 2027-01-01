@@ -1,4 +1,4 @@
-"""#871 合成普通箱站。替换大世界 HUD、文字引擎、帧来源和输入设备，保留网关和待核记录。"""
+"""#871 合成普通箱站。替换大世界 HUD、文字引擎、帧来源和输入设备，保留网关和操作回执。"""
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch

@@ -1087,7 +1087,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
             self.assertTrue(account.begin('t-pend', 10, balance=80, authorized=10))
             self.assertTrue(account.confirm('t-pend', balance=70, verified=True))
             journal.begin(coffee_plan)
-            return '领奖结果不明，保留待核验记录'
+            return '领奖结果不明，本轮跳过'
 
         with patch.object(ActivityTask, 'run_activity', side_effect=spend_then_pending), \
              patch.object(task, 'claim_again') as claim_mock:
@@ -1257,7 +1257,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
             self.assertEqual(cp_path.read_text(encoding='utf-8'), saved_before)
 
             root_journal = journal_factory()
-            root_journal.begin(ActionPlan('estate', 'estate-1', 'city_estate', 'collect_income', '地产待核锁', mutating=True))
+            root_journal.begin(ActionPlan('estate', 'estate-1', 'city_estate', 'collect_income', '地产本轮限制', mutating=True))
             original = root_journal.current
             with patch.object(task, 'build_modules', return_value=mods_pos):
                 task.run()
@@ -1519,7 +1519,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
             self.assertIn('已完成（跳过不重做）：城市地产', rendered)
             self.assertIn('需先核清状态：邮件', rendered)
             self.assertIn('城中漫游/足迹', rendered)
-            self.assertIn('不会自动开跑', rendered)
+            self.assertIn('不会自动开始任务', rendered)
 
     def test_claim_again_updates_checkpoint_for_verified_partial_and_pending_outcomes(self):
         """追加任务后执行 claim_again 二次补领：新领成、部分失败与待核均准确反映到断点。"""

@@ -1,4 +1,4 @@
-"""普通箱离线回放。合成图形和提示，输入只记事件，沿用实际地标、跟踪与待核验逻辑。"""
+"""普通箱离线回放。合成图形和提示，输入只记事件，沿用实际地标、跟踪与未确认逻辑。"""
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch

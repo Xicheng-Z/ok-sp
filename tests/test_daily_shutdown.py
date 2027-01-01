@@ -238,10 +238,10 @@ class DailyStartupTests(TestCase):
             # 补领已完成的同一项目以最后一次结果为准，保留正常冷却中/无可领的退出。
             report.modules.append(ModuleResult('training', ModuleStatus.SKIPPED_NO_WORK))
             report.finish('completed')
-            report.waiting_review = True
+            report.pending = True
             finish_daily(NS(), {'pid': 7}, report)
             shutdown.assert_not_called()
-            report.waiting_review = False
+            report.pending = False
             report.rechecked = True
             finish_daily(NS(), {'pid': 7}, report)
             shutdown.assert_called_once()

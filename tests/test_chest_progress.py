@@ -337,7 +337,7 @@ except ProgressError as error:
         progress = load(self.root)
         with self.assertRaises(TimeoutError):
             visit(progress, open_once=Mock(side_effect=TimeoutError))
-        with self.assertRaisesRegex(ProgressError, '待核验'):
+        with self.assertRaisesRegex(ProgressError, '未确认'):
             load(self.root, map_digest='b'*64, review='切换-000000000000')
         with self.assertRaises(cp.ReviewNeeded) as caught:
             progress.review_pending('错误')

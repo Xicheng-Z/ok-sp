@@ -33,7 +33,7 @@
 - **源码**：`working/` 与发布提交逐文件一致（允许 Windows 检出的 CRLF），旧文件、漏文件和改动都会失败。
 - **附件**：更新索引的文件名、大小和摘要与 ZIP 相符。正式版须有两个可区分的 PE 安装包和 `SHA256SUMS.txt`。本地便携测试包只核对包本身，允许上游生成的两个 `.cmd` 脚本。
 - **路径**：条目只能是 `ok-sp.exe` 和 `data/apps/ok-sp/` 下的 `app.json`、`pyappify-package.json`、`pyappify-launcher.exe`、`python/`、`working/`，大小写须一致。`python/` 根目录只允许内置解释器的已知文件。拒绝大小写重名、`.` 或空路径段、以点或空格结尾、反斜杠、`:`、Windows 保留名和符号链接。解压目录中与 `ok-sp/` 并列的文件也会报出。
-- **个人数据**：在整个包内拒绝待核验及归档记录、日志、录像和凭据文件（`python/` 中的 CA 证书 `cacert.pem` 除外），在包根、应用根、`python/` 根和 `working/` 根拒绝 `configs/`、`logs/`、`screenshots/`、`reports/` 等目录。`working/` 中审核清单以外的图片和压缩包按扩展名和文件头拒绝，任务本地日志和素材同样拒绝。
+- **个人数据**：在整个包内拒绝旧版操作文件、日志、录像和凭据文件（`python/` 中的 CA 证书 `cacert.pem` 除外），在包根、应用根、`python/` 根和 `working/` 根拒绝 `configs/`、`logs/`、`screenshots/`、`reports/` 等目录。`working/` 中审核清单以外的图片和压缩包按扩展名和文件头拒绝，任务本地日志和素材同样拒绝。
 - **未覆盖**：只按路径、扩展名和文件头判断，不扫描文件正文，写进普通文本文件的令牌或账号无法发现。
 - **运行要求**：正式包关闭 MCP，`pyappify.yml` 和启动器配置以管理员运行，原生启动器与受管副本一致。
 

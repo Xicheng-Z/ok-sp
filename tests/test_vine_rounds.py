@@ -1,6 +1,6 @@
 """红藤连着打几局：「领取次数」要领满，打输重来过也能接着去下一关。
 
-真实的 run_activity、vine.Player、左栏判断、claim_once 和待核记录；牌局画面、余额读数、箭头和点击是替身。"""
+真实的 run_activity、vine.Player、左栏判断、claim_once 和操作回执；牌局画面、余额读数、箭头和点击是替身。"""
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest

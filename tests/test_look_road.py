@@ -173,7 +173,7 @@ class RouteClicks(TestCase):
         task.info['探索统计'] = '已确认第一箱'
         shelf.refresh()
         self.assertEqual(tile.say.text, task.info['探索统计'])
-        task.info['结果'] = '开箱 1 个，待核验 1 个'
+        task.info['结果'] = '开箱 1 个，未确认 1 个'
         shelf.refresh()
         self.assertEqual(tile.say.text, task.info['结果'])
         self.assertIn(task.info['探索统计'], tile.switch.toolTip())

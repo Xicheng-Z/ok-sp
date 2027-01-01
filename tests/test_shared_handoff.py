@@ -797,7 +797,7 @@ class StreetHandoffTests(street.Records):
         shared = owner(300)
         city = street.Street(street.wolf(street.SPOTS[0]))
         shared.shared_budget.idle_trip.journal_locked = True
-        with self.assertRaisesRegex(RuntimeError, '待核验'):
+        with self.assertRaisesRegex(RuntimeError, '未确认'):
             self.hunt(city, shared)
         self.assertEqual(city.trips, 262)
 

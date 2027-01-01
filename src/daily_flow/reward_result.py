@@ -1,6 +1,6 @@
 """领奖阶段与已核验的消耗点数。是否提交、如何确认到账由各玩法判断。"""
 
-NOT_SUBMITTED, PENDING, VERIFIED = '未提交', '已提交待核验', '已核验'
+NOT_SUBMITTED, PENDING, VERIFIED = '未提交', '已提交未确认', '已核验'
 
 
 class Claim(int):

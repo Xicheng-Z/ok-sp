@@ -228,7 +228,7 @@ def allocate(task, native, journal, frame, read, guard, level=None):
             try:
                 token = record.begin(plan)
             except (OSError, PendingOperationError):
-                raise _Skip('没能写入待核验记录，未点击激活')
+                raise _Skip('无法登记本次操作，未点击激活')
             click('激活会员特权', ACTIVATE, lambda new: offer(new, task) == item)
             f = wait(lambda new: activated(new, task, item))
             try:
@@ -237,7 +237,7 @@ def allocate(task, native, journal, frame, read, guard, level=None):
                     raise _Skip('激活结果不明，已保留记录')
                 record.confirm(token, plan.expected_effect)
             except (OSError, PendingOperationError):
-                raise _Skip('没能更新待核验记录，请手动核对')
+                raise _Skip('没看清结果，本轮跳过')
             task.log_info(f'会员特权：点了{item.name}（{item.effect}），还剩 {left} 个印章')
             if not left:
                 return
@@ -271,7 +271,7 @@ def allocate(task, native, journal, frame, read, guard, level=None):
             raise _Skip('没认准入口，已跳过')
         record = journal.for_module(KIND)
         if record.has_pending():
-            raise _Skip('有待核验记录，已跳过')
+            raise _Skip('存在未确认操作，已跳过')
         opened = True
         click('打开会员特权', ENTRY, entry)
         spend(record)

@@ -45,15 +45,15 @@ VINE_STALL_STEP = 10
 
 # 会开出新一局的点击 (页面, 按钮)。只是新局证据的一半，另一半见点击处的说明（#147）。
 VINE_NEW_GAME_CLICKS = {('stage', '开始竞秘'), ('result', '重新挑战')}
-VINE_SAME_GAME = '未确认是新局，按同一局保护；由助手开始或重新挑战下一局并确认后自动留档'
-VINE_THIS_GAME = '记录来自本局；由助手开始或重新挑战下一局并确认后自动留档'
+VINE_SAME_GAME = '未确认是新局，按同一局保护；由助手开始或重新挑战下一局并确认后恢复购物'
+VINE_THIS_GAME = '记录来自本局；由助手开始或重新挑战下一局并确认后恢复购物'
 
 
 class VineStop(RuntimeError):
     """红藤到达总时限或牌局停滞（#178）。松键后由 run_activity 转成普通结果。
 
     unsettled：出售途中到时且记录未核清，须原样抛出。购买途中到时由商店流程记为结果不明，
-    随后仍按普通结果停止，待核验记录保留。frame 为最后一张画面，供诊断截图。expired：到了总时限，不是停滞。"""
+    随后仍按普通结果停止，操作回执保留。frame 为最后一张画面，供诊断截图。expired：到了总时限，不是停滞。"""
     unsettled = False
 
     def __init__(self, text, frame=None, expired=False):
@@ -302,7 +302,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
         journal = journal.for_module(mode)
         journal.assert_clear()
     elif mode == 'coffee' and hasattr(journal, 'coffee_reward') and journal.coffee_reward().has_pending():
-        task.info_set('咖啡待核记录', '空闲行程有待核验记录，已锁定付费领奖，免费刷关可继续')
+        task.info_set('咖啡操作回执', '空闲行程存在未确认操作，已锁定付费领奖，免费刷关可继续')
     shared = reward_budget.shared_resource(task, 'idle_trip') if count else None
     if shared is not None:
         # 价格不明的关按最低一档核对：连最便宜的都付不起，就不为领奖开局。
@@ -1255,7 +1255,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
 
                 shop_checked = True
                 if vine_shop_journal.has_pending():
-                    task.info_set('红藤商店', f'有旧局内购买未核清，本局不自动补买，继续牌局（{vine_shop_hold}）')
+                    task.info_set('红藤商店', f'商店没看清结果，本局跳过购物，继续牌局（{vine_shop_hold}）')
                     updated = {}
                 else:
                     try:

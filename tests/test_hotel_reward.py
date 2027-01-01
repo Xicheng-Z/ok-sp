@@ -114,7 +114,7 @@ class ClaimOnceTests(TestCase):
         self.assertFalse(self.journal.has_pending())
 
     def test_popup_that_changes_after_the_check_gets_no_click(self):
-        """三帧核对过以后、真正按下之前，弹窗关了或内容变了：一次都不按，也不留待核记录。"""
+        """三帧核对过以后、真正按下之前，弹窗关了或内容变了：一次都不按，也不留操作回执。"""
         for name, now in (('弹窗关了', {}), ('换成别的弹窗', offer(title='客房寻珍')), ('费用变了', offer(price='x80')),
                           ('按钮变了', offer(button='')), ('精力少了', offer(119)), ('精力多出不止 1 点', offer(181))):
             with self.subTest(name):

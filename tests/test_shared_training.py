@@ -1,4 +1,4 @@
-"""#374 用历练模拟画面、真实待核记录验证共享精力预算，不发送游戏输入。"""
+"""#374 用历练模拟画面、真实操作回执验证共享精力预算，不发送游戏输入。"""
 import unittest
 from unittest.mock import Mock, patch
 
@@ -202,12 +202,12 @@ class SharedTrainingTests(unittest.TestCase):
         self.task.shared_budget = reward_budget.SharedBudget.start(self.task.config)
         shared = self.task.shared_budget.energy
         token = self.journal.begin(ActionPlan('weekly_review', 'weekly_reward', '永恒与瞬息',
-                                              'weekly_claim_confirm', '待核验测试', mutating=True))
+                                              'weekly_claim_confirm', '未确认测试', mutating=True))
         self.assertTrue(self.journal.has_pending())
         self.task.shared_budget.check_records(self.journal)
         self.assertTrue(shared.journal_locked)
         self.assertEqual(shared.available(balance=240, authorized=60), 0)
-        self.assertIn('上笔消费待核验', shared.blocked(60, balance=240, authorized=60))
+        self.assertIn('上笔消费未确认', shared.blocked(60, balance=240, authorized=60))
 
         from types import SimpleNamespace
         session = SimpleNamespace(sample=lambda: tr.Scene('list', (872, 458), 240),

@@ -260,7 +260,7 @@ class RoamReceiptTests(StageHarness):
         return roam(total, rows, targets=(Target(key, (x, y)),))
 
     def fresh(self):
-        """每个子用例一套新的记录目录与网关，前一例留下的待核验记录不影响下一例。"""
+        """每个子用例一套新的记录目录与网关，前一例留下的操作回执不影响下一例。"""
         from pathlib import Path
         from tempfile import TemporaryDirectory
         from src.daily_flow.actions import ActionGateway

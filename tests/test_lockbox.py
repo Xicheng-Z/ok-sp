@@ -1,4 +1,4 @@
-"""合成盘面、真实取帧门禁与待核验记录；不向窗口发送按键。"""
+"""合成盘面、真实取帧门禁与操作回执；不向窗口发送按键。"""
 from tests.test_pending_records import snapshot
 import json
 from pathlib import Path

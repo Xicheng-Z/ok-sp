@@ -928,7 +928,7 @@ class GiveTests(GiveGame, unittest.TestCase):
             journal.confirm.assert_called_once()
 
     def test_back_in_the_world_without_a_receipt_stays_pending(self):
-        """用真的待核记录：看到新的次数才销账，只回到大世界时留着，不算送出，也不再点「赠送」。"""
+        """用真的操作回执：看到新的次数才销账，只回到大世界时留着，不算送出，也不再点「赠送」。"""
         for pages in (0, 1):
             for home, after, given in ((False, ui.GiftPage(0, 9, ()), {'甲': 3}), (True, None, {})):
                 with self.subTest(pages=pages, home=home), TemporaryDirectory() as folder:
@@ -938,7 +938,7 @@ class GiveTests(GiveGame, unittest.TestCase):
                     self.assertEqual(str(ended) == '点了「赠送」后回到大世界，没看到剩余次数', home)
 
     def test_an_extra_chance_does_not_hide_gifts_that_arrived(self):
-        """12-26 实录：3 件都送到了，画面从「3/3 (+0)」、12 变成「1/3 (+1)」、9。用真的 gift_page 和待核记录。"""
+        """12-26 实录：3 件都送到了，画面从「3/3 (+0)」、12 变成「1/3 (+1)」、9。用真的 gift_page 和操作回执。"""
         for row, today, arrived in (('1/3(+1)', 9, True), ('0/3(+0)', 9, True),
                                     ('3/3(+0)', 12, False), ('1/3(+1)', 12, False),  # 今日次数没变
                                     ('1/3(+1)', 10, False), ('1/3(+1)', 8, False),   # 今日次数少得不对

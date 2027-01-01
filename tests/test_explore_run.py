@@ -213,7 +213,7 @@ class PatrolTests(TestCase):
 
     def test_progress_only_pending_takes_review_without_new_input_or_credit(self):
         with patch.object(run, 'open_once', return_value=NS(reason='未确认', items=())):
-            self.assertIn('待核验', self.start())
+            self.assertIn('未确认', self.start())
         self.assertEqual(self.events, ['d'])
         self.x = 80
         self.assertIn('核对进度', self.start())
@@ -228,8 +228,8 @@ class PatrolTests(TestCase):
 
     def test_no_retry_when_unconfirmed(self):
         self.unknown = True
-        self.assertIn('待核验', self.start())
-        self.assertIn('待核验', self.start())
+        self.assertIn('未确认', self.start())
+        self.assertIn('未确认', self.start())
         self.assertEqual(self.events, ['d', 'f-a'])
 
     def test_reject_other_region_and_unconfirmed_floor(self):

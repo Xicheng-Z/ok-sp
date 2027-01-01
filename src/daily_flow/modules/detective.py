@@ -48,7 +48,7 @@ def stop_reason(error):
     if INTERRUPTIONS.blocked is not None:
         return '窗口失焦或被遮挡'
     if isinstance(error, PendingOperationError):
-        return '存在待核验记录，禁止新的输入'
+        return '存在操作回执，禁止新的输入'
     if type(error) is RuntimeError and str(error) == PRESEND_REJECTED:
         return '提交前复读与已确认页面不一致，未发送'
     if isinstance(error, RuntimeError) and str(error) in STALE_FRAME:
@@ -66,12 +66,12 @@ def stage_note(progress, error, pending, verified):
     record = progress.claim_record if pending else None
     own = pending and (record is not None or progress.claims > verified)
     earlier = f'已核验领取 {verified} 次；' if verified else ''
-    claim = (earlier + '领取是否发出未确认，保留待核验记录' if record == 'unclear' else
-             earlier + '未发送领取，保留待核验记录' if record == 'unsent' else
-             '已发出领取，结果未核验，保留待核验记录' if own else
+    claim = (earlier + '领取是否发出未确认，本轮跳过' if record == 'unclear' else
+             earlier + '未发送领取，本轮跳过' if record == 'unsent' else
+             '已发出领取，结果未核验，本轮跳过' if own else
              f'已发出领取 {progress.claims} 次，已核验 {verified} 次' if progress.claims else '未发出领取')
     if pending and not own:
-        claim += '；存在非本次写入的待核验记录'
+        claim += '；存在非本次写入的操作回执'
     if progress.carried:
         claim = f'被打断前已核验领取 {progress.carried} 次；' + claim
     checks = (f'独立新帧复核 {progress.rechecks}/{progress.budget} 次' if progress.budget

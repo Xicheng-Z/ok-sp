@@ -1,4 +1,4 @@
-"""咖啡、速清与红藤共用真实行程预算，画面、点击和待核记录使用替身。"""
+"""咖啡、速清与红藤共用真实行程预算，画面、点击和操作回执使用替身。"""
 from types import SimpleNamespace
 import threading
 import unittest

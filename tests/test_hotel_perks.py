@@ -1,4 +1,4 @@
-"""合成旅馆大厅和会平移的特权树。用实际旅馆入口、识别、点击前复核和待核记录。"""
+"""合成旅馆大厅和会平移的特权树。用实际旅馆入口、识别、点击前复核和操作回执。"""
 from math import dist
 from types import SimpleNamespace as NS
 from unittest.mock import patch

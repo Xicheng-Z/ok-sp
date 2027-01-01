@@ -149,7 +149,7 @@ class BudgetThreeStateAndProtectionTests(unittest.TestCase):
         self.assertTrue(s_mismatch.locked)
 
     def test_recorder_persists_disabled_missing_reserve_journal_lock_and_exhausted_states(self):
-        """保存端准确区分预算关闭、缺依据、预留收紧、账本待核锁定与额度耗尽。"""
+        """保存端准确区分预算关闭、缺依据、预留收紧、账本本轮限制定与额度耗尽。"""
         base_cfg = {'城市地产': True, '邮件': True, '自动历练': True, '咖啡工坊': True, '保存执行报告': False}
         rep = _partial_report()
 

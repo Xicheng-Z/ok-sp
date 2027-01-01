@@ -174,7 +174,7 @@ class ClaimReasonTest(unittest.TestCase):
         self.assertEqual(error.stage, vine_reward.PENDING)
         self.assertEqual(error.reason, 'receipt')
         text = str(error)
-        for part in ('结果不明', '已提交待核验', vine_reward.REASONS['receipt'], '不重发', '消耗未确认'):
+        for part in ('结果不明', '已提交未确认', vine_reward.REASONS['receipt'], '不重发', '消耗未确认'):
             self.assertIn(part, text)
         self.assertNotIn('消耗 0', text)
         self.assertTrue(self.journal.has_pending())

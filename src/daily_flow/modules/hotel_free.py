@@ -250,7 +250,7 @@ def collect(task, native, journal, read, guard):
                 continue
             record = journal.for_module(kind)
             if record.has_pending():
-                notes.append(name + '有待核验记录，已跳过')
+                notes.append(name + '存在未确认操作，已跳过')
                 continue
             result = claim(kind, record)
             notes.append(name + result)

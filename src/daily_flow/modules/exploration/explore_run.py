@@ -24,7 +24,7 @@ from .step_walk import RADIUS, StepView, walk_segment
 
 _LABELS = {
     Status.CONFIRMED: '已确认开箱（含历史）',
-    Status.PENDING: '待核验',
+    Status.PENDING: '未确认',
     Status.ALREADY_OPEN: '原已开',
     Status.BLOCKED: '不可达',
     Status.MISSED: '未到达',
@@ -223,7 +223,7 @@ class _Patrol:
         def recognise(frame):
             if (self.data.observe_ground(frame) != self.resource
                     or _profile(self.gateway.journal, frame, self.task) != self.profile):
-                raise ProgressError('开箱时账号、地面或区域证据不一致，保留待核验')
+                raise ProgressError('开箱时账号、地面或区域证据不一致，保留未确认')
             return eyes(frame)
 
         result = open_once(self.task, self.gateway, self.lease, self.driver,
@@ -270,7 +270,7 @@ class _Patrol:
             self.guard()
             filters = self.progress.filters()
             if filters['pending_review']:
-                return self.summary('存在待核验操作，停止续跑')
+                return self.summary('存在未确认操作，停止续跑')
             if len(self.progress.confirmed_this_run) >= limit:
                 return self.summary('已达本轮开箱上限')
             if self.leg:

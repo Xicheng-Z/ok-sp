@@ -194,13 +194,13 @@ class WeeklyPlanModuleTests(unittest.TestCase):
                 FakeSingle.calls = []
                 FakeSingle.script = [result(ModuleStatus.COMPLETED),
                                      result(status, home=False, actions=1, verified=0,
-                                            note='未确认/待核验结果')]
+                                            note='未确认/未确认结果')]
                 self.task.config = config(2, 1)
                 done = self.run_module()
                 self.assertIs(done.status, status)
                 self.assertEqual(len(FakeSingle.calls), 2)
                 self.assertEqual((done.actions, done.verified_actions, done.returned_home), (2, 1, False))
-                self.assertIn('未确认/待核验结果', done.note)
+                self.assertIn('未确认/未确认结果', done.note)
 
     def test_setting_change_mid_run_stops_before_any_more_input(self):
         def turn_off(task):

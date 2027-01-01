@@ -1685,10 +1685,10 @@ class VineShopPendingScopeTest(unittest.TestCase):
                     'expected_page':'shop','token':'vine:shop_upgrade:123','uncertain':'结果未知'}
             p.write_text(json.dumps(record),encoding='utf8')
             self.assertFalse(a.has_pending())
-            self.assertFalse(p.exists())
+            self.assertTrue(p.exists())
             shop=a.vine_shop()
+            shop.begin(ActionPlan('vine','shop_upgrade','shop','vine_upgrade','升级',mutating=True))
             self.assertTrue(shop.has_pending())
-            self.assertEqual(json.loads(shop.path.read_text(encoding='utf8')),record)
             with self.assertRaises(PendingOperationError):
                 shop.begin(ActionPlan('vine','shop_upgrade','shop','vine_upgrade','不复点',mutating=True))
             t=a.begin(ActionPlan('training','training_reward','double','training_confirm','精力',mutating=True))
@@ -1696,9 +1696,8 @@ class VineShopPendingScopeTest(unittest.TestCase):
             a.confirm(t,'settled')
             self.assertTrue(shop.new_vine_game(shop.vine_shop_record()))
             self.assertFalse(shop.has_pending())
-            archived=list((root/'vine-shop-history').glob('*.json'))
-            self.assertEqual(len(archived),1)
-            self.assertEqual(json.loads(archived[0].read_text(encoding='utf8')),record)
+            self.assertFalse((root/'vine-shop-history').exists())
+            self.assertEqual(json.loads(p.read_text(encoding='utf8')),record)
 
     def test_reward_record_and_malformed_record_still_block_globally(self):
         from src.daily_flow.contracts import ActionPlan
@@ -1710,6 +1709,6 @@ class VineShopPendingScopeTest(unittest.TestCase):
             a=ActionJournal(p,Path(td)/'estate.txt')
             a.begin(ActionPlan('vine','reward','result','vine_claim','行程',mutating=True))
             self.assertTrue(a.has_pending())
-            self.assertTrue(a.vine_shop().has_pending())
+            self.assertFalse(a.vine_shop().has_pending())
             p.write_text('{',encoding='utf8')
             self.assertTrue(a.has_pending())

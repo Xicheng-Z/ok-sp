@@ -1,4 +1,4 @@
-"""咖啡 20 行程待核账严格隔离、遮挡重试与红藤开关/新角色首关回归测试。"""
+"""咖啡 20 行程未确认严格隔离、遮挡重试与红藤开关/新角色首关回归测试。"""
 from tests.test_pending_records import snapshot
 import importlib.util
 import json
@@ -142,7 +142,7 @@ class CoffeePendingIsolationTests(unittest.TestCase):
 
         # 免费流程完全照常跑通到末关
         self.assertIn('末关', status)
-        self.assertTrue(any(k == '咖啡待核记录' for k, _ in info_calls))
+        self.assertTrue(any(k == '咖啡操作回执' for k, _ in info_calls))
         # 并且看到入口、关卡列表并跑完新局之后，旧 20 行程记录仍然原封不动存在！
         coffee_scope = journal.coffee_reward()
         self.assertTrue(coffee_scope.has_pending())

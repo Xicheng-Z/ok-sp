@@ -78,12 +78,12 @@ class Reward:
 
 
 class RewardUncertain(RuntimeError):
-    """已写待核记录并交给输入驱动，但未核验到账。记录保留，不重发。"""
+    """已写操作回执并交给输入驱动，但未核验到账。记录保留，不重发。"""
     stage = PENDING
 
     def __init__(self, detail, note=''):
         self.reason, self.detail = 'receipt', detail
-        super().__init__(f'红藤领奖结果不明（{PENDING}：{detail}），保留待核记录，不重发；本笔行程消耗未确认{note}')
+        super().__init__(f'红藤领奖结果不明（{PENDING}：{detail}），本轮不重发；本笔行程消耗未确认{note}')
 
 
 def _unsent(reason, note=''):
@@ -376,7 +376,7 @@ class _MinusStopped(Exception):
 
 
 def _reduce(task, native, observe, check, view, goal, enabled):
-    """逐次点「－」把份数减到 goal，返回最终稳定读数、调整失败原因或未提交结果。不涉及消费，不写待核记录。
+    """逐次点「－」把份数减到 goal，返回最终稳定读数、调整失败原因或未提交结果。不涉及消费，不写操作回执。
 
     每次点击前复核读数未变；点击后须在新画面上恰好少一份，标价、总数和行程都对得上，再点下一次。
     最多点 view.shares-goal 次，读到 goal 就停，不会多点。"""

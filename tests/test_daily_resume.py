@@ -268,7 +268,7 @@ class ResultViewTests(OrchestratorCase):
         from src.daily_flow.report import RESULT_COUNTS, RESULT_PREFIX, result_rows
         report = self.run_daily([Step('签到', ['ok']), Step('邮件', ['popup_result', 'ok'])])
         self.assertEqual(result_rows(report), [
-            (RESULT_COUNTS, '已完成 2 · 已跳过 0 · 未开始 0 · 待核验 0 · 未完成 0'),
+            (RESULT_COUNTS, '已完成 2 · 已跳过 0 · 未开始 0 · 未确认 0 · 未完成 0'),
             (RESULT_PREFIX + '签到', '已完成'),
             (RESULT_PREFIX + '邮件', '已完成'),
         ])
@@ -280,7 +280,7 @@ class ResultViewTests(OrchestratorCase):
 
     def test_uncertain_after_a_real_submit_this_round_stays_to_verify(self):
         from src.daily_flow.report import RESULT_COUNTS, RESULT_PREFIX, result_rows
-        PENDING_ROW = '上轮操作待核验'
+        PENDING_ROW = '上轮操作未确认'
         self.use_journal()
 
         class Claim(Step):
@@ -294,8 +294,8 @@ class ResultViewTests(OrchestratorCase):
         self.assertEqual([s.calls for s in steps], [1, 1, 0])
         rows = dict(result_rows(report))
         self.assertNotIn(PENDING_ROW, rows)
-        self.assertEqual(rows[RESULT_COUNTS], '已完成 1 · 已跳过 0 · 未开始 1 · 待核验 1 · 未完成 0')
-        self.assertEqual(rows[RESULT_PREFIX + '邮件'], '待核验（结果不明）：邮件没看清结果，本轮跳过。')
+        self.assertEqual(rows[RESULT_COUNTS], '已完成 1 · 已跳过 0 · 未开始 1 · 未确认 1 · 未完成 0')
+        self.assertEqual(rows[RESULT_PREFIX + '邮件'], '邮件没看清结果，本轮跳过。')
         self.assertEqual(rows[RESULT_PREFIX + '城中漫游'], '未开始：前序步骤停止，未执行。')
 
 

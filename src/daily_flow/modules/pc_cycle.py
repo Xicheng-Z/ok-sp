@@ -92,7 +92,7 @@ def leave_with_retry(before, destinations, stable, send, gateway, module=None):
                 return (hold(stable(counted(arrived), budget=_ESC_TOTAL - used), last) if pressed
                         else stable(counted(arrived), budget=_ESC_TOTAL - used)), pressed
             if gateway.journal.has_pending():
-                raise FlowError('存在待核验记录，未补按 Esc')
+                raise FlowError('存在操作回执，未补按 Esc')
             if INTERRUPTIONS.blocked is not None or INTERRUPTIONS.hard_stop is not None:
                 raise FlowError('窗口失焦或用户接管，未补按 Esc 返回')
             used += 1  # 网关发送前复读也占用共用次数
@@ -449,7 +449,7 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
             progress = f'足迹 {total}，距 100 档还差 {plan.deficit}' if plan.deficit else f'足迹 {total}，已达 100 档'
             task.info_set('漫游复核', f'{progress}，可领任务 {len(rows)}，可领礼盒 {len(gifts)}，已领 {len(done)}/5')
             if plan.reason in ('blocked', 'inconsistent_snapshot'):
-                raise FlowError('漫游状态冲突或存在待核验记录，已停止')
+                raise FlowError('漫游状态冲突或存在操作回执，已停止')
             identity = plan.next_action
             if not identity:
                 if paging is None:

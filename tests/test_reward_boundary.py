@@ -28,7 +28,7 @@ class RewardBoundaryTests(unittest.TestCase):
         for module in (coffee_reward, vine_reward):
             self.assertIs(module.Claim, reward_result.Claim)
             self.assertEqual(module.NOT_SUBMITTED, '未提交')
-        self.assertEqual((vine_reward.PENDING, vine_reward.VERIFIED), ('已提交待核验', '已核验'))
+        self.assertEqual((vine_reward.PENDING, vine_reward.VERIFIED), ('已提交未确认', '已核验'))
         self.assertIs(vine_reward._energy, idle_balance.read_idle_balance)
 
     def test_old_claim_can_still_be_restored(self):

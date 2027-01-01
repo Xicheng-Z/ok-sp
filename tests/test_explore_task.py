@@ -18,7 +18,7 @@ class ExplorationEntryTests(TestCase):
         self.run_flow = self.enterContext(patch('src.daily_flow.modules.exploration.explore_run.run_exploration'))
 
     def test_start_passes_snapshot_and_displays_result(self):
-        self.run_flow.return_value = '确认 1 个，待核验 1 个'
+        self.run_flow.return_value = '确认 1 个，未确认 1 个'
         self.task.run()
         self.run_flow.assert_called_once_with(
             self.task, region='全部已支持区域', content='普通宝箱', limit=2, minutes=10, resume=True, review='',

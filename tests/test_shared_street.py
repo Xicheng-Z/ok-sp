@@ -1,4 +1,4 @@
-"""模拟领奖窗口与城中动向，使用真实的待核记录和共享预算。"""
+"""模拟领奖窗口与城中动向，使用真实的操作回执和共享预算。"""
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch

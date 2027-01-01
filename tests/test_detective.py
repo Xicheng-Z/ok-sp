@@ -440,7 +440,7 @@ class DetectiveStageTests(StageHarness):
         self.assertTrue(self.journal.has_pending())
         self.assertStopped(result, '领取后复核阶段停止：持续未识别页面', '最后确认页：纪事页',
                            '预期：领取后等待奖励弹层或按钮变灰', '独立新帧复核 44/44 次',
-                           '已发出领取，结果未核验，保留待核验记录', '领取结果不明，未重试')
+                           '已发出领取，结果未核验，本轮跳过', '领取结果不明，未重试')
         again = self.run_flow([TASKS_READY])
         self.assertEqual(self.driver.sent, [])
         self.assertEqual(again.status, ModuleStatus.UNCERTAIN)
@@ -474,7 +474,7 @@ class DetectiveStageTests(StageHarness):
         self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
         self.assertTrue(self.journal.has_pending())
         self.assertStopped(result, '领取阶段停止：输入或存储异常（OSError）',
-                           '领取是否发出未确认，保留待核验记录')
+                           '领取是否发出未确认，本轮跳过')
         self.assertNotIn('已发出领取', result.note)
 
     # 单帧闪现
@@ -573,7 +573,7 @@ class DetectiveReviewFixTests(StageHarness):
                 self.assertEqual(self.driver.sent, ['pass_entry'])
                 self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
                 self.assertTrue(self.journal.has_pending())
-                self.assertStopped(result, '领取是否发出未确认，保留待核验记录')
+                self.assertStopped(result, '领取是否发出未确认，本轮跳过')
                 self.assertNotIn('已发出领取', result.note)
 
     def test_same_page_state_change_during_presend_wait(self):
@@ -613,8 +613,8 @@ class DetectiveReviewFixTests(StageHarness):
         result = self.run_flow([MENU_VIEW], [TASKS_READY, TASKS_READY, TASKS_DONE] + [TASKS_READY] * 3, [HOME_VIEW])
         self.assertEqual(self.driver.sent, ['pass_entry'])
         self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
-        self.assertStopped(result, '领取阶段停止：存在待核验记录，禁止新的输入', '未发出领取',
-                           '存在非本次写入的待核验记录')
+        self.assertStopped(result, '领取阶段停止：存在操作回执，禁止新的输入', '未发出领取',
+                           '存在非本次写入的操作回执')
         self.assertNotIn('已发出领取', result.note)
 
     def test_foreign_record_during_presend_read_is_not_own_claim(self):
@@ -625,7 +625,7 @@ class DetectiveReviewFixTests(StageHarness):
         result = self.run_flow([MENU_VIEW], [TASKS_READY, TASKS_READY, TASKS_DONE] + [TASKS_READY] * 3, [HOME_VIEW])
         self.assertEqual(self.driver.sent, ['pass_entry'])
         self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
-        self.assertStopped(result, '未发出领取；存在非本次写入的待核验记录')
+        self.assertStopped(result, '未发出领取；存在非本次写入的操作回执')
         self.assertNotIn('已发出领取', result.note)
 
 
@@ -652,7 +652,7 @@ class DetectiveClaimRecordTests(StageHarness):
         self.assertEqual(self.driver.calls, ['pass_entry'])
         self.assertNoRetry(result)
         self.assertStopped(result, '领取阶段停止：取帧、窗口或输入检查中断（RuntimeError）',
-                           '未发送领取，保留待核验记录')
+                           '未发送领取，本轮跳过')
         self.assertNotIn('已发出领取', result.note)
 
     def test_driver_raises_before_click_or_after_mouse_moves_is_unclear(self):
@@ -667,7 +667,7 @@ class DetectiveClaimRecordTests(StageHarness):
                                            broken={'pass_tasks_claim'})
                 self.assertEqual(self.driver.calls, ['pass_entry', 'pass_tasks_claim'])
                 self.assertNoRetry(result)
-                self.assertStopped(result, '领取是否发出未确认，保留待核验记录')
+                self.assertStopped(result, '领取是否发出未确认，本轮跳过')
                 self.assertNotIn('已发出领取', result.note)
                 self.assertNotIn('未发送领取', result.note)
 
@@ -677,7 +677,7 @@ class DetectiveClaimRecordTests(StageHarness):
         self.assertEqual(self.driver.calls, ['pass_entry', 'pass_tasks_claim'])
         self.assertEqual(self.driver.sent, ['pass_entry', 'pass_tasks_claim'])
         self.assertNoRetry(result)
-        self.assertStopped(result, '领取后复核阶段停止：总超时', '已发出领取，结果未核验，保留待核验记录')
+        self.assertStopped(result, '领取后复核阶段停止：总超时', '已发出领取，结果未核验，本轮跳过')
         again = self.run_flow([TASKS_READY])
         self.assertEqual(self.driver.calls, [])
         self.assertEqual(again.status, ModuleStatus.UNCERTAIN)

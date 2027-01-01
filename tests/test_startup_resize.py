@@ -591,7 +591,7 @@ class SmallWindowTest(StartHarness):
             self.assertEqual((desktop.resizes, self.approved, self.window._enforced_size), ([], [], None))
 
     def test_running_task_or_other_holder_is_waited_for(self):
-        """没有暂停，或占用窗口的不是执行器里的任务（例如待核验记录窗口）：等它让开。"""
+        """没有暂停，或占用窗口的不是执行器里的任务（例如操作回执窗口）：等它让开。"""
         from src.daily_flow.actions import acquire_window_lease
         task, pump = Mock(paused=False), Mock(paused=False, live_assist=False)
         for current, paused in ((task, False), (None, True), (pump, True)):

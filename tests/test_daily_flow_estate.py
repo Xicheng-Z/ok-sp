@@ -495,7 +495,7 @@ class DailyUnifiedEstateTests(unittest.TestCase):
         self.assertEqual(driver.sent, [ESC])
 
     def test_uncertain_claim_keeps_real_pending_and_hides_stale_entry_diagnosis(self):
-        """#400 保护：未到账/证据不足时保留真实待核验记录、不重试领取，且不把入页旧拒绝带入结果诊断。"""
+        """#400 保护：未到账/证据不足时保留真实操作回执、不重试领取，且不把入页旧拒绝带入结果诊断。"""
         before = View('城市地产', (192558, 8462), (144, 24), (720, 399950), True, None, (50000, 30000), 6, False, False)
         only_cd = replace(before, amount=(192558, 8462), available=False, cooldown=299)
         flow = EstateRun(0.0, stop_uncertain=True, income_status_only=True)

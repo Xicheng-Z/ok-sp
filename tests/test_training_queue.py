@@ -829,7 +829,7 @@ class QueueRunTests(unittest.TestCase):
         game = FakeGame(self)
         self.run_queue([item(B, 1)], game=game)
         self.assertEqual((game.moves, game.sessions), ([], []))
-        self.assertIn('待核验', self.report.stop)
+        self.assertIn('未确认', self.report.stop)
 
     def test_adjacent_same_target_continues_at_entrance_with_checked_balance(self):
         result = self.run_queue([item(A, 1), item(A, 1), item(B, 1)])

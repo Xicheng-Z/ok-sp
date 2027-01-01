@@ -1588,7 +1588,7 @@ class WeeklyClaimTests(_FakeGameCase):
             result = self._run_claim()
         self.assertIs(result.status, ModuleStatus.UNCERTAIN)
         self.assertEqual((result.actions, result.verified_actions), (1, 0))
-        self.assertIn('待核记录', result.note)
+        self.assertIn('操作回执', result.note)
         self.assertTrue(self.gateway.journal.has_pending())
         self.assertEqual((self.game.claim_clicks, self.game.result_clicks), (1, 0))
 
@@ -1661,7 +1661,7 @@ class WeeklyClaimTests(_FakeGameCase):
 
 @skipIf(tr is None, '需要 NumPy')
 class WeeklySharedBudgetTests(_FakeGameCase):
-    """重案回顾领奖接入 #435 共享精力预算：额度、待核锁与核验扣费。"""
+    """重案回顾领奖接入 #435 共享精力预算：额度、本轮限制与核验扣费。"""
 
     def setUp(self):
         super().setUp()
@@ -1732,7 +1732,7 @@ class WeeklySharedBudgetTests(_FakeGameCase):
         self.task.shared_budget.check_records(self.journal)
         self.assertTrue(self.shared.journal_locked)
         self.assertEqual(self.shared.available(balance=240, authorized=60), 0)
-        self.assertIn('上笔消费待核验', self.shared.blocked(60, balance=240, authorized=60))
+        self.assertIn('上笔消费未确认', self.shared.blocked(60, balance=240, authorized=60))
 
     def test_exact_deduction_uses_confirm_and_regen_uses_charge_receipt(self):
         self.game.energy = 106

@@ -132,7 +132,7 @@ class DailyCheckpointTests(unittest.TestCase):
         self.assertNotIn('training', plan.runnable_module_ids)
 
     def test_crash_after_claim_before_verify_keeps_resume_lock_until_actual_restart(self):
-        """点击领取后、核验前崩溃：保留实时待核验锁，续跑仍锁定，预览新一轮不会写盘。"""
+        """点击领取后、核验前崩溃：保留实时未确认锁，续跑仍锁定，预览新一轮不会写盘。"""
         journal = ActionJournal(self.tmp / 'daily-pending.json', self.tmp / 'estate-pending.txt')
         training_journal = journal.for_module('training')
         training_journal.begin(ActionPlan('training', 'training_reward', 'single', 'training_confirm', '领奖到账', mutating=True))

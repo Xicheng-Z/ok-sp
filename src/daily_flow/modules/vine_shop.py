@@ -662,7 +662,7 @@ def _refresh(task, native, journal, sample, check, view):
         return None
     except Exception as error:
         if token:
-            journal.mark_uncertain(token, '更换商品待核验：'+type(error).__name__)
+            journal.mark_uncertain(token, '更换商品未确认：'+type(error).__name__)
         raise
     finally:
         _clear_cache()
@@ -809,7 +809,7 @@ def _buy_one(task, native, lease, journal, read, guard, offer, refusal_baseline,
             settled = True
         raise RuntimeError('缺少牌型升级、空槽或秘密线索差额回执')
     except Exception as error:
-        journal.mark_uncertain(token, '红藤升级待核验：'+type(error).__name__)
+        journal.mark_uncertain(token, '红藤升级未确认：'+type(error).__name__)
         raise VineShopUncertain('红藤升级结果不明，已停止并保留记录，不重试') from error
 
 

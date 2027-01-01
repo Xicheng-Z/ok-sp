@@ -354,7 +354,7 @@ class DailyOrchestrator:
                         stopped = True
                         continue
                 if root.has_pending() or records() != locks:
-                    message = root.pending_message() or '待核验记录与本次回执不匹配，保留原记录。'
+                    message = root.pending_message() or '回执与当前操作不匹配。'
                     report.pending = True
                     stopped = True
                     report.modules.append(self._result(

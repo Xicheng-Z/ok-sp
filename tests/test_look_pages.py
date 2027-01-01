@@ -458,26 +458,6 @@ class PageTests(SettingsCase):
         self.assertEqual(sum(widget.isVisible() for _, widget in page.rows), 10)
         self.assertFalse(self.fading())
 
-    def test_pending_rows_are_ready_and_the_title_stays_in_place(self):
-        from src import overview
-        self.enterContext(patch.object(overview, '_status', return_value=([], '')))
-        self.enterContext(patch.object(overview, '_pages', []))
-        self.enterContext(patch.object(overview, '_seen', set()))
-        page = self.show(overview.PendingPage())
-        self.clock.settle()  # 首次显示也会刷新，等空页排好、过渡结束再加记录。
-        self.assertFalse(self.folds())
-        records = [SimpleNamespace(title=f'记录{i}', scope='说明', status='待核验', operation='操作', created_at='',
-                                   archivable=True, file_name=str(i), digest='') for i in range(5)]
-        page.refresh(records)
-        self.step(.06)
-        fold, = self.folds()
-        self.assertGreater(fold.y(), 0)
-        self.assertEqual(fold.runs[-1][1], page.records.y() + page.records.height())
-        self.assertTrue(all(row.isVisible() for row in page.records.rows))
-        self.assertGreater(fold.runs[-1][1], fold.runs[-1][0])
-        page.refresh([])
-        self.assertEqual(fold.s.to, 0)
-
     def test_about_opens_only_below_the_heading(self):
         from ok.ui.qt.about.UpdateCard import UpdateCard
         from PySide6.QtWidgets import QLabel, QScrollArea, QVBoxLayout, QWidget

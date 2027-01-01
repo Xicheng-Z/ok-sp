@@ -1552,7 +1552,7 @@ class DeskTests(unittest.TestCase):
         self.click(b, side)
         clock.settle()
         self.assertTrue(b.picked(mail))
-        self.assertEqual(self.desk.sheet.ask.accessibleName(), '去游戏里看一眼有没有到账。')
+        self.assertEqual(self.desk.sheet.ask.accessibleName(), '没看清结果，本轮跳过。')
         self.desk.close_sheet()
         clock.settle()
         self.click(b, self.minus(mail))

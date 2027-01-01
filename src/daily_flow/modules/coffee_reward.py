@@ -310,4 +310,4 @@ def claim_once(task, native, lease, journal, read, guard, budget, *, retry=None)
         raise RuntimeError('未确认连续两帧一致的到账画面')
     except Exception as error:
         scope.mark_uncertain(token, '咖啡工坊领奖未核验：' + type(error).__name__)
-        raise RuntimeError('咖啡工坊领奖结果不明，保留待核验记录，不重试') from error
+        raise RuntimeError('咖啡工坊领奖结果不明，本轮不再尝试') from error

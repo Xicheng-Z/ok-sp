@@ -106,7 +106,7 @@ def stopped(report, locks=()):
 
 
 def run(daily, report, keys, *, on_progress=None, active_locks=None, expired=None):
-    """依次跑 keys。插在日常中途时沿用当前的待核记录与截止时间，返回能否交还给日常。"""
+    """依次跑 keys。插在日常中途时沿用当前的操作回执与截止时间，返回能否交还给日常。"""
     cb = on_progress if callable(on_progress) else getattr(daily, '_checkpoint_progress', None)
     def _notify(stage, exc=None):
         if callable(cb):

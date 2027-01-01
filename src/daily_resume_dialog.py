@@ -254,19 +254,19 @@ def format_resume_html(model: ResumeOverviewModel) -> str:
     if model.done_titles:
         parts.append('<br><b>已完成（跳过不重做）</b>：' + escape('、'.join(model.done_titles)))
     if model.pending_titles:
-        parts.append('<br><b>待核验阻断（不可重发）</b>：' + escape('、'.join(model.pending_titles)))
+        parts.append('<br><b>本轮已跳过</b>：' + escape('、'.join(model.pending_titles)))
     if model.budget_blocked_titles:
         parts.append('<br><b>消费项已拦截（缺预算/依据）</b>：' + escape('、'.join(model.budget_blocked_titles)))
     if model.recheck_titles:
         parts.append('<br><b>需先核清状态</b>：' + escape('、'.join(model.recheck_titles)))
     if model.missing_evidences:
         parts.append('<br><small>依据核对：' + escape('；'.join(model.missing_evidences)) + '</small>')
-    parts.append('<br><small>重启或中断后不会自动开跑；本预览不会清锁、归档待核验记录或启动任何消费操作。</small></p>')
+    parts.append('<br><small>仅预览，不会自动开始任务。</small></p>')
     return ''.join(parts)
 
 
 def clear_checkpoint_only(store: resume.CheckpointStore, task=None) -> None:
-    """明确确认后仅清除旧断点文件（准备开始新一轮），绝不触碰任何待核验记录文件。"""
+    """明确确认后仅清除旧断点文件（准备开始新一轮），绝不触碰任何操作回执文件。"""
     if task is not None:
         from src.daily_preset_dialog import busy
         if busy(task):
@@ -332,7 +332,7 @@ def show_resume_preview(
             else:
                 self.summary.setPlainText(
                     '当前没有已保存的上轮中断进度。\n'
-                    '发生中断或重启后，可在此查看已完成项、待核验限制和可继续项目；系统绝不会自动开跑。'
+                    '查看上轮已完成和可继续的项目。不会自动开始任务。'
                 )
             self.body.addWidget(self.summary)
 
@@ -348,13 +348,13 @@ def show_resume_preview(
             self.results = SimpleQueue()
             self.closed_check = Event()
 
-            self.confirm_box = QCheckBox('我已核对以上进度、待核验限制及依据（此操作仅清除旧进度文件，不自动开跑、不解除待核验锁）')
+            self.confirm_box = QCheckBox('仅清除上轮进度，不自动开始任务')
             self.confirm_box.toggled.connect(self._sync_ok)
             self.confirm_box.setVisible(model.has_checkpoint)
             self.body.addWidget(self.confirm_box)
 
             self.status = Label(
-                '说明：当前为只读预览与显式确认阶段，绝不会自动启动任务；待核验记录须在左侧「待核验记录」逐笔处理。',
+                '重新运行时按当前配置和游戏画面判断。',
                 'secondary',
                 word_wrap=True,
             )
@@ -435,7 +435,7 @@ def show_resume_preview(
     try:
         accepted = dialog.exec()
         if accepted and dialog.model.has_checkpoint:
-            desk.hint('已清除上轮断点进度（待核验记录保持原样，未自动开跑）')
+            desk.hint('已清除上轮断点进度，未自动开始任务')
         return dialog.model
     finally:
         dialog.closed_check.set()

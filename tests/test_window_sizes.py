@@ -118,8 +118,7 @@ class WindowSizeTests(unittest.TestCase):
         desktop = FakeDesktop((1610, 900))
         live = load_live(desktop)
         window = live.Window.identify(HWND)
-        with patch.object(live, '_selected', window), \
-                patch.object(live, 'LOCK', SimpleNamespace(exists=lambda: False)):
+        with patch.object(live, '_selected', window):
             with self.assertRaisesRegex(RuntimeError, '不是 16:9.*未发送输入'):
                 live.LiveInput(live.WindowsGraphicsCaptureMethod())
         with self.assertRaisesRegex(RuntimeError, '16:9'):
@@ -169,8 +168,7 @@ class WindowSizeTests(unittest.TestCase):
         live = load_live(desktop)
         window = live.Window(HWND, 1, 1., 'C:\\Game\\' + live.GAME_EXE, 'SilverPalace', live.GAME_CLASS, desktop.size)
         capture = live.WindowsGraphicsCaptureMethod()
-        with patch.object(live, '_selected', window), \
-                patch.object(live, 'LOCK', SimpleNamespace(exists=lambda: False)):
+        with patch.object(live, '_selected', window):
             with self.assertRaisesRegex(RuntimeError, '不是 16:9.*未发送输入'):
                 live.LiveInput(capture)
 

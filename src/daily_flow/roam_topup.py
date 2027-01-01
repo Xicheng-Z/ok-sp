@@ -149,8 +149,8 @@ def _advise_from_roam_items(observation, *, pending: bool) -> FootprintResultAdv
             confirmed=False,
             current_points=None,
             deficit=None,
-            summary='存在待核验记录，暂不提供足迹补做建议，不推测当前进度。',
-            note='请先在游戏内核对并处理待核验记录。',
+            summary='存在操作回执，暂不提供足迹补做建议，不推测当前进度。',
+            note='本轮不再补做。',
         )
 
     if not tier_items:
@@ -321,7 +321,7 @@ def _advise_from_daily_result(observation, *, pending: bool) -> FootprintResultA
             current_points=None,
             deficit=None,
             summary='上轮操作尚未核验，本轮未开始，无法确认当前足迹，不推测进度。',
-            note='请先在游戏内核对并归档待核验记录后再查看足迹进度。',
+            note='本轮不再补做。',
         )
 
     roam_row = next((row for row in items if getattr(row, 'name', '') == '城中漫游/足迹'), None)
@@ -344,8 +344,8 @@ def _advise_from_daily_result(observation, *, pending: bool) -> FootprintResultA
             confirmed=False,
             current_points=None,
             deficit=None,
-            summary='存在待核验记录，无法确认当前足迹，请先核对后再决定是否补做。',
-            note='待核验状态解除前不推测进度，也不执行任何补做或消费。',
+            summary='存在操作回执，无法确认当前足迹，本轮不补做。',
+            note='本轮不推测进度，也不执行任何补做或消费。',
         )
 
     evidence = str(getattr(roam_row, 'evidence', '') or '')

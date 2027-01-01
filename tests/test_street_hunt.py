@@ -1790,7 +1790,7 @@ class FlowTests(Records):
     def test_a_claim_without_a_receipt_keeps_its_record_and_is_not_repeated(self):
         street = Street(wolf(SPOTS[0]))
         street.silent = street.unpaid = True
-        with self.assertRaisesRegex(RuntimeError, '自动刷狼人领奖结果不明，保留待核验记录，不重试'):
+        with self.assertRaisesRegex(RuntimeError, '自动刷狼人领奖结果不明，本轮不再尝试'):
             self.play(street, **{hunt.CLAIMS: 1})
         self.assertEqual(street.log.count('claim'), 1)
         self.assertIn('自动刷狼人领奖', self.journal.for_module('street').pending_message())

@@ -129,7 +129,7 @@ class ActionGateway:
             reason = f'存储异常（{type(error).__name__}）'
         except Exception as error:
             reason = f'撤销异常（{type(error).__name__}）'
-        self._warn(f'本次未发出的待核记录未撤销：{reason}，已保留，请人工核对。')
+        self._warn(f'未发出的操作未能撤销：{reason}，本轮跳过。')
 
     def dispatch(self, plan: ActionPlan, lease: WindowLease, *, driver: InputDriver,
                  observe_fresh: Callable[[], tuple[Any, Sequence[Any]]],
@@ -144,7 +144,7 @@ class ActionGateway:
                         or plan.expected_page != 'reward_overlay'
                         or plan.target_key not in (self._closes[1] if continuation_token == self._closes[0]
                                                    else ActionPlan.closes)):
-                    raise RuntimeError('非法待核验续步')
+                    raise RuntimeError('非法未确认续步')
                 self.journal.check_overlay_close(continuation_token, plan.module_id)
 
         if not all(key in ActionPlan.closes or click_policy.fixed_area(key) for key in plan.closes):

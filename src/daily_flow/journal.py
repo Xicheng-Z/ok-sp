@@ -250,7 +250,7 @@ def classify_block(message):
         return BlockInfo('')
     if '没看清结果，本轮跳过' in message:
         return BlockInfo(BLOCKED)
-    if '结果不明' in message or '回执与当前' in message or '缺少核验证据' in message:
+    if '结果不明，本轮不再尝试' in message or '回执与当前' in message or '缺少核验证据' in message:
         return BlockInfo(KEPT)
     return BlockInfo('')
 
