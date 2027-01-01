@@ -2,6 +2,7 @@
 import re
 
 from src.daily_flow.modules.hotel_door import _SPECKS, objective, whole
+from src.daily_flow.modules.hotel_sight import small_checkout_key
 from src.daily_flow.key_vision import button_key, f_prompt
 from src.daily_flow.mode_prompt import dialog_buttons
 from src.daily_flow.ocr import blank_hint, crop_region, norm, read_region_words as _read
@@ -168,6 +169,16 @@ def checkout_prompt(frame, task):
 
 def checkout_action(frame, task):
     """末房打完后：退房提示在手边就按 F，否则走过去。"""
+    if small_checkout_key(frame) and not f_prompt(frame):
+        # 单独读小键帽容易漏字。须整行认到 F，并排除同屏的其他交互和冲突按键。
+        if not checkout_prompt(frame, task):
+            return None
+        if (''.join(_read(frame, task, 1050, 537, 1300, 590)) == '退房离店'
+                and offers(frame, task) == '退房离店'
+                and ''.join(_read(frame, task, 870, 505, 1310, 610)) == 'F退房离店'
+                and ''.join(_read(frame, task, 920, 540, 970, 585)) in ('', 'F')):
+            return '退房离店', 'f'
+        return '走向退房离店', 'checkout_walk'
     if not checkout_prompt(frame,task):
         return None
     walk = '走向退房离店', 'checkout_walk'

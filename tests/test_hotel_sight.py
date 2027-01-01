@@ -195,6 +195,60 @@ class DoorEyesTests(unittest.TestCase):
         self.assertTrue(following.prompt)
         self.assertDoors(following)
 
+    def test_distinct_tracking_frames_inside_one_windows_clock_tick(self):
+        from src.daily_flow import reconnect
+        from src.daily_flow.modules.hotel_walk import ThingWalker
+
+        page = view((LEAVE, 940, 330, 16))
+        with patch.object(reconnect, 'wall_time', return_value=2.), \
+             patch.object(sight, 'perf_counter', side_effect=[2., 2.008]):
+            eyes = sight.DoorEyes(page.copy, None, '退房离店')
+            walker = ThingWalker('退房离店')
+            walker.decide(eyes())
+            tracked = eyes(walker.door)
+            self.assertAlmostEqual(tracked.t-walker.last.t, .008)
+            walker.decide(tracked, walking=True)
+            self.assertEqual(walker.stale, 0)
+            walker.decide(tracked, walking=True)
+            self.assertEqual(walker.stale, 1)
+
+    def test_checkout_small_key_does_not_turn_the_prompt_into_a_distant_exit(self):
+        """末房紫门前，F 比常用尺寸小一成，提示文字的位置和大小也很像远处的路标。"""
+        from src.daily_flow.key_vision import _f_key
+        from src.daily_flow.modules import hotel_special
+
+        self.setUp('退房离店')
+        image = view(number='12', prompt=False)
+        image[530:600, 895:1340] = (192, 164, 178)
+        image[537:591, 999:1328] = (34, 25, 31)
+        mark(image, LEAVE, 1102, 564, 20, (SWORDS,))
+        key = _f_key().copy()
+        cap = cv2.resize(key, None, fx=.9, fy=.9, interpolation=cv2.INTER_CUBIC)
+        image[550:550+cap.shape[0], 929:929+cap.shape[1]] = cap
+        for target in (None, Door('退房离店', 1102, 564, 20)):
+            look = self.see(image, target)
+            self.assertTrue(look.prompt)
+            self.assertFalse(look.doors)
+
+        goal, label = (72, 287, 365, 328), (1050, 537, 1300, 590)
+        offers, full = (985, 500, 1340, 625), (870, 505, 1310, 610)
+        words = {goal: ('交互后结算本局',), label: ('退房离店',), offers: ('退房离店',), full: ('F', '退房离店')}
+        with patch.object(hotel_special, '_read', side_effect=lambda f, t, *box: words.get(box, ())):
+            def action():
+                return hotel_special.checkout_action(image, None)
+
+            press = ('退房离店', 'f')
+            self.assertEqual(action(), press)
+            for area, bad in ((goal, ()), (label, ('住宿激励',)), (offers, ('退房离店', '住宿激励')),
+                              (full, ('F', '住宿激励')), ((920, 540, 970, 585), ('E',))):
+                with self.subTest(area=area), patch.dict(words, {area: bad}):
+                    self.assertNotEqual(action(), press)
+            key[20:25, 16:25] = key[7:12, 16:25][::-1]  # 同样的键帽，F 下面多一横变成 E
+            image[550:550+cap.shape[0], 929:929+cap.shape[1]] = cv2.resize(
+                key, None, fx=.9, fy=.9, interpolation=cv2.INTER_CUBIC)
+            self.assertFalse(self.see(image).prompt)
+            self.assertNotEqual(action(), press)
+
     def test_start_device_is_followed_while_walking_to_it(self):
         for size in SIZES:
             with self.subTest(size=size):

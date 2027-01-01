@@ -788,17 +788,25 @@ class ThingWalker(DoorWalker):
     def _go(self, look):
         right, ahead = self._ahead(self.goal.spot, self.final)
         far, side = hypot(right, ahead), bearing((right, ahead))
-        if self.held >= STUCK:
+        blocked = self.held >= STUCK
+        if blocked:
+            self.blocks += 1
             self.way, self.held = None, 0.
             self._bump()
         near = self.close = far < NEAR
-        if look.full and near and self.goal.t < look.t or self._hidden(look) and (look.full or self.sent.action == TURN or self.blind > 2.5):
+        # 绕行时标记可能已经在画面外，_hidden 不会报丢失。不能一直按旧拐点推算位置。
+        blind_detour = bool(self.bumps) and not near and self.blind > 2.5 and self.goal.t < look.t
+        if (blind_detour or look.full and near and self.goal.t < look.t
+                or self._hidden(look) and (look.full or self.sent.action == TURN or self.blind > 2.5)):
             if not look.full:
                 return self._send(LOOK, '没看到标记，停下重新认')
             self.lost += 1
             if self.lost > 1+near:               # 以为到了旁边，停着看了几次都没有它：走过头了，重新找
                 return self._find_again(look)
+            if blind_detour:
+                return self._send(LOOK, '绕行时丢了标记，停下重新认')
         if near:
+            self.way, self.blocks = None, 0
             return self._near(look, ahead, side)
         self.tap_mark, self.taps = None, 0
         self.waits = self.backs = 0
@@ -806,14 +814,23 @@ class ThingWalker(DoorWalker):
         if self.bumps:
             if self.way is None or hypot(*self._ahead(self.way, 0, LEAD)) < .8:
                 self.way = detour(self.at, spot, self.bumps)
+                if blocked and self.blocks >= 2 and self.goal.t == look.t and self.way != spot:
+                    # 反复撞到长边时沿规划选的那一侧多让一点，避免刚挪开就斜着撞回去。
+                    across, _ = self._ahead(self.way, self.final+side)
+                    if abs(across) > .5:
+                        width = min(5., 1.5+.75*self.blocks)
+                        dx, dz = rotate(width if across > 0 else -width, 0, self.final+side)
+                        self.way = self.at[0]+dx, self.at[1]+dz
             spot = self.way
+            if spot == self.goal.spot:           # 能直走时跟随新帧校正的目标，不把旧目标当成拐点
+                self.way = None
         return self._head(look, bearing(self._ahead(spot, self.final, LEAD)), side, far,
                           f'走向{self.name}' if spot == self.goal.spot else f'绕着走向{self.name}')
 
     def _find_again(self, look):
         self.doors.remove(self.goal)
-        self.goal = self.tap_mark = None
-        self.taps = self.waits = self.backs = 0
+        self.goal = self.tap_mark = self.way = None
+        self.taps = self.waits = self.backs = self.blocks = 0
         self.faced = False
         return self._search(look)
 

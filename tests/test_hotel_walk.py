@@ -335,6 +335,37 @@ class SimulatedWalkTest(unittest.TestCase):
             with self.subTest(x=x, z=z, yaw=yaw, late=late):
                 self.walk(room, 17+late, 60.)
 
+    def test_exit_lost_out_of_view_on_a_detour_discards_the_old_waypoint(self):
+        walker = hw.ThingWalker('退房离店', 60.)
+        walker.goal = hw.Place(walker.name, (8., 2.), 0., 0.)  # 推测在屏幕右边以外
+        walker.doors = [walker.goal]
+        walker.way = 5., 4.
+        walker.bumps = [(1., 1., (0., 1.))]
+        walker.blind = 2.6
+        self.assertEqual(walker.decide(Look(1., 1)).action, hw.LOOK)
+        self.assertEqual(walker.decide(Look(1.4, 2, full=True)).action, hw.LOOK)
+        self.assertEqual(walker.decide(Look(1.8, 3, full=True)).action, hw.TURN)
+        self.assertIsNone(walker.way)
+        self.assertIsNone(walker.goal)
+
+    def test_direct_route_after_detour_follows_corrected_exit(self):
+        walker = hw.ThingWalker('退房离店', 60.)
+        walker.bumps = [(-5., -5., (0., 1.))]
+        for n, size in enumerate((17., 19.), 1):
+            mark = Door(walker.name, 900, 380, size)
+            intent = walker.decide(Look(n*.2, n, doors=(mark,), full=True))
+            self.assertEqual(intent.reason, '走向退房离店')
+            self.assertIsNone(walker.way)
+
+    def test_checkout_behind_a_wide_obstacle(self):
+        """标记看得见，横移一点就转向目标会再次顶住同一条长边。"""
+        for seed in (1, 3):
+            with self.subTest(seed=seed):
+                room = sim.with_thing('退房离店', 0, 16, 32, down=4, seed=seed, quick=.02, full=.04)
+                barrier = sim.Block(-3.4, 5, 3.4, 5, .2)
+                result = self.walk(replace(room, blocks=room.blocks+(barrier,)), 60., 60.)
+                self.assertGreater(max(abs(x) for x, _ in result.path), 3.4)
+
     def test_name_that_comes_very_late_is_still_found(self):
         """名字过很久才显出来：时限没到就一直换地方找。"""
         self.walk(sim.with_thing('退房离店', 4, 30, 42, 35, down=5), 55, 60.)
