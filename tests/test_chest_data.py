@@ -52,7 +52,7 @@ class BundledTests(TestCase):
                                    check=self.fail, done={key})
                 self.assertFalse(result.pressed)
                 self.assertEqual(result.target_id, key)
-            with self.assertRaisesRegex(ValueError, '目标编号'):
+            with self.assertRaisesRegex(ValueError, '宝箱编号'):
                 open_once(None, None, None, None, None, target_id=str(points[0].id), at=None, key='f',
                           check=self.fail, done=set())
             self.assertFalse(list(root.iterdir()))

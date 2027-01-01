@@ -31,7 +31,6 @@ class ChildInputTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch('ok.og', SimpleNamespace()))
         self.enterContext(patch.object(child, '_f10_pressed', return_value=False))
-        self.enterContext(patch.object(child, 'LOCK')).exists.return_value = False
         self.client = FakeAgentClient()
         window = SimpleNamespace(hwnd=0, visible_monitors=[])
         capture = SimpleNamespace(hwnd_window=window, client=self.client)

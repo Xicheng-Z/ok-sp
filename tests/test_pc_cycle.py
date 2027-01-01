@@ -66,7 +66,8 @@ class PcCycleTests(unittest.TestCase):
             confirm.return_value = True
             for blocker in ('obtained', 'close_text', 'menu_anchor', 'menu_label', 'events_anchor'):
                 hits.add(blocker)
-                self.assertEqual(read_pc(frame, self.task, None, 'signin'), Snapshot())
+                expected = Snapshot(payload=('弹窗',)) if blocker in ('obtained', 'close_text') else Snapshot()
+                self.assertEqual(read_pc(frame, self.task, None, 'signin'), expected)
                 hits.remove(blocker)
             for remaining in (set(), {'mail_footer'}, {'mail_footer', 'hud_h'}):
                 hits.clear()
@@ -623,6 +624,13 @@ class MailEscRetryTests(unittest.TestCase):
         self.assertTrue(result.returned_menu)
         self.assertEqual(result.status, ModuleStatus.COMPLETED)
 
+    def test_retry_landing_on_menu_with_small_entry_jitter(self):
+        shifted = page(MENU, (Target('mail_entry', (1416, 325)),))
+        result = self.run_phases((self.menu,), (self.done,), (self.done,), (self.menu, shifted) * 50,
+                                 keep_menu=True)
+        self.assert_clean(result, ['mail_entry', ESC, ESC], home=False)
+        self.assertTrue(result.returned_menu)
+
     def test_delayed_switch_inside_settle_window_is_not_retried(self):
         for path in ((self.done,)*14 + (self.home,),
                      (self.done, Snapshot(), Snapshot(), self.done, Snapshot(), self.bare_menu, self.home),
@@ -699,7 +707,7 @@ class MailEscRetryTests(unittest.TestCase):
                     self.assertIn('窗口失焦或用户接管，未补按 Esc 返回，本项已停止', result.note)
                 if hook is pending:
                     self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
-                    self.journal.path.unlink()
+                    self.journal.join_round(ActionJournal(self.journal.path))
 
     def test_repeated_capture_is_not_independent_evidence(self):
         result = self.run_phases((self.menu,), (self.done,), (self.home,), frozen_after=2)

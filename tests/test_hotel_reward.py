@@ -1,4 +1,5 @@
 """旅馆住宿激励的单次领奖和按局计数。只替换画面文字和输入，不连接游戏。"""
+from tests.test_pending_records import snapshot, next_round
 from itertools import cycle
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -163,7 +164,7 @@ class ClaimOnceTests(TestCase):
                 self.assertEqual(self.frames, len(after))
                 self.assertEqual(len(self.pressed), 1)
                 self.assertFalse(self.journal.has_pending())
-            self.journal.path.unlink(missing_ok=True)
+            next_round(self.journal)
 
     def test_slow_reader_catches_the_receipt_before_timeout(self):
         self.assertEqual(self.claim(*[offer()]*4, *[{}]*37, GOT, GOT, seconds=.25), (60, ''))
@@ -171,7 +172,7 @@ class ClaimOnceTests(TestCase):
         self.assertFalse(self.journal.has_pending())
 
     def test_popup_that_changes_after_the_check_gets_no_click(self):
-        """三帧核对过以后、真正按下之前，弹窗关了或内容变了：一次都不按，也不留待核记录。"""
+        """三帧核对过以后、真正按下之前，弹窗关了或内容变了：一次都不按，也不留操作回执。"""
         for name, now in (('弹窗关了', {}), ('换成别的弹窗', offer(title='客房寻珍')), ('费用变了', offer(price='x80')),
                           ('按钮变了', offer(button='')), ('精力少了', offer(119)), ('精力多出不止 1 点', offer(181))):
             with self.subTest(name):
@@ -278,11 +279,11 @@ class ClaimOnceTests(TestCase):
                     self.claim(*ready, *after, last=last)
                 self.assertEqual(str(error.exception.__cause__), cause)
                 self.assertEqual(self.frames, frames)
-                self.assertIn('住宿激励领奖未核验', self.journal._read()['uncertain'])
+                self.assertIn('住宿激励领奖未核验', snapshot(self.journal)['uncertain'])
                 with self.assertRaises(PendingOperationError):
                     self.claim(*ready, energy(119), last=GOT)
                 self.assertEqual(len(self.pressed), 1)
-            self.journal.path.unlink(missing_ok=True)
+            next_round(self.journal)
 
     def test_setting_changed_before_the_click_sends_nothing(self):
         def click(label, point, guard):

@@ -151,15 +151,11 @@ def progress(task):
         return {key: ('wait', '', 0.) for key in order if config.get(key) is True} if running else {}
     note, now = task.daily_round, task.daily_now
     out = {key: ('wait', '', 0.) for key in note.plan} if running else {}
-    blocked = words.blocked_by_previous(report)
     states = {words.DONE_GROUP: 'done', words.SKIPPED: 'skip', words.NOT_STARTED: 'skip'}
     skips = getattr(task, '_build_skips', None)  # 没选副本或没授权的历练，开跑前就已经跳过
     for result in words.final_modules([*(skips if isinstance(skips, list) else ()), *list(report.modules)]):
-        if blocked and result.status is ModuleStatus.UNCERTAIN:
-            group, label, reason = words.NOT_STARTED, '未开始', ''
-        else:
-            group, label = words.status_label(result)
-            reason = words.display_reason(result) if words.show_reason(result) else ''
+        group, label = words.status_label(result)
+        reason = words.display_reason(result) if words.show_reason(result) else ''
         key = KEYS.get(result.module_id)
         text = f'{label}：{reason}' if reason else label
         if result.module_id in EXTRAS and result.status is ModuleStatus.COMPLETED:

@@ -6,6 +6,7 @@ from itertools import count
 import re
 from types import SimpleNamespace
 from unicodedata import normalize
+from src.daily_flow.reward_result import ClaimClick
 from src.daily_flow.reconnect import monotonic, recoveries, release_on_reconnect
 from src.daily_flow.window_retry import hard_stop
 from src.resolution import source_size, supported_size
@@ -912,18 +913,22 @@ def wait_for_clock(hit):
         return '计时仍在，已松键等候战斗提示恢复'
 
 
-def _confirm_reward(journal, receipt, plan, label, *, check_budget, submit, wait, hold=None, charge=None):
+def _confirm_reward(journal, receipt, plan, label, *, check_budget, submit, wait, hold=None, charge=None,
+                    click=None, shared=None):
     """Submit one already validated choice; an unknown result keeps the pending record.
 
     hold 在提交前按记录标识占用共享额度，charge 在核验到账后入账（#374）；都只在有共享预算时起作用。"""
     token = journal.begin(plan)
     if not token:
         raise RuntimeError('未取得领取记录')
+    attempt = click or ClaimClick()
     try:
         check_budget()
         if hold is not None:
             hold(token)
         receipt.submitted = True
+        if click is None:
+            attempt.possible = True  # 未接入按下边界的提交函数，进入后不猜测是否已发送。
         submit()
         result = wait({'result'}, 14)
         if charge is not None:
@@ -931,6 +936,11 @@ def _confirm_reward(journal, receipt, plan, label, *, check_budget, submit, wait
         journal.confirm(token, f'{label}提交后连续两帧历练成功、获得和退出按钮，未核对库存或剩余精力')
         receipt.verified = True
     except Exception:
+        if attempt.withdraw(journal, token, shared):
+            token = None  # 结果说明会从异常现场读取本次是否仍有未核验提交。
+            receipt.submitted = False
+            receipt.charged = None
+            raise
         journal.mark_uncertain(token, f'{label}领取结果未明，不重试')
         raise
     return result
@@ -2499,14 +2509,16 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         if shared is not None and not shared.confirm_charge(token, limit, verified=True):
             raise RuntimeError('历练共享预算扣费未核验，不重试')
 
+    reward_click = ClaimClick()
+
     def submit_reward():
         if auto_rate or charge_limit is not None:
             receipt.charged = limit
-        native.click_client('training_confirm', view.point, confirm_guard)
+        reward_click.send(native, 'training_confirm', view.point, confirm_guard)
 
     result = _confirm_reward(
         journal, receipt, plan, label, check_budget=check_budget, wait=wait, hold=hold, charge=charge,
-        submit=submit_reward,
+        submit=submit_reward, click=reward_click, shared=shared,
     )
     # 结算页读不到余额：独立历练只在预计余额还够下一场最低单倍 30 时原地续战；全部消耗允许按下一场实际门槛 30 继续。
     next_floor = 30 if auto_rate else limit

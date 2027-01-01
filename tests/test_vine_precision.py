@@ -1559,7 +1559,6 @@ class PrecisionSafetyAndDeterminismTest(unittest.TestCase):
 
         # 2) If withdraw_unsent returns False, record is safely marked uncertain with matching token
         #    (kills mutant that clears `token = None` unconditionally when withdraw returns False!)
-        import json
         with TemporaryDirectory() as tmp:
             j = ActionJournal(Path(tmp) / 'pending.json').vine_shop()
             real_begin = j.begin
@@ -1619,9 +1618,8 @@ class PrecisionSafetyAndDeterminismTest(unittest.TestCase):
                 self.assertEqual(len(captured), 1)
                 spy_uncertain.assert_called_once()
                 self.assertEqual(spy_uncertain.call_args.args[0], captured[0])
-                saved_pending = json.loads(j.path.read_text(encoding='utf8'))
-                self.assertEqual(saved_pending['token'], captured[0])
-                self.assertTrue(saved_pending['uncertain'])
+                self.assertEqual(j.current.token, captured[0])
+                self.assertTrue(j.current.uncertain)
 
     def test_privilege_same_shop_resume_preserves_base_hand_and_blocks_legacy_sale(self):
         import json

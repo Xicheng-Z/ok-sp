@@ -84,13 +84,13 @@ class CoffeeTask(_ActivityTask):
         })
 
     def describe(self, outcome, info, run):
-        start = {record.file_name for record in run.start}
+        start = {record.kind for record in run.start}
         name = classify_block(str(outcome)).file_name
         if run.blocked_at_start(name):
             start.add(name)  # 启动后才迁移的旧记录，也可能来自共用空闲行程的其他项目。
         return coffee_result(outcome, info, start=start,
                              hard_stop=run.stop and run.stop.reason,
-                             kept=any(record.file_name == COFFEE_RECORD for record in run.fresh()))
+                             kept=any(record.kind == COFFEE_RECORD for record in run.fresh()))
 
 
 class CoffeeIdleTask(_ActivityTask):
@@ -120,12 +120,12 @@ class CoffeeIdleTask(_ActivityTask):
         self.config_description[TIMEOUT] = '整轮上限，含导航和多轮营业，默认 3600 秒。'
 
     def describe(self, outcome, info, run):
-        start = {record.file_name for record in run.start}
+        start = {record.kind for record in run.start}
         if run.blocked_at_start(COFFEE_RECORD):
             start.add(COFFEE_RECORD)
         return coffee_result(outcome, info, start=start,
                              hard_stop=run.stop and run.stop.reason,
-                             kept=any(record.file_name == COFFEE_RECORD for record in run.fresh()))
+                             kept=any(record.kind == COFFEE_RECORD for record in run.fresh()))
 
 
 class VineTask(_ActivityTask):

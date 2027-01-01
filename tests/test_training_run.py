@@ -1160,7 +1160,7 @@ class TrainingRunTest(unittest.TestCase):
         self.assertEqual(self.moves[-2:], ['training_confirm', 'training_result'])
         self.assertTrue(receipt.verified and receipt.exited)
 
-    def test_settlement_guard_stops_before_click_with_record_intact(self):
+    def test_settlement_guard_stops_before_click_and_withdraws_record(self):
         receipt = tr.TrainingReceipt()
 
         def guard():
@@ -1169,7 +1169,7 @@ class TrainingRunTest(unittest.TestCase):
 
         with self.assertRaisesRegex(RuntimeError, 'guard stopped after recording intent'):
             self.play(self.first, initial='double', receipt=receipt, guard=guard)
-        self.assertTrue(self.journal.has_pending())
+        self.assertFalse(self.journal.has_pending())
         self.assertFalse(receipt.submitted or receipt.verified or receipt.exited)
         self.assertNotIn('training_confirm', self.moves)
 

@@ -462,6 +462,41 @@ def dialogue_line(frame, task) -> tuple[str, str] | None:
     return (speaker, line) if (speaker or line) else None
 
 
+def _phone_context(frame, task, room):
+    """返回已核对的对白信息和未通过的原因。提示只用固定说明，不带玩家名或识别原文。"""
+    if getattr(frame, 'shape', ())[:2] != (1080, 1920):
+        return None, '未确认电话事件画面'
+    cleaned = whole(w.strip(_SPECKS) for w in _read(frame, task, 36, 88, 213, 185) if w.strip(_SPECKS))
+    match = _EVENT_COUNTER_RE.fullmatch(''.join(cleaned))
+    if not match:
+        return None, '未读清电话事件房号'
+    cur, total = ((int(match.group(1)), int(match.group(2))) if match.group(1)
+                  else (int(match.group(3)), int(match.group(4))))
+    if cur > total or (room and (cur, total) != room):
+        return None, '电话事件房号不符'
+    # 单字背景噪点不封杀对白。商店、已知弹窗或两字以上的模态标题仍拦截。
+    modal_text = ''.join(_read(frame, task, *MODAL_TITLE))
+    if modal_text in MODALS or _MODAL_WORDS.search(modal_text):
+        return None, '弹窗标题区有其他文字'
+    room_title = ''.join(_read(frame, task, *ROOM_TITLE))
+    if room_title in ('商店', '补给商店'):
+        return None, '画面中有商店标题'
+    speaker = ''.join(_read(frame, task, *EVENT_DIALOGUE_SPEAKER))
+    line = ''.join(_read(frame, task, *EVENT_DIALOGUE_LINE))
+    if not speaker or not line:
+        return None, '未读清说话人或台词'
+    if not _safe_dialogue_line(speaker, line):
+        return None, '对白未通过安全检查'
+    return (room_title, speaker, line), ''
+
+
+def chef_notice(frame, task, room, meal):
+    """已派发选餐点击但还未确认后续页面。不可将诊断当成点击依据。"""
+    _, reason = _phone_context(frame, task, room)
+    reason = reason or '未连续确认下一步'
+    return f'地狱厨神点选「{meal}」后未确认后续对白或事件结果（{reason}）'
+
+
 def phone_dialogue(frame, task, room, *, begun=False):
     """处理本房随机事件对白推进与选项决策（覆盖全部 40 事件 / 96 选项）。
 
@@ -474,28 +509,10 @@ def phone_dialogue(frame, task, room, *, begun=False):
     begun：这间的事件对白已经开始过。玩家自己说话时写的是玩家的名字，事先认不出，也照常推进。
     room 为 None：对白进行到一半时启动，还不知道房号，左上角是「进度」和一个房号就行。
     """
-    if getattr(frame, 'shape', ())[:2] != (1080, 1920):
+    context, _ = _phone_context(frame, task, room)
+    if not context:
         return None
-    cleaned = whole(w.strip(_SPECKS) for w in _read(frame, task, 36, 88, 213, 185) if w.strip(_SPECKS))
-    match = _EVENT_COUNTER_RE.fullmatch(''.join(cleaned))
-    if not match:
-        return None
-    cur, total = ((int(match.group(1)), int(match.group(2))) if match.group(1)
-                  else (int(match.group(3)), int(match.group(4))))
-    if cur > total or (room and (cur, total) != room):
-        return None
-    # 若当前是商店/终止确认等已知界面，绝不当作随机事件对白点击。
-    # 仅在明确模态弹窗（已知弹窗标题或 2+ 汉字标题）或商店页出现时拦截，避免背景单字噪点误封杀对白。
-    modal_text = ''.join(_read(frame, task, *MODAL_TITLE))
-    if modal_text in MODALS or _MODAL_WORDS.search(modal_text):
-        return None
-    room_title = ''.join(_read(frame, task, *ROOM_TITLE))
-    if room_title in ('商店', '补给商店'):
-        return None
-    speaker = ''.join(_read(frame, task, *EVENT_DIALOGUE_SPEAKER))
-    line = ''.join(_read(frame, task, *EVENT_DIALOGUE_LINE))
-    if not _safe_dialogue_line(speaker, line):
-        return None
+    room_title, speaker, line = context
     advance = EVENT_DIALOGUE_ADVANCE
 
     # 1. 保留既有「地狱厨神」精确对白与双行校验（兼容已有单测与实录位置）。

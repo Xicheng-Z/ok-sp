@@ -145,9 +145,8 @@ class ResumePreviewLogicTests(unittest.TestCase):
             journal=None,
             live_pending_records=None,
         )
-        self.assertFalse(m_no_journal.can_resume)
-        self.assertEqual(m_no_journal.reason_code, 'pending_unverified')
-        self.assertFalse(m_no_journal.can_execute_spending)
+        self.assertTrue(m_no_journal.can_resume)
+        self.assertFalse(m_no_journal.pending_titles)
 
         # 5. 存在真实待核验记录 -> 保留待核验限制，不可重发，清除断点也不删待核验记录
         pending_file = self.tmp / 'daily-pending.json'
@@ -164,82 +163,13 @@ class ResumePreviewLogicTests(unittest.TestCase):
             current_budget=BudgetSnapshot(enabled=True, confirmed=True, energy_remaining=90, source='shared_budget_374'),
             journal=self.journal,
         )
-        self.assertFalse(m_locked.can_execute_spending)
-        self.assertTrue(m_locked.pending_titles)
-        self.assertEqual(m_locked.runnable_titles, ())
+        self.assertEqual(m_locked.can_execute_spending, m_no_journal.can_execute_spending)
+        self.assertFalse(m_locked.pending_titles)
+        self.assertEqual(m_locked.runnable_titles, m_no_journal.runnable_titles)
 
         rdialog.clear_checkpoint_only(self.store)
         self.assertFalse(self.store.exists())
         self.assertTrue(pending_file.exists())
-
-    def test_journal_for_isolates_legacy_estate_pending_path_and_preserves_after_clear(self):
-        """#418 审查回归：journal_for(checkpoint_path) 须隔离 legacy_path，独立目录旧地产记录可见、清除进度后保留且不跨目录串读。"""
-        dir_with_legacy = self.tmp / 'profile_a'
-        dir_clean = self.tmp / 'profile_b'
-        fake_cwd = self.tmp / 'fake_cwd'
-        dir_with_legacy.mkdir()
-        dir_clean.mkdir()
-        (fake_cwd / 'configs').mkdir(parents=True)
-
-        cp = _interrupted_checkpoint(
-            self.order,
-            self.digest,
-            budget=BudgetSnapshot(enabled=True, confirmed=True, energy_remaining=90, source='shared_budget_374'),
-        )
-        store_a = CheckpointStore(dir_with_legacy / 'daily-resume.json')
-        store_b = CheckpointStore(dir_clean / 'daily-resume.json')
-        store_a.save(cp)
-        store_b.save(cp)
-
-        # 1. 独立目录 profile_a 放入旧地产待核记录 estate-pending.txt（不放 daily-pending.json）
-        legacy_a = dir_with_legacy / 'estate-pending.txt'
-        legacy_content = 'estate_income|2026-12-26T10:00:00+08:00|pending\n'
-        legacy_a.write_text(legacy_content, encoding='utf-8')
-        journal_a = rdialog.journal_for(store_a.path)
-        self.assertEqual(journal_a.legacy_path, legacy_a)
-
-        model_a = rdialog.inspect_resume(
-            store_a,
-            current_order=self.order,
-            current_config_digest=self.digest,
-            current_cycle_key='2026-12-26',
-            current_account_digest='acct_hash_demo',
-            current_budget=BudgetSnapshot(enabled=True, confirmed=True, energy_remaining=90, source='shared_budget_374'),
-            journal=journal_a,
-        )
-        self.assertIn('estate-pending.txt', model_a.live_pending_files)
-        self.assertFalse(model_a.can_execute_spending)
-        self.assertEqual(model_a.pending_titles, ('城市地产',))
-        self.assertNotIn('城市地产', model_a.done_titles)
-        self.assertNotIn('城市地产', model_a.runnable_titles)
-
-        # 清除旧进度文件后，同目录的旧地产待核记录必须完整保留
-        rdialog.clear_checkpoint_only(store_a)
-        self.assertFalse(store_a.exists())
-        self.assertTrue(legacy_a.exists())
-        self.assertEqual(legacy_a.read_text(encoding='utf-8'), legacy_content)
-
-        # 2. 另一干净目录 profile_b，即使当前工作目录下存在默认 configs/estate-pending.txt，也不得串读
-        (fake_cwd / 'configs' / 'estate-pending.txt').write_text(legacy_content, encoding='utf-8')
-        prev_cwd = os.getcwd()
-        os.chdir(fake_cwd)
-        try:
-            journal_b = rdialog.journal_for(store_b.path)
-            self.assertEqual(journal_b.legacy_path, dir_clean / 'estate-pending.txt')
-            model_b = rdialog.inspect_resume(
-                store_b,
-                current_order=self.order,
-                current_config_digest=self.digest,
-                current_cycle_key='2026-12-26',
-                current_account_digest='acct_hash_demo',
-                current_budget=BudgetSnapshot(enabled=True, confirmed=True, energy_remaining=90, source='shared_budget_374'),
-                journal=journal_b,
-            )
-            self.assertEqual(model_b.live_pending_files, ())
-            self.assertEqual(model_b.pending_titles, ())
-            self.assertTrue(model_b.can_resume)
-        finally:
-            os.chdir(prev_cwd)
 
     def test_unified_spending_digest_consistency_legacy_checkpoint_and_spending_blocks(self):
         """保存端与预览端共用消费摘要；旧断点可读但不沿用旧授权，缺预算时旅馆与送礼亦拦截。"""
@@ -420,8 +350,8 @@ class ResumePreviewOffscreenUITests(unittest.TestCase):
         legacy_file.write_text('estate_income|2026-12-26T10:00:00+08:00|pending\n', encoding='utf-8')
 
         def confirm_and_accept(dlg):
-            self.assertIn('待核验阻断（不可重发）', dlg.summary.toPlainText())
-            self.assertIn('estate-pending.txt', dlg.model.live_pending_files)
+            self.assertNotIn('estate-pending.txt', dlg.summary.toPlainText())
+            self.assertFalse(dlg.model.pending_titles)
             dlg.confirm_box.setChecked(True)
             self.assertTrue(dlg.ok_button.isEnabled())
             return dlg.validate()
@@ -457,7 +387,7 @@ class ResumePreviewOffscreenUITests(unittest.TestCase):
         self.assertIn('断点恢复预览（只读 · 不自动开跑）', text)
         self.assertIn('已完成（跳过不重做）：城市地产', text)
         self.assertIn('消费项已拦截（缺预算/依据）：自动历练', text)
-        self.assertIn('不会自动开跑', text)
+        self.assertIn('仅预览，不会自动开始任务', text)
 
         # 无断点文件时不展示恢复预览块
         empty_store = CheckpointStore(self.tmp / 'missing-resume.json')
@@ -467,7 +397,6 @@ class ResumePreviewOffscreenUITests(unittest.TestCase):
         self.assertNotIn('断点恢复预览（只读 · 不自动开跑）', view.toPlainText())
 
         # 有断点且有待核验记录：恢复预览展示在待核入口之前，待核入口仅出现一次
-        from src.overview import PENDING_ENTRY
         pending_file = self.tmp / 'daily-pending.json'
         pending_file.write_text(json.dumps({
             'version': 1, 'module': 'mail', 'operation': 'mail:mail_all',
@@ -478,16 +407,14 @@ class ResumePreviewOffscreenUITests(unittest.TestCase):
         self.app.processEvents()
         locked_text = view.toPlainText()
         self.assertIn('断点恢复预览（只读 · 不自动开跑）', locked_text)
-        self.assertIn('待核验阻断（不可重发）', locked_text)
-        self.assertEqual(locked_text.count(PENDING_ENTRY), 1)
-        self.assertLess(locked_text.index('断点恢复预览（只读 · 不自动开跑）'), locked_text.index(PENDING_ENTRY))
+        self.assertNotIn('逐笔处理', locked_text)
 
     def test_overview_coexists_with_footprint_advice_and_single_pending_entry(self):
-        """核对与 #415 足迹缺口建议及待核入口共存：两块同现、无断点、进度未知、有待核记录均无重复提示或丢失入口。"""
+        """核对与 #415 足迹缺口建议及待核入口共存：两块同现、无断点、进度未知、有操作回执均无重复提示或丢失入口。"""
         from PySide6.QtWidgets import QVBoxLayout, QWidget
         from src.daily_flow.contracts import ActionPlan
         from src.daily_flow.failure import ResultView
-        from src.overview import Overview, PENDING_ENTRY, PENDING_LINK, attach_pending_entry
+        from src.overview import Overview
 
         order = ('estate', 'mail', 'training', 'roam')
         digest = compute_config_digest(order)
@@ -521,7 +448,7 @@ class ResumePreviewOffscreenUITests(unittest.TestCase):
         self.assertIn('当前足迹 60/100，还差 40 足迹', both_text)
         self.assertIn('消费项已拦截（缺预算/依据）：自动历练', both_text)
         self.assertIn('足迹自动补满', both_text)
-        self.assertNotIn(PENDING_ENTRY, both_text)
+        self.assertNotIn('查看与归档', both_text)
         self.assertLess(both_text.index('断点恢复预览（只读 · 不自动开跑）'), both_text.index('足迹缺口建议（只读）'))
 
         # 2. 无断点：仅展示足迹缺口建议，不展示恢复预览
@@ -551,15 +478,15 @@ class ResumePreviewOffscreenUITests(unittest.TestCase):
         self.assertIn('断点恢复预览（只读 · 不自动开跑）', unk_text)
         self.assertIn('足迹缺口建议（只读）', unk_text)
         self.assertIn('无法确认当前足迹，不推测进度', unk_text)
-        self.assertIn('不会自动开跑', unk_text)
-        self.assertNotIn(PENDING_ENTRY, unk_text)
+        self.assertIn('仅预览，不会自动开始任务', unk_text)
+        self.assertNotIn('查看与归档', unk_text)
 
         # 4. 有待核验记录：恢复预览 -> 锁定记录直达链接 -> 足迹待核停止提示 -> 唯一待核入口，且外层不重复加按钮
         self.journal.begin(ActionPlan('mail', 'mail_all', '邮件', '一键领取', '领取全部邮件', mutating=True))
         obs = gap_report.to_observation()
         rv = ResultView(
             '一键日常', obs.items, obs.source, obs.note,
-            headline='一键日常已停止：存在待核验记录',
+            headline='有一项没看清结果，本轮不再操作',
             detail='已有操作尚未核验。',
             record='daily-pending.json',
             locked_files=('daily-pending.json',),
@@ -570,14 +497,10 @@ class ResumePreviewOffscreenUITests(unittest.TestCase):
         self.app.processEvents()
         pend_text = view.toPlainText()
         pend_html = view.toHtml()
-        self.assertEqual(pend_text.count(PENDING_ENTRY), 1)
-        self.assertIn('待核验阻断（不可重发）', pend_text)
-        self.assertIn('存在待核验记录，无法确认当前足迹', pend_text)
-        self.assertIn(f'{PENDING_LINK}#daily-pending.json', pend_html)
-        self.assertLess(pend_html.index('断点恢复预览（只读 · 不自动开跑）'), pend_html.index(f'{PENDING_LINK}#daily-pending.json'))
-        self.assertLess(pend_html.index(f'{PENDING_LINK}#daily-pending.json'), pend_html.index('足迹缺口建议（只读）'))
-        self.assertLess(pend_html.index('足迹缺口建议（只读）'), pend_html.index(PENDING_ENTRY))
-        self.assertIsNone(attach_pending_entry(layout, journal=self.journal))
+        self.assertNotIn('查看与归档', pend_text)
+        self.assertNotIn('ok-sp:pending-records', pend_html)
+        self.assertIn('足迹缺口建议（只读）', pend_text)
+        self.assertEqual(layout.count(), 1)
 
     def test_show_resume_preview_reads_selected_extra_spending_changes(self):
         """真实桌面弹窗恢复预览：自动读取已选旅馆/咖啡真实 Config，改动旅馆倍率或咖啡领取次数即拦截旧授权。"""

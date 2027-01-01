@@ -6,6 +6,7 @@
 from src.daily_flow.daily_catalog import UNCLAIMED
 from src.daily_flow.loading import loading_percent
 from src.daily_flow.modules import coffee_business
+from src.daily_flow.modules.detective_reader import reward_popup_visible
 from src.daily_flow.page_run import PageRun
 from src.daily_flow.modules.esc_retry import settled_after_retry
 from src.daily_flow.modules.hotel_entry import _ocr_boxes, _text
@@ -92,6 +93,17 @@ def obstructed(frame, task):
     return any(key in text for text, _ in read(frame, task, (350, 155, 1570, 915)) for key in blocked)
 
 
+def reward_exit_page(frame, task, mode: str, expected: str, *other_pages: str) -> str | None:
+    """仅从当前帧确认指定领奖整页且无遮挡时，交付可安全退出的页面名。"""
+    from src.daily_flow.modules.pc_ui import read_pc
+
+    view = read_pc(frame, task, task.executor.feature_set, mode)
+    # 活动页可能只露出左侧签到入口，不能据此退出其他活动。
+    if view.page in (expected, *other_pages) and view.payload != ('other',) and not obstructed(frame, task):
+        return view.page
+    return None
+
+
 PASS = '侦探行令'
 PASS_TABS = PASS + '行录', PASS + '纪事', PASS + '动机预览'  # 左上角两行字连着读出来
 
@@ -110,6 +122,9 @@ def full_page(frame, task):
     title = matched[0] if matched else _text(frame, task, HEADER)
     if title in PASS_TABS:
         title = PASS
+    # 行令弹窗变暗时仍露出页头。普通退页和待核退页都不能向底层整页发 Esc。
+    if title == PASS and reward_popup_visible(frame, task):
+        return None
     if title not in ('履迹', '成就', '邮件', '同谋', PASS):
         if '商' in title or '交换' in title or _text(frame, task, (770, 215, 900, 275)) != '赠礼':
             return None

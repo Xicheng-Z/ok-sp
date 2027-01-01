@@ -3,7 +3,9 @@ from dataclasses import dataclass
 import re
 from src.daily_flow.reconnect import monotonic, recoveries
 
+from src.daily_flow import reward_budget
 from src.daily_flow.contracts import ActionPlan
+from src.daily_flow.reward_result import ClaimClick
 from src.daily_flow.idle_balance import Balance, parse_balance
 from src.daily_flow.ocr import blank_hint, region_text as _text
 
@@ -201,6 +203,10 @@ def replenish(task, native, lease, journal, guard, balance, point, *, detail_bal
             or balance.amount + (budget-used)*GAIN < price):
         raise RuntimeError('精力读数不符合用药条件')
 
+    # 核对整笔奖励需要的最少瓶数；补精力不会增加本轮可花的共享额度。
+    need = (price - balance.amount + GAIN - 1) // GAIN
+    projected = balance.amount + need * GAIN
+    shared = reward_budget.shared_resource(task, 'energy')
     reserved = False
 
     def check():
@@ -208,30 +214,30 @@ def replenish(task, native, lease, journal, guard, balance, point, *, detail_bal
         if (budget <= used or automatic(task) != budget or counter(task, lease) is not run
                 or getattr(run, '_sp_bottles', 0) != used + int(reserved)):
             raise RuntimeError('体力瓶授权或上限变化，停止补充')
+        if (reward_budget.shared_resource(task, 'energy') is not shared or projected > balance.cap
+                or shared is not None and shared.blocked(price, balance=projected, authorized=price)):
+            raise RuntimeError('共享精力预算不足或已变化，停止补充')
 
-    open_refusal = None
+    opening = ClaimClick()
 
     def click(name, where, expected):
         def last_look():
-            nonlocal open_refusal
-            try:
-                check()
-                if native.point is None:   # 两种输入驱动都会在悬停后、真正按下前再次执行此回调。
-                    return
-                image = frame()
-                if expected is None:
-                    if read_back(image) != balance:
-                        raise RuntimeError('点击前原页面或精力变化，未打开补充页')
-                elif read(image, task) != expected:
-                    raise RuntimeError('点击前稳定剂选择或数量变化，停止使用')
-                check()  # 取帧和识别期间也可能撤销授权。
-            except Exception as error:
-                if expected is None:
-                    open_refusal = error  # 驱动尚处于按下前核验，只有此时可撤销未发送记录。
-                raise
+            check()
+            if native.point is None:   # 悬停后、真正按下前再次取帧。
+                return
+            image = frame()
+            if expected is None:
+                if read_back(image) != balance:
+                    raise RuntimeError('点击前原页面或精力变化，未打开补充页')
+            elif read(image, task) != expected:
+                raise RuntimeError('点击前稳定剂选择或数量变化，停止使用')
+            check()  # 取帧和识别期间也可能撤销授权。
 
         check()
-        native.click_client(name, where, last_look)
+        if expected is None:
+            opening.send(native, name, where, last_look)
+        else:
+            native.click_client(name, where, last_look)
         task.sleep(.3)
 
     def observe():
@@ -268,8 +274,8 @@ def replenish(task, native, lease, journal, guard, balance, point, *, detail_bal
     try:
         click('energy_reward_open' if reward else 'energy_plus', point, None)
         before = stable(monotonic()+6, lambda v: v.page == 'choose')
-    except Exception as error:
-        if error is not open_refusal or not journal.withdraw_unsent(token):
+    except Exception:
+        if not opening.withdraw(journal, token):
             journal.mark_uncertain(token, '未确认进入补充页，请核对精力和奖励，不重复点击')
         raise
     if (not before.energy or before.energy.cap != balance.cap
@@ -333,7 +339,7 @@ def replenish(task, native, lease, journal, guard, balance, point, *, detail_bal
 def refill(task, native, journal, frame, guard, plus, balance, count, used=None):
     """从带「+」的页面补 count 瓶，返回补充后的精力。frame() 返回一张新画面。
 
-    每瓶都写待核记录，并核对药数减 1、精力加 60（容许自然恢复 1 点）；对不上就停，不重试。"""
+    每瓶都写操作回执，并核对药数减 1、精力加 60（容许自然恢复 1 点）；对不上就停，不重试。"""
     def wait(*pages, timeout=6):
         until, last = monotonic()+timeout, None
         while monotonic() < until:

@@ -1,3 +1,5 @@
+from tests.test_pending_records import next_round
+from tests.test_pending_records import snapshot
 import json
 from pathlib import Path
 import shutil
@@ -146,7 +148,7 @@ class DailyFlowTests(unittest.TestCase):
                                   target_ok=lambda *_: True)
         self.assertEqual(len(driver.calls), 1)
         self.assertTrue(self.journal.has_pending())
-        record = json.loads(self.journal.path.read_text(encoding='utf8'))
+        record = snapshot(self.journal)
         self.assertIn('OSError', record['uncertain'])
         lease.release()
 
@@ -155,14 +157,14 @@ class DailyFlowTests(unittest.TestCase):
         driver = Driver()
 
         def late_pending():
-            self.journal.legacy_path.write_text('late', encoding='utf8')
+            self.journal.begin(self.plan)
             return self.view, ('x',)
 
         with self.assertRaises(PendingOperationError):
             self.gateway.dispatch(self.plan, lease, driver=driver, observe_fresh=late_pending,
                                   target_ok=lambda *_: True)
         self.assertEqual(driver.calls, [])
-        self.journal.legacy_path.unlink()
+        next_round(self.journal)
 
         clock = [0.0]
         gateway = ActionGateway(SimpleNamespace(), self.journal)
@@ -192,12 +194,11 @@ class DailyFlowTests(unittest.TestCase):
         self.assertFalse(self.journal.has_pending())
         lease.release()
 
-        self.journal.legacy_path.write_text('old pending', encoding='utf8')
-        with self.assertRaises(PendingOperationError):
-            self.journal.assert_clear()
-        with self.assertRaises(PendingOperationError):
-            self.journal.begin(self.plan)
-        self.assertEqual(self.journal.legacy_path.read_text(encoding='utf8'), 'old pending')
+        legacy = self.tmp / 'estate-pending.txt'
+        legacy.write_bytes(b'unchanged')
+        self.journal.assert_clear()
+        self.journal.begin(self.plan)
+        self.assertEqual(legacy.read_bytes(), b'unchanged')
 
     def test_single_flight_lease_and_unauthorized_never_reaches_module(self):
         lease = self.manager.acquire()
@@ -218,14 +219,14 @@ class DailyFlowTests(unittest.TestCase):
         self.assertEqual(report.modules[0].status, ModuleStatus.NOT_AUTHORIZED)
 
     def test_pending_or_busy_blocks_all_modules(self):
-        self.journal.legacy_path.write_text('old pending', encoding='utf8')
+        self.journal.begin(self.plan)
         module = FakeModule()
         report = self.orchestrate([module])
         self.assertEqual(module.calls, 0)
         self.assertTrue(report.pending)
         self.assertEqual(report.overall_status, 'uncertain')
 
-        self.journal.legacy_path.unlink()
+        next_round(self.journal)
         lease = self.manager.acquire()
         report = self.orchestrate([module])
         lease.release()
@@ -252,11 +253,12 @@ class DailyFlowTests(unittest.TestCase):
                                                           actions=1, returned_home=True))
         second = FakeModule('b', 'B', 20)
         report = self.orchestrate([uncertain, second])
-        self.assertEqual(second.calls, 0)
+        self.assertEqual(second.calls, 1)
         self.assertTrue(report.pending)
         self.assertEqual(report.overall_status, 'uncertain')
-        self.assertEqual(report.modules[-1].status, ModuleStatus.PENDING)
+        self.assertEqual(report.modules[-1].status, ModuleStatus.COMPLETED)
 
+        next_round(self.journal)
         stopped = FakeModule('a', 'A', 10, ModuleResult('a', ModuleStatus.NOT_RETURNED, 'A',
                                                         returned_home=False))
         second = FakeModule('b', 'B', 20)
@@ -283,7 +285,7 @@ class DailyFlowTests(unittest.TestCase):
         class Writer(FakeModule):
             def run(self, task, lease, gateway):
                 self.calls += 1
-                gateway.journal.legacy_path.write_text('pending', encoding='utf8')
+                gateway.journal.begin(ActionPlan('other', 'x', 'HOME', 'x', '外部提交'))
                 return ModuleResult('a', ModuleStatus.COMPLETED, 'A', returned_home=True)
 
         first = Writer('a', 'A', 10)
@@ -292,7 +294,7 @@ class DailyFlowTests(unittest.TestCase):
         self.assertEqual((first.calls, second.calls), (1, 0))
         self.assertTrue(report.pending)
         self.assertEqual(report.overall_status, 'uncertain')
-        self.assertEqual(report.modules[-1].status, ModuleStatus.UNCERTAIN)
+        self.assertEqual(report.modules[-1].status, ModuleStatus.PENDING)
 
     def test_global_deadline_reaches_module_and_blocks_input(self):
         clock = [0.0]
@@ -322,15 +324,15 @@ class DailyFlowTests(unittest.TestCase):
             self.assertEqual(visited,[next_step])
             self.assertEqual(r.overall_status,'failed' if expected else 'not_returned')
 
-    def test_uncertain_result_blocks_recovery_even_when_on_home(self):
+    def test_uncertain_result_at_home_allows_unrelated_tasks(self):
         first = FakeModule('a','A',10,ModuleResult('a',ModuleStatus.UNCERTAIN,returned_home=True))
         next_step = FakeModule('b','B',20)
         def recover(*args):
-            self.fail('提交待核验时不可调用恢复')
+            self.fail('提交未确认时不可调用恢复')
         r = DailyOrchestrator(SimpleNamespace(recover_daily=recover),[first,next_step],self.gateway,
                               config={'自动执行授权':True},lease_manager=self.manager).run()
         self.assertTrue(r.pending)
-        self.assertEqual(next_step.calls,0)
+        self.assertEqual(next_step.calls, 1)
 
     def snapshot(self):
         return {path.name: path.read_bytes() for path in sorted(self.tmp.iterdir())}
@@ -365,14 +367,14 @@ class DailyFlowTests(unittest.TestCase):
         self.assertEqual((module.calls, report.overall_status), (1, 'completed'))
 
     def test_invalid_authorization_keeps_existing_pending_records(self):
-        self.journal.legacy_path.write_text('old pending', encoding='utf8')
+        (self.tmp / 'estate-pending.txt').write_text('old pending', encoding='utf8')
         self.journal.path.write_text('{"token": "t"}', encoding='utf8')
         for value in ('false', 1, None):
             with self.subTest(value=value):
                 report = self.refused({'自动执行授权': value}, [FakeModule()])
-                self.assertTrue(report.pending)  # 已有待核验记录仍要提示，不被配置错误掩盖。
-                self.assertTrue(any('estate-pending.txt' in note for note in report.notes), report.notes)
-        self.assertEqual(self.journal.legacy_path.read_text(encoding='utf8'), 'old pending')
+                self.assertFalse(report.pending)  # 旧件不参与授权判断。
+                self.assertFalse(any('estate-pending.txt' in note for note in report.notes), report.notes)
+        self.assertEqual((self.tmp / 'estate-pending.txt').read_text(encoding='utf8'), 'old pending')
         self.assertEqual(self.journal.path.read_text(encoding='utf8'), '{"token": "t"}')
 
     def test_invalid_config_refusal_is_read_only_for_every_record_scope(self):
@@ -387,7 +389,7 @@ class DailyFlowTests(unittest.TestCase):
             ({self.journal.path: coffee_record(), coffee: coffee_record()}, True, '日常操作记录'),
             ({coffee: coffee_record()}, False, '咖啡工坊'),
             ({vine: vine_record()}, False, '红藤秘弈'),
-            ({self.journal.legacy_path: 'old pending'}, True, 'estate-pending.txt'),
+            ({(self.tmp / 'estate-pending.txt'): 'old pending'}, True, 'estate-pending.txt'),
             ({blocker: {'created_at': '2026-12-19T20:00:00+08:00'}}, True, '归档异常保护记录'),
             ({self.journal.path: '{broken'}, True, '日常操作记录'),
         )
@@ -402,11 +404,11 @@ class DailyFlowTests(unittest.TestCase):
                         path.write_text(content if isinstance(content, str) else json.dumps(content),
                                         encoding='utf8')
                     report = self.refused(config, [FakeModule('mail', '邮件', 30)])
-                    self.assertEqual(report.pending, blocks)
-                    self.assertTrue(any(title in note for note in report.notes), report.notes)
+                    self.assertFalse(report.pending)
+                    self.assertFalse(any(title in note for note in report.notes), report.notes)
 
     def test_false_authorization_with_legacy_record_matches_main(self):
-        """授权为 False 时与 main 相同：在查待核验记录之前就返回，旧记录不迁移。"""
+        """授权为 False 时与 main 相同：在查操作回执之前就返回，旧记录不迁移。"""
         from tests.test_pending_records import coffee_record
         self.journal.path.write_text(json.dumps(coffee_record()), encoding='utf8')
         report = self.refused({'自动执行授权': False}, [FakeModule()])
@@ -430,11 +432,11 @@ class DailyFlowTests(unittest.TestCase):
         self.assertEqual(mail.calls, 1)
 
     def test_invalid_switch_with_pending_record_still_keeps_record(self):
-        self.journal.legacy_path.write_text('old pending', encoding='utf8')
+        (self.tmp / 'estate-pending.txt').write_text('old pending', encoding='utf8')
         report = self.refused({'自动执行授权': True, '邮件': 'false'}, [FakeModule('mail', '邮件', 30)])
-        self.assertEqual(self.journal.legacy_path.read_text(encoding='utf8'), 'old pending')
-        self.assertTrue(report.pending)
-        self.assertTrue(any('estate-pending.txt' in note for note in report.notes), report.notes)
+        self.assertEqual((self.tmp / 'estate-pending.txt').read_text(encoding='utf8'), 'old pending')
+        self.assertFalse(report.pending)
+        self.assertFalse(any('estate-pending.txt' in note for note in report.notes), report.notes)
         self.assertTrue(any('「邮件」' in note and '无效' in note for note in report.notes))
 
     def test_selection_config_is_not_a_switch(self):
@@ -554,11 +556,11 @@ class DailyFlowTests(unittest.TestCase):
                 self.assertEqual(self.snapshot(), before)
 
     def test_invalid_timeout_keeps_existing_pending_record(self):
-        self.journal.legacy_path.write_text('old pending', encoding='utf8')
+        (self.tmp / 'estate-pending.txt').write_text('old pending', encoding='utf8')
         report, modules = self.timed('nan')
         self.assertEqual(modules[0].calls, 0)
-        self.assertEqual(self.journal.legacy_path.read_text(encoding='utf8'), 'old pending')
-        self.assertTrue(report.pending)  # 已有记录照旧提示待核验，不被配置错误掩盖。
+        self.assertEqual((self.tmp / 'estate-pending.txt').read_text(encoding='utf8'), 'old pending')
+        self.assertFalse(report.pending)  # 配置错误不扫描历史。
 
     def test_invalid_timeout_refusal_is_read_only_for_legacy_records(self):
         """总超时无效的拒绝路径同样只读：不迁移 daily-pending.json 里的旧咖啡或红藤记录。"""
@@ -574,8 +576,8 @@ class DailyFlowTests(unittest.TestCase):
                 report, modules = self.timed('nan', manager=manager)
                 self.assertEqual((modules[0].calls, manager.acquired), (0, 0))
                 self.assertEqual(self.snapshot(), before)
-                self.assertEqual(report.pending, blocks)
-                self.assertTrue(any(title in note for note in report.notes), report.notes)
+                self.assertFalse(report.pending)
+                self.assertFalse(any(title in note for note in report.notes), report.notes)
         # 没有启用模块时沿用原路径：与 main 一样报「无启用项目」，不报总超时错误。
         for path in self.tmp.iterdir():
             path.unlink()
@@ -671,12 +673,12 @@ class DailyFlowTests(unittest.TestCase):
 
         module = Sent()
         report, _ = self.timed(600, [module], clock, SimpleNamespace(wait_window_ready=wait))
-        record = self.journal.path.read_bytes()
+        record = self.journal.current
         self.assertEqual((module.calls, len(driver.calls)), (1, 1))
         self.assertTrue(report.pending)
         report, _ = self.timed(600, [FakeModule()], clock, SimpleNamespace(wait_window_ready=wait))
         self.assertEqual(report.overall_status, 'uncertain')
-        self.assertEqual(self.journal.path.read_bytes(), record)
+        self.assertEqual(self.journal.current, record)
 
     def test_report_schema_observation_and_save(self):
         report = DailyReport.create()

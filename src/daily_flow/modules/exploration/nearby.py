@@ -101,8 +101,11 @@ class Nearby:
             self._again = now + PAUSE
         return scene.reason or '没有开箱提示'
 
-    def look(self, frame, now, *, hold=False) -> Answer:
-        """frame 为归一化画面，now 为它的单调时间（秒）。识别出错照常抛出，证据作废。"""
+    def look(self, frame, now, *, hold=False, can_answer=None) -> Answer:
+        """frame 为归一化画面，now 为它的单调时间（秒）。识别出错照常抛出，证据作废。
+
+        can_answer 可在识别结束后复核时效。只有返回 True 才消耗本次机会，未提供时保持原行为。
+        """
         run, self._run = self._run, None  # 这一眼完全通过才放回去，其余的返回和异常都重新计数
         if (not isinstance(frame, np.ndarray) or frame.dtype != np.uint8 or frame.ndim != 3
                 or frame.shape[:2] != (1080, 1920) or frame.shape[2] < 3):
@@ -120,7 +123,10 @@ class Nearby:
         if not reason and hold:
             reason = '已停稳，调用方暂时不能动手'
         if not reason:
-            self._run, self._spot = None, _around(frame)
+            spot = _around(frame)
+            if can_answer is not None and can_answer() is not True:
+                return Answer(reason='本帧复核未通过，保留本处机会')
+            self._run, self._spot = None, spot
         return Answer(not reason, reason)
 
     def _stopping(self, frame, now, run):

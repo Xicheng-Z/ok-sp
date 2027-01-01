@@ -175,7 +175,7 @@ class ChestProgress:
 
     def _switch(self, old, rows, review):
         if any(state == Status.PENDING for state, _ in rows.values()) or self._journal.has_pending():
-            raise ProgressError('旧范围有待核验操作，请先在原版本核对，未切换进度')
+            raise ProgressError('旧范围有未确认操作，请先在原版本核对，未切换进度')
         code = '切换-' + _digest([old, self._scope, rows])[:12]
         if review != code:
             raise ReviewNeeded(f'地图或路线版本不一致（{old[:8]} → {self._scope[:8]}）。'
@@ -190,12 +190,12 @@ class ChestProgress:
                 raw = _encode(dict(scope=self._scope, rows={}, digest=_digest([self._scope, {}])))
             scope, records = self._decode(raw)
             if scope != self._scope or any(state == Status.PENDING for state, _ in records.values()):
-                raise ProgressError('目标存档不符或待核验，未切换')
+                raise ProgressError('目标存档不符或未确认，未切换')
             prior = self._read(archive)
             if prior is not None:
                 saved_scope, saved = self._decode(prior)
                 if saved_scope != old or any(state == Status.PENDING for state, _ in saved.values()):
-                    raise ProgressError('历史记录不符或待核验，未切换')
+                    raise ProgressError('历史记录不符或未确认，未切换')
             atomic_write_bytes(archive, self._raw, fsync=True, before_replace=self._fresh)
             atomic_write_bytes(self._path, raw, fsync=True, before_replace=self._fresh)
             self._raw, self._rows = raw, records
@@ -203,13 +203,13 @@ class ChestProgress:
     def review_pending(self, review):
         self._fresh()
         if self._journal.has_pending():
-            return '存在待核验操作，请先在待核页核对原操作，不会重发 F'
+            return '存在未确认操作，本轮不会重发 F'
         for target, (state, count) in self._rows.items():
             if state != Status.PENDING:
                 continue
             code = '跳过-' + _digest([self._scope, target, count])[:12]
             if review != code:
-                raise ReviewNeeded(f'宝箱 {target} 待核验。请先核对游戏。确认后只跳过此站，'
+                raise ReviewNeeded(f'宝箱 {target} 未确认。请先核对游戏。确认后只跳过此站，'
                                    '不重发交互，不补计奖励。', code)
             self.skip_after_review(target, reviewed=True)
             return f'已人工核对并跳过 {target}，未发出游戏操作'
@@ -244,7 +244,7 @@ class ChestProgress:
         return groups
 
     def filters(self):
-        """供下一站选择器使用。任一区有待核验时，整轮暂停。"""
+        """供下一站选择器使用。任一区有未确认时，整轮暂停。"""
         self._fresh()
         blocked, excluded = set(), set()
         pending = self._journal.has_pending()
@@ -260,7 +260,7 @@ class ChestProgress:
         return dict(blocked=blocked, excluded=excluded, pending_review=pending)
 
     def skip_after_review(self, target: str, *, reviewed: bool):
-        """人工处理原待核验记录后才能跳过此站。保留原账本，不补计成功。"""
+        """人工处理原操作回执后才能跳过此站。保留原账本，不补计成功。"""
         self._fresh()
         self._journal.assert_clear()
         if reviewed is not True or target not in self._rows or self._rows[target][0] != Status.PENDING:
@@ -277,7 +277,7 @@ class ChestProgress:
         check()
         filters = self.filters()
         if filters['pending_review']:
-            raise PendingOperationError('巡宝存在待核验操作，停止续跑')
+            raise PendingOperationError('巡宝存在未确认操作，停止续跑')
         if target not in self._targets:
             raise ProgressError('未找到本档宝箱')
         route, stop = self._targets[target]

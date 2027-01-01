@@ -1,10 +1,7 @@
 """地产专用：目标按钮解析、旧提交记录和回执。"""
-import os
-import time
 
-import win32gui
 
-from src.estate_live import LiveInput, LOCK
+from src.estate_live import LiveInput
 from src.estate_run import BONUS, ESC, INCOME, button
 
 
@@ -30,13 +27,9 @@ class EstateInput(LiveInput):
             self.token = self.journal.begin_estate(action)
             self.pending = action
         elif action in (BONUS, INCOME):
-            # 必须先取得独占记录。中断、超时、输入失败或异常退出均保留待核验状态。
-            LOCK.parent.mkdir(exist_ok=True)
-            with LOCK.open('x', encoding='utf8') as f:
-                self.pending = action
-                f.write(time.strftime('%Y-%m-%d %H:%M:%S ') + action)
-                f.flush()
-                os.fsync(f.fileno())
+            if self.pending is not None:
+                raise RuntimeError('上一笔提交尚未核验，未点击。')
+            self.pending = action
         if background:
             return self.click_client(action, point, self.check)
         self._click_tol = self._cursor_tol()
@@ -50,6 +43,4 @@ class EstateInput(LiveInput):
             raise RuntimeError('提交与回执不匹配。')
         if self.journal:
             self.journal.confirm(self.token, action)
-        else:
-            LOCK.unlink()
         self.pending = None

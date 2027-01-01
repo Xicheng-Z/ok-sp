@@ -1,7 +1,7 @@
 """国服 PC 本地模板。只向动作层交付已确认的页面、状态及按钮中心。"""
 from src.daily_flow.menu import TODO_LOCKED, bag_moved, first_page_mark, todo_point
 from src.daily_flow.modules.reward_types import (
-    CLOSE, ESC, EVENTS, HOME, MAIL, MENU, OVERLAY, ROAM, SIGN, Snapshot, Target,
+    CLOSE, ESC as ESC, EVENTS, HOME, MAIL, MENU, OVERLAY, ROAM as ROAM, SIGN, Snapshot, Target,
     DONE, READY, WAIT, ENTRY, TODO_TRAINING, UNREAD,
 )
 from src.daily_flow.template_match import Feature, unique_hit
@@ -109,8 +109,11 @@ def read_pc(frame, task, features, mode, *, read_page=None, exit_page=None):
             words = ''
         if blank_hint(words, '点击空白区域关闭'):
             hint = (960, 990)
+    if title and hint:
+        return Snapshot(OVERLAY, (Target(CLOSE, (960, 910)),))
     if title or hint:
-        return Snapshot(OVERLAY, (Target(CLOSE, (960, 910)),)) if title and hint else Snapshot()
+        # 弹窗证据不完整时不交付关闭目标，也不能当作普通空帧跨过。
+        return Snapshot(payload=('弹窗',))
 
     menu = hit('menu_anchor', 250, 255, 475, 355, threshold=.84)
     # 没看到 MENU 时，旧位置的背包仍拦住底层大世界识别。
@@ -162,6 +165,8 @@ def read_pc(frame, task, features, mode, *, read_page=None, exit_page=None):
             task.info_set('主界面复核', f'模板 H,{"Alt" if alt else "Esc"},{"Tab" if tab else "J"}')
         return page(HOME)
     if pass_header:
+        if detective.reward_popup_visible(frame, task):
+            return Snapshot()
         return detective.read_pass(frame, task, hit)
     if events:
         opening = hit('sign_anchor', 1681, 146, 1854, 223)

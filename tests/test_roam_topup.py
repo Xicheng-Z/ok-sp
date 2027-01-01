@@ -54,7 +54,7 @@ class TopupTests(unittest.TestCase):
                 reason = '抓到 0 个' if key == WOLF and self.mode == '没人' else '已完成'
                 if self.mode == '行程不足':
                     reason = '已核验领取 0/1，消耗 0 点空闲行程；剩余 10/300，已点击「退出」'
-                task.outcome = NS(kind=Kind.FINISHED, pending=self.mode == '待核验', quiet=True, reason=reason)
+                task.outcome = NS(kind=Kind.FINISHED, pending=self.mode == '未确认', quiet=True, reason=reason)
             task = type(extras.TASKS[top.LABELS[key]], (), dict(run=run, check_exit_policy=lambda t: None))()
             task.config = {'抓几个就停': 7, '领取次数': 6, '刷取次数': 3, '自动领取宝箱奖励': True, '自动点会员特权': True,
                            '消耗模式': '全部', '部分领取次数': 8, '其他设置': '保留'}
@@ -205,7 +205,7 @@ class TopupTests(unittest.TestCase):
         self.assertFalse(self.calls)
 
     def test_stops_in_way(self):
-        for self.mode in ('手动', '异常', '待核验'):
+        for self.mode in ('手动', '异常', '未确认'):
             with self.subTest(mode=self.mode):
                 INTERRUPTIONS.clear()
                 self.calls.clear()

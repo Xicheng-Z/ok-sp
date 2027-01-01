@@ -132,7 +132,7 @@ class DailyCheckpointTests(unittest.TestCase):
         self.assertNotIn('training', plan.runnable_module_ids)
 
     def test_crash_after_claim_before_verify_keeps_resume_lock_until_actual_restart(self):
-        """点击领取后、核验前崩溃：保留实时待核验锁，续跑仍锁定，预览新一轮不会写盘。"""
+        """点击领取后、核验前崩溃：保留实时未确认锁，续跑仍锁定，预览新一轮不会写盘。"""
         journal = ActionJournal(self.tmp / 'daily-pending.json', self.tmp / 'estate-pending.txt')
         training_journal = journal.for_module('training')
         training_journal.begin(ActionPlan('training', 'training_reward', 'single', 'training_confirm', '领奖到账', mutating=True))
@@ -273,8 +273,8 @@ class DailyCheckpointTests(unittest.TestCase):
             current_config_digest=digest,
             current_order=full_order,
         )
-        self.assertFalse(pv_missing.can_resume)
-        self.assertEqual(pv_missing.reason_code, 'pending_unverified')
+        self.assertTrue(pv_missing.can_resume)
+        self.assertEqual(pv_missing.reason_code, 'ok')
 
         for mode in ('resume', 'new_round'):
             plan_no_src = decide_resume(
@@ -286,8 +286,8 @@ class DailyCheckpointTests(unittest.TestCase):
                 current_order=full_order,
                 current_budget=BudgetSnapshot.disabled(),
             )
-            self.assertFalse(plan_no_src.allowed, mode)
-            self.assertEqual(plan_no_src.reason_code, 'pending_unverified', mode)
+            self.assertTrue(plan_no_src.allowed, mode)
+            self.assertEqual(plan_no_src.reason_code, 'ok', mode)
 
         # 2. new_round 传入 current_budget=None（或 enabled=True 且 confirmed=False）：全部 6 个消费项（含狼人、周本）均被阻断
         all_spending = {'training', 'weekly', 'extra_coffee', 'extra_vine', 'extra_idle', 'extra_street'}

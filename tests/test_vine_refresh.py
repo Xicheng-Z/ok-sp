@@ -374,7 +374,7 @@ class PurchaseTests(ShopCase):
                 self.shop()
             self.assertEqual(len(self.sent), 1)
             self.assertTrue(self.journal.has_pending())
-            self.assertTrue(self.journal.archive_vine_shop_after_new_game(self.journal.vine_shop_record_id()))
+            self.assertTrue(self.journal.new_vine_game(self.journal.vine_shop_record()))
             self.sent.clear()
             setattr(self, field, old)
 
@@ -431,7 +431,7 @@ class RefreshTests(ShopCase):
                 self.shop()
             self.assertEqual(len(self.sent), 1)
             self.assertTrue(self.journal.has_pending())
-            self.assertTrue(self.journal.archive_vine_shop_after_new_game(self.journal.vine_shop_record_id()))
+            self.assertTrue(self.journal.new_vine_game(self.journal.vine_shop_record()))
             self.sent.clear()
             setattr(self, field, old)
 
@@ -858,16 +858,16 @@ class RefreshTests(ShopCase):
         except RuntimeError as error:
             result = stop_outcome.vine_result('红藤秘弈', error, {}, run)
             self.assertEqual(result.step, '局内商店')
-            self.assertIn('更换商品', result.headline())
+            self.assertIn('局内商店没看清结果', result.headline())
         else:
             self.fail('货架未变，不能确认')
         self.assertTrue(self.journal.has_pending())
-        self.assertIn('shop_refresh', self.journal.path.read_text(encoding='utf8'))
+        self.assertIn('shop_refresh', self.journal.current.operation)
         with self.assertRaises(RuntimeError):
             self.shop()
         self.assertEqual(len(self.sent), 1)
         self.assertFalse(self.verified)
-        self.assertTrue(self.journal.archive_vine_shop_after_new_game(self.journal.vine_shop_record_id()))
+        self.assertTrue(self.journal.new_vine_game(self.journal.vine_shop_record()))
 
     def test_wrong_debit_or_popup_stops_before_another_press(self):
         for field, value in [('balance', 25), ('balance', 30), ('dialog', '提示'), ('dialog', '确定'),
@@ -880,7 +880,7 @@ class RefreshTests(ShopCase):
                 self.shop()
             self.assertEqual(len(self.sent), 1)
             self.assertFalse(self.verified)
-            self.assertTrue(self.journal.archive_vine_shop_after_new_game(self.journal.vine_shop_record_id()))
+            self.assertTrue(self.journal.new_vine_game(self.journal.vine_shop_record()))
             self.sent.clear()
             self.balance, self.price, self.dialog, self.missing = 30, '4', '', set()
             self.names[2] = ''
@@ -1115,7 +1115,7 @@ class RefreshTests(ShopCase):
                 self.assertEqual(len(self.sent), 1)
                 self.assertFalse(self.verified)
                 self.assertTrue(self.journal.has_pending())
-                self.assertTrue(self.journal.archive_vine_shop_after_new_game(self.journal.vine_shop_record_id()))
+                self.assertTrue(self.journal.new_vine_game(self.journal.vine_shop_record()))
 
     def test_hard_stop_after_leave_delay_skips_center_propagates_and_keeps_journal(self):
         for mode in ('refresh', 'buy'):
@@ -1146,7 +1146,7 @@ class RefreshTests(ShopCase):
                 self.assertEqual(state['centers'], 0)
                 self.assertEqual(len(self.sent), 1)
                 self.assertTrue(self.journal.has_pending())
-                self.assertTrue(self.journal.archive_vine_shop_after_new_game(self.journal.vine_shop_record_id()))
+                self.assertTrue(self.journal.new_vine_game(self.journal.vine_shop_record()))
 
     def test_focus_pause_or_split_gap_across_leave_delay_disables_retry(self):
         self.clock()
@@ -1174,7 +1174,7 @@ class RefreshTests(ShopCase):
                     self.assertEqual(len(self.sent), 1)
                     self.assertFalse(self.verified)
                     self.assertTrue(self.journal.has_pending())
-                    self.assertTrue(self.journal.archive_vine_shop_after_new_game(self.journal.vine_shop_record_id()))
+                    self.assertTrue(self.journal.new_vine_game(self.journal.vine_shop_record()))
 
     def test_focus_pause_during_leave_delay_keeps_full_receipt_budget(self):
         self.clock()

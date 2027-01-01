@@ -1,4 +1,4 @@
-"""合成旅馆大厅和会平移的特权树。用实际旅馆入口、识别、点击前复核和待核记录。"""
+"""合成旅馆大厅和会平移的特权树。用实际旅馆入口、识别、点击前复核和操作回执。"""
 from math import dist
 from types import SimpleNamespace as NS
 from unittest.mock import patch
@@ -118,7 +118,7 @@ class PerkTests(RunCase):
         check()
         self.native.point = point
         if point == perks.ACTIVATE:
-            self.assertTrue(self.journal.for_module(perks.KIND).path.exists())
+            self.assertTrue(self.journal.for_module(perks.KIND).has_pending())
             if self.mode in ('手动接管', 'F10'):
                 self.stop = self.mode
             if self.mode == '变价':
@@ -249,8 +249,8 @@ class PerkTests(RunCase):
         self.mode = '无反应'
         self.play(2)
         record, = list_pending_records(self.journal)
-        self.assertTrue(record.archivable)
-        self.assertIn('印章', record.check_hint())
+        self.assertTrue(bool(record.token))
+        self.assertIn('印章', record.plan.expected_effect)
         self.journal.for_module('hotel').assert_clear()
         self.assertEqual(self.actions.count(perks.ACTIVATE), 1)
         self.assertEqual(self.actions.count(perks.CLOSE), 1)
@@ -279,14 +279,17 @@ class PerkTests(RunCase):
 
     def test_balance_alone_is_not_success(self):
         self.mode = '只扣款'
-        self.play()
+        self.play(2)
         self.assertTrue(self.journal.for_module(perks.KIND).has_pending())
+        self.assertEqual(self.actions.count(perks.ACTIVATE), 1)
 
     def test_changed_after_hover(self):
         self.mode = '变价'
         self.play()
         self.assertNotIn(perks.ACTIVATE, self.actions)
         self.assertIn(perks.CLOSE, self.actions)
+        self.assertFalse(self.journal.for_module(perks.KIND).has_pending())
+        self.journal.for_module('hotel').assert_clear()
 
     def test_failed_open_is_skipped_until_next_start(self):
         self.mode = '没打开'
@@ -349,7 +352,7 @@ class PerkTests(RunCase):
         with self.assertRaisesRegex(RuntimeError, reason):
             self.play()
         self.assertEqual(self.actions, [perks.ENTRY, perks.CENTER])
-        self.assertTrue(self.journal.for_module(perks.KIND).has_pending())
+        self.assertFalse(self.journal.for_module(perks.KIND).has_pending())
 
     def test_only_closed_rings_away_from_controls(self):
         f = np.full((1080, 1920, 3), 210, np.uint8)

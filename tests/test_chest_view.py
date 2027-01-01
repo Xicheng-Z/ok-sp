@@ -61,7 +61,8 @@ class JoinTests(opens.Scene):
         self.assertEqual((result.pressed, result.opened, result.pending, self.journal.has_pending(), self.done),
                          (True, False, True, True, set()))
         self.assertNotIn('变了、有新列表', result.reason)
-        self.journal.path.unlink()
+        self.root = type(self.root)(self.root.path)
+        self.journal = self.root.for_module('exploration')
         return result
 
     def candidate(self, *args, **kwargs):
@@ -71,7 +72,8 @@ class JoinTests(opens.Scene):
         self.assertEqual((result.opened, result.reward, result.pending, self.journal.has_pending(), self.done),
                          (False, co.SHOWN, True, True, set()))
         self.assertIn('变了、有新列表', result.reason)
-        self.journal.path.unlink()
+        self.root = type(self.root)(self.root.path)
+        self.journal = self.root.for_module('exploration')
 
     def untouched(self, *args, **kwargs):
         result = self.run_once(*args, **kwargs)
@@ -268,7 +270,8 @@ class UpgradeTests(opens.Scene):
         result = self.play([opens.READY], frames)
         self.assert_released()
         self.assertEqual((result.pending, self.journal.has_pending(), self.done), (result.pending, result.pending, set() if result.pending else {'box-2'}))
-        self.journal.path.unlink(missing_ok=True)
+        self.root = type(self.root)(self.root.path)
+        self.journal = self.root.for_module('exploration')
         self.keyboard.events.clear()
         return result.opened, result.reward, result.pending
 
@@ -356,7 +359,8 @@ class UpgradeTests(opens.Scene):
                 result = self.play([opens.READY], frames)
                 self.assertTrue(result.pressed and result.pending and not result.opened)
                 self.assertNotIn('目标变了', result.reason)
-                self.journal.path.unlink()
+                self.root = type(self.root)(self.root.path)
+                self.journal = self.root.for_module('exploration')
 
 
 class IntegrationBoundaryTests(unittest.TestCase):

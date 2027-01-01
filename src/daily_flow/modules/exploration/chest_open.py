@@ -232,7 +232,7 @@ def open_once(task, gateway, lease, driver, recognise, *, target_id, at, key, ch
     """
     action_id = f'open-{target_id}'
     if not isinstance(target_id, str) or not target_id or not ID.fullmatch(action_id) or LONG_DIGITS.search(action_id):
-        raise ValueError('目标编号无法写入待核验记录')
+        raise ValueError('无法确认宝箱编号，未尝试开箱')
     if not isinstance(key, str) or not key.strip():
         raise ValueError('没有指定按键')
     if not isinstance(done, set):
@@ -353,5 +353,5 @@ def _open(task, gateway, lease, driver, recognise, target_id, action_id, at, key
               else '目标已消失，没有奖励证据' if vanished else '目标变了、有新列表，不能证明已打开' if changed and listing.items
               else '目标变了，没有新列表' if changed else '开箱结果不明')
     gateway.journal.mark_uncertain(token, reason)
-    return Outcome(target_id, True, opened, reward, True, f'{reason}，保留待核验记录，不重试',
+    return Outcome(target_id, True, opened, reward, True, f'{reason}，本轮不再尝试',
                    items=() if listing.conflict else listing.items)

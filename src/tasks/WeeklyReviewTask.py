@@ -47,7 +47,7 @@ class WeeklyReviewTask(DailyUnifiedTask):
                 weekly_review_runner.STAGE_KEY: '选择要挑战的阶段；最高已解锁需要进入副本后确认。',
                 weekly_review.LEDGER_UI_KEY: '查看或清除本机本周的重案回顾耗尽缓存；清除后会重新向游戏确认次数。',
             },
-            tips={consumption.WEEK_MODE_KEY: '每次领奖固定消耗 60 精力；结果不明时保留待核验记录。'},
+            tips={consumption.WEEK_MODE_KEY: '每次领奖固定消耗 60 精力；结果不明时本轮跳过。'},
         )
 
     def build_modules(self):

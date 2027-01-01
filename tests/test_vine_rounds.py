@@ -1,6 +1,6 @@
 """红藤连着打几局：「领取次数」要领满，打输重来过也能接着去下一关。
 
-真实的 run_activity、vine.Player、左栏判断、claim_once 和待核记录；牌局画面、余额读数、箭头和点击是替身。"""
+真实的 run_activity、vine.Player、左栏判断、claim_once 和操作回执；牌局画面、余额读数、箭头和点击是替身。"""
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -63,7 +63,7 @@ class Evening(Game):
         if not self.won:            # 失败：未领时三按钮，中间是免费重新挑战；领过后右边变成重新挑战
             return Scene(marks={'items': .9, 'failed': .9, **({'exit_free': .95, 'again2': .9} if self.page == 'paid'
                                                               else {'cost': .95, 'exit': .95, 'again': .9})})
-        return Scene(marks={'items': .9, **({'exit_free': .95, 'again2': .9} if self.page == 'paid' else {})},
+        return Scene(marks={'items': .9, **({'exit_free': .95, 'again2': .9} if self.page in ('paid', 'skipped') else {})},
                      text={WIN_TITLE: '竞秘成功', 'result': 'skip' if self.page == 'unpaid' else 'exit'})
 
     def capture(self):
@@ -98,7 +98,7 @@ class Evening(Game):
             if key == 'activity_challenge' or self.page == 'stage':
                 self.pick()
 
-    def read_reward(self, frame, task, hit, *, why=None):
+    def read_reward(self, frame, task, hit, *, why=None, many=False):
         title = '竞秘成功' if self.won else '竞秘失败'
         if self.page == 'paid':
             return Reward('paid', title, self.energy, 300) if self.claimed() <= self.receipts else None
@@ -115,6 +115,7 @@ class Evening(Game):
 
     def run(self):
         with patch('src.daily_flow.activities.monotonic', new=lambda: self.now), \
+                patch.object(vine_reward, 'monotonic', new=lambda: self.now), \
                 patch.object(vine, '_text', new=self.text), \
                 patch.object(vine_skip, 'result_action', new=self.action), \
                 patch.object(vine_reward, 'read_reward', new=self.read_reward), \
@@ -184,12 +185,26 @@ class ClaimCountTests(RoundsCase):
                          (Kind.NOT_SUBMITTED, '空闲行程不足 5 点，本笔未提交，已核验领取 2/3'))
         self.assertFalse(self.game.journal.for_module('vine').has_pending())
 
-    def test_a_claim_without_a_receipt_still_ends_the_run(self):
-        with self.assertRaises(vine_reward.RewardUncertain) as raised:
-            self.play('role', LAST, {LAST: 3}, claims=3, receipts=1)
-        self.assertIn('已核验领取 1/3', str(raised.exception))
+    def test_a_claim_without_a_receipt_finishes_remaining_games_for_free(self):
+        said = self.play('role', LAST, {LAST: 3}, claims=4, receipts=1)
+        self.assertIn('已核验领取 1/4', said)
+        self.assertIn('有 1 次领奖没看清结果', said)
+        self.assertEqual(len(self.game.played), 4)
+        self.assertIn('activity_skip_reward', self.game.keys())
         self.assertEqual(self.game.claimed(), 2)
         self.assertTrue(self.game.journal.for_module('vine').has_pending())
+        self.assertTrue(self.game.journal.coffee_reward().has_pending())
+        self.assertIs(known_cause(said).kind, Kind.UNCLEAR)
+
+    def test_unconfirmed_first_claim_keeps_stage_order_and_stops_at_the_limit(self):
+        said = self.play('role', LAST, {LAST: 0}, claims=3, receipts=0)
+        self.assertIn('有 1 次领奖没看清结果', said)
+        self.assertIn('已核验领取 0/3', said)
+        self.assertEqual(self.game.played, [(LAST, 1, True), (LAST, 2, True), (LAST, 3, True)])
+        self.assertEqual(self.game.claimed(), 1)
+        self.assertEqual(self.game.keys().count('activity_skip_reward'), 2)
+        self.assertTrue(self.game.journal.for_module('street').has_pending())
+        self.assertFalse(self.game.journal.for_module('training').has_pending())
 
 
 class LossTests(RoundsCase):

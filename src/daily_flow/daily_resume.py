@@ -27,9 +27,7 @@ from src.daily_flow.checkpoint_fields import (
 from src.daily_flow.contracts import ModuleStatus
 from src.daily_flow.daily_catalog import EXTRA_SCOPES
 from src.daily_flow.failure import safe_note
-from src.daily_flow.journal import (ActionJournal, added_since_start, affects, blocks_all_inputs,
-                                    list_pending_records)
-from src.daily_flow.journal_parse import LEGACY_ESTATE
+from src.daily_flow.journal import ActionJournal, affects, list_pending_records
 from src.daily_flow.report import DailyReport, final_modules
 from src.daily_flow.resume_budget import BudgetSnapshot, snapshot_shared_budget
 
@@ -150,11 +148,9 @@ class DailyCheckpoint:
     order: tuple[str, ...]
     items: tuple[ResumeItem, ...]
     budget: BudgetSnapshot | None = None
-    pending_lock_files: tuple[str, ...] = ()
     stop_reason: str = ''
     schema_version: int = CHECKPOINT_SCHEMA_VERSION
     requires_explicit_start: bool = True
-    initial_digests: tuple[str, ...] = ()
 
     def __post_init__(self):
         if isinstance(self.schema_version, bool) or self.schema_version not in SUPPORTED_SCHEMA_VERSIONS:
@@ -172,10 +168,8 @@ class DailyCheckpoint:
             raise CheckpointError('corrupt', 'items 与 order 不一致')
         if self.budget is not None and not isinstance(self.budget, BudgetSnapshot):
             raise CheckpointError('corrupt', 'budget 类型无效')
-        locks = tuple(clean_text(f, 'pending_lock_files', required=True, max_len=120) for f in self.pending_lock_files)
         object.__setattr__(self, 'order', order)
         object.__setattr__(self, 'items', items)
-        object.__setattr__(self, 'pending_lock_files', locks)
         object.__setattr__(self, 'stop_reason', _display_text(self.stop_reason, 'stop_reason', max_len=120))
         object.__setattr__(self, 'requires_explicit_start', True)
 
@@ -190,8 +184,6 @@ class DailyCheckpoint:
             'order': list(self.order),
             'items': [i.to_dict() for i in self.items],
             'budget': self.budget.to_dict() if self.budget is not None else None,
-            'pending_lock_files': list(self.pending_lock_files),
-            'initial_digests': list(self.initial_digests),
             'stop_reason': self.stop_reason,
             'requires_explicit_start': True,
         }
@@ -210,12 +202,6 @@ class DailyCheckpoint:
             raise CheckpointError('corrupt', '断点文件缺少有效的 order 或 items 列表')
         raw_budget = data.get('budget')
         budget = None if raw_budget is None else BudgetSnapshot.from_dict(raw_budget)
-        raw_locks = data.get('pending_lock_files', [])
-        if not isinstance(raw_locks, list):
-            raise CheckpointError('corrupt', 'pending_lock_files 须为列表')
-        digests = data.get('initial_digests', [])
-        if not isinstance(digests, list) or not all(isinstance(d, str) and re.fullmatch('[0-9a-f]{64}', d) for d in digests):
-            raise CheckpointError('corrupt', '开跑前的记录摘要无效')
         return cls(
             schema_version=ver,
             run_id=data.get('run_id'),
@@ -226,8 +212,6 @@ class DailyCheckpoint:
             order=tuple(raw_order),
             items=tuple(ResumeItem.from_dict(x) for x in raw_items),
             budget=budget,
-            pending_lock_files=tuple(raw_locks),
-            initial_digests=tuple(digests),
             stop_reason=data.get('stop_reason', ''),
         )
 
@@ -256,7 +240,6 @@ class ResumePreview:
     partial: tuple[ResumeItem, ...] = ()
     pending: tuple[ResumeItem, ...] = ()
     failed: tuple[ResumeItem, ...] = ()
-    live_pending_files: tuple[str, ...] = ()
     budget: BudgetSnapshot | None = None
     requires_user_action: bool = True
 
@@ -280,7 +263,7 @@ def _status_to_state(status: ModuleStatus) -> str:
     if status in (ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_NO_WORK, ModuleStatus.SKIPPED_COOLDOWN):
         return 'done'
     if status in (ModuleStatus.UNCERTAIN, ModuleStatus.SKIPPED_PENDING):
-        return 'pending'
+        return 'failed'
     if status is ModuleStatus.PARTIAL:
         return 'partial'
     if status is ModuleStatus.PENDING:
@@ -331,8 +314,6 @@ def from_daily_report(
         order=ordered,
         items=tuple(items),
         budget=snapshot_shared_budget(budget) if budget is not None else None,
-        pending_lock_files=tuple(sorted(report.locks.keys())),
-        initial_digests=tuple(r.digest for r in (report.initial_locks or {}).values() if r.digest),
         stop_reason=stop_reason or report.overall_status,
     )
 
@@ -380,37 +361,19 @@ class CheckpointStore:
         return DailyCheckpoint.from_dict(data)
 
     def clear(self) -> None:
-        """只清除进度文件，绝不触碰任何待核验记录文件。"""
+        """只清除进度文件，绝不触碰任何操作回执文件。"""
         with _io_guard('断点文件'):
             self.path.unlink(missing_ok=True)
 
 
-def resolve_pending_records(journal: ActionJournal | None, live_records=None) -> tuple[bool, tuple]:
-    """核对实时待核验记录来源：必须显式提供 journal 或已核对的记录集合，缺失绝不等于零笔待核验。"""
-    try:
-        if live_records is not None:
-            return True, tuple(live_records)
-        if journal is not None:
-            return True, tuple(list_pending_records(journal))
-    except (OSError, ValueError):
-        return False, ()
-    return False, ()
+def resolve_pending_records(journal: ActionJournal | None, live_records=None):
+    """只有当前运行显式传递的内存回执才有效。"""
+    return tuple(live_records) if live_records is not None else tuple(list_pending_records(journal))
 
 
-_GLOBAL_PENDING = '存在阻止全部自动输入的待核验记录。请先在游戏中核对，再到「待核验记录」处理。'
-
-
-def _module_locked_by_pending(module_id: str, records) -> bool:
-    """区分记录归属和整轮阻断。不要把其他所有项目都显示成已发生待核操作。"""
+def _module_locked_by_pending(module_id, records):
     scope = EXTRA_SCOPES.get(module_id, module_id)
-    for rec in records:
-        kind = getattr(rec, 'kind', rec)
-        if blocks_all_inputs(rec):
-            if kind == scope or (kind == LEGACY_ESTATE and scope == 'estate'):
-                return True
-        elif affects(kind, scope):
-            return True
-    return False
+    return any(affects(getattr(rec, 'kind', rec), scope) for rec in records)
 
 
 def _budget_state_for(budget: BudgetSnapshot | None, resource_kind: str) -> tuple[str, int | None]:
@@ -430,15 +393,8 @@ def _decide_step(
     budget: BudgetSnapshot | None,
     free_overrides: frozenset[str],
 ) -> ResumeStepDecision:
-    """续跑与新一轮共用的单模块待核验与共享预算门禁。"""
-    locked_now = (mode == 'resume' and state == 'pending') or _module_locked_by_pending(module_id, records)
-    if locked_now:
-        reason = (
-            '存在历史待核验记录，开始新一轮亦不可绕开，请先在待核验记录中核对归档。'
-            if mode == 'new_round'
-            else '存在待核验记录，续跑绝不重发。'
-        )
-        return ResumeStepDecision(module_id, title, 'pending', 'block_pending', reason)
+    if _module_locked_by_pending(module_id, records):
+        return ResumeStepDecision(module_id, title, 'pending', 'block_pending', '本轮没看清结果，跳过相关项。')
 
     if mode == 'resume' and state == 'done':
         return ResumeStepDecision(module_id, title, 'done', 'skip_done', '上轮已确认完成，跳过不重做。')
@@ -525,62 +481,25 @@ def preview_resume(
     in_progress: bool = False,
     load_error: CheckpointError | None = None,
 ) -> ResumePreview:
-    """只读生成续跑预览，区分已完成/未开始/部分完成/待核验/失败，并检查是否可安全沿用旧进度。"""
-    pending_verified, records = resolve_pending_records(journal, live_pending_records)
-    lock_files = tuple(sorted({name for r in records
-                               if isinstance(name := getattr(r, 'file_name', r), str)}))
+    """只读生成续跑预览，区分已完成/未开始/部分完成/未确认/失败，并检查是否可安全沿用旧进度。"""
+    records = resolve_pending_records(journal, live_pending_records)
 
     if load_error is not None:
         return ResumePreview(
             can_resume=False,
             reason_code='corrupt',
             message=f'断点文件无法读取（{load_error}），已停止沿用旧进度，请确认后开始新一轮。',
-            live_pending_files=lock_files,
         )
     if checkpoint is None:
         return ResumePreview(
             can_resume=False,
             reason_code='missing',
             message='没有可恢复的上轮进度。',
-            live_pending_files=lock_files,
         )
 
-    effective_items: list[ResumeItem] = []
-    for item in checkpoint.items:
-        if pending_verified and _module_locked_by_pending(item.module_id, records) and item.state != 'pending':
-            effective_items.append(replace(
-                item, state='pending',
-                note='检测到实时待核验记录，不可重发',
-            ))
-        else:
-            effective_items.append(item)
-
+    effective_items = [replace(item, state='pending') if _module_locked_by_pending(item.module_id, records)
+                       else replace(item, state='failed') if item.state == 'pending' else item for item in checkpoint.items]
     groups = {state: tuple(i for i in effective_items if i.state == state) for state in ITEM_STATES}
-
-    if any(blocks_all_inputs(record) for record in records):
-        return ResumePreview(
-            can_resume=False, reason_code='global_pending', message=_GLOBAL_PENDING,
-            live_pending_files=lock_files, budget=checkpoint.budget, **groups,
-        )
-
-    if checkpoint.stop_reason in ('f10', 'manual_f10') and any(
-            added_since_start(record, checkpoint.initial_digests) for record in records):
-        return ResumePreview(False, 'pending_unverified', '无法确认待核验记录在本轮开始前就已存在，请先核对。',
-                             live_pending_files=lock_files, budget=checkpoint.budget, **groups)
-
-    if not pending_verified:
-        return ResumePreview(
-            can_resume=False,
-            reason_code='pending_unverified',
-            message='无法核实当前待核验记录，已停止沿用旧进度。',
-            done=groups['done'],
-            not_started=groups['not_started'],
-            partial=groups['partial'],
-            pending=groups['pending'],
-            failed=groups['failed'],
-            live_pending_files=(),
-            budget=checkpoint.budget,
-        )
 
     if in_progress:
         return ResumePreview(
@@ -592,7 +511,6 @@ def preview_resume(
             partial=groups['partial'],
             pending=groups['pending'],
             failed=groups['failed'],
-            live_pending_files=lock_files,
             budget=checkpoint.budget,
         )
     if not current_cycle_key or not checkpoint.cycle_key or checkpoint.cycle_key != current_cycle_key:
@@ -605,7 +523,6 @@ def preview_resume(
             partial=groups['partial'],
             pending=groups['pending'],
             failed=groups['failed'],
-            live_pending_files=lock_files,
             budget=checkpoint.budget,
         )
     if not current_account_digest or not checkpoint.account_digest or checkpoint.account_digest != current_account_digest:
@@ -618,7 +535,6 @@ def preview_resume(
             partial=groups['partial'],
             pending=groups['pending'],
             failed=groups['failed'],
-            live_pending_files=lock_files,
             budget=checkpoint.budget,
         )
     order_mismatch = current_order is not None and tuple(current_order) != checkpoint.order
@@ -632,13 +548,12 @@ def preview_resume(
             partial=groups['partial'],
             pending=groups['pending'],
             failed=groups['failed'],
-            live_pending_files=lock_files,
             budget=checkpoint.budget,
         )
 
     msg = (
         f'上轮进度可继续：已完成 {len(groups["done"])} · 未开始 {len(groups["not_started"])} · '
-        f'部分完成 {len(groups["partial"])} · 待核验 {len(groups["pending"])} · 失败 {len(groups["failed"])}。'
+        f'部分完成 {len(groups["partial"])} · 未确认 {len(groups["pending"])} · 失败 {len(groups["failed"])}。'
         '需手动点击「继续剩余任务」或「开始新一轮」。'
     )
     return ResumePreview(
@@ -650,7 +565,6 @@ def preview_resume(
         partial=groups['partial'],
         pending=groups['pending'],
         failed=groups['failed'],
-        live_pending_files=lock_files,
         budget=checkpoint.budget,
     )
 
@@ -671,14 +585,7 @@ def decide_resume(
     in_progress: bool = False,
     load_error: CheckpointError | None = None,
 ) -> ResumePlan:
-    """根据用户显式选择（'resume' 或 'new_round'）生成离线执行决策。
-
-    续跑与新一轮共用待核验与三态共享预算门禁：
-    - 必须提供真实 journal 或已核对的 live_pending_records（缺失绝不当成零笔待核验）；
-    - 已确认完成的不重做，待核验的绝不重发（即使新一轮也不能绕开历史待核验锁）。
-    - 消费须提供当前预算依据。已清除旧进度的新一轮应传入 checkpoint=None。
-    - 区分共享预算明确关闭（沿用独立授权）、已启用但额度未知（阻断消费）与已核实有余额。
-    """
+    """只读断点用于进度展示，新一轮独立计算预算与操作授权。"""
     if mode not in ('resume', 'new_round'):
         raise ValueError(f'不支持的恢复模式：{mode!r}')
 
@@ -690,26 +597,11 @@ def decide_resume(
             message='本轮任务正在执行，已拦截重复点击。',
         )
 
-    pending_verified, records = resolve_pending_records(journal, live_pending_records)
-    if not pending_verified:
-        return ResumePlan(
-            mode=mode,
-            allowed=False,
-            reason_code='pending_unverified',
-            message='无法核实当前待核验记录，已停止执行。',
-        )
-
     ordered = tuple(current_order)
-    if any(blocks_all_inputs(record) for record in records):
-        return ResumePlan(
-            mode=mode, allowed=False, reason_code='global_pending', message=_GLOBAL_PENDING,
-            blocked_pending_modules=ordered,
-        )
+    records = () if mode == 'new_round' else resolve_pending_records(journal, live_pending_records)
     free_overrides = frozenset(free_override_modules)
 
     if mode == 'new_round':
-        # 全局保护已在上面拦截。新一轮持有租约后先归档分项，失败仍由实际入口拦截。
-        records = ()
         targets = [(mod_id, daily_order.KEYS.get(mod_id, mod_id), 'not_started', None) for mod_id in ordered]
     else:
         preview = preview_resume(
@@ -736,7 +628,7 @@ def decide_resume(
     # 磁盘记录用于收紧额度，不能单独作为此刻可以消费的依据。
     budget = snapshot_shared_budget(
         current_budget, config=current_config, live_pending_records=records,
-        checkpoint_budget=checkpoint.budget if checkpoint is not None else None,
+        checkpoint_budget=checkpoint.budget if mode == 'resume' and checkpoint is not None else None,
     )
     steps: list[ResumeStepDecision] = []
     runnable: list[str] = []
@@ -764,7 +656,7 @@ def decide_resume(
 
     label = '新一轮' if mode == 'new_round' else '续跑'
     msg = (
-        f'{label}计划已就绪：待执行 {len(runnable)} 项，待核验阻断 {len(blocked_pending)} 项，'
+        f'{label}计划已就绪：待执行 {len(runnable)} 项，未确认阻断 {len(blocked_pending)} 项，'
         f'预算未核实阻断 {len(blocked_budget)} 项。'
     )
     return ResumePlan(

@@ -8,7 +8,7 @@ from unicodedata import normalize
 
 from src.daily_flow.ocr import UID_AREA, find, read, uid
 from src.daily_flow.template_match import Feature, unique_hit
-from src.gacha.names import STARS, closest
+from src.gacha.names import STARS, closest, confirms_reread, matches_star, strip_noise
 from src.gacha.sheets import Row
 
 POOLS = {'2001': '限时剧目', '3001': '限时独白', '1001': '固定剧目', '1002': '固定独白', '4001': '首演剧目'}   # 游戏里的叫法
@@ -361,18 +361,23 @@ def _row(task, cell, star, up, name, time, again, raw=None):
     raw_name = re.sub(r'\s', '', normalize('NFKC', name))
     if raw_name and raw_name[-1] in '·•・-—':
         return '名字'
-    name, digits = closest(raw_name), re.sub(r'\D', '', time)
+    digits = re.sub(r'\D', '', time)
     if len(digits) != 14 or digits != re.sub(r'\D', '', again):
         return '时间'
-    if STARS.get(name, 0) not in (0, star):
+    name = closest(raw_name, star=star, strict=True) if up else strip_noise(raw_name)
+    if not matches_star(name, star):
         return '名字'
-    if name not in STARS:       # 名单里没有的名字：换个大小再读一次，一样才照着存
+    if name not in STARS:
         other_raw = re.sub(r'\s', '', normalize('NFKC', _read_text(cell, task, 2.5)))
         if not other_raw or other_raw[-1] in '·•・-—':
             return '名字'
-        other = closest(other_raw)
-        if not name or other != name:
-            return '名字'
+        if raw_name == other_raw:
+            name = raw_name  # 新名字可能恰好是旧名字的前缀，保留两次一致的原文。
+        else:
+            other_exact = strip_noise(other_raw)
+            if up or not confirms_reread(raw_name, other_exact, star):
+                return '名字'
+            name = other_exact
         if up and raw is not None:
             # 无法仅凭原格更长字符串区分「真实 UP 末字漏读」与「非 UP 金色末字误擦」；
             # 已知名字的严格前缀或原格命中已知名字一律拒认，绝不静默将 UP 改判为非 UP。

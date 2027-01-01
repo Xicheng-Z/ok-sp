@@ -10,7 +10,7 @@ from src.daily_flow.modules.vine_prompt import Line, lettering_confirmed
 from src.daily_flow.modules.vine_recog import template_image
 from src.daily_flow.modules.vine_rules import VALUES
 from src.daily_flow.modules import vine_wait
-from src.daily_flow.modules.vine_wait import shop_frames
+from src.daily_flow.modules.vine_wait import VineShopUncertain, shop_frames
 # 保留从 vine_shop 导入的商品类型和页面判断。
 from src.daily_flow.modules.vine_shop_goods import (
     REFRESH_TEXT, SLOTS, TITLE, Offer, buy_button, join_refresh_words, parse_buy_price,
@@ -449,10 +449,6 @@ def _refusal(frame, task, baseline=()):
     return next(iter(sorted(_refusal_texts(frame, task).difference(baseline))), '')
 
 
-class VineShopUncertain(RuntimeError):
-    """局内商店交易已发或回执不明，不允许重买。"""
-
-
 def _empty(frame, hit, x, y):
     if hit('vine_shop_empty', 592+x, 300+y, 808+x, 491+y, threshold=.78):
         return True
@@ -635,8 +631,11 @@ def _refresh(task, native, journal, sample, check, view):
         moved = _leave_button(task, native, check_options)
         previous = None
         same = moved and view.held is not None and None not in view.names
+        interrupted, visible = False, False
         for frame, hit, long_enough in shop_frames(task, sample, since=clicked):
-            if frame is None or frame.shape[:2] != (1080, 1920) or not _shop(frame, hit, task):
+            interrupted |= frame is None
+            visible = frame is not None and frame.shape[:2] == (1080, 1920) and _shop(frame, hit, task)
+            if not visible:
                 previous = None  # 换货时货架会淡出再淡入
                 same = False
                 continue
@@ -656,12 +655,14 @@ def _refresh(task, native, journal, sample, check, view):
                 journal.confirm(token, plan.expected_effect+'，已见新商品')
                 return expected
             previous = shelf
-        raise RuntimeError('更换商品后未确认新商品和秘密线索扣款')
+        if interrupted or not visible:  # 重连或无法确认商店仍须停下。
+            raise RuntimeError('更换商品后未确认新商品和秘密线索扣款')
+        raise VineShopUncertain('更换商品后未确认新商品和秘密线索扣款')
     except RefreshChanged:
         return None
     except Exception as error:
         if token:
-            journal.mark_uncertain(token, '更换商品待核验：'+type(error).__name__)
+            journal.mark_uncertain(token, '更换商品未确认：'+type(error).__name__)
         raise
     finally:
         _clear_cache()
@@ -808,7 +809,7 @@ def _buy_one(task, native, lease, journal, read, guard, offer, refusal_baseline,
             settled = True
         raise RuntimeError('缺少牌型升级、空槽或秘密线索差额回执')
     except Exception as error:
-        journal.mark_uncertain(token, '红藤升级待核验：'+type(error).__name__)
+        journal.mark_uncertain(token, '红藤升级未确认：'+type(error).__name__)
         raise VineShopUncertain('红藤升级结果不明，已停止并保留记录，不重试') from error
 
 

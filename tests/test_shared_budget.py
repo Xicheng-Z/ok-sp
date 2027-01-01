@@ -160,7 +160,7 @@ class DailyLedgerTests(unittest.TestCase):
             self.assertTrue(shared.locked)
             self.assertEqual(shared.idle_trip.available(balance=200, authorized=40), 0)
             self.assertEqual(shared.energy.available(balance=200, authorized=60), 60)
-            self.assertIn('待核验', list(shared.summary())[1])
+            self.assertIn('未确认', list(shared.summary())[1])
             self.assertTrue(scope.has_pending())
             self.assertTrue(token)
 

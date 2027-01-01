@@ -27,7 +27,6 @@ from src.daily_flow.player_input import stopped_by_f10
 from src.daily_flow.training_aim import (
     aim_sweep_geometry, check_aim_sweep, training_aim_cycle)
 from src.daily_flow.window_retry import INTERRUPTIONS, WAIT_RELEASE, blocked, hard_stop
-from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
 from src.resolution import client_point, supported_size, unsupported_reason
 
 
@@ -606,8 +605,6 @@ class LiveInput(PynputInteraction):
     def __init__(self, capture, *, refresh=False, no_steal_focus=False, background=False, sync_cursor=False, window_pos=False):
         if _selected is None and not refresh:
             raise RuntimeError('游戏尚未绑定，未发送输入。请打开游戏窗口后重新运行任务，助手会自动识别并绑定。')
-        if LOCK.exists():
-            raise RuntimeError('上次领取结果未核实，已阻止重复操作。请先人工核账，见 README。')
         if not isinstance(capture, WindowsGraphicsCaptureMethod):
             from src.wgc_compat import too_old_reason
             if reason := too_old_reason():
@@ -1310,7 +1307,8 @@ class LiveInput(PynputInteraction):
             self.check()
 
     @one_action
-    def click_client(self, action, point, guard):
+    def click_client(self, action, point, guard, *, once=None):
+        # 与子会话相同：进入 once 后即有可能按下，松手、归位或清理失败也不撤回。
         target = click_policy.check_point(point)
         # guard 通过 point 判断是否已悬停。不得把上次的光标位置当作本次落位。
         self.point = None
@@ -1343,7 +1341,8 @@ class LiveInput(PynputInteraction):
                 self._settle_cursor(client, timing.hover, guard, retry_wait=timing.retry)
                 self._click_tol = self._cursor_tol()
                 if getattr(self, '_post', None) is None:
-                    self.click(name=action, down_time=timing.hold)
+                    with once or nullcontext():
+                        self.click(name=action, down_time=timing.hold)
                     return
             else:
                 self.check()
@@ -1412,7 +1411,8 @@ class LiveInput(PynputInteraction):
                                     raise hard_stop('后台光标偏离目标，停止点击。')
                             with _post_button(self._post, hovered=background, strict_click=True,
                                               align_button=placement if window_pos else None):
-                                self._post.click(*client, name=action, down_time=timing.hold, move=False)
+                                with once or nullcontext():
+                                    self._post.click(*client, name=action, down_time=timing.hold, move=False)
                     break
                 except _BusyBeforeMove:
                     if attempt == 3:
@@ -1425,6 +1425,8 @@ class LiveInput(PynputInteraction):
             if app_thread and win32gui.GetForegroundWindow() != self.target:
                 self.check_window(self.hwnd_window)
                 self._post.post(win32con.WM_ACTIVATEAPP, 0, app_thread, hwnd=self.target)
+
+    click_client.tracks_press = True  # 与子会话相同，只有承诺进入 once 才派发的驱动可标记。
 
     @one_action
     def open_harvest_map(self, guard, check):

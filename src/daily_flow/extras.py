@@ -1,7 +1,7 @@
 """按一键日常的顺序运行勾选的单独任务。
 
 每个任务照它自己的设置、检查和停手条件跑，和单独点「运行」一样。这里只管三件事：先后、上一个做完退回大世界、
-还能不能往下做。按 F10、动了键鼠、窗口没有恢复、有结果不明的操作，或者没能退回大世界，后面的都不再做。
+还能不能往下做。按 F10、动了键鼠、窗口没有恢复、结果不明且无法确认返回，或者没能退回大世界，后面的都不再做。
 某一个自己没做成（例如没认出页面），只要能退回大世界，就接着做下一个。"""
 from src.daily_flow import daily_order
 from src.daily_flow.actions import acquire_window_lease, task_input
@@ -52,7 +52,7 @@ def task_of(daily, key):
 
 def go_home(daily, leave=True):
     from src.daily_flow.modules.go_home import HomeRun
-    journal = ActionJournal()
+    journal = getattr(daily, 'checkpoint_journal', None) or ActionJournal()
     with acquire_window_lease() as lease:
         with task_input(daily) as native:
             HomeRun(daily, native, lease, journal, leave).run()
@@ -92,30 +92,33 @@ def run_one(daily, key, *, task=None):
     if ended is None:
         return result(key, ModuleStatus.FAILED, '没有得到结果'), False
     status = ModuleStatus.UNCERTAIN if ended.pending else STATUS.get(ended.kind, ModuleStatus.FAILED)
-    return result(key, status, redact(ended.reason, 80) if ended.quiet else ended.brief()), status is not ModuleStatus.UNCERTAIN
+    onward = status is not ModuleStatus.UNCERTAIN and ended.kind not in (Kind.TAKEOVER, Kind.FOCUS)
+    return result(key, status, redact(ended.reason, 80) if ended.quiet else ended.brief()), onward
 
 
 def stopped(report, locks=()):
     """日常已经停手（F10、手动操作、窗口没恢复、结果不明、没开始）时，后面的不再做。"""
     return bool(report.round_stopped or INTERRUPTIONS.hard_stop
-                or (report.pending and (not locks or len(locks) != len(report.locks)))
+                or (report.pending and not report.unconfirmed_modules and (not locks or len(locks) != len(report.locks)))
                 or report.overall_status in ('busy', 'not_authorized', 'not_returned', 'timed_out')
                 or any(module.status in (ModuleStatus.PENDING, ModuleStatus.NOT_RETURNED, ModuleStatus.UNCERTAIN)
                        for module in report.modules))
 
 
 def run(daily, report, keys, *, on_progress=None, active_locks=None, expired=None):
-    """依次跑 keys。插在日常中途时沿用当前的待核记录与截止时间，返回能否交还给日常。"""
+    """依次跑 keys。插在日常中途时沿用当前的操作回执与截止时间，返回能否交还给日常。"""
     cb = on_progress if callable(on_progress) else getattr(daily, '_checkpoint_progress', None)
     def _notify(stage, exc=None):
         if callable(cb):
             cb(report, stage, exc)
-    # 只接手开跑前就有、到现在仍未核清的记录。补领和足迹补满沿用原来的停手条件。
+    # 跨段沿用本轮已有的锁，追加任务不能开启新一轮归档。
     between = active_locks is not None
     locks = active_locks if between else {
-        k: r for k, r in (report.initial_locks or {}).items() if r.file_name in report.locks}
+        k: r for k, r in (report.initial_locks or {}).items() if r.kind in report.locks}
     first, halt, quiet = report.overall_status, STOPPED if stopped(report, locks) else '', True
     journal = getattr(daily, 'checkpoint_journal', None) if report.initial_locks is not None else None
+
+    live = getattr(journal, 'daily_active', False) is True
 
     def changed():
         return journal is not None and (journal.has_pending() or journal.orchestration_locks() != locks)
@@ -144,14 +147,17 @@ def run(daily, report, keys, *, on_progress=None, active_locks=None, expired=Non
             halt = '超过总超时，未执行。'
         if not halt and changed():
             report.pending, first, halt = True, 'uncertain', STOPPED
-        if not halt and locks:
-            scope = EXTRA_SCOPES[IDS[key]]
+        scope = EXTRA_SCOPES[IDS[key]]
+        if not halt and (locks or live):
             record = locks.get(scope)
-            if not record and getattr(task_of(daily, key), 'will_claim', False):
-                record = lock_for(locks, scope) or locks.get(CLAIM_LOCKS.get(IDS[key]))
-            if record:
-                note = f'{record.title.removesuffix("记录")}有一笔没核清'
-                status = ModuleStatus.SKIPPED_PENDING if between else ModuleStatus.PENDING
+            claiming = getattr(task_of(daily, key), 'will_claim', False)
+            if not record and claiming:
+                record = lock_for(locks, scope)
+                if not live and not record:
+                    record = locks.get(CLAIM_LOCKS.get(IDS[key]))
+            if record or (live and claiming and journal.skipped(scope)):
+                note = '本轮有未确认的同类消费，跳过该项。' if not record else f'{record.title.removesuffix("记录")}有一笔没核清'
+                status = ModuleStatus.SKIPPED_PENDING if between or live else ModuleStatus.PENDING
                 report.modules.append(result(key, status, note))
                 continue
         if not halt:
@@ -169,11 +175,39 @@ def run(daily, report, keys, *, on_progress=None, active_locks=None, expired=Non
         report.modules.append(found)
         if found.status is ModuleStatus.UNCERTAIN:
             report.pending = True
+            outcome = getattr(task_of(daily, key), 'outcome', None)
+            interrupted = getattr(outcome, 'kind', None) in (Kind.TAKEOVER, Kind.FOCUS)
+            if live and not (interrupted or timeout() or INTERRUPTIONS.hard_stop or INTERRUPTIONS.blocked or journal.has_pending()):
+                current = journal.orchestration_locks()
+                new = {k: v for k, v in current.items() if k not in locks}
+                # 本轮回执若发生意外变化或无法安全返回，停止整轮。
+                expected = {scope}
+                if scope == 'hotel':
+                    expected.update(('hotel_perks', 'hotel_points', 'hotel_weekly'))
+                if (current == {**locks, **new} and new.keys() <= expected
+                        and all(journal.submitted(r) for r in new.values())):
+                    locks.update(new)
+                    for kind in new:
+                        journal.skip(kind)
+                    if not new:
+                        held = journal.scoped_records()
+                        if not any(k in held and held[k].kind == getattr(outcome, 'record', None)
+                                   for k in ('vine_shop', 'hotel_refresh')):
+                            journal.skip(scope)
+                    quiet = False
+                    problem = back('结果未确认后')
+                    if (not problem and not changed() and not timeout()
+                            and not INTERRUPTIONS.hard_stop and not INTERRUPTIONS.blocked):
+                        report.mark_unconfirmed(found.module_id)
+                        found.status, found.returned_home = ModuleStatus.PARTIAL, True
+                        found.note += '；已安全返回，本轮不再重复。'
+                        onward = True
         quiet = found.status is ModuleStatus.COMPLETED
         daily_order.finish(daily)
         _notify('extra_done')
-        if not onward or INTERRUPTIONS.hard_stop:
+        if not onward or INTERRUPTIONS.hard_stop or INTERRUPTIONS.blocked:
             halt = STOPPED
+            report.round_stopped = True
     if not halt and changed():
         report.pending, first, halt = True, 'uncertain', STOPPED
     if not halt and found and not timeout():

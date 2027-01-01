@@ -193,7 +193,7 @@ class FakeGame:
             self.state = Scene('battle')
         elif name == 'training_confirm':
             journal = self.case.journal
-            self.case.assertTrue(journal.path.is_file() or journal.for_module('training').path.is_file())
+            self.case.assertTrue(journal.has_pending() or journal.for_module('training').has_pending())
             self.claims[self.target] = self.claims.get(self.target, 0)+1
             self.energy -= 30
             if self.unclear == (self.target, self.claims[self.target]):
@@ -829,7 +829,7 @@ class QueueRunTests(unittest.TestCase):
         game = FakeGame(self)
         self.run_queue([item(B, 1)], game=game)
         self.assertEqual((game.moves, game.sessions), ([], []))
-        self.assertIn('待核验', self.report.stop)
+        self.assertIn('未确认', self.report.stop)
 
     def test_adjacent_same_target_continues_at_entrance_with_checked_balance(self):
         result = self.run_queue([item(A, 1), item(A, 1), item(B, 1)])
@@ -1080,7 +1080,7 @@ class StandaloneQueueTaskTests(display.StandaloneTrainingDisplayTests):
         self.assertEqual(info[tr.VERIFIED], '0/2')
         self.assertEqual(info[tr.STOP], '第 1 项：领取结果未明')
         self.assertIn('2. 日常筹备·资金筹集：未开始', info[tq.RESULT])
-        self.assertIn('｜提交结果不明：', info['结果'])  # #149：异常停止也写明结果，不写成已完成
+        self.assertIn('没看清结果，本轮跳过', info['结果'])  # #149：异常停止也写明结果，不写成已完成
 
 
 @unittest.skipIf(tr is None or not HAS_OK, '需要 NumPy 与 OK 运行库')

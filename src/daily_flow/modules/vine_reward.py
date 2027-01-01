@@ -9,7 +9,10 @@ from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.idle_balance import read_idle_balance as _energy
 from src.daily_flow.reconnect import Reconnected
 from src.daily_flow.reward_budget import claim_allowed
-from src.daily_flow.reward_result import NOT_SUBMITTED, PENDING, VERIFIED, Claim
+from src.daily_flow.reward_result import (
+    NOT_SUBMITTED, PENDING, VERIFIED, Claim, ClaimClick, ReceiptTimeout, log_mismatch, receipt_frames,
+    RECEIPT_SECONDS as RECEIPT_SECONDS,
+)
 
 NEEDS = ('vine_reward_claim', 'vine_reward_preview', 'vine_reward_coin')
 COST = 5            # 每份奖励的空闲行程。「领取次数」按份数授权，一次可领多份（#230）
@@ -19,7 +22,9 @@ MINUS_AREA = (792, 521, 799, 528)
 STABLE_SECONDS = 5  # 结算淡入时只看新画面，慢机器每张约需 0.4 秒。
 REREADS = 3         # 写记录后，点击前复核缺失读数的次数上限。
 # 从首次读数到核验回执之间，允许空闲行程自然恢复的点数。
-REGEN = 1
+REGEN = reward_budget.TRIP_REGEN
+# 与旅馆领奖的 10 秒窗口一致，也容纳旧逻辑在慢机器上每帧约 0.4 秒识别加 0.1 秒等待的耗时。
+RECEIPT_POLL = .1
 # 到账页的道具数量、金币图标和免费退出按钮。
 AMOUNT_BOX, COIN_BOX, EXIT_BOX = (894, 578, 1032, 633), (856, 436, 1071, 603), (595, 948, 811, 1020)
 MISMATCH = -1       # 到账道具数量读到了数字，但不是整份数
@@ -78,12 +83,12 @@ class Reward:
 
 
 class RewardUncertain(RuntimeError):
-    """已写待核记录并交给输入驱动，但未核验到账。记录保留，不重发。"""
+    """已写操作回执并交给输入驱动，但未核验到账。记录保留，不重发。"""
     stage = PENDING
 
     def __init__(self, detail, note=''):
         self.reason, self.detail = 'receipt', detail
-        super().__init__(f'红藤领奖结果不明（{PENDING}：{detail}），保留待核记录，不重发；本笔行程消耗未确认{note}')
+        super().__init__(f'红藤领奖结果不明（{PENDING}：{detail}），本轮不重发；本笔行程消耗未确认{note}')
 
 
 def _unsent(reason, note=''):
@@ -205,7 +210,7 @@ def share_minus(frame):
 def read_reward(frame, task, hit, *, why=None, many=False):
     """返回 Reward 或 None。why 为列表时，返回 None 前追加一个 REASONS 原因代码；
     额外的诊断识别只在 why 给出且原判断未通过时进行，不改变原读取顺序和返回值。
-    many 为真（刚提交了多份）时，到账道具数量不是单份 5000 也返回，由调用方核对；
+    many 为真时也返回非 5000 的到账数量，让领取后的核对区分没读到和读错；
     到账页证据不全但读到了数量时返回 state 为 'amount' 的读数，只能用来发现矛盾。"""
     value = _read_page(frame, task, hit, why, many)
     if many and value is None:
@@ -299,7 +304,9 @@ def _read_page(frame, task, hit, why, many):
             if ''.join(amount) == str(AMOUNT):
                 return Reward('paid', title, energy, cap)
             if many:
-                return Reward('paid', title, energy, cap, shares=_paid_shares(amount))
+                # 单份只接受上面精确的 5000。带逗号或乘号的写法不能作为单份到账证据。
+                shares = _paid_shares(amount)
+                return Reward('paid', title, energy, cap, shares=MISMATCH if shares == 1 else shares)
     if reason is None:
         reason = 'unstable' if coin else ('energy' if energy < COST else 'unknown')
     return miss(reason)
@@ -376,7 +383,7 @@ class _MinusStopped(Exception):
 
 
 def _reduce(task, native, observe, check, view, goal, enabled):
-    """逐次点「－」把份数减到 goal，返回最终稳定读数、调整失败原因或未提交结果。不涉及消费，不写待核记录。
+    """逐次点「－」把份数减到 goal，返回最终稳定读数、调整失败原因或未提交结果。不涉及消费，不写操作回执。
 
     每次点击前复核读数未变；点击后须在新画面上恰好少一份，标价、总数和行程都对得上，再点下一次。
     最多点 view.shares-goal 次，读到 goal 就停，不会多点。"""
@@ -459,7 +466,7 @@ def leave_unpaid(task, native, journal, read_frame, matcher, guard):
             previous = now
             task.sleep(.2)
 
-    found = stable('skip', 'exit', 'leave')
+    found = stable('skip', 'exit', 'leave', 'skip_exit')
     if found != 'skip':
         return '' if found else '未确认「跳过」'
 
@@ -530,7 +537,7 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
     token = journal.begin(plan)
     if not token:
         raise RuntimeError('红藤领奖记录缺失，未提交')
-    # 记录已写入：此后任何异常都按已提交待核验处理，保留记录，不重发。
+    click = ClaimClick()
     detail = '提交过程中断'
     # 空闲行程会自然恢复。从首次读数到核验回执，合计只允许多出 REGEN 点；减少或多出更多都不算。
     risen = 0
@@ -573,9 +580,11 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
             raise RuntimeError(detail)
         while True:
             try:
-                native.click_client('vine_claim', before.point, input_guard)
+                click.send(native, 'vine_claim', before.point, input_guard)
                 break
             except Reconnected:
+                if click.possible:
+                    raise
                 # 悬停复核中断，尚未按下。保留本笔记录，重读两帧，再落位核对第三帧。
                 fresh = observe()
                 if fresh != before or observe() != fresh or _goal(fresh, available) != count:
@@ -585,30 +594,36 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
         detail = REASONS['receipt']
         prior = None
         unread, conflict = 0, False
-        for _ in range(20):
-            task.sleep(.10)
-            # 单份沿用原来的回执规则：只认数量 5000，行程数字没更新也不等；唯一放宽的是自然恢复 1 点。
-            after = observe(**({'many': True} if count > 1 else {}))
-            if after and after.state != 'amount' and after.outcome != before.outcome:
-                detail = '回执与预期不符（胜负）'
-                raise RuntimeError('整局结算或行程扣减不一致')
-            if count > 1 and after and after.state in ('paid', 'amount') and after.shares not in (0, count):
-                # 行程还没更新、或到账页其他证据没读全时也先记下。数字可能还在变化，继续看；但出现过矛盾后，不能再以「没读到数量」核验。
-                conflict = True
-                detail = '到账道具数量与份数不符'
-            if (not after or after.state != 'paid'
-                    or count > 1 and after.cap == before.cap and 0 <= after.energy-before.energy <= REGEN):
-                prior, unread = None, 0         # 还没到账，或行程数字还没更新
+        epoch = recoveries()
+        for after in receipt_frames(task, lambda: observe(many=True), monotonic, RECEIPT_POLL):
+            if recoveries() != epoch:
+                prior, unread, epoch = None, 0, recoveries()
+            if not after:
+                prior, unread = None, 0
                 continue
-            proof = _receipt(after, expected, risen)
-            if proof == 'energy':
-                detail = '回执与预期不符（行程扣减）'
-                raise RuntimeError('整局结算或行程扣减不一致')
+            # 数字淡入、单帧 OCR 错误都只打断连续性。出现冲突后不能只凭扣减确认。
+            mismatch = ''
+            if after.state != 'amount' and after.outcome != before.outcome:
+                mismatch = '回执与预期不符（胜负）'
+            elif after.state in ('paid', 'amount') and after.shares not in (0, count):
+                mismatch = '到账道具数量与份数不符'
+            elif after.state == 'paid' and after.cap != before.cap:
+                mismatch = '空闲行程上限不符'
+            elif after.state == 'paid':
+                proof = _receipt(after, expected, risen)
+                if proof == 'energy':
+                    mismatch = '回执与预期不符（行程扣减）'
+            if mismatch:
+                conflict, detail = True, mismatch
+            if mismatch or after.state != 'paid':
+                prior, unread = None, 0
+                continue
             unread = unread+1 if proof == 'unread' else 0
             exact = proof == 'exact' and prior == after
             if exact or (count > 1 and unread >= UNREAD_FRAMES and not conflict):
-                # 即使道具数量吻合，也只能用实读余额核对共享预算，不能抹去自然恢复的差额。
-                if shared is not None and not shared.confirm(token, balance=after.energy, verified=True):
+                if conflict:
+                    log_mismatch(task, detail)
+                if not reward_budget.confirm_trip(shared, token, before.cost, before.energy, after.energy):
                     detail = '空闲行程扣减与共享预算不符'
                     raise RuntimeError(detail)
                 if exact:
@@ -620,7 +635,10 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
                 journal.confirm(token, text)
                 return Claim(before.cost, VERIFIED, 'amount_unread', text)
             prior = after
-        raise RuntimeError('未确认连续两帧的道具与行程回执')
+        raise ReceiptTimeout(detail, count)
     except Exception as error:
+        if click.withdraw(journal, token, shared):
+            token = None  # 停止说明只把仍有记录的这笔列为结果不明。
+            raise
         journal.mark_uncertain(token, f'红藤领奖未核验：{detail}（{type(error).__name__}）')
         raise RewardUncertain(detail) from error

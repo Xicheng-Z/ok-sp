@@ -2,7 +2,7 @@
 from math import dist
 
 from src import task_settings
-from src.daily_flow.journal import DEFAULT_PENDING_PATH
+from pathlib import Path
 from src.tasks import route_actions as page
 from src.daily_flow import minimap_lock, stop_outcome
 from src.daily_flow.modules import herd, herd_goal, herd_routes, street_hunt
@@ -30,7 +30,7 @@ class VisibleRoutes(herd_routes.Routes):
 
 
 class HerdTask(page.RouteActions, CombatTask):
-    route_file = DEFAULT_PENDING_PATH.with_name(herd_routes.FILE)
+    route_file = Path('configs') / herd_routes.FILE
 
     def hidden_areas(self):
         return set(self.route_option('隐藏').split())

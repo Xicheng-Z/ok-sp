@@ -1,7 +1,5 @@
 """只用合成画面和模拟游戏，操作仍经过日常的复读、记录和核验。"""
 import ast
-from datetime import datetime, timedelta
-import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -11,7 +9,7 @@ from unittest.mock import patch
 import numpy as np
 
 from src.daily_flow.actions import ActionGateway, WindowLeaseManager
-from src.daily_flow.contracts import ActionPlan, ModuleStatus
+from src.daily_flow.contracts import ModuleStatus
 from src.daily_flow.failure import known_cause
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules import pc_ui
@@ -22,6 +20,7 @@ from src.daily_flow.modules.reward_ui import CLOSE, ESC, HOME, MENU, OVERLAY, PC
 from src.daily_flow.report import display_reason
 from src.daily_flow.window_retry import INTERRUPTIONS, hard_stop
 from src.log_overlay import translate
+from tests.test_pending_records import snapshot
 
 WORLD = page(HOME)
 FIRST = page(MENU, (Target('rep_entry', (960, 210)), Target('menu_arrow', (1680, 518))), (38,))
@@ -45,10 +44,18 @@ class MenuRun(unittest.TestCase):
         INTERRUPTIONS.clear()
         self.addCleanup(INTERRUPTIONS.clear)
 
-    def play(self, module, *screens, keep=False, late=0, stop=''):
+    def play(self, module, *screens, keep=False, late=0, stop='', deadline=None):
         self.sent, records = [], []
         journal = self.journal = self.root.for_module(module.mode)
-        task = SimpleNamespace(info_set=lambda *_: None, sleep=lambda _: None)
+        self.now = 0.
+
+        def sleep(seconds):
+            self.now += seconds
+
+        task = SimpleNamespace(info_set=lambda *_: None, sleep=sleep)
+        gateway = ActionGateway(task, journal)
+        gateway.clock = lambda: self.now
+        gateway.deadline = deadline
         screens = iter(screens)
         current = next(screens)
 
@@ -59,21 +66,189 @@ class MenuRun(unittest.TestCase):
             if late and self.sent and self.sent[-1] == CLOSE:
                 late -= 1
                 return GOT
-            return current
+            return next(current) if hasattr(current, '__next__') else current
 
         def send(key, targets):
             nonlocal current
             if key != ESC:
-                record = json.loads(journal.path.read_text(encoding='utf8'))
+                record = snapshot(journal)
                 records.append(CLOSE if record.get('overlay_close_attempted') else record['target_key'])
             self.sent.append(key)
             current = next(screens, current)
 
         with WindowLeaseManager().acquire() as lease:
             result = module(Profile(execution_scope=PC)).execute(
-                task, lease, ActionGateway(task, journal), SimpleNamespace(send=send), read, keep_menu=keep)
+                task, lease, gateway, SimpleNamespace(send=send), read, keep_menu=keep)
         self.assertEqual(records, [key for key in self.sent if key != ESC])
         return result
+
+    def test_two_empty_views_across_missing_ocr_then_recheck_before_escape(self):
+        gap = Snapshot(UNREAD, payload=('成就', '漏字'))
+        frames = iter([GONE, gap, gap, GONE, gap, GONE])
+        result = self.play(AchievementModule, FIRST, OTHER, frames, OTHER, FIRST, keep=True)
+        self.assertTrue(result.returned_menu)
+        self.assertEqual(self.sent, ['menu_arrow', 'achievement_entry', ESC, 'menu_back'])
+        gap = Snapshot(UNREAD, payload=('履迹', '漏字', 38, 38))
+        frames = iter([level(), gap, level(), level()])
+        result = self.play(ReputationModule, FIRST, frames, FIRST, keep=True)
+        self.assertTrue(result.returned_menu)
+        self.assertEqual(self.sent, ['rep_entry', ESC])
+
+    def test_empty_gap_never_confirms_a_click_or_bridges_a_different_page(self):
+        gap = Snapshot(UNREAD, payload=('成就', '漏字'))
+        for previous, unread in ((READY, gap), (GONE, GOT), (GONE, Snapshot(UNREAD, payload=('成就',))),
+                                 (level(ready=True), gap), (level(), Snapshot(UNREAD, payload=('履迹', '漏字', 38, 37)))):
+            self.assertFalse(AchievementModule.empty_gap(previous, unread))
+        frames = iter([READY, gap, READY, GONE, GONE, GONE])
+        result = self.play(AchievementModule, FIRST, OTHER, frames, OTHER, FIRST, keep=True)
+        self.assertTrue(result.returned_menu)
+        self.assertNotIn('achievement_claim', self.sent)
+
+    def test_ready_achievement_rereads_only_before_dispatch(self):
+        gap = Snapshot(UNREAD, payload=('成就',))
+        frames = iter([READY, READY, gap, READY, READY, READY])
+        result = self.play(AchievementModule, OTHER, frames, GOT, GONE, OTHER, FIRST, keep=True)
+        self.assertEqual(self.sent.count('achievement_claim'), 1)
+        self.assertEqual(result.verified_actions, 1)
+        self.assertTrue(result.returned_menu)
+        frames = iter([READY, READY, gap] + [GONE]*36)
+        self.play(AchievementModule, OTHER, frames, keep=True)
+        self.assertNotIn('achievement_claim', self.sent)
+
+    def test_slow_achievement_recheck_waits_for_two_matches_and_a_fresh_target(self):
+        for missing in (Snapshot(), Snapshot(UNREAD, payload=('成就',))):
+            with self.subTest(missing=missing):
+                reads = []
+
+                def frames():
+                    for view in (READY, READY, missing, READY, READY, READY):
+                        self.now += 3.5
+                        reads.append((list(self.sent), self.journal.has_pending()))
+                        yield view
+
+                result = self.play(AchievementModule, OTHER, frames(), GOT, GONE, OTHER, FIRST, keep=True)
+                self.assertEqual(reads[2:], [(['achievement_entry'], False)] * 4)
+                self.assertEqual(self.sent, ['achievement_entry', 'achievement_claim', CLOSE, ESC, 'menu_back'])
+                self.assertEqual(result.verified_actions, 1)
+                self.assertTrue(result.returned_menu)
+
+    def test_empty_readings_expire_and_restart_after_a_change(self):
+        grey = page(ACHIEVEMENT, payload=('grey',))
+        for module, start, empty, gap, changes in (
+                (AchievementModule, OTHER, GONE, Snapshot(UNREAD, payload=('成就', '漏字')),
+                 (READY, grey, GOT, FIRST, Snapshot(), Snapshot(UNREAD, payload=('成就',)))),
+                (ReputationModule, FIRST, level(), Snapshot(UNREAD, payload=('履迹', '漏字', 38, 38)),
+                 (level(ready=True), level(lower=37), GOT, FIRST, Snapshot(UNREAD, payload=('履迹', '漏字', 38, 37))))):
+            for change in (*changes, '超时'):
+                with self.subTest(module=module.mode, change=change):
+                    def frames():
+                        yield empty
+                        if change == '超时':
+                            self.now += 6
+                            yield gap
+                        else:
+                            yield change
+                        yield empty
+                        yield gap
+                        yield empty
+                        yield empty  # Esc 前必须再读，提前确认会少取一帧
+
+                    reads = frames()
+                    result = self.play(module, start, reads, FIRST, keep=True)
+                    self.assertEqual(result.status, ModuleStatus.SKIPPED_NO_WORK, result.note)
+                    self.assertEqual(list(reads), [])
+                    entry = 'rep_entry' if module is ReputationModule else 'achievement_entry'
+                    self.assertEqual(self.sent, [entry, ESC])
+
+    def test_empty_gap_cannot_hide_targets_or_confirm_receipts(self):
+        gap = Snapshot(UNREAD, payload=('成就', '漏字'))
+        self.assertFalse(AchievementModule.empty_gap(GONE, Snapshot(UNREAD, READY.targets, gap.payload)))
+        frames = iter([GONE, gap] * 22)
+        result = self.play(AchievementModule, OTHER, READY, GOT, frames)
+        self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
+        self.assertEqual((result.verified_actions, self.sent.count('achievement_claim')), (0, 1))
+        self.assertTrue(self.journal.has_pending())
+
+    def test_grey_and_locked_need_two_matching_reads_and_a_fresh_exit(self):
+        for module, start, empty, gap, entry in (
+                (AchievementModule, OTHER, page(ACHIEVEMENT, payload=('grey',)),
+                 Snapshot(UNREAD, payload=('成就', '漏字')), 'achievement_entry'),
+                (ReputationModule, FIRST, page(REPUTATION, payload=('locked', 38, 39)),
+                 Snapshot(UNREAD, payload=('履迹', '漏字', 38, 39)), 'rep_entry')):
+            with self.subTest(module=module.mode):
+                frames = iter([empty, gap, empty, gap, empty])
+                result = self.play(module, start, frames, FIRST, keep=True)
+                self.assertEqual((result.status, self.sent), (ModuleStatus.SKIPPED_NO_WORK, [entry, ESC]))
+                frames = iter([empty, gap, empty, GOT] + [empty] * 16)
+                result = self.play(module, start, frames, keep=True)
+                self.assertEqual((result.status, self.sent), (ModuleStatus.FAILED, [entry]))
+                self.assertFalse(self.journal.has_pending())
+
+    def test_change_at_any_presend_check_cancels_the_claim_even_if_it_reappears(self):
+        moved = page(ACHIEVEMENT, (Target('achievement_claim', (1523, 990)),), ('ready',))
+        for module, start, ready, gap, changes in (
+                (AchievementModule, OTHER, READY, Snapshot(UNREAD, payload=('成就',)),
+                 (GONE, moved, GOT, FIRST, Snapshot(targets=READY.targets), Snapshot(UNREAD, payload=('履迹',)))),
+                (AchievementModule, OTHER, READY, Snapshot(),
+                 (GONE, moved, GOT, FIRST, Snapshot(payload=('弹窗',)))),
+                (ReputationModule, FIRST, level(ready=True), Snapshot(UNREAD, payload=('履迹', '按钮漏字', 38, 38)),
+                 (level(), level(37, True), GOT, FIRST, Snapshot(), Snapshot(UNREAD, payload=('成就',))))):
+            for change in changes:
+                for prefix in ([], [gap, ready], [gap, ready, ready]):
+                    with self.subTest(module=module.mode, change=change, prefix=len(prefix)):
+                        self.root = ActionJournal()
+                        frames = iter([ready, ready, *prefix, change] + [ready] * 20)
+                        result = self.play(module, start, frames, GOT, keep=True)
+                        self.assertEqual(self.sent, ['rep_entry' if module is ReputationModule else 'achievement_entry'])
+                        self.assertFalse(self.journal.has_pending())
+                        self.assertEqual(result.status, ModuleStatus.FAILED)
+
+    def test_claim_rechecks_share_the_original_action_and_round_deadlines(self):
+        gap = Snapshot(UNREAD, payload=('成就',))
+        for deadline, delay in ((None, 16.), (1., 1.)):
+            with self.subTest(deadline=deadline):
+                self.root = ActionJournal()
+                def frames():
+                    yield READY
+                    yield READY
+                    yield gap
+                    self.now += delay
+                    yield from [READY] * 12
+
+                result = self.play(AchievementModule, OTHER, frames(), GOT, deadline=deadline)
+                self.assertEqual(self.sent, ['achievement_entry'])
+                self.assertFalse(self.journal.has_pending())
+                self.assertEqual(result.status, ModuleStatus.FAILED)
+
+    def test_persistent_ocr_loss_is_bounded_before_press(self):
+        gap = Snapshot(UNREAD, payload=('成就',))
+        for missing in ([Snapshot()] * 30, [gap] * 30, [gap, READY, READY] * 3 + [READY] * 10):
+            with self.subTest(missing=missing[:2]):
+                self.root = ActionJournal()
+                frames = iter([READY, READY, *missing])
+                result = self.play(AchievementModule, OTHER, frames, GOT)
+                self.assertEqual(self.sent, ['achievement_entry'])
+                self.assertEqual(result.status, ModuleStatus.FAILED)
+                self.assertFalse(self.journal.has_pending())
+                self.assertLess(self.now, 5)
+
+    def test_stop_during_claim_recheck_never_reaches_the_driver(self):
+        for reason in ('F10', '人工接管', '窗口身份变化'):
+            with self.subTest(reason=reason):
+                INTERRUPTIONS.clear()
+
+                def frames():
+                    yield READY
+                    yield READY
+                    yield Snapshot(UNREAD, payload=('成就',))
+                    yield READY
+                    raise hard_stop(reason)
+
+                result = self.play(AchievementModule, OTHER, frames())
+                self.assertEqual(self.sent, ['achievement_entry'])
+                self.assertEqual(INTERRUPTIONS.hard_stop, reason)
+                self.assertFalse(self.journal.has_pending())
+                self.assertEqual(result.status, ModuleStatus.FAILED)
 
     def test_shared_menu_exit_retries_once(self):
         rep = self.play(ReputationModule, FIRST, level(), FIRST, FIRST, WORLD)
@@ -205,24 +380,6 @@ class MenuRun(unittest.TestCase):
             self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
             self.assertEqual(len(self.sent), 2)
             self.assertTrue(self.journal.has_pending())
-
-    def test_yesterday_is_still_locked(self):
-        for module, name, key in ((ReputationModule, REPUTATION, 'rep_claim'),
-                                  (AchievementModule, ACHIEVEMENT, 'achievement_claim')):
-            journal = self.root.for_module(module.mode)
-            yesterday = (datetime.now().astimezone()-timedelta(days=1)).isoformat(timespec='seconds')
-            with patch('src.daily_flow.journal._now', return_value=yesterday):
-                journal.begin(ActionPlan(module.mode, module.mode+'-2', name, key, '核验领取', mutating=True))
-            before = journal.path.read_bytes()
-            result = self.play(module, FIRST)
-            self.assertEqual(self.sent, [])
-            self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
-            self.assertEqual(journal.path.read_bytes(), before)
-            record = self.root.scoped_records()[module.mode]
-            self.assertTrue(record.archivable)
-            self.assertIn(module.title, record.title)
-            self.assertIn(module.title, record.check_hint())
-
 
 def box(text, x, y):
     return SimpleNamespace(name=text, x=x-10, y=y-10, width=20, height=20)
@@ -409,33 +566,20 @@ class MenuVision(unittest.TestCase):
                 rows(*numbers)
                 self.assertEqual(self.rep('已领取', selected=80, bright=40), Snapshot(UNREAD, payload=('履迹',)))
 
-    def test_only_a_unique_ticked_level_resolves_a_lower_claim(self):
-        module = ReputationModule(Profile(execution_scope=PC))
-        match = {'level': '38', 'selected': '36'}
-        reader = module.review_reader(match)('reputation')
-        self.rep('已领取', bright=40)
-        self.marks[698] = True
-        self.words[56, 71] = [box('36', 35, 28)]
-
-        def check():
-            view = pc_ui.read_pc(self.frame, self.task, None, module.mode, read_page=reader)
-            return module.review_reason(view, match)
-
-        ambiguous = pc_ui.read_pc(self.frame, self.task, None, module.mode, read_page=reader)
-        self.assertEqual(ambiguous, Snapshot(UNREAD, payload=('履迹',)))  # 四行都读成了同一等级
-        self.frame[670:726, 1765:1836] = 230
-        original = self.task.ocr
-        self.task.ocr = lambda frame, **opts: ([] if frame.shape[:2] == (56, 71) and not frame.any()
-                                                else original(frame, **opts))
-        self.assertIn('36 级已打勾', check())
-        self.marks.clear()
-        self.assertFalse(check())
-
     def test_no_dim_paid_or_ambiguous_reputation_target(self):
         for labels in (('已领取',), ('未达到该等级',), ('领取', '50'), ('领取', '商城'), ('破幕领取',), ('领取', '领取')):
             self.assertEqual(self.rep(*labels), Snapshot(UNREAD, payload=('履迹',)))
         self.assertEqual(self.rep('领取', bright=50), Snapshot(UNREAD, payload=('履迹',)))
         self.assertEqual(self.rep('领取', selected=39), Snapshot(UNREAD, payload=('履迹',)))
+
+    def test_reputation_ignores_end_diamonds_but_rejects_nearby_digits(self):
+        self.rep('领取')
+        self.words[60, 320] = [box('1', 50, 30), box('领取', 160, 30), box('1', 270, 30)]
+        self.assertEqual(self.read(), level(ready=True))
+        for text in ('1', '100'):
+            with self.subTest(text=text):
+                self.words[60, 320] = [box('领取', 160, 30), box(text, 210, 30)]
+                self.assertEqual(self.read(), Snapshot(UNREAD, payload=('履迹',)))
 
     def ach(self, *buttons, bright=230, alone='一键领取'):
         self.marks.update(achievement_title=True, achievement_total=True)
@@ -447,22 +591,6 @@ class MenuVision(unittest.TestCase):
             self.frame[y-15:y+15, x-80:x+80] = bright
         return self.read('achievement')
 
-    def test_restart_does_not_mistake_unreadable_bright_button_for_gone(self):
-        module = AchievementModule(Profile(execution_scope=PC))
-        reader = module.review_reader({'x': '1520', 'y': '990'})('achievement')
-        self.assertEqual(self.ach(), GONE)
-        self.frame[970:1010, 1420:1620] = 230
-        self.assertEqual(pc_ui.read_pc(self.frame, self.task, None, 'achievement', read_page=reader), Snapshot())
-
-    def test_restart_needs_clear_evidence_at_the_old_button(self):
-        module = AchievementModule(Profile(execution_scope=PC))
-        reader = module.review_reader({'x': '1520', 'y': '990'})('achievement')
-        self.ach()
-        for bright, expected in ((120, UNREAD), (40, ACHIEVEMENT)):
-            self.frame[970:1010, 1420:1620] = bright
-            view = pc_ui.read_pc(self.frame, self.task, None, 'achievement', read_page=reader)
-            self.assertEqual(view.page, expected)
-
     def test_achievement_only_on_overview(self):
         self.assertEqual(self.ach(), GONE)
         for x, y in ((1200, 300), (500, 900), (960, 540)):
@@ -472,10 +600,45 @@ class MenuVision(unittest.TestCase):
         del self.marks['achievement_total']
         self.assertEqual(self.read('achievement'), Snapshot(UNREAD, payload=('成就',)))
 
+    def test_overview_missing_total_requires_a_confirmed_local_read_for_claim(self):
+        self.ach(box('一键领取', 1500, 980))
+        self.words['overview'] = [box('一键领取', 1500, 980)]
+        self.assertIsNone(self.read('achievement').target('achievement_claim'))
+        self.words[106, 224] = [box('达成总数', 56, 26)]
+        self.assertIsNotNone(self.read('achievement').target('achievement_claim'))
+        self.words[106, 224] = [box('成就', 56, 26)]
+        self.assertIsNone(self.read('achievement').target('achievement_claim'))
+
     def test_current_client_calls_the_button_claim_all(self):
         button = box('全部领取', 1752, 988)
         self.assertEqual(self.ach(button), Snapshot(UNREAD, payload=('成就',)))  # 总览和单独看按钮读到的字不一样，不点
         self.assertEqual(self.ach(button, alone='全部领取').target('achievement_claim').point, (1752, 988))
+
+    def test_achievement_ignores_only_end_diamonds_on_local_read(self):
+        self.ach(box('全部领取', 1754, 988), alone='全部领取')
+        label = box('全部领取', 160, 30)
+        left, right = box('1', 50, 30), box('1', 270, 30)
+        for words in ([left, label], [label, right], [left, label, right]):
+            with self.subTest(words=words):
+                self.words[60, 320] = words
+                self.assertEqual(self.read('achievement'), page(
+                    ACHIEVEMENT, (Target('achievement_claim', (1754, 988)),), ('ready',)))
+
+    def test_achievement_price_still_conflicts_after_ready(self):
+        self.ach(box('全部领取', 1754, 988), alone='全部领取')
+        reader = AchievementModule.page_reader('achievement')
+
+        def read():
+            return pc_ui.read_pc(self.frame, self.task, None, 'achievement', read_page=reader)
+
+        self.assertEqual(read().payload, ('ready',))
+        label = box('全部领取', 160, 30)
+        for words in ([label, box('1', 220, 30)], [box('100', 90, 30), label],
+                      [box('1', 50, 30), label, box('60', 230, 30)], [label, box('60', 270, 30)],
+                      [box('全部领取 60', 160, 30)]):
+            with self.subTest(words=words):
+                self.words[60, 320] = words
+                self.assertEqual(read(), Snapshot(payload=('成就', '冲突')))
 
     def test_no_paid_or_ambiguous_achievement_target(self):
         button = box('一键领取', 1500, 980)
@@ -486,12 +649,30 @@ class MenuVision(unittest.TestCase):
         self.assertIsNone(self.ach(box('一键领取', 300, 300)).target('achievement_claim'))
         self.assertEqual(self.ach(button, bright=120), Snapshot(UNREAD, payload=('成就',)))
         self.words.clear()
+        self.assertEqual(self.read('achievement'), Snapshot(UNREAD, payload=('成就', '漏字')))
+        self.words['overview'] = [box('领取', 1500, 980)]
         self.assertEqual(self.read('achievement'), Snapshot(UNREAD, payload=('成就',)))
+        self.assertEqual(self.rep(bright=45), Snapshot(UNREAD, payload=('履迹', '漏字', 38, 38)))
 
     def test_small_price_only_seen_up_close(self):
         self.assertEqual(self.ach(box('一键领取', 1520, 990)), READY)
         self.words[60, 320].append(box('60', 260, 30))
         self.assertEqual(self.read('achievement'), Snapshot(UNREAD, payload=('成就',)))
+
+    def test_partial_popup_or_price_after_ready_blocks_claim_recheck(self):
+        reader = AchievementModule.page_reader('achievement')
+        self.ach(box('一键领取', 1520, 990))
+
+        def read():
+            return pc_ui.read_pc(self.frame, self.task, None, 'achievement', read_page=reader)
+
+        self.assertEqual(read(), READY)
+        for mark in ('obtained', 'close_text'):
+            self.marks[mark] = True
+            self.assertFalse(AchievementModule.claim_gap(READY, read()))
+            del self.marks[mark]
+        self.words[60, 320].append(box('60', 260, 30))
+        self.assertFalse(AchievementModule.claim_gap(READY, read()))
 
     def test_missing_text_with_same_bright_button_is_not_a_receipt(self):
         window = SimpleNamespace(hwnd=3)
@@ -510,7 +691,10 @@ class MenuVision(unittest.TestCase):
         self.ach(box('一键领取', 1520, 990))
         self.assertEqual(read(), READY)
         self.ach()
-        self.assertEqual(read(), Snapshot())
+        self.assertEqual(read(), Snapshot(UNREAD, payload=('成就',)))
+        self.ach(box('一键领取', 1200, 300), bright=60)
+        self.assertEqual(read(), Snapshot(payload=('成就', '冲突')))  # 另一个位置出现灰按钮，原处仍亮，不能确认到账
+        self.ach()
         self.frame[960:1020, 1380:1700] = 30
         self.assertEqual(read(), GONE)
 
@@ -519,9 +703,9 @@ class MenuVision(unittest.TestCase):
         self.words[204, 344] = [box('获得道具', 172, 102)]
         self.assertEqual(self.read(), GOT)
         self.assertEqual(self.read('achievement'), GOT)
-        self.assertEqual(self.read('mail'), Snapshot())
+        self.assertEqual(self.read('mail'), Snapshot(payload=('弹窗',)))
         self.words[204, 344].append(box('购买', 270, 102))
-        self.assertEqual(self.read(), Snapshot())
+        self.assertEqual(self.read(), Snapshot(payload=('弹窗',)))
 
     def test_covered_title_and_conflicting_menu_block_claims(self):
         self.frame[51:81, 108:162] = 110
@@ -535,7 +719,7 @@ class MenuVision(unittest.TestCase):
     def test_only_complete_overlay_can_close(self):
         for mode in ('reputation', 'achievement'):
             self.marks = {'obtained': True}
-            self.assertEqual(self.read(mode), Snapshot())
+            self.assertEqual(self.read(mode), Snapshot(payload=('弹窗',)))
             self.marks['close_text'] = True
             self.assertEqual(self.read(mode), GOT)
 

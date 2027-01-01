@@ -1,5 +1,4 @@
 """活动共享的单笔领取预算检查；每个玩法仍自行核验页面和费用。"""
-from datetime import datetime, timezone
 from time import monotonic
 
 
@@ -11,6 +10,21 @@ def claim_allowed(config, budget, cost, *, max_count=10):
 
 
 IDLE_MAX_CLAIMS = 15  # 每次运行最多花 300 点，每笔 20 点。
+
+
+TRIP_REGEN = 1
+
+
+def confirm_trip(budget, token, cost, before, after):
+    """只在玩法已确认回执时调用。精确扣减保存余额，恢复 1 点时按标价扣预算。"""
+    gain = after - (before - cost)
+    if gain not in (0, TRIP_REGEN):
+        return False
+    if budget is None:
+        return True
+    if gain:
+        return budget.confirm_charge(token, cost, verified=True)
+    return budget.confirm(token, balance=after, verified=True)
 
 
 def idle_limit(config):
@@ -33,7 +47,7 @@ def _points(value):
 
 
 def available_energy(balance, reserve, shared):
-    """单项与共享预留都从实读余额算，同时受剩余额度和待核锁约束。"""
+    """单项与共享预留都从实读余额算，同时受剩余额度和本轮限制约束。"""
     available = max(0, balance - reserve)
     return shared.available(balance=balance, authorized=available) if shared is not None else available
 
@@ -68,7 +82,7 @@ class ResourceBudget:
     def blocked(self, cost, *, balance, authorized):
         """返回本笔未能消费的原因，留在本轮摘要中。"""
         if self.pending or self.journal_locked:
-            reason = '上笔消费待核验'
+            reason = '上笔消费未确认'
         elif not _points(cost) or not cost or not _points(authorized) or cost > authorized:
             reason = '单项授权不足'
         elif not _points(balance):
@@ -77,10 +91,6 @@ class ResourceBudget:
             return self._shortfall(cost, balance)
         self.last_block = reason
         return reason
-
-    def set_aside(self, cost):
-        """上一轮没看清的那一笔可能已经花掉，先从本轮上限里扣掉。不算核验消耗。"""
-        self._limit = max(0, self._limit - cost)
 
     def _shortfall(self, cost, balance):
         reason = ''
@@ -94,7 +104,7 @@ class ResourceBudget:
     def exhausted(self, cost, balance=None):
         """共享额度或预留已确认不够付这一笔时返回原因，可以正常收尾；否则为空，照原来的规则处理。
 
-        有待核记录、价格不明、余额本来就不够时都不算。没有余额读数时只看额度。"""
+        有操作回执、价格不明、余额本来就不够时都不算。没有余额读数时只看额度。"""
         if (self.pending or self.journal_locked or not _points(cost) or not cost
                 or balance is not None and (not _points(balance) or balance < cost)):
             return ''
@@ -119,7 +129,7 @@ class ResourceBudget:
 
     @property
     def remaining(self):
-        """账面剩余，存在待核记录时不可用于判断能否消费。"""
+        """账面剩余，存在操作回执时不可用于判断能否消费。"""
         return self._limit - self.spent
 
     @property
@@ -133,7 +143,7 @@ class ResourceBudget:
         return max(0, min(authorized, self.remaining, balance - self._reserve))
 
     def begin(self, token, cost, *, balance, authorized):
-        """写入待核记录后、提交前绑定其唯一 token。拒绝时不得提交。"""
+        """写入操作回执后、提交前绑定其唯一 token。拒绝时不得提交。"""
         if (not isinstance(token, str) or not token.strip() or token in self._entries
                 or not _points(cost) or not 0 < cost <= self.available(balance=balance, authorized=authorized)):
             return False
@@ -142,7 +152,7 @@ class ResourceBudget:
         return True
 
     def withdraw_unsent(self, token):
-        """仅在原待核记录已确认未派发且成功撤回后，同步撤回本次占用。"""
+        """仅在原操作回执已确认未派发且成功撤回后，同步撤回本次占用。"""
         if self.pending and self.pending == token:
             del self._entries[token]
             self._pending = None
@@ -173,7 +183,7 @@ class ResourceBudget:
         return True
 
     def snapshot(self):
-        """供续跑保存的纯数据。不能替代待核记录、账号和周期检查。"""
+        """供续跑保存的纯数据。不能替代操作回执、账号和周期检查。"""
         return {'limit': self._limit, 'reserve': self._reserve,
                 'entries': [[token, *entry] for token, entry in self._entries.items()]}
 
@@ -206,13 +216,6 @@ DEFAULTS = {ENABLED: False, **dict.fromkeys(MAXIMUM, 0)}
 CONFIG_TYPE = {ENABLED: {'sub_configs': {True: list(MAXIMUM)}},
                **{key: {'min': 0, 'max': top} for key, top in MAXIMUM.items()}}
 DESCRIPTION = '上限为 0 时不消费，仍需各任务授权。预留按最新余额核对。'
-
-
-def _same_day(when):
-    """和现在是不是同一个游戏日；分不清的（凌晨 4 点那一小时）算是。"""
-    from src.daily_flow.checkpoint_identity import local_cycle
-    days = local_cycle(when), local_cycle(datetime.now(timezone.utc))
-    return not all(days) or days[0] == days[1]
 
 
 class SharedBudget:
@@ -263,27 +266,6 @@ class SharedBudget:
     def idle_trip_remaining(self):
         return self.idle_trip.remaining
 
-    def carry(self, journal):
-        """今天早些时候收起来、还没核对的也接着留着：连着重新开始几次，剩余额度都一样，不会退回原来的上限。"""
-        records, unsure = journal.filed_today(_same_day)
-        notes = [f'今天收起来的{record.title}还没核对，' + self.set_aside(record) for record in records]
-        for name, account in {self._account(kind) for kind in unsure}:
-            account.set_aside(account.remaining)
-            notes.append(f'今天收起来的记录有一份缺了结果或对不上，算不准可能花了多少{name}，这一轮不再花共享的{name}额度。')
-        return notes
-
-    def _account(self, kind):
-        from src.daily_flow.journal import affects
-        return ('精力', self.energy) if affects(kind, 'training') else ('空闲行程', self.idle_trip)
-
-    def set_aside(self, record):
-        """同一个游戏日里重新运行，上一轮可能花掉的点数仍占着这次的上限。隔天的不扣。返回要写进结果的一句话。"""
-        if not record.cost or not _same_day(datetime.fromisoformat(record.created_at)):
-            return ''
-        name, account = self._account(record.kind)
-        account.set_aside(record.cost)
-        return f'{name}共享上限先扣掉这 {record.cost} 点，这一轮还能用 {account.remaining} 点。'
-
     def check_records(self, journal):
         # ActionJournal 已按资源关联同类模块，包含此前中断遗留的待核记录。
         self.energy.journal_locked = journal.for_module('training').has_pending()
@@ -293,7 +275,7 @@ class SharedBudget:
         for name, account in (('精力', self.energy), ('空闲行程', self.idle_trip)):
             note = f'{name}已核验消耗 {account.spent}，剩余额度 {account.remaining}，预留 {account.reserve}'
             if account.pending or account.journal_locked:
-                note += '，有待核验消费，剩余额度已锁定'
+                note += '，有未确认消费，剩余额度已锁定'
             elif account.last_block:
                 note += '，跳过原因：' + account.last_block
             yield note

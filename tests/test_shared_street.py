@@ -1,4 +1,4 @@
-"""模拟领奖窗口与城中动向，使用真实的待核记录和共享预算。"""
+"""模拟领奖窗口与城中动向，使用真实的操作回执和共享预算。"""
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -33,7 +33,6 @@ class SharedStreetTests(sim.Records):
         self.run_hunt.claim(price, self.street.button)
 
     def test_receipts_charge_each_price_and_stop_before_an_extra_record(self):
-        self.enterContext(patch("src.daily_flow.journal.time.time_ns", return_value=1766275200123456789))
         self.claim(10)
         self.claim()
         self.assertEqual(self.budget.spent, 30)
@@ -76,6 +75,29 @@ class SharedStreetTests(sim.Records):
         self.assertEqual(self.budget.spent, 20)
         self.assertFalse(self.pending.has_pending())
 
+    def test_reconnect_between_city_balances_requires_a_new_pair(self):
+        from src.daily_flow import reconnect
+        self.addCleanup(reconnect._recoveries.reset, reconnect._recoveries.set(0))
+        self.street.silent = True
+        balance = sim.street_ui.balance
+        readings = 0
+
+        def read(frame, task, area=None):
+            nonlocal readings
+            if frame.page == 'city' and area is None:
+                readings += 1
+                if readings == 2:
+                    self.street.sleep(40)
+                    reconnect.recovered()
+            return balance(frame, task, area)
+
+        with patch.object(sim.street_ui, 'balance', read):
+            self.claim()
+        self.assertEqual(readings, 3)
+        self.assertEqual(self.street.log.count('claim'), 1)
+        self.assertEqual((self.run_hunt.claimed, self.budget.spent), ([20], 20))
+        self.assertFalse(self.pending.has_pending() or self.budget.pending)
+
     def simulate_recovery(self):
         self.street.silent = True
         original = self.street.on_claim
@@ -102,26 +124,34 @@ class SharedStreetTests(sim.Records):
             self.street.cap = 300
 
         self.street.on_claim = change
-        with self.assertRaisesRegex(RuntimeError, '不重试'):
+        with self.assertRaisesRegex(RuntimeError, '本轮不再尝试'):
             self.claim()
         self.assertEqual((self.street.trips, self.budget.spent), (97, 0))
         self.assertTrue(self.pending.has_pending())
         self.assertTrue(self.budget.pending)
 
     def test_refused_charge_confirmation_keeps_both_records(self):
-        with patch.object(self.budget, 'confirm_charge', return_value=False), self.assertRaisesRegex(RuntimeError, '不重试'):
+        with patch.object(self.budget, 'confirm_charge', return_value=False), self.assertRaisesRegex(RuntimeError, '本轮不再尝试'):
             self.claim()
         self.assertTrue(self.pending.has_pending())
         self.assertTrue(self.budget.pending)
         self.assertEqual(self.street.log.count('claim'), 1)
 
-    def test_one_point_difference_stays_pending_and_cannot_repeat(self):
+    def test_one_point_charges_full_price_two_points_stay_unconfirmed(self):
         self.simulate_recovery()
-        with self.assertRaisesRegex(RuntimeError, '不重试'):
-            self.claim()
-        self.assertTrue(self.pending.has_pending())
-        self.assertTrue(self.budget.pending)
-        self.assertEqual(self.budget.spent, 0)
-        with self.assertRaises(RuntimeError):
-            self.claim()
+        self.claim(20)
         self.assertEqual(self.street.log.count('claim'), 1)
+        self.assertEqual(self.run_hunt.claimed, [20])
+        self.assertEqual((self.budget.spent, self.budget.remaining), (20, 10))
+        self.assertIsNone(self.budget.balance)
+        self.assertFalse(self.pending.has_pending() or self.budget.pending)
+
+        # 在同一轮下一笔独立的 10 点领奖上，再多恢复 1 点，合计 +2。
+        self.simulate_recovery()
+        with self.assertRaisesRegex(RuntimeError, '本轮不再尝试'):
+            self.claim(10)
+        self.assertTrue(self.pending.has_pending() and self.budget.pending)
+        self.assertEqual(self.budget.spent, 20)
+        with self.assertRaises(RuntimeError):
+            self.claim(10)
+        self.assertEqual(self.street.log.count('claim'), 2)

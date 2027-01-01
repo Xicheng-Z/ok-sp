@@ -1601,6 +1601,19 @@ class FlowTests(Records):
                                  end('选的巡逻点走完一圈了', 0, 0, 0, chosen=1, skipped=f'。{spot}在地图上点不开'))
                 self.assertEqual(street.log.count('spot'), 1)
 
+    def test_covered_city_entry_is_not_retried_at_an_old_point(self):
+        street = Street(page='menu')
+        street.shaken = {'street_next'}
+        task = NS(sleep=street.sleep, info_set=lambda *_: None, executor=NS(feature_set=None),
+                  main_page=lambda frame, *_: pc_ui.read_pc(frame).page)
+        with stage(street) as native:
+            run = hunt.HuntRun(task, native, NS(), self.journal, hunt.settings({}), person=street)
+            with patch.object(street_ui, 'onward', lambda *_: (400, 600) if street.shaken else (520, 600)):
+                with self.assertRaisesRegex(RuntimeError, '没有打开高危人员地图'):
+                    run.onward(MENU)
+        self.assertFalse(street.shaken)
+        self.assertEqual(street.log, [])
+
     def test_a_window_covered_for_a_moment_on_the_map(self):
         """点图标时被挡住：等一会儿，认出地图再点。拖的时候被打断：不知道拖到了哪里，不点，放弃这个点。"""
         for name, walked in ('spot', 1), ('drag', 0):
@@ -1788,15 +1801,17 @@ class FlowTests(Records):
                 self.assertFalse(self.journal.has_pending())
 
     def test_a_claim_without_a_receipt_keeps_its_record_and_is_not_repeated(self):
-        street = Street(wolf(SPOTS[0]))
+        street = Street(wolf(SPOTS[0]), wolf(SPOTS[1]), wolf(SPOTS[2]))
         street.silent = street.unpaid = True
-        with self.assertRaisesRegex(RuntimeError, '自动刷狼人领奖结果不明，保留待核验记录，不重试'):
-            self.play(street, **{hunt.CLAIMS: 1})
+        result = self.play(street, **{hunt.CLAIMS: 1, hunt.LIMIT: 2})
+        self.assertIn('已抓到设定的个数', result)
+        self.assertIn('抓到 2 个，领奖 0 次，有 1 次领奖没看清结果', result)
+        self.assertEqual(street.page, 'world')
         self.assertEqual(street.log.count('claim'), 1)
         self.assertIn('自动刷狼人领奖', self.journal.for_module('street').pending_message())
         self.assertTrue(self.journal.coffee_reward().has_pending())
         self.assertFalse(self.journal.has_pending())
-        with self.assertRaisesRegex(RuntimeError, 'daily-pending-street'):
+        with self.assertRaisesRegex(RuntimeError, '自动刷狼人领奖没看清结果，本轮跳过'):
             self.play(street, **{hunt.CLAIMS: 1})
         self.assertEqual(street.log.count('claim'), 1)
 
@@ -1815,8 +1830,10 @@ class FlowTests(Records):
                         Street.on_claim(street, point)
                         street.cap = 300
                     street.on_claim = claim
-                    with self.assertRaisesRegex(RuntimeError, '结果不明'):
-                        self.play(street, **{hunt.CLAIMS: 1})
+                    result = self.play(street, **{hunt.CLAIMS: 1})
+                    self.assertIn('领奖 0 次，有 1 次领奖没看清结果', result)
+                    self.assertEqual((street.trips, street.log.count('claim')), (97, 1))
+                    self.assertIn('上限不符', self.journal.for_module('street').current.uncertain)
                     self.assertTrue(self.journal.for_module('street').has_pending())
                 else:
                     self.play(street, **{hunt.CLAIMS: 1})
@@ -1848,14 +1865,14 @@ class TaskTests(Records):
     def start(self, street, child=False, **config):
         from src.tasks import CombatTask, StreetHuntTask as entry
         with stage(street) as native:
-            native.hwnd_window, native.is_child_session = NS(visible_monitors=[]), child
+            native.hwnd_window, native.is_child_session, native.target = NS(visible_monitors=[]), child, 7
             executor = NS(scene=None, feature_set=None, interaction=NS(foreground_input=lambda: native))
             task = entry.StreetHuntTask(executor=executor, app=None)
             task.config = {**task.default_config, **config}
             task.sleep = street.sleep
             self.checked = []
             with (patch.object(CombatTask, 'ActionJournal', lambda: self.journal),
-                  patch.object(entry, 'PlayerInput', lambda: nullcontext(street)),
+                  patch.object(entry, 'PlayerInput', return_value=nullcontext(street)) as listener,
                   patch.object(entry.minimap_lock.battle_mode, 'available', lambda: True),
                   patch.object(entry.minimap_lock, 'rotating', lambda frame: False),
                   patch.object(entry.minimap_lock.battle_mode, 'ensure_simple',
@@ -1864,6 +1881,10 @@ class TaskTests(Records):
                     task.run()
                 except RuntimeError as error:
                     self.assertTrue(child, error)
+                if child:
+                    listener.assert_not_called()
+                else:
+                    listener.assert_called_once_with(foreground_target=native.target)
         return task.info
 
     def test_from_the_start_button_to_the_result(self):

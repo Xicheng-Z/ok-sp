@@ -25,7 +25,6 @@ from src.daily_flow import click_policy
 from src.config import GAME_CLASS, GAME_EXE, child_selected
 from src.daily_flow.actions import default_lease_manager, refused
 from src.daily_flow.camera_turn import check_run, check_view_turn, training_units, turn
-from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
 from src.daily_flow.key_runtime import one_action
 from src.daily_flow.training_aim import (
     aim_sweep_geometry, check_aim_sweep, training_aim_cycle)
@@ -137,8 +136,6 @@ class ChildInputBase:
         self.adapter = adapter
         self.capture = adapter.capture
         self.hwnd_window = adapter.capture.hwnd_window
-        if LOCK.exists():
-            raise RuntimeError("上次领取结果未核实，已阻止重复操作。请先人工核账，见 README。")
         self._estate = estate
         self._lock = threading.RLock()
         self._held_keys = set()
@@ -604,6 +601,8 @@ class ChildInputBase:
                 # Completed/aborted absolute click no longer owns a pending target;
                 # idle guards/screenshots may see the cursor drift during animations.
                 self.point = None
+
+    click_client.tracks_press = True  # once 紧贴实际派发，不能由签名推定。
 
     def _click_client_locked(self, action, x, y, guard, once):
         guard()
@@ -1213,13 +1212,7 @@ class ChildEstateInput(ChildInputBase):
                 elif action in (BONUS, INCOME):
                     if self.pending is not None:
                         raise RuntimeError('上一笔提交尚未核验，未点击。')
-                    # Must be on disk before the press. Any failure leaves the pending marker.
-                    LOCK.parent.mkdir(exist_ok=True)
-                    with LOCK.open("x", encoding="utf8") as f:
-                        self.pending = action
-                        f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + action)
-                        f.flush()
-                        os.fsync(f.fileno())
+                    self.pending = action
                 self._press_call("click", "left", x=client[0], y=client[1], key="left", down_time=.06)
                 return True
             finally:
@@ -1231,8 +1224,6 @@ class ChildEstateInput(ChildInputBase):
             raise RuntimeError("提交与回执不匹配。")
         if self.journal:
             self.journal.confirm(self.token, action)
-        else:
-            LOCK.unlink()
         self.pending = None
 
 

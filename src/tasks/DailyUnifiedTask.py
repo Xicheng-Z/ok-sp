@@ -8,7 +8,7 @@ from ok.task.exceptions import FinishedException, TaskDisabledException
 from ok.ui.qt.kit import icon
 
 from src.daily_flow.actions import ActionGateway, task_input
-from src.daily_flow import battle_mode, color_check, daily_order, extras, free_claim, reward_budget, roam_topup
+from src.daily_flow import battle_mode, color_check, daily_order, extras, reward_budget, roam_topup
 from src.daily_flow.roam_runner import Topup
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.local_profile import load_local_profiles
@@ -26,7 +26,7 @@ from src.daily_flow.modules.daily_training import DailyTraining, DailyTrainingAl
 from src.daily_flow.orchestrator import DailyOrchestrator
 from src.daily_flow.contracts import ModuleResult, ModuleStatus
 from src.daily_flow.daily_checkpoint_runtime import create_recorder_for_task, plan_order_and_digest
-from src.daily_flow.report import (HEADLINE, PENDING_ROW, RESULT_COUNTS, RESULT_PREFIX, display_reason, insert_skipped,
+from src.daily_flow.report import (HEADLINE, RESULT_COUNTS, RESULT_PREFIX, display_reason, insert_skipped,
                                    final_modules, report_failure, result_rows)
 from src.daily_flow.window_retry import INTERRUPTIONS, WindowRetry
 
@@ -354,15 +354,12 @@ class DailyUnifiedTask(BaseSPTask):
             self._daily_simple_confirmed = True
 
     def start_daily(self, lease, gateway, locks, can_return):
-        """从认得的页面退回菜单或大世界。旧记录仍交给原玩法核验。"""
+        """只从已经认出的页面返回。"""
         capture = getattr(self.executor, 'method', None)
         if type(getattr(capture, 'capture_hwnd', None)) is not int or not capture.capture_hwnd:
             return
-        from src.daily_flow.journal import affects, blocks_all_inputs
         from src.daily_flow.mode_prompt import dialog_buttons
-        from src.daily_flow.modules import hotel_free
         from src.daily_flow.modules.go_home import full_page
-        from src.daily_flow.modules.menu_rewards import TURNS, page_turn
         from src.daily_flow.modules.reward_ui import HOME, MENU, NativeRewardDriver, Target
         from src.resolution import normalize_frame
 
@@ -375,15 +372,9 @@ class DailyUnifiedTask(BaseSPTask):
         title = '' if isinstance(start, Target) else start or full_page(frame, self)
         if title is None:
             return
-        hotel = isinstance(start, Target) and start.point == hotel_free.CORNER
-        # 停在这一笔自己的页面上才留给原玩法。别的页看不到它有没有领到，地产和行令随时能再打开看。
-        own = {'履迹': 'reputation', '成就': 'achievement', '邮件': 'mail', '同谋': 'gift'}.get(title)
-        for kind, record in locks.items():
-            theirs = kind == own or hotel and (affects(kind, 'hotel') or kind.startswith('hotel'))
-            if free_claim.previous(gateway.journal, record) or not theirs and not blocks_all_inputs(record):
-                continue
-            if kind not in TURNS or not page_turn(gateway.journal.for_module(kind), record, kind):
-                return
+        # 同轮补做时不擅自离开仍有未确认操作的页面。
+        if locks:
+            return
         with task_input(self) as native:
             driver = NativeRewardDriver(native, self, lease, gateway, allowed_actions=())
             self._return_daily(driver, can_return)
@@ -394,7 +385,7 @@ class DailyUnifiedTask(BaseSPTask):
         def check():
             driver.guard(input_required=True)
             if not can_return():
-                raise RuntimeError('待核验记录与本次回执不匹配，保留原记录。')
+                raise RuntimeError('回执与当前操作不匹配。')
 
         home = DailyHome(self, driver.native, driver.lease, driver.gateway.journal, check)
         return home.run(world_only=world_only)
@@ -425,6 +416,9 @@ class DailyUnifiedTask(BaseSPTask):
 
     def recover_daily(self, next_module, lease, gateway, *, exit_page=None, pending=None, can_return=None):
         from src.daily_flow.loading import Loading, loading_percent
+        from src.daily_flow.modules.esc_retry import settled_after_retry
+        from src.daily_flow.modules.go_home import obstructed
+        from src.daily_flow.modules.menu_rewards import MenuReader, SECOND
         # 先只读确认下一项入口。仅导航时可按已识别的返回键，有待核记录时仍限原来的退出页。
         from src.daily_flow.modules.pc_ui import ENTRY, PENDING_EXIT
         from src.daily_flow.modules.reward_types import same_snapshot
@@ -436,20 +430,32 @@ class DailyUnifiedTask(BaseSPTask):
             return None
         with task_input(self) as native:
             driver = NativeRewardDriver(native, self, lease, gateway, allowed_actions=())
-            read = NativeReader(self, driver, Profile(execution_scope=PC), mode,
-                                page_reader=getattr(next_module, 'page_reader', None))
             if getattr(native, 'is_child_session', False):
                 exit_page = None
+            reader = getattr(next_module, 'page_reader', None)
+            if exit_page and reader is None:
+                reader = MenuReader
+            read = NativeReader(self, driver, Profile(execution_scope=PC), mode, page_reader=reader)
 
             def guard():
                 gateway.journal.assert_clear()
                 expected = {} if pending is None else {pending.kind: pending}
-                if gateway.journal.scoped_records() != expected:
-                    raise RuntimeError('待核验记录与本次回执不匹配，保留原记录。')
+                if not (can_return() if can_return else gateway.journal.orchestration_locks() == expected):
+                    raise RuntimeError('回执与当前操作不匹配。')
                 if INTERRUPTIONS.hard_stop or INTERRUPTIONS.blocked:
                     raise RuntimeError(INTERRUPTIONS.hard_stop or INTERRUPTIONS.blocked)
                 driver.guard(input_required=True)
                 native.clickable()
+
+            def read_after_retry():
+                self.sleep(.15)
+                view = read(exit_page=exit_page)
+                guard()
+                if loader.wait(loading_percent(read.frame, self)) or loader.delay or read.gate.resumed:
+                    return None
+                if view.page in (MENU, SECOND) and obstructed(read.frame, self):
+                    return None
+                return view
 
             previous, exited, presses, looks, loading = None, None, 0, 0, 0
             loader = Loading(self)
@@ -469,6 +475,8 @@ class DailyUnifiedTask(BaseSPTask):
                              and view.target(ENTRY[mode]) is not None else None)
                 if exit_page:
                     guard()
+                    if view.page in (MENU, SECOND) and obstructed(read.frame, self):
+                        return None
                 if loader.wait(loading_percent(read.frame, self)):
                     previous = None
                     continue
@@ -479,18 +487,28 @@ class DailyUnifiedTask(BaseSPTask):
                         loading, previous = loading-1, None
                         self.sleep(.25)
                         continue
-                    if presses >= 3 or view.page not in (PENDING_EXIT, MENU):
+                    if presses >= 3 or view.page not in (PENDING_EXIT, MENU, SECOND):
                         return None
-                    if loader.spent and view.page == exited:
+                    if loader.spent and exited and view.page == exited.page:
                         return None
+                    # 城市地产和城中动向都标作 PENDING_EXIT，换了整页就不是补按。
+                    retry = (exited and view.page == exited.page
+                             and (view.page != PENDING_EXIT or view.payload == exited.payload))
                     if previous and same_snapshot(previous, view):
                         native.send_reward_esc(guard)
-                        exited = view.page
+                        exited = view
                         loader.reset()
                         presses, loading = presses+1, 40
                         previous = None
                         self.sleep(.5)
+                        if retry:
+                            previous = settled_after_retry(read_after_retry, equal=same_snapshot)
+                            if previous is None:
+                                return None
                         continue
+                    if retry:
+                        # 原页还在时留足切页时间，再取新帧决定是否补按。
+                        self.sleep(1.)
                 previous = view if confirmed or exit_page else None
                 looks += 1
                 self.sleep(.15)
@@ -500,15 +518,24 @@ class DailyUnifiedTask(BaseSPTask):
                 return 'home' if here == HOME else 'menu' if here == MENU else None
             return None
 
-    def wait_window_ready(self, lease, gateway):
+    def wait_window_ready(self, lease, gateway, *, pending=None):
         """弹窗或失焦后只读等待：不切前台、不发送输入。窗口连续 2 秒可用才继续。"""
         from src.estate_live import window_ready
+
+        journal = gateway.journal
+        locks = journal.orchestration_locks() if pending is not None else None
 
         def check():
             self.check_runtime()
             lease.assert_valid()
-            if gateway.journal.has_pending() or gateway.expired():
-                raise RuntimeError('有待核验记录或已超时，不再等待')
+            if pending is not None:
+                if (not journal.daily_active or locks.get(pending.kind) != pending
+                        or journal.orchestration_locks() != locks or journal.current not in (None, pending)):
+                    raise RuntimeError('本轮记录变化，停止等待窗口恢复')
+            elif journal.has_pending():
+                raise RuntimeError('存在未确认操作，不再等待')
+            if gateway.expired():
+                raise RuntimeError('已超时，不再等待')
 
         try:
             return WindowRetry(self, check=check).wait(INTERRUPTIONS.probe or window_ready, gateway)
@@ -576,7 +603,8 @@ class DailyUnifiedTask(BaseSPTask):
             bound = None if standalone else capture_daily_game(og)
             self._daily_simple_confirmed = False
             journal = ActionJournal()
-            journal.auto_file = not weekly_only
+            if hasattr(journal, 'hold_for_daily'):
+                journal.hold_for_daily()
             gateway = ActionGateway(self, journal)
             self._window_gateway = gateway
             self.clear_results()
@@ -601,7 +629,7 @@ class DailyUnifiedTask(BaseSPTask):
             orchestrator = DailyOrchestrator(
                 self, modules, gateway, config=config,
                 propagate_exceptions=(FinishedException, TaskDisabledException),
-                on_progress=_on_progress, new_round=True, extra_schedule=schedule if more else None)
+                on_progress=_on_progress, extra_schedule=schedule if more else None)
             report = orchestrator.run()
             last_report = report
             orders = {module.module_id: getattr(module, 'order', 0) for module in modules}
@@ -609,7 +637,7 @@ class DailyUnifiedTask(BaseSPTask):
                        else not more or not report.round_stopped)
             _insert_build_skips(report, getattr(self, '_build_skips', ()), config, orders)
             recorder.on_progress(report)
-            if through and more:
+            if through and more and not report.pending:
                 self.claim_again(config, report, topup=topup)
             if through and topup and not extras.stopped(report):
                 if not more and defer and topup.total is not None and topup.total < roam_topup.TARGET_POINTS:
@@ -657,11 +685,7 @@ class DailyUnifiedTask(BaseSPTask):
                     report.notes.append(f'报告保存失败：{type(error).__name__}')
                     self.log_warning(f'执行报告写入失败：{type(error).__name__}', screenshot=False)
                     return
-            quiet = not report.round_stopped and (
-                report.rechecked and report.overall_status == 'completed' and not report.pending
-                or report.waiting_review and report.overall_status == 'uncertain' and all(
-                    m.status in (ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_COOLDOWN, ModuleStatus.SKIPPED_NO_WORK,
-                                 ModuleStatus.SKIPPED_PENDING, ModuleStatus.UNCERTAIN) for m in report.modules))
+            quiet = report.pending
         finally:
             self.info_set('任务结果', report.summary())
             if quiet and hasattr(og.my_app, 'last'):
@@ -692,7 +716,7 @@ class DailyUnifiedTask(BaseSPTask):
         module = DailyTraining(target)
         with daily_order.aside(daily):
             run = DailyOrchestrator(daily, [module], ActionGateway(daily, self.checkpoint_journal),
-                                    config=settings, new_round=False, propagate_exceptions=(FinishedException, TaskDisabledException)).run()
+                                    config=settings, propagate_exceptions=(FinishedException, TaskDisabledException)).run()
         report.notes += run.notes
         for module_id in run.unconfirmed_modules:
             report.mark_unconfirmed(module_id)
@@ -722,10 +746,10 @@ class DailyUnifiedTask(BaseSPTask):
             return
         if topup and any(module.module_id == 'roam' for module in modules):
             topup.attach(modules)
-        # 补领沿用这轮的日常记录与留档模式，不能另开一套规则。
+        # 补领沿用本轮的内存回执。
         journal = getattr(self, 'checkpoint_journal', None) or ActionJournal()
         with daily_order.aside(self):
-            again = DailyOrchestrator(self, modules, ActionGateway(self, journal), config=config, new_round=False,
+            again = DailyOrchestrator(self, modules, ActionGateway(self, journal), config=config,
                                       propagate_exceptions=(FinishedException, TaskDisabledException)).run()
         fine = ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_NO_WORK
         earlier = {module.module_id for module in report.modules if module.status in fine}
@@ -736,10 +760,6 @@ class DailyUnifiedTask(BaseSPTask):
         report.notes += again.notes
         for module_id in again.unconfirmed_modules:
             report.mark_unconfirmed(module_id)
-        report.rechecked |= again.rechecked
-        if again.waiting_review and not report.pending:
-            report.waiting_review = True
-            report.locks, report.lock_note = again.locks, again.lock_note
         report.action_count += again.action_count
         report.verified_count += again.verified_count
         report.returned_home, report.returned_menu = again.returned_home, again.returned_menu
@@ -763,7 +783,7 @@ class DailyUnifiedTask(BaseSPTask):
         """去掉上一轮的逐项结果，避免本轮未出现的项目残留。"""
         info = getattr(self, 'info', None)
         if isinstance(info, dict):
-            for key in [key for key in info if key in (HEADLINE, RESULT_COUNTS, PENDING_ROW, *estate_assist.RESULTS,
+            for key in [key for key in info if key in (HEADLINE, RESULT_COUNTS, *estate_assist.RESULTS,
                                                       '足迹补满预览', '共享精力预览', '共享行程预览', '共享精力结算', '共享行程结算')
                         or str(key).startswith(RESULT_PREFIX)]:
                 del info[key]

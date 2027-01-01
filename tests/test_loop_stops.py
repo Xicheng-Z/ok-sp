@@ -39,10 +39,10 @@ class LoopStops(unittest.TestCase):
         return stop_outcome.Run.begin(self.journal)
 
     def check_pending(self, journal, shown, token):
-        record = json.loads(journal.path.read_text(encoding='utf8'))
-        self.assertEqual(record['token'], token)
-        self.assertTrue(record['uncertain'])
-        self.assertEqual(shown.record, journal.path.name)
+        record = journal.current
+        self.assertEqual(record.token, token)
+        self.assertTrue(record.uncertain)
+        self.assertEqual(shown.record, record.kind)
         with self.assertRaises(PendingOperationError):
             journal.assert_clear()
 
@@ -91,7 +91,7 @@ class LoopStops(unittest.TestCase):
             nonlocal clicked, token, view
             check()
             sent.append(name)
-            token = json.loads(journal.path.read_text(encoding='utf8'))['token']
+            token = journal.current.token
             clicked = now
             if event == UNCLEAR:
                 interrupt(event)
@@ -132,7 +132,8 @@ class LoopStops(unittest.TestCase):
             self.assertAlmostEqual(now-clicked, 0 if event == UNCLEAR else .08)
             self.assertTrue(receipt.submitted)
             self.check_pending(journal, shown, token)
-            self.assertIn('提交结果不明' if event == UNCLEAR else '已提交待核验', shown.headline())
+            self.assertIn('没看清结果，本轮跳过', shown.headline())
+            self.assertEqual(shown.kind.value, '提交结果不明' if event == UNCLEAR else '已提交未确认')
             self.assertIn(event.rstrip('。'), shown.first)
 
     def test_vine_play_and_discard_interrupted(self):
@@ -239,7 +240,7 @@ class LoopStops(unittest.TestCase):
             nonlocal token
             sent.append(action)
             if action == 'hotel_'+special.REWARD_MULT_SINGLE:
-                token = json.loads(journal.path.read_text(encoding='utf8'))['token']
+                token = journal.current.token
                 interrupt(UNCLEAR)
 
         def chest(frame, *args, **kwargs):
@@ -259,7 +260,7 @@ class LoopStops(unittest.TestCase):
             else:
                 self.fail('住宿激励结果不明后仍在继续')
         self.assertEqual(sent, ['w', 'f', 'combat', 'f', 'hotel_'+special.REWARD_MULT_SINGLE])
-        self.assertIn('住宿激励｜提交结果不明', shown.headline())
+        self.assertIn('住宿激励没看清结果，本轮跳过', shown.headline())
         self.assertIn(UNCLEAR, shown.first)
         self.check_pending(journal, shown, token)
         self.assertEqual(game.taken[-1], game.sent_at[-1])

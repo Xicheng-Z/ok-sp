@@ -1,9 +1,9 @@
-"""ActionGateway.dispatch 在驱动之前失败（#27）、驱动在按下前拒绝（#143）时的待核记录处理。
+"""ActionGateway.dispatch 在驱动之前失败（#27）、驱动在按下前拒绝（#143）时的操作回执处理。
 
 只用临时目录、模拟时钟和记录调用次数的驱动，不碰真实待核文件。
 """
+from tests.test_pending_records import snapshot, next_round
 import importlib.util
-import json
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -97,7 +97,7 @@ class DispatchCase(unittest.TestCase):
             observe_fresh=lambda: (self.view, ('box',)), target_ok=lambda *_: True, **kwargs)
 
     def read_record(self):
-        return json.loads(self.journal.path.read_text(encoding='utf8'))
+        return snapshot(self.journal)
 
 
 class DispatchPendingTests(DispatchCase):
@@ -167,21 +167,6 @@ class DispatchPendingTests(DispatchCase):
         self.assertEqual(len(self.driver.calls), 1)
         self.assertTrue(self.journal.has_pending())
 
-    def test_record_replaced_by_other_token_is_left_untouched(self):
-        other = {'token': 'other:x:1', 'module_id': 'other', 'action_id': 'x',
-                 'target_key': 'X', 'expected_page': 'HOME', 'expected_effect': '',
-                 'created_at': '', 'uncertain': ''}
-
-        def replace(token):
-            self.journal.path.write_text(json.dumps(other), encoding='utf8')
-            self.clock[0] = 2.0
-
-        self.journal.after_begin = replace
-        with self.assertRaisesRegex(RuntimeError, '动作超时'):
-            self.dispatch()
-        self.assertEqual(self.driver.calls, [])
-        self.assertEqual(self.read_record(), other)
-
     def test_record_marked_uncertain_after_begin_is_kept(self):
         def mark(token):
             self.journal.mark_uncertain(token, '外部标记')
@@ -193,36 +178,17 @@ class DispatchPendingTests(DispatchCase):
         self.assertEqual(self.driver.calls, [])
         self.assertEqual(self.read_record()['uncertain'], '外部标记')
 
-    def test_corrupt_record_after_begin_is_kept(self):
-        def corrupt(token):
-            self.journal.path.write_text('{broken', encoding='utf8')
-            self.task.cancelled = True
-
-        self.journal.after_begin = corrupt
-        with self.assertRaises(Cancelled):
-            self.dispatch()
-        self.assertEqual(self.driver.calls, [])
-        self.assertEqual(self.journal.path.read_text(encoding='utf8'), '{broken')
-
     def test_legacy_record_appearing_after_begin_is_never_touched(self):
         def legacy(token):
-            self.journal.legacy_path.write_text('old estate', encoding='utf8')
+            (self.dir/'estate-pending.txt').write_text('old estate', encoding='utf8')
             self.clock[0] = 2.0
 
         self.journal.after_begin = legacy
         with self.assertRaises(RuntimeError):
             self.dispatch()
         self.assertEqual(self.driver.calls, [])
-        self.assertEqual(self.journal.legacy_path.read_text(encoding='utf8'), 'old estate')
-        self.assertTrue(self.journal.has_pending())
-
-    def test_existing_pending_blocks_and_is_kept(self):
-        self.journal.path.write_text('{"token": "old:y:1", "uncertain": ""}', encoding='utf8')
-        before = self.journal.path.read_bytes()
-        with self.assertRaises(PendingOperationError):
-            self.dispatch()
-        self.assertEqual(self.driver.calls, [])
-        self.assertEqual(self.journal.path.read_bytes(), before)
+        self.assertEqual((self.dir/'estate-pending.txt').read_text(encoding='utf8'), 'old estate')
+        self.assertFalse(self.journal.has_pending())
 
     def test_driver_managed_pending_failure_writes_nothing(self):
         # check_runtime 第 4 次调用位于原 begin 之后、驱动之前。
@@ -300,36 +266,6 @@ class WithdrawWarningTests(DispatchCase):
         self.assertIn('存储异常（PermissionError）', logs.output[0])
         self.assert_sanitized(logs.output[0])
 
-    def test_replaced_record_warns_validation_mismatch(self):
-        other = {'token': 'other:x:1', 'module_id': 'other', 'action_id': 'x', 'target_key': 'X',
-                 'expected_page': 'HOME', 'expected_effect': '', 'created_at': '', 'uncertain': ''}
-
-        def replace(token):
-            self.late(token)
-            self.journal.path.write_text(json.dumps(other), encoding='utf8')
-
-        self.journal.after_begin = replace
-        with self.assertLogs('src.daily_flow.actions', 'WARNING') as logs, \
-                self.assertRaisesRegex(RuntimeError, '动作超时'):
-            self.dispatch()
-        self.assertEqual(self.read_record(), other)
-        self.assertIn('校验不符', logs.output[0])
-        self.assert_sanitized(logs.output[0])
-
-    def test_incomplete_record_is_kept(self):
-        def strip(token):
-            self.late(token)
-            record = self.read_record()
-            del record['expected_effect']
-            self.journal.path.write_text(json.dumps(record), encoding='utf8')
-
-        self.journal.after_begin = strip
-        with self.assertLogs('src.daily_flow.actions', 'WARNING') as logs, self.assertRaises(RuntimeError):
-            self.dispatch()
-        self.assertTrue(self.journal.has_pending())
-        self.assertNotIn('expected_effect', self.read_record())
-        self.assertIn('校验不符', logs.output[0])
-
     def test_task_logger_is_used_and_its_failure_cannot_replace_the_exception(self):
         seen = []
         self.task.log_warning = lambda text, screenshot=True: seen.append((text, screenshot))
@@ -343,7 +279,7 @@ class WithdrawWarningTests(DispatchCase):
             raise OSError('日志写入失败')
         self.task.log_warning = broken
         self.clock[0] = 0.0
-        self.journal.path.unlink()
+        next_round(self.journal)
         with patch.object(HookJournal, 'withdraw_unsent', side_effect=OSError('磁盘')), \
                 self.assertRaisesRegex(RuntimeError, '动作超时，禁止新的输入。'):
             self.dispatch()
@@ -388,7 +324,7 @@ class RefusedBeforePressTests(DispatchCase):
         super().setUp()
         INTERRUPTIONS.clear()
         self.addCleanup(INTERRUPTIONS.clear)
-        self.mail, self.legacy = self.dir / 'daily-pending-mail.json', self.journal.legacy_path
+        self.mail, self.legacy = self.dir / 'daily-pending-mail.json', self.dir/'estate-pending.txt'
 
     def refuse(self, driver, kind=WindowTemporarilyBlocked, **kwargs):
         self.driver = driver
@@ -404,7 +340,7 @@ class RefusedBeforePressTests(DispatchCase):
         error = blocked('所选窗口不在前台，已停止输入。')
         with self.assertNoLogs('src.daily_flow.actions', 'WARNING'):
             self.assertIs(self.refuse(Native(others, raises(error))), error)
-        self.assertFalse(self.journal.path.exists())
+        self.assertFalse(self.journal.has_pending())
         self.assertEqual((self.mail.read_bytes(), self.legacy.read_bytes()), (b'{"token": "mail:mail-1:1"}\r\n', b'old'))
         self.assertEqual(sorted(p.name for p in self.dir.iterdir()), [self.mail.name, self.legacy.name])
 
@@ -442,37 +378,12 @@ class RefusedBeforePressTests(DispatchCase):
                 record = self.read_record()
                 self.assertEqual(record['uncertain'], f'发送异常：{type(error).__name__}')
                 self.assertEqual(set(record), {'token', 'module_id', 'action_id', 'target_key', 'expected_page',
-                                               'expected_effect', 'created_at', 'uncertain', 'updated_at'})
-                self.journal.path.unlink()
+                                               'expected_effect', 'uncertain'})
+                next_round(self.journal)
 
     def test_killed_during_the_press_keeps_the_record(self):
         self.refuse(Native(raises(KeyboardInterrupt())), KeyboardInterrupt)
         self.assertEqual(self.read_record()['uncertain'], '')
-
-    def test_changed_record_is_kept_as_it_is_with_a_warning(self):
-        def swap():
-            self.journal.path.write_text(json.dumps({**self.read_record(), 'token': 'other:x:1'}), encoding='utf8')
-
-        def edit():
-            self.journal.path.write_text(json.dumps({**self.read_record(), 'created_at': ''}), encoding='utf8')
-        for name, change in {'被换': swap, '被改': edit, '损坏': lambda: self.journal.path.write_bytes(b'{broken')}.items():
-            with self.subTest(name):
-                error, seen = blocked('目标被遮挡，停止点击。'), []
-                driver = Native(change, lambda: seen.append(self.journal.path.read_bytes()), raises(error))
-                with self.assertLogs('src.daily_flow.actions', 'WARNING') as logs:
-                    self.assertIs(self.refuse(driver), error)
-                self.assertEqual([self.journal.path.read_bytes()], seen)
-                self.assertIn('校验不符', logs.output[0])
-                self.journal.path.unlink()
-
-    def test_storage_error_keeps_the_record_and_the_exception(self):
-        error, before = blocked('目标被遮挡，停止点击。'), []
-        driver = Native(lambda: before.append(self.journal.path.read_bytes()), raises(error))
-        with patch.object(type(self.journal.path), 'unlink', side_effect=PermissionError(13, '拒绝访问')), \
-                self.assertLogs('src.daily_flow.actions', 'WARNING') as logs:
-            self.assertIs(self.refuse(driver), error)
-        self.assertEqual([self.journal.path.read_bytes()], before)
-        self.assertIn('存储异常（PermissionError）', logs.output[0])
 
     def test_closing_the_reward_popup_still_marks_the_claim(self):
         token = self.journal.begin(ActionPlan('signin', 'claim', 'HOME', 'signin_claim', '签到', mutating=True))
@@ -557,7 +468,7 @@ class LiveInputTests(DispatchCase):
                         self.assertEqual((self.keys.events, self.journal.has_pending()), ([], False))
                     else:       # 没轮到，或者光标刚落下时被挡，挪回去再试成功
                         self.assertEqual((len(self.keys.events), self.read_record()['uncertain']), (1, ''))
-                        self.journal.path.unlink()
+                        next_round(self.journal)
             setattr(self, what, None)
             self.assertGreaterEqual(refused, least, (key, what))
 
@@ -581,7 +492,7 @@ class LiveInputTests(DispatchCase):
                     self.lose = self.cover = None
                     self.assertEqual(len(self.keys.events), 1)
                     self.assertEqual(self.read_record()['uncertain'], '发送异常：OSError')
-                    self.journal.path.unlink()
+                    next_round(self.journal)
 
     def test_foreground_post_message_is_refused_before_it_posts(self):
         """同样轮流在每一处出事。投递后不能再核对窗口，否则已发出的记录会被撤回。"""
@@ -601,7 +512,7 @@ class LiveInputTests(DispatchCase):
                     else:
                         post.click.assert_called_once()
                         self.assertEqual(self.read_record()['uncertain'], '')
-                        self.journal.path.unlink()
+                        next_round(self.journal)
             setattr(self, what, None)
             self.assertGreater(refused, 1, what)
         post = Mock()
@@ -676,7 +587,7 @@ class DailyCases:
         game.fail = roam.Refused(3, roam.released_badly)
         report = self.run_daily(game)
         self.assertEqual((game.sent.count('rep_claim'), report.pending), (1, True))
-        self.assertEqual(json.loads(self.path.read_bytes())['uncertain'], '发送异常：OSError')
+        self.assertEqual(game.journal.for_module('reputation').current.uncertain, '发送异常：OSError')
 
 
 @unittest.skipIf(roam.np is None, '需要 NumPy')
@@ -717,45 +628,25 @@ class WithdrawUnsentTests(unittest.TestCase):
         token = self.journal.begin(self.plan)
         self.journal.mark_uncertain(token, '发送异常：OSError')
         self.assertFalse(self.journal.withdraw_unsent(token))
-        self.assertTrue(self.journal.path.exists())
+        self.assertTrue(self.journal.has_pending())
 
-        self.journal.path.unlink()
+        next_round(self.journal)
         claim = ActionPlan('signin', 'claim', 'HOME', 'signin_claim', '签到', mutating=True)
         token = self.journal.begin(claim)
         self.journal.reserve_overlay_close(token, 'signin')
         self.assertFalse(self.journal.withdraw_unsent(token))
-        self.assertTrue(self.journal.path.exists())
+        self.assertTrue(self.journal.has_pending())
 
         self.journal.path.write_text('{broken', encoding='utf8')
         self.assertFalse(self.journal.withdraw_unsent(token))
         self.assertEqual(self.journal.path.read_text(encoding='utf8'), '{broken')
 
-    def test_incomplete_or_extra_fields_are_kept(self):
-        token = self.journal.begin(self.plan)
-        record = json.loads(self.journal.path.read_text(encoding='utf8'))
-        for changed in ({k: v for k, v in record.items() if k != 'created_at'},
-                        {**record, 'updated_at': 'x'}):
-            with self.subTest(keys=sorted(changed)):
-                self.journal.path.write_text(json.dumps(changed), encoding='utf8')
-                self.assertFalse(self.journal.withdraw_unsent(token))
-                self.assertEqual(json.loads(self.journal.path.read_text(encoding='utf8')), changed)
-
-    def test_storage_errors_raise_and_keep_the_record(self):
-        token = self.journal.begin(self.plan)
-        for method in ('read_text', 'unlink'):
-            with self.subTest(method=method), \
-                    patch.object(type(self.journal.path), method, side_effect=PermissionError(13, '拒绝访问')):
-                with self.assertRaises(OSError):
-                    self.journal.withdraw_unsent(token)
-            self.assertTrue(self.journal.path.exists())
-        self.assertTrue(self.journal.withdraw_unsent(token))
-
     def test_never_touches_legacy_estate_record(self):
         token = self.journal.begin(self.plan)
-        self.journal.legacy_path.write_text('old estate', encoding='utf8')
+        (self.dir/'estate-pending.txt').write_text('old estate', encoding='utf8')
         self.assertTrue(self.journal.withdraw_unsent(token))
-        self.assertEqual(self.journal.legacy_path.read_text(encoding='utf8'), 'old estate')
-        self.assertTrue(self.journal.has_pending())
+        self.assertEqual((self.dir/'estate-pending.txt').read_text(encoding='utf8'), 'old estate')
+        self.assertFalse(self.journal.has_pending())
 
 
 if __name__ == '__main__':

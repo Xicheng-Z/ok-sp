@@ -1,4 +1,4 @@
-"""普通箱离线回放。合成图形和提示，输入只记事件，沿用实际地标、跟踪与待核验逻辑。"""
+"""普通箱离线回放。合成图形和提示，输入只记事件，沿用实际地标、跟踪与未确认逻辑。"""
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -47,7 +47,9 @@ class VisualTests(opens.Scene):
 
     def test_not_wired(self):
         self.assertEqual(opens.NotWiredTests.mentions('chest_visual'), set())
-        self.assertEqual(opens.NotWiredTests.mentions('chest_shape'), {'chest_visual.py'})
+        self.assertEqual(opens.NotWiredTests.mentions('chest_shape'), {'chest_visual.py', 'chest_silver.py'})
+        self.assertEqual(opens.NotWiredTests.mentions('chest_silver'), {'chest_site.py'})
+        self.assertEqual(opens.NotWiredTests.mentions('chest_site'), set())
 
     def test_bad_frame_cannot_start_or_resume(self):
         frame = self.scene()[:975]

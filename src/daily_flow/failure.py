@@ -15,6 +15,7 @@ from src.daily_flow.loading import LOAD_TIMEOUT
 from src.daily_flow.menu import TODO_LOCKED
 from src.daily import Observation
 from src.daily_flow.journal import PendingOperationError, classify_block
+from src.daily_flow.reward_result import MISSED_REWARD
 from src.daily_flow.window_retry import UNCLEAR_INPUT
 from src.estate_run import ENTRY_UNSTABLE_NOTE
 from src.gacha import PROBLEMS as GACHA_PROBLEMS
@@ -134,7 +135,7 @@ class Kind(str, Enum):
     CONFLICT = '识别冲突'
     TIMEOUT = '等待超时'
     NOT_SUBMITTED = '未提交'
-    SUBMITTED = '已提交待核验'
+    SUBMITTED = '已提交未确认'
     VERIFIED = '已核验'
     # 以下不属于上面八种，单列以免误说。
     UNCLEAR = '提交结果不明'    # 记录已保留，但没有证据说明操作是否真的发出
@@ -147,10 +148,8 @@ class Kind(str, Enum):
 
 PENDING_KINDS = (Kind.SUBMITTED, Kind.UNCLEAR)
 QUIET_KINDS = (Kind.VERIFIED, Kind.FINISHED)
-NO_RECORD_ACTION = '没有留下待核验记录，重复领取不受保护；先在游戏内核对空闲行程和道具，确认前不要再启动'
-NO_RECORD_DAILY = '没有留下待核验记录，重复领取不受保护；先在游戏内核对奖励和消耗，确认前不要再启动'
-PENDING_ACTION = '想核对就进游戏看一眼到没到账，记录在「待核验记录」里。不用手动归档，下次运行照常做'
-GLOBAL_PENDING_ACTION = '先在游戏内核对，再到主界面左侧「待核验记录」处理这一笔，核对前不要重复领取'
+PENDING_ACTION = '没看清结果，本轮跳过。'
+NO_RECORD_ACTION = NO_RECORD_DAILY = GLOBAL_PENDING_ACTION = PENDING_ACTION
 _ACTIONS = {
     Kind.FOCUS: '把游戏窗口切回前台并移开遮挡，看清停留的画面后再决定是否继续',
     Kind.TAKEOVER: '看清停留的画面，需要继续时再手动启动',
@@ -214,8 +213,12 @@ class Failure:
     def headline(self) -> str:
         """首行：任务、步骤、失败原因、建议操作。"""
         place = ' · '.join(redact(part, 30) for part in (self.task, self.step) if part)
-        also = f'｜另需先核对：{redact(self.also, 80)}' if self.also else ''
-        return f'{place}｜{self.brief()}{also}｜建议：{self.suggestion()}'
+        if self.pending and self.kind not in (Kind.TAKEOVER, Kind.FOCUS, Kind.TIMEOUT):
+            subject = self.step if self.task == '一键日常' and self.step else place
+            if MISSED_REWARD in self.reason:
+                return f'{redact(subject, 70)}，{MISSED_REWARD}，本轮不再领奖。'
+            return f'{redact(subject, 70)}没看清结果，本轮跳过。'
+        return f'{place}｜{self.brief()}｜建议：{self.suggestion()}'
 
     def suggestion(self) -> str:
         if self.notice and self.kind in QUIET_KINDS and not self.pending:
@@ -228,8 +231,8 @@ class Failure:
     def lines(self) -> list[str]:
         rows = [('状态', self.kind.value), ('停在', redact(self.step, 60) or '未确定'), ('原因', redact(self.reason, DETAIL_LIMIT)),
                 ('首次原因', redact(self.first, DETAIL_LIMIT)), ('次数', self.retries),
-                ('另需先核对', redact(self.also, DETAIL_LIMIT)),
-                ('待核验记录', self.record or ''), ('留档', self.notice), ('建议', self.suggestion())]
+                ('另有未确认', redact(self.also, DETAIL_LIMIT)),
+                ('建议', self.suggestion())]
         return [f'{name}：{value}' for name, value in rows if value]
 
     def report(self) -> str:
@@ -245,7 +248,6 @@ class ResultView(Observation):
     hints: tuple[tuple[str, str], ...] = ()
     first: str = ''
     pending: bool = False   # 这次操作可能已发出但没有核验
-    prompted: bool = False  # 随后会有 #143 的受阻提示，详情放进那个窗口
     locked_files: tuple[str, ...] = ()  # 一键日常逐笔列出的记录
 
 
@@ -332,14 +334,12 @@ _KNOWN_PATTERNS = (
      r'|一键日常总超时，停止历练|历练任务达到总超时', _O, '达到总超时', TOTAL_TIMEOUT),
     (r'动作(?:已)?超时，未发送|动作超时，禁止新的输入|点击前复读超时（超过本步时限），本次未(?:发送|点击)', _O,
      '动作准备超时，本次未发送', ''),
-    # 待核验记录写不进、删不掉
-    (r'待核验记录一直被其他程序占用，没能更新，[^；]*', _S, None, ''),
-    (r'待核验记录与本次回执不匹配，保留原记录', Kind.UNCLEAR, None, PENDING_ACTION),
+    (r'回执与当前操作不匹配', Kind.UNCLEAR, None, PENDING_ACTION),
     # 提交前复核
     (r'动作前页面或目标变化，本次未发送|返回前页面变化，本次未发送|点击前地产状态已变化，本次未点击'
      r'|点击前页面或目标变化，本次未点击|咖啡结算或结束提示已变化，停止点击|咖啡订单或选中状态变化，未点击'
      r'|提交前复读与已确认页面不一致，未发送|候选导航路径与当前页面不一致|预期页面状态变化，与提交前确认不一致'
-     r'|行令切页后等级或经验不一致，未提交行录领取|漫游状态冲突或存在待核验记录，已停止'
+     r'|行令切页后等级或经验不一致，未提交行录领取|漫游页面前后不一致或上一步没看清结果，已停止'
      r'|足迹礼盒档位与目标不一致，未点击|漫游计划与当前可见目标不一致，未点击|缺少唯一目标', _C, None, ''),
     (r'提交前复读与已确认页面不一致 (?P<n>\d+) 次，未发送', _C, '提交前复读与已确认页面不一致，未发送', ''),
     # 日常页面识别
@@ -362,13 +362,15 @@ _KNOWN_PATTERNS = (
     (r'(履迹|成就|邮件)页没看清，没有领取', _U, None, ''),
     (r'没有认出能退回大世界的画面|没有退回大世界|退了几页还没有回到大世界', _U, None, RETURN_HOME),
     (r'Esc 后未确认离开原页（已补按 (?P<n>\d+) 次）', _U, '按 Esc 后未确认离开原页', RETURN_HOME),
-    (r'未确认稳定主界面或主菜单的城中动向入口（.*），未发送输入', _U, '未确认主界面或主菜单的城中动向入口，未发送输入',
-     '停在大世界或主菜单后再启动'),
+    (r'未确认稳定主界面或主菜单的城中动向入口（.*战前编队页.*），未发送输入', _S, '游戏可能停在战前编队页，本项没有做任何操作',
+     '按 Esc 退回大世界，然后直接重新启动'),
+    (r'未确认稳定主界面或主菜单的城中动向入口（.*），未发送输入', _U, '没有认出大世界或主菜单，本项没有做任何操作',
+     '看看游戏停在哪一页，退回大世界或打开主菜单，然后直接重新启动'),
     # 每日送礼
     (r'没有回到大世界或主菜单，没去送礼', _U, None, RETURN_HOME),
     (r'传送后没看到[^；]{1,30}(?:的互动选项|，可能在做任务|，旁边的选项是「[^；]*」)|给[^；]{1,30}送礼时没能选中「对话」|连续两人没能对话，停止送礼', _U, None, ''),
     (r'没能选中「对话」|没有打开同谋页|主菜单里没找到「同谋」', _U, None, ''),
-    (r'上次送礼没核实，点左边「待核验」处理后再跑', _N, None, PENDING_ACTION),
+    (r'每日送礼没看清结果，本轮跳过', _N, None, PENDING_ACTION),
     (r'点了「赠送」后回到大世界，没看到剩余次数|没看到剩余次数减少|剩余次数变化不符|「已获得」没有关闭', _S, None, ''),
     # 咖啡工坊与活动导航
     (r'未确认活动画面，停止操作', _U, '启动后未认出活动画面', _COFFEE_START),
@@ -408,12 +410,15 @@ _KNOWN_PATTERNS = (
     (r'当前停在结算页，不重复提交', _N, '停在结算页，未确认是本次完成的营业', '在游戏内处理完结算页，回到营业列表后再启动'),
     (r'奖励或行程未确认(?P<why>(?:（[^）]{1,20}）)?)，(?P<head>已核验领取 \d+/\d+(?:，其中 \d+ 笔道具数量未读清)?)，消耗 \d+ 点空闲行程', _N,
      '领奖按钮、价格或行程未确认{why}，本笔未提交，{head}', '在结算页核对价格和空闲行程，再决定是否手动领取'),
-    (r'咖啡工坊领奖记录缺失，未提交', _N, None, ''),
+    (r'(?:咖啡工坊|自动刷狼人)领奖记录缺失，未提交', _N, None, ''),
+    (r'已到最后一局结算页，本轮不再领奖|本轮结束，已停在可以退出的结算页', Kind.UNCLEAR, MISSED_REWARD, PENDING_ACTION),
+    (r'未确认跳过并退出', _U, None, '请手动退出结算页'),
+    (r'到账提示超过复核时限|未读清到账提示', _O, None, PENDING_ACTION),
     (r'领取次数须为 0 到 \d+ 的整数|末关额外次数须为 0 到 30 的整数', _N, None, SETTINGS),
     (r'旧版其他营业模式的领奖设置未迁移；请先把领取次数设为 0', _N, '旧版营业模式的领奖设置未迁移', '把「领取次数」设为 0 后再启动'),
-    (r'共享精力预算已变化，已停止历练|共享预算设置已变更，已停止本轮|(?:红藤|咖啡)领奖共享预算已变化',
+    (r'共享精力预算已变化，已停止历练|共享预算设置已变更，已停止本轮|(?:红藤|咖啡)领奖共享预算已变化|领奖记录或共享预算已变化，停止本轮',
      _S, None, '确认共享预算设置后再启动'),
-    (r'历练共享预算扣费未核验，不重试|空闲行程扣减与共享预算不符|上笔消费待核验', Kind.UNCLEAR, None, ''),
+    (r'历练共享预算扣费未核验，不重试|空闲行程扣减与共享预算不符|上笔消费未确认', Kind.UNCLEAR, None, ''),
     (r'点「领取」前空闲行程预算、授权或余额变了，没有领，请手动处理|共享额度剩余 \d+，不足 \d+'
      r'|余额 \d+ 扣除 \d+ 后低于预留 \d+|余额未确认|单项授权不足', _N, None, '核对余额、预留与本轮授权'),
     # 共享额度或预留用完（#374）：按设置正常结束，不是故障。
@@ -506,11 +511,11 @@ _KNOWN_PATTERNS = (
     (r'设置页面或按钮已变化，未继续点击', _C, None, ''),
     (r'正在战斗中，请回到大世界或主菜单后执行日常', _N, '正在战斗中', '战斗结束并回到大世界或主菜单后再启动'),
     # 旅馆
-    (r'付费刷新待核验记录缺失，未提交', _N, '付费刷新记录没有写成功，本笔未提交', ''),
-    (r'付费刷新未点击，但待核验记录无法撤回，请人工核对', _N, None, PENDING_ACTION),
-    (r'付费刷新提交结果不明，已保留待核验记录，不重试', Kind.UNCLEAR, None, PENDING_ACTION),
+    (r'无法确认能否付费刷新，未点击', _N, '无法确认能否付费刷新，未点击', ''),
+    (r'没有点击付费刷新，本局不再刷新', _N, None, PENDING_ACTION),
+    (r'付费刷新提交结果不明，本轮不再尝试', Kind.UNCLEAR, None, PENDING_ACTION),
     (r'(?:催化剂|礼宾卡|纪念品)付费刷新(?:费用或次数变化异常|已切换选牌页面|核验超时)：预计剩余 \d+ 次、招待券 \d+ 张；'
-     r'实读剩余 (?:\d+|未确认)、招待券 (?:\d+|未确认)。已保留待核验记录，停止本轮自动输入，不再刷新或继续选牌，请人工核对',
+     r'实读剩余 (?:\d+|未确认)、招待券 (?:\d+|未确认)。本局不再刷新，重新识别后直接选牌',
      Kind.SUBMITTED, None, PENDING_ACTION),
     (r'已点击退房结算页退出，(?:未操作奖励或|住宿激励已领取 \d+ 次，未)重新挑战。(?P<why>' + HOTEL_SHORT + r'，未领取住宿激励)',
      Kind.FINISHED, '已通关退房；{why}', '补充精力后再刷，或关闭自动领取宝箱奖励'),
@@ -577,6 +582,8 @@ _KNOWN_PATTERNS = (
     (r'已读到末房，未核实成功结算或领奖。请检查当前界面', _O, '已到末房，未确认结算画面', '在游戏内核对结算，再决定是否领奖'),
     (r'退出补给商店后未核实房号和选门提示，未重复按 Esc', _O, '已退出补给商店，未确认回到选门画面', ''),
     (r'选牌页没有进展，已停止输入', _O, None, '检查当前选牌页，手动选好后再启动'),
+    (r'地狱厨神点选「(?:食肉者狂欢|减脂沙拉)」后未确认后续对白或事件结果（[^（）]{1,30}）',
+     _U, None, '请先在游戏内手动完成电话事件，看到选门提示后再启动旅馆'),
     (r'事件对白推进后画面未变化，可能选项未识别，请手动处理', _S, None, '查看当前事件选项并手动选择后再启动'),
     (r'未确认旅馆下一步，已停止输入。请检查当前界面', _O, '等待下一步画面超时', ''),
     (r'没有认出现在停在哪个画面，去不了旅馆，已停止。请回到大世界再启动', _U, '没有认出现在停在哪个画面，去不了旅馆', '回到大世界后再启动'),
@@ -786,7 +793,7 @@ _KNOWN_PATTERNS = (
     (r'体力药页精力变化，未使用|用药后精力上限变化，停止补充|精力上限前后不一致，已停止历练', _C, None, '请核对当前精力和上限'),
     (r'体力药页精力或药数对不上（应为 \d+(?:/\d+)?，读到 (?:\d+(?:/\d+)?|None)），未使用', _C, None, '请核对当前精力和体力药数量'),
     (r'(?:已确认回到大世界|周本详情页)，但未读到符合本次消耗 \d+ 的精力扣减（领奖前 \d+，(?:最后读到精力 \d+(?:/\d+)?|未能从右上角读到精力数字)）'
-     r'；不重试、未发送其他输入，已保留待核验记录，需人工核对精力与奖励到账', Kind.SUBMITTED, None, ''),
+     r'；不重试、未发送其他输入，本轮不再消耗精力', Kind.SUBMITTED, None, ''),
     (r'切换历练分类时精力读数变化，未前往|翻页时精力读数变化，未前往|精力读数和上场扣减不符（应剩 .{1,8}），不继续挑战'
      r'|选中难度与最高已解锁档不符', _C, None, '在游戏内核对精力和难度，再决定是否继续'),
     (r'连续挑战未回到本副本入口，不重新传送或接管战斗', _U, None, '手动回到副本入口或大世界，再决定是否继续'),
@@ -873,8 +880,8 @@ _KNOWN_PATTERNS = (
     (r'更换商品后未确认新商品和秘密线索扣款', _O, None, '在本局商店核对商品和秘密线索'),
     (r'已关闭红藤领奖或预算变化|已关闭秘密线索升级', _S, None, '确认设置后再启动'),
     (r'领奖页、价格或行程在点击前变化，未提交', _C, '领奖页、价格或行程在点击前变化', ''),
-    (r'整局结算或行程扣减不一致|升级动画与所选牌型不一致|出现额外确认提示', _C, None, ''),
-    (r'未确认连续两帧的道具与行程回执|未确认库存和退款|缺少牌型升级、空槽或秘密线索差额回执|未确认连续两帧一致的到账画面', _O,
+    (r'空闲行程上限不符|空闲行程扣减不符|到账道具数量不符|升级动画与所选牌型不一致|出现额外确认提示', _C, None, ''),
+    (r'未确认库存和退款|缺少牌型升级、空槽或秘密线索差额回执|未确认连续两帧一致的到账画面', _O,
      '没有在时限内看到结果画面', ''),
     (r'升级期间窗口画面无效', _S, None, RECONNECT),
     (r'已核验出售，(?:替换商品变更，未购买|未核验替换商品买入)', _S, '出售已核验，没有买入替换商品', '在本局商店核对库存和线索，再决定是否继续'),
@@ -929,7 +936,7 @@ _TOPUP_REASONS = tuple((re.compile(pattern), kind, reason, action) for pattern, 
     (r'未打开「允许消耗精力领奖」', _N, None, '到「自动历练」的设置里打开「允许消耗精力领奖」，再启动'),
     (r'历练精力预算不够', _N, None, MORE_BUDGET),
     (r'扣除后低于预留精力', _N, None, LESS_RESERVE),
-    (r'有结果待核验，没有补|足迹有待核验记录|足迹本轮结果未确认，没有补|历练本轮结果未确认，不再补做', _N, None, PENDING_ACTION),
+    (r'有结果未确认，没有补|足迹结果未确认|足迹本轮结果未确认，没有补|历练本轮结果未确认，不再补做', _N, None, PENDING_ACTION),
     (r'没有找到这个任务|任务未完成|本轮已停止|历练已停止|未开始历练', _S, None, ''),
 ))
 _TOPUP = re.compile(r'还差 (?P<gap>\d+) 足迹，(?P<what>刷狼人|打旅馆|速清空闲行程|补做历练|足迹补满)没做成：(?P<rest>.+)', re.S)
@@ -940,7 +947,7 @@ _TYPES = {
     'WindowTemporarilyBlocked': (Kind.FOCUS, '窗口被遮挡或不在前台', ''),
     'RetryExhausted': (Kind.FOCUS, '窗口被遮挡或不在前台，复核后仍未恢复', ''),
     # 出错时可能已点过领取，只凭类型不能说没有提交。
-    'PendingOperationError': (Kind.UNCLEAR, '待核验记录异常，无法确认操作是否已发出', ''),
+    'PendingOperationError': (Kind.UNCLEAR, '无法确认刚才的操作是否已发出', ''),
     'InputUnclear': (Kind.UNCLEAR, UNCLEAR_INPUT, UNCLEAR_ACTION),
     'InputNotSent': (Kind.NOT_SUBMITTED, '子会话没有发出这次操作', '查看是否有遮挡、手动操作或子会话断开，再决定是否继续'),
     'AgentChanged': (Kind.STOPPED, '子会话或 agent 已更换', '确认子会话里没有按住的键，再重新启动任务'),
@@ -990,6 +997,8 @@ def _topup_cause(text) -> Cause | None:
 def known_cause(text) -> Cause | None:
     """按已知原文判断，先整句再逐个分句，取最先出现的一条（首次原因）。认不出返回 None。"""
     text = _TAILS.sub('', str(text or '')[:_INPUT_LIMIT].strip())
+    if MISSED_REWARD in text:
+        return Cause(Kind.UNCLEAR, MISSED_REWARD)
     if not text:
         return None
     lap = _ROUND.match(text)
@@ -1094,7 +1103,7 @@ def _chain(error):
 
 # ---- 咖啡工坊 ----
 def first_cause(origin, stop=None) -> Cause | None:
-    """待核验结果的最初原因：手动停止信号，其次是记录异常之前的那个错误。origin 不含只作包装的异常。"""
+    """未确认结果的最初原因：手动停止信号，其次是记录异常之前的那个错误。origin 不含只作包装的异常。"""
     broken = [error for error in origin if isinstance(error, PendingOperationError)]
     found = stop or next((error_cause(error) for error in origin
                           if not isinstance(error, (PendingOperationError, OSError))
@@ -1123,12 +1132,12 @@ def with_claims(top, claims, record_left) -> 'Failure':
                    also='、'.join([*filter(None, [top.also]), *(f'「{item.step}」{item.kind.value}' for item in claims)]))
 
 
-COFFEE_KEPT = '咖啡工坊领奖结果不明，保留待核验记录，不重试'
+COFFEE_KEPT = '咖啡工坊领奖结果不明，本轮不再尝试'
 # claim_once 点击领奖并看完全部新画面后才写这一句，是「已发出」的唯一证据。
 COFFEE_WAITED = '未确认连续两帧一致的到账画面'
-COFFEE_RECORD = 'daily-pending-coffee.json'
+COFFEE_RECORD = 'coffee'
 COFFEE_NEXT = '想接着打下一关，打开「通关后进入下一关」，从营业列表启动'
-_RECORD_BROKEN = Cause(Kind.STOPPED, '待核验记录在领奖期间被改动或无法读取')
+_RECORD_BROKEN = Cause(Kind.STOPPED, '没能确认这次领奖的结果')
 
 
 def _claim_began(chain) -> bool:
@@ -1171,9 +1180,9 @@ def coffee_result(outcome, info=None, *, hard_stop=None, kept=False, start=()) -
     block = classify_block(str(outcome))
     if block.kind or any(isinstance(error, PendingOperationError) for error in chain[:1]):
         if block.file_name and block.file_name in start:  # 启动时就在，本轮因此没有开始
-            return Failure('咖啡工坊', step, Kind.NOT_SUBMITTED, '已有操作尚未核验，没有继续操作', GLOBAL_PENDING_ACTION,
+            return Failure('咖啡工坊', step, Kind.NOT_SUBMITTED, '本轮已跳过此项', GLOBAL_PENDING_ACTION,
                            record=block.file_name, pending=True)
-        return Failure('咖啡工坊', step, Kind.UNCLEAR, '运行中发现待核验记录异常，无法确认相关操作是否已发出',
+        return Failure('咖啡工坊', step, Kind.UNCLEAR, '无法确认刚才的操作是否已发出',
                        GLOBAL_PENDING_ACTION if block.file_name else NO_RECORD_ACTION, record=block.file_name, pending=True)
     return _coffee(stop or error_cause(outcome), step, False)
 
@@ -1181,8 +1190,11 @@ def coffee_result(outcome, info=None, *, hard_stop=None, kept=False, start=()) -
 def _coffee(found, step, kept):
     if found.step:
         step = f'「{found.step}」' if found.kind is Kind.TIMEOUT else f'「{found.step}」之后'
+    if found.reason == MISSED_REWARD:
+        return Failure('咖啡工坊', '结算领奖', Kind.UNCLEAR, MISSED_REWARD, PENDING_ACTION,
+                       first='领奖已点击，未核验到账画面', record=COFFEE_RECORD if kept else None, pending=True)
     if kept:
-        return Failure('咖啡工坊', '结算领奖', Kind.UNCLEAR, '本轮保留了待核验记录，无法确认是否已点击',
+        return Failure('咖啡工坊', '结算领奖', Kind.UNCLEAR, '没看清结果，本轮跳过',
                        GLOBAL_PENDING_ACTION, first=f'{found.kind.value}：{found.reason}', retries=found.retries, record=COFFEE_RECORD,
                        pending=True)
     action = COFFEE_NEXT if found.reason == '到达结算页，未领奖' else found.action
@@ -1190,7 +1202,7 @@ def _coffee(found, step, kept):
                    action, found.retries)
 
 
-def activity_view(failure, info=None, *, prompted=False, extra=()) -> ResultView:
+def activity_view(failure, info=None, *, extra=()) -> ResultView:
     """独立活动的结果窗口内容。"""
     lines = failure.report().split('\n')
     checked = re.match(r'\d+/\d+', str((info or {}).get('窗口遮挡复核', '')))
@@ -1201,4 +1213,4 @@ def activity_view(failure, info=None, *, prompted=False, extra=()) -> ResultView
             lines.append(f'{key}：{redact(info[key], 40)}')
     lines += extra
     return ResultView(failure.task, headline=failure.headline(), detail='\n'.join(lines), record=failure.record,
-                      first=redact(failure.first, DETAIL_LIMIT), pending=failure.pending, prompted=prompted)
+                      first=redact(failure.first, DETAIL_LIMIT), pending=failure.pending)

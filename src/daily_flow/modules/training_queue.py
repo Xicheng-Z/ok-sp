@@ -275,7 +275,7 @@ def run_queue(task, native, lease, journal, plan, report, *, prepare):
         task.info_set(PROGRESS, f'第 {index+1}/{len(items)} 项：{item.text()} {item.rounds} 场')
         task.info_set(TARGET, item.target)
         if journal.has_pending():
-            report.stop = '有待核验的领取记录，队列停止'
+            report.stop = '有未确认的领取记录，队列停止'
             break
         if skipped and skipped[0] == item.target:
             # 同一目标刚确认不能直达且已安全返回：不再导航（腐化实验每次运行只能下翻一次列表），余额与预算不变。

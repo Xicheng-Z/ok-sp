@@ -9,18 +9,6 @@ import numpy as np
 
 
 class PerformanceParityTests(unittest.TestCase):
-    def test_blocker_changes_visible_across_scopes(self):
-        from src.daily_flow.journal import ActionJournal, BLOCKER_INFIX
-        with TemporaryDirectory() as folder:
-            root = Path(folder) / 'pending.json'
-            scope = ActionJournal(root).vine_shop()
-            blocker = root.with_name(root.stem + BLOCKER_INFIX + 'new.json')
-            self.assertEqual(scope.blocker_paths(), [])
-            blocker.write_bytes(b'{}')
-            self.assertEqual(scope.blocker_paths(), [blocker])
-            blocker.unlink()
-            self.assertEqual(scope.blocker_paths(), [])
-
     def test_reload_discards_all_template_sizes(self):
         from src.daily_flow.char_recog import CharacterRecognizer
         with TemporaryDirectory() as folder:

@@ -1,4 +1,5 @@
-"""合成盘面、真实取帧门禁与待核验记录；不向窗口发送按键。"""
+"""合成盘面、真实取帧门禁与操作回执；不向窗口发送按键。"""
+from tests.test_pending_records import snapshot
 import json
 from pathlib import Path
 import tempfile
@@ -81,7 +82,7 @@ class Run(unittest.TestCase):
         return self.panel
 
     def press(self, key):
-        self.assertTrue(self.log.path.is_file())
+        self.assertTrue(self.log.has_pending())
         self.keys.append(key)
         if self.on_press:
             self.on_press()
@@ -127,7 +128,7 @@ class Run(unittest.TestCase):
         self.assertEqual(self.play('0279'), Payout(20, 4000))
         self.assertEqual(self.panel.digits, '0279')
         self.assertEqual(self.keys, self.released)
-        self.assertFalse(self.log.path.exists())
+        self.assertFalse(self.log.has_pending())
         self.assertIs(self.root, self.gateway.journal)
 
     def test_external_check_runs_immediately_after_release(self):
@@ -135,7 +136,7 @@ class Run(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'F10'):
             self.play('1000')
         self.assertEqual(self.released, ['w'])
-        self.assertTrue(self.log.path.is_file())
+        self.assertTrue(self.log.has_pending())
         self.assertIs(self.root, self.gateway.journal)
         self.assertNotIn(call(.45), self.gateway.task.sleep.call_args_list)
 
@@ -148,8 +149,8 @@ class Run(unittest.TestCase):
         self.assertEqual(self.released, ['w'])
         self.assertEqual(self.released, self.keys)
         self.assertIs(self.gateway.journal, self.root)
-        self.assertTrue(json.loads(self.log.path.read_bytes())['uncertain'])
-        self.assertEqual([(r.kind, r.archivable) for r in list_pending_records(self.root)],
+        self.assertTrue(snapshot(self.log)['uncertain'])
+        self.assertEqual([(r.kind, bool(r.token)) for r in list_pending_records(self.root)],
                          [('exploration', True)])
         self.assertNotIn(call(.45), self.gateway.task.sleep.call_args_list)
 
@@ -199,15 +200,15 @@ class Run(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.play('9701')
         self.assertFalse(self.keys)
-        self.assertFalse(self.log.path.exists())
+        self.assertFalse(self.log.has_pending())
 
     def test_no_replay(self):
         self.ignore = True
         with self.assertRaisesRegex(RuntimeError, '不重按'):
             self.play('2000')
-        self.assertTrue(self.log.path.is_file())
+        self.assertTrue(self.log.has_pending())
         records = list_pending_records(self.root)
-        self.assertEqual([(r.kind, r.archivable) for r in records], [('exploration', True)])
+        self.assertEqual([(r.kind, bool(r.token)) for r in records], [('exploration', True)])
         with self.assertRaises(PendingOperationError):
             self.play('2000')
         self.assertEqual(self.keys, ['w'])
@@ -216,10 +217,10 @@ class Run(unittest.TestCase):
         self.after[1] = Payout(50, 4000)
         with self.assertRaisesRegex(RuntimeError, '冲突'):
             self.play('9000')
-        self.assertTrue(self.log.path.is_file())
+        self.assertTrue(self.log.has_pending())
 
     def test_no_same_target(self):
         self.opened = False
         with self.assertRaisesRegex(RuntimeError, '未确认'):
             self.play('1000')
-        self.assertTrue(self.log.path.is_file())
+        self.assertTrue(self.log.has_pending())

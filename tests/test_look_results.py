@@ -8,7 +8,7 @@ from tests.test_plain import run_task
 
 
 class QuietResults(unittest.TestCase):
-    def test_first_and_replacement_without_popup(self):
+    def test_first_and_replacement_result_reaches_the_page(self):
         case = test_daily_result_view.DailyTaskDisplayTests()
         self.addCleanup(case.doCleanups)
         case.setUp()
@@ -18,12 +18,11 @@ class QuietResults(unittest.TestCase):
             with self.subTest(old=old):
                 app.last = old
                 report = run_task(ModuleResult('mail', ModuleStatus.SKIPPED_NO_WORK, '邮件')).daily_report
-                report.rechecked = True
                 with patch.object(case.module.DailyOrchestrator, 'run', return_value=report), patch(
                         'src.daily_shutdown.capture_daily_game', return_value=None):
                     case.task.run()
-                case.emit.assert_not_called()
-                self.assertEqual(app.last, report.to_observation())
+                case.emit.assert_called_once_with(None, report.to_observation())
+                case.emit.reset_mock()
 
 
 @unittest.skipUnless(test_look_desk.QT, '需要 OK 和 Qt')

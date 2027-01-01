@@ -86,6 +86,60 @@ class RefillTest(unittest.TestCase):
         journal.mark_uncertain.assert_called_once()
         journal.confirm.assert_not_called()
 
+    def test_round_receipt_and_budget_at_open_press(self):
+        from contextlib import nullcontext
+        from src.daily_flow import reward_budget as rb
+
+        for change in ('before_press', 'after_press', 'sibling_budget'):
+            with self.subTest(change=change):
+                cfg = {rb.ENABLED: True, rb.ENERGY_LIMIT: 60}
+                owner = SimpleNamespace(config=cfg, shared_budget=rb.SharedBudget.start(cfg), _sp_bottles=0)
+                task = SimpleNamespace(config={}, within=owner, sleep=Mock(), executor=SimpleNamespace(
+                    global_config=SimpleNamespace(get_config=lambda _: {er.SWITCH: True})))
+                root = ActionJournal()
+                journal = root.for_module('training')
+                sibling = root.for_module('weekly_review')
+                initial = Balance(1, 240)
+                page = [initial]
+                sent = []
+                budget = owner.shared_budget.energy
+
+                class Native:
+                    point = None
+
+                    def click_client(driver, name, point, guard, *, once=None):
+                        guard()
+                        driver.point = point
+                        if change == 'before_press':
+                            page[0] = None
+                        if change == 'sibling_budget':
+                            self.assertTrue(budget.begin('other', 30, balance=60, authorized=30))
+                        guard()
+                        with once if once is not None else nullcontext():
+                            sent.append(name)
+                        if change == 'after_press':
+                            page[0] = None
+                            guard()
+                        raise RuntimeError('unexpected dispatch')
+
+                    click_client.tracks_press = True
+
+                native = Native()
+                with patch.object(er, 'reader', return_value=lambda: page[0]):
+                    with self.assertRaises(RuntimeError):
+                        er.replenish(task, native, SimpleNamespace(), journal, lambda: None,
+                                     initial, (1, 2), offer_balance=lambda image: image)
+                owner.shared_budget.check_records(root)
+                self.assertEqual(sent, ['energy_reward_open'] if change == 'after_press' else [])
+                self.assertEqual(bool(sibling.pending_message()), change == 'after_press')
+                self.assertEqual(budget.journal_locked, change == 'after_press')
+                self.assertEqual(budget.pending, 'other' if change == 'sibling_budget' else None)
+                self.assertEqual(owner._sp_bottles, 0)
+                if change == 'after_press':
+                    self.assertTrue(journal.current.uncertain)
+                    with self.assertRaises(RuntimeError):
+                        sibling.assert_clear()
+
     def test_changed_selection_never_confirms(self):
         settings = {er.SWITCH: True}
         config = SimpleNamespace(get_config=lambda _: settings)
@@ -132,7 +186,7 @@ class RefillTest(unittest.TestCase):
                         raise AssertionError('guard did not stop the send')
 
                     native.click_client = press
-                    journal = Mock(spec=ActionJournal)
+                    journal = Mock(spec=ActionJournal, wraps=ActionJournal().for_module('training'))
                     with (patch.object(er, 'reader', return_value=lambda: screen),
                           self.assertRaises(RuntimeError)):
                         er.replenish(task, native, lease, journal,

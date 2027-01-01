@@ -7,7 +7,7 @@ from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.ocr import read_region_words as _read
 from src.daily_flow.vine_engine import market
 from src.daily_flow.modules.vine_shop_goods import stock
-from src.daily_flow.modules.vine_wait import shop_frames
+from src.daily_flow.modules.vine_wait import VineShopUncertain, shop_frames
 
 # 左侧列表及弹层布局参考 silverpalace-auto/es_shop.py @ 4adeadae3c44
 # Copyright (c) 2026 Gloaming02 · MIT · licenses/silverpalace-auto-MIT.txt
@@ -240,7 +240,9 @@ def execute_sale(task,native,lease,journal,read,guard,*,offer,index,held,all_off
                 raise RuntimeError('出售派发边界未记录')
             hits = 0
             same = True
+            interrupted, visible = False, False
             for frame, hit, long_enough in shop_frames(task, sample):
+                interrupted |= frame is None
                 visible = frame is not None and shop(frame, hit)
                 inventory = stock(frame, task, 'white') if visible else None
                 balance = clues(frame, task) if visible else None
@@ -257,7 +259,9 @@ def execute_sale(task,native,lease,journal,read,guard,*,offer,index,held,all_off
                     journal.confirm(token, '出售未生效，出售弹层、库存和秘密线索未变')
                     break
             else:
-                raise RuntimeError('未确认库存和退款')
+                if interrupted or not visible:  # 商店不明确或期间重连，守住原停止边界。
+                    raise RuntimeError('未确认库存和退款')
+                raise VineShopUncertain('未确认库存和退款')
         except _SaleChanged:
             return _skip_sale(task, native, sample, check_input, unchanged, all_offers, row, original)
         except Exception as exc:

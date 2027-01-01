@@ -95,7 +95,7 @@ def translate(source, text, level=logging.INFO):
 
 def _split_info(text):
     """「结果 · 城市地产 已完成：…」这类键名自带空格，按已知前缀拆，其余按第一个空格拆。"""
-    match = re.match(r'(结果 · .+?) ((?:已完成|已跳过|未开始|未完成|待核验|部分完成|失败).*)', text, re.S)
+    match = re.match(r'(结果 · .+?) ((?:已完成|已跳过|未开始|未完成|未确认|部分完成|失败).*)', text, re.S)
     if match:
         return match[1], ' ', match[2].split('\n')[0]
     name = next((k for k in _PRESSED if text.startswith(k+' ')), None)
@@ -111,7 +111,7 @@ def _grade(text):
     if re.match(r'已完成|已跳过|全部完成|看到战斗，接手|战斗结束|剧情结束|已识别目标完成|简化模式已开启|已是简化模式|已切换并复核'
                 r'|[^｜]+ · 本轮结束｜(?:已核验|已结束)：', text):
         return GOOD
-    if re.search(r'失败|待核验|不明|出错', text):
+    if re.search(r'失败|未确认|不明|出错', text):
         return BAD
     return WARN if re.search(r'未完成|未开始|停止', text) else INFO
 

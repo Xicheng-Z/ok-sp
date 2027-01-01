@@ -404,7 +404,7 @@ class StartupNoticeTests(unittest.TestCase):
         app = QApplication.instance() or QApplication([])
         windows = NS(install_auto_connect=Mock(), install_game_start=Mock())
         with stub_modules({'src.windows': windows}), patch('src.update_notice.install') as update, \
-                patch('src.preview.PendingWatch'), patch('src.log_overlay.install'), patch('src.axis_overlay.install'), \
+                patch('src.log_overlay.install'), patch('src.axis_overlay.install'), \
                 patch('ok.core.events.communicate'):
             for timed in (True, False):
                 window = QWidget()

@@ -114,7 +114,7 @@ def run_task(*results):
 class Results(unittest.TestCase):
     def test_advice_only_on_gold(self):
         retry = '再按一次「运行」就行，做好的会自己跳过。'
-        check = '去游戏里看一眼有没有到账。'
+        check = '没看清结果，本轮跳过。'
         for module, status, expected in [
             ('mail', 'failed', retry), ('gift', 'unconfirmed', retry),
             ('training', 'not_returned', retry), ('mail', 'uncertain', check),
@@ -168,8 +168,8 @@ class Results(unittest.TestCase):
             ('weekly_review', 'not_returned', '未确认返回主界面', 'look', '没打完，可以再跑一次'),
             ('extra_hotel', 'failed', '未确认返回主界面', 'look', '没打完，可以再跑一次'),
             ('gift', 'failed', '按下 F10，停止本次前台操作', 'look', '没送成，可以再跑一次'),
-            ('mail', 'uncertain', '已发出领取，结果未核验', 'look', '可能领到了，去游戏里看一眼'),
-            ('mail', 'skipped_pending', '邮件记录待核验（mail.json）。邮件', 'look', '可能领到了，去游戏里看一眼'),
+            ('mail', 'uncertain', '已发出领取，结果未核验', 'look', '没看清结果，本轮跳过'),
+            ('mail', 'skipped_pending', '邮件记录未确认（mail.json）。邮件', 'look', '没看清结果，本轮跳过'),
             ('training', 'not_authorized', '未授权消耗精力（「允许消耗精力领奖」未开启）', 'look', '没做，还没选花多少精力'),
             ('weekly_review', 'not_authorized', '尚未选择重案回顾的消耗方式。', 'look', '没做，还没选花多少精力'),
         ]
@@ -195,7 +195,7 @@ class Results(unittest.TestCase):
         self.assertEqual(list(plain.cards(task)), list(daily_order.progress(task)))
         pieces = plain.headline(task)
         self.assertTrue(pieces[0][0].endswith('停下了。'))
-        self.assertEqual(pieces[1:], [('做好 1 项，', 'ok'), ('2 项要你看一眼', 'look')])
+        self.assertEqual(pieces[1:], [('做好 1 项，', 'ok'), ('2 项未确认', 'look')])
 
     def test_totals_and_takeover(self):
         task = run_task(ModuleResult('mail', ModuleStatus.PENDING),
@@ -205,7 +205,7 @@ class Results(unittest.TestCase):
         task.daily_report.notes.append('「城市地产」：按下 F10，停止本次前台操作，停止整轮自动输入。')
         task.daily_report.finished_at = datetime.now().replace(hour=7, minute=43).isoformat()
         self.assertEqual(plain.headline(task), [('今早 7:43 停下了。', ''), ('做好 1 项，', 'ok'),
-                                               ('1 项没有可领的，', 'none'), ('1 项要你看一眼', 'look')])
+                                               ('1 项没有可领的，', 'none'), ('1 项未确认', 'look')])
         task.daily_report.notes.clear()
         for hour, word in [(0, '凌晨'), (5, '今早'), (11, '中午'), (13, '下午'), (18, '今晚')]:
             task.daily_report.finished_at = datetime.now().replace(hour=hour, minute=3).isoformat()
@@ -239,19 +239,6 @@ class Recent(unittest.TestCase):
                     done = '没看到返回' in expected
                     self.assertEqual(plain.cards(task)[key], plain.Say('ok' if done else 'look', expected))
                     self.assertEqual(plain.advice(task, key), '' if done else '先去游戏里确认结果。')
-
-    def test_previous_record_live_and_saved(self):
-        for note, name in [('存在未核验的日常操作记录，操作=mail:mail_all；待核文件=daily-pending.json', '邮件'),
-                           ('存在旧的 estate-pending.txt，禁止新的自动输入；请先人工核对并归档。', '城市地产')]:
-            live = run_task(*(ModuleResult(m, ModuleStatus.UNCERTAIN, note=note) for m in ('estate', 'mail')))
-            live.daily_report.pending = True
-            live.daily_report.notes.append(note)
-            self.save(live)
-            for task in (live, self.task):
-                with self.subTest(name=name, saved=task is self.task):
-                    self.assertEqual([s.text for s in plain.cards(task).values()], ['未开始'] * 2)
-                    self.assertEqual(plain.advice(task, '邮件'), '')
-                    self.assertEqual(plain.headline(task)[1:], [(f'请先去游戏里查看上次的{name}', 'look')])
 
     def test_cards_clear_on_day_change(self):
         live = run_task(ModuleResult('mail', ModuleStatus.COMPLETED))
@@ -292,7 +279,7 @@ class Recent(unittest.TestCase):
         self.report.modules[0].status = ModuleStatus.UNCERTAIN
         newest = self.report.save(self.folder)
         self.assertEqual(plain.cards(self.task)['邮件'].kind, 'look')
-        self.assertEqual(plain.advice(self.task, '邮件'), '去游戏里看一眼有没有到账。')
+        self.assertEqual(plain.advice(self.task, '邮件'), '没看清结果，本轮跳过。')
         newest.write_bytes(b'{')
         with patch.object(plain.json, 'loads', wraps=plain.json.loads) as loads:
             self.empty()

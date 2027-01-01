@@ -1148,7 +1148,7 @@ class TitleWakeInFlightTests(TitleClickInFlightTests):
 
 class EstateInFlightTests(SwitchCase):
     def test_a_refresh_that_fails_during_the_claim_keeps_the_record(self):
-        """地产记录在点击前已写入磁盘，不随适配器或驱动消失。"""
+        """更换输入驱动不解除本轮地产保护。"""
         from ok import Box
         self.switch('ChildSession')
         folder = tempfile.TemporaryDirectory()
@@ -1163,8 +1163,11 @@ class EstateInFlightTests(SwitchCase):
                 reply.wait(10)
             return result
         self.client.call = call
-        with patch.object(rt, 'LOCK', lock):
+        from src.daily_flow.journal import ActionJournal
+        journal = ActionJournal(lock)
+        with patch.object(Path, 'open', side_effect=AssertionError('不应操作文件')):
             driver = self.dm.interaction.estate_input()
+            driver.journal = journal.for_module('estate')
             destroy = driver.on_destroy
             driver.on_destroy = lambda: closing.set() or destroy()
             claiming = threading.Thread(target=driver.send, args=(BONUS, (Box(100, 390, 20, 20, name=BONUS),)))
@@ -1182,8 +1185,11 @@ class EstateInFlightTests(SwitchCase):
                 thread.join(5)
                 self.assertFalse(thread.is_alive())
             self.dm.do_start(notify=False)
-            self.assertTrue(lock.exists())
-            self.assertRaisesRegex(RuntimeError, '未核实', self.dm.interaction.estate_input)
+            self.assertTrue(journal.for_module('estate').has_pending())
+            rebound = self.dm.interaction.estate_input()
+            rebound.journal = journal.for_module('estate')
+            with self.assertRaises(RuntimeError):
+                rebound.send(BONUS, (Box(100, 390, 20, 20, name=BONUS),))
         self.assertEqual(self.client.landed, ['click'])
 
 

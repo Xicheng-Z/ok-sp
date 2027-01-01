@@ -174,26 +174,26 @@ class ClaimReasonTest(unittest.TestCase):
         self.assertEqual(error.stage, vine_reward.PENDING)
         self.assertEqual(error.reason, 'receipt')
         text = str(error)
-        for part in ('结果不明', '已提交待核验', vine_reward.REASONS['receipt'], '不重发', '消耗未确认'):
+        for part in ('结果不明', '已提交未确认', vine_reward.REASONS['receipt'], '不重发', '消耗未确认'):
             self.assertIn(part, text)
         self.assertNotIn('消耗 0', text)
         self.assertTrue(self.journal.has_pending())
-        self.assertIn('提交后回执不明', self.journal._read()['uncertain'])
+        self.assertIn('提交后回执不明', self.journal.current.uncertain)
         # 同一会话或恢复后再次调用：待核记录阻止，不再点击。
         with self.assertRaises(RuntimeError):
             self.attempt(self.before, self.before, self.before)
         self.native.click_client.assert_called_once()
         self.assertTrue(self.journal.has_pending())
 
-    def test_pre_click_change_after_record_is_pending_not_unsent(self):
+    def test_pre_click_change_after_record_is_unsent(self):
         def click(name, point, guard):
             self.native.point = point
             guard()
         self.native.click_client.side_effect = click
-        with self.assertRaises(vine_reward.RewardUncertain) as raised:
+        with self.assertRaisesRegex(RuntimeError, '点击前变化，未提交'):
             self.attempt(self.before, self.before, self.before, replace(self.before, energy=235))
-        self.assertEqual(raised.exception.stage, vine_reward.PENDING)
-        self.assertTrue(self.journal.has_pending())
+        self.assertFalse(self.journal.has_pending())
+        self.journal.for_module('coffee').assert_clear()
 
     def test_mismatched_receipt_is_pending_with_reason(self):
         self.native.point = None

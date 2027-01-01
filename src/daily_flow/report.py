@@ -13,11 +13,12 @@ from src.daily_flow.daily_catalog import EXTRAS, WEEKLY_FULL
 from src.daily_flow.failure import (GLOBAL_PENDING_ACTION, NO_RECORD_DAILY, PENDING_ACTION, PENDING_KINDS, RETURN_HOME, SETTINGS,
                                     TOTAL_TIMEOUT, UNCLEAR_ACTION, Failure, Kind, ResultView, note_cause, redact,
                                     safe_note, stop_cause, with_claims)
-from src.daily_flow.journal import BLOCKED, classify_block
+from src.daily_flow.journal import classify_block
+from src.daily_flow.reward_result import MISSED_REWARD
 from src.daily_flow.window_retry import MAX_RESUMES
 
 # 原生任务页逐项展示。只换说法，不改模块状态或核验口径。
-DONE_GROUP, SKIPPED, NOT_STARTED, TO_VERIFY, UNFINISHED = '已完成', '已跳过', '未开始', '待核验', '未完成'
+DONE_GROUP, SKIPPED, NOT_STARTED, TO_VERIFY, UNFINISHED = '已完成', '已跳过', '未开始', '未确认', '未完成'
 GROUPS = (DONE_GROUP, SKIPPED, NOT_STARTED, TO_VERIFY, UNFINISHED)
 _LABELS = {
     ModuleStatus.COMPLETED: (DONE_GROUP, '已完成'),
@@ -27,8 +28,8 @@ _LABELS = {
     ModuleStatus.NOT_AUTHORIZED: (SKIPPED, '已跳过（未授权）'),
     ModuleStatus.NOT_IMPLEMENTED: (SKIPPED, '已跳过（缺少适配）'),
     ModuleStatus.PENDING: (NOT_STARTED, '未开始'),
-    ModuleStatus.UNCERTAIN: (TO_VERIFY, '待核验（结果不明）'),
-    ModuleStatus.UNCONFIRMED: (TO_VERIFY, '待核验（结果未确认）'),
+    ModuleStatus.UNCERTAIN: (TO_VERIFY, '结果不明'),
+    ModuleStatus.UNCONFIRMED: (TO_VERIFY, '结果未确认'),
     ModuleStatus.PARTIAL: (UNFINISHED, '未完成（部分完成）'),
     ModuleStatus.NOT_RETURNED: (UNFINISHED, '未完成（未确认返回）'),
     ModuleStatus.FAILED: (UNFINISHED, '失败'),
@@ -36,52 +37,6 @@ _LABELS = {
 RESULT_PREFIX = '结果 · '
 RESULT_COUNTS = '结果统计'
 _REASON_LIMIT = 80
-_OPERATION = re.compile(r'操作=([A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+)')
-_TIME = re.compile(r'时间=(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:[+-]\d{2}:\d{2}|Z)?)')
-_RECORD = re.compile(
-    r'(?:待核文件=|记录文件 )([^\r\n（；·]+?)(?=\s+(?:操作=|时间=|无法读取|格式异常|（|·)|（|；|·|\s*$)'
-)
-_FILE_NAME = re.compile(r'[A-Za-z0-9_.-]+')
-PENDING_ROW = '上轮操作待核验'
-
-
-def pending_summary(text: str) -> str | None:
-    """待核验记录提示只留操作名、时间和记录文件名，不带本机路径或预期说明。"""
-    text = text or ''
-    if text.startswith('存在旧的 estate-pending.txt'):
-        return '存在旧的地产待核验记录，请人工核对并归档 · 记录文件 estate-pending.txt'
-    if '待核文件=' not in text and not ('未核验' in text and '记录文件 ' in text):
-        return None
-    parts = _safe_parts(text)
-    if '无法读取' in text or '格式异常' in text:
-        parts.append('记录无法读取，原样保留')
-    head = '咖啡工坊领奖记录未核验' if text.startswith('存在未核验的咖啡工坊') else '存在未核验的操作记录'
-    return head + '，请人工核对：' + ' · '.join(parts or ['详情见记录文件'])
-
-
-def _safe_parts(text: str) -> list[str]:
-    parts = []
-    operation, created, record = _OPERATION.search(text), _TIME.search(text), _RECORD.search(text)
-    if operation:
-        parts.append('操作 ' + operation.group(1))
-    if created:
-        parts.append('时间 ' + created.group(1))
-    if record:
-        name = re.split(r'[\\/]', record.group(1).strip())[-1]
-        if _FILE_NAME.fullmatch(name):
-            parts.append('记录文件 ' + name)
-    return parts
-
-
-def record_summary(record) -> str:
-    """待核验记录管理窗口的一行摘要，与 pending_summary 同一套过滤：只留操作名、时间和记录文件名。"""
-    # 文件名和操作名放在时间前，记录里伪造的「待核文件=」「操作=」不会先被匹配。
-    detail = [f'待核文件={record.file_name}',
-              f'操作={record.operation}' if record.operation else '',
-              f'时间={record.created_at}' if record.created_at else '']
-    return ' · '.join(_safe_parts(' '.join(part for part in detail if part)))
-
-
 def _clean(text: str, limit: int | None = _REASON_LIMIT) -> str:
     try:
         return _clean_text(text, limit)
@@ -90,9 +45,6 @@ def _clean(text: str, limit: int | None = _REASON_LIMIT) -> str:
 
 
 def _clean_text(text: str, limit: int | None) -> str:
-    pending = pending_summary(text)
-    if pending:  # 记录提示整段改写，不截断时间。
-        return pending
     parts = []
     # 「类型: 原文」只留已知固定原文或类型名，原文可能带识别文字或路径（#149）。
     for part in re.split(r'[；;\n]+', safe_note(text)):
@@ -126,36 +78,8 @@ def final_modules(modules: list[ModuleResult]) -> list[ModuleResult]:
     return list(latest.values())
 
 
-def blocked_by_previous(report: 'DailyReport') -> str | None:
-    """整轮开始前被上轮待核验记录拦下时，返回安全的记录摘要。
-
-    编排器此时给每个启用项写同一份 UNCERTAIN（说明即记录提示，没有动作），并把提示作为第一条备注。
-    本轮真实提交后结果不明的项目带动作或不同说明，不归入此类。构建期跳过的项目不影响判断。
-    """
-    if not (report.pending and report.notes and report.action_count == 0):
-        return None
-    summary = pending_summary(report.notes[0])
-    if summary is None:
-        return None
-    for module in report.modules:
-        if module.status is ModuleStatus.NOT_AUTHORIZED:
-            continue
-        if not (module.status is ModuleStatus.UNCERTAIN and module.note == report.notes[0]
-                and module.actions == 0 and module.verified_actions == 0):
-            return None
-    return summary
-
-
-def _view(report: 'DailyReport') -> tuple[str | None, list[tuple[ModuleResult, str, str, str]]]:
-    blocked = blocked_by_previous(report)
-    view = []
-    for module in final_modules(report.modules):
-        if blocked and module.status is ModuleStatus.UNCERTAIN:
-            view.append((module, NOT_STARTED, '未开始', ''))
-        else:
-            group, label = status_label(module)
-            view.append((module, group, label, display_reason(module)))
-    return blocked, view
+def _view(report: 'DailyReport'):
+    return [(module, *status_label(module), display_reason(module)) for module in final_modules(report.modules)]
 
 
 def show_reason(module: ModuleResult) -> bool:
@@ -166,9 +90,9 @@ def show_reason(module: ModuleResult) -> bool:
 
 def result_rows(report: 'DailyReport') -> list[tuple[str, str]]:
     """任务页逐项展示的 (键, 值)。"""
-    blocked, view = _view(report)
+    view = _view(report)
     counts = {group: 0 for group in GROUPS}
-    rows = [(PENDING_ROW, report.pending_hint or blocked)] if blocked else []
+    rows = []
     locked = []
     for module, group, label, reason in view:
         counts[group] += 1
@@ -176,17 +100,14 @@ def result_rows(report: 'DailyReport') -> list[tuple[str, str]]:
             locked.append(module.display_name())
             continue
         value = f'{label}：{reason}' if reason and show_reason(module) else label
-        if report.waiting_review and module.status in (ModuleStatus.SKIPPED_PENDING, ModuleStatus.UNCERTAIN):
-            value = f'{label}，{REVIEW_LATER}'
+        if MISSED_REWARD in (module.note or ''):
+            value = MISSED_REWARD
+        elif module.status is ModuleStatus.UNCERTAIN or module.module_id in report.unconfirmed_modules:
+            value = f'{module.display_name()}没看清结果，本轮跳过。'
         rows.append((RESULT_PREFIX + module.display_name(), value))
     if locked:
         rows.append((RESULT_PREFIX + '、'.join(locked), '已跳过：' + TODO_LOCKED))
     total = ' · '.join(f'{group} {counts[group]}' for group in GROUPS) if view else '本轮没有项目结果'
-    if blocked:
-        total += '；上轮操作待核验 1'
-    elif report.locks:
-        # 分项记录可能来自未勾选的玩法，不能计成本轮新提交的项目。
-        total = f'本轮项目 {total} · 分项待核记录 {len(report.locks)} 笔'
     return [(RESULT_COUNTS, total), *rows]
 
 
@@ -196,7 +117,6 @@ def format_results(report: 'DailyReport') -> str:
 
 # ---- 统一失败提示（#149）：首行、逐项提示和可复制的脱敏详情 ----
 HEADLINE = '结论'
-REVIEW_LATER = '记录保留，下次运行时自动核对'
 TASK = '一键日常'
 _RESUMED = re.compile(r'「(?P<title>[^」]*)」被打断（(?P<reason>.*)），窗口恢复后从该项继续（第 (?P<n>\d+) 次）。', re.S)
 _BARE_ERROR = re.compile(r'(?:初始化停止：)?[A-Za-z_][A-Za-z0-9_.]*')
@@ -242,10 +162,10 @@ def module_failure(report: 'DailyReport', module: ModuleResult) -> Failure:
     first = f'{Kind.FOCUS.value}：{_reasons(resumed)}' if resumed else ''
 
     def made(kind, reason, action='', step=title, **fields):
-        if report.waiting_review and status is ModuleStatus.UNCERTAIN:
-            action = REVIEW_LATER
         return Failure(TASK, step, kind, reason, action, **{'retries': retries, 'first': first, **fields})
 
+    if MISSED_REWARD in note:
+        return made(Kind.UNCLEAR, MISSED_REWARD, PENDING_ACTION, pending=True)
     if status is ModuleStatus.COMPLETED:
         return made(Kind.VERIFIED, '本项已核验')
     if status in _FINISHED:
@@ -259,25 +179,20 @@ def module_failure(report: 'DailyReport', module: ModuleResult) -> Failure:
             and not _unverified_receipts(module) and not classify_block(note).kind):
         return made(*stop, UNCLEAR_ACTION)
     if status is ModuleStatus.UNCERTAIN:
-        block = classify_block(note)
-        if module.actions == 0 and block.kind == BLOCKED and block.file_name and module.note in report.notes:
-            # 编排器在调用模块之前就停下，并把同一句写进整轮备注：本项确实没有执行。
-            return made(Kind.NOT_SUBMITTED, '已有操作尚未核验，本项没有执行', PENDING_ACTION, record=block.file_name,
-                        pending=True)
         if stop is not None:
             first = first or f'{stop[0].value}：{stop[1]}'
         elif cause is not None:
             first = first or f'{cause.kind.value}：{cause.reason}'
         # 只有模块自己写明已发出时才说「已提交」；记录仍在但无法证明发出时写「提交结果不明」。
-        if '未发送领取，保留待核验记录' in note:
-            return made(Kind.NOT_SUBMITTED, '领取没有发出，但待核验记录仍保留', PENDING_ACTION, first=first, pending=True)
+        if '未发送领取，本轮跳过' in note:
+            return made(Kind.NOT_SUBMITTED, '没有点击领取，本轮跳过', PENDING_ACTION, first=first, pending=True)
         if '已发出领取，结果未核验' in note or note.startswith('漫游领取后'):
             return made(Kind.SUBMITTED, '领取已发出，未核验到账', first=first, pending=True)
         return made(Kind.UNCLEAR, '领取结果不明，无法确认是否已发出', first=first, pending=True)
     doubt = (cause.kind is Kind.UNCLEAR if cause else bool(classify_block(note).kind)) or _unverified_receipts(module)
     if doubt:  # 状态说没有留下记录，但回执没有核验或记录异常：不能说没有提交
         known = stop or (cause and cause.kind is not Kind.UNCLEAR and (cause.kind, cause.reason))
-        return made(Kind.UNCLEAR, '待核验记录或回执异常，无法确认操作是否已发出', NO_RECORD_DAILY,
+        return made(Kind.UNCLEAR, '无法确认刚才的操作是否已发出', NO_RECORD_DAILY,
                     first=first or (f'{known[0].value}：{known[1]}' if known else ''), pending=True)
     if stop is not None:
         return made(stop[0], stop[1])
@@ -302,7 +217,7 @@ def _record_mid_round(report: 'DailyReport') -> Failure | None:
         item = module_failure(report, module)
         if module.status is ModuleStatus.UNCERTAIN:
             if item.kind is Kind.NOT_SUBMITTED and item.record and previous is not None:
-                return Failure(TASK, previous.step, Kind.UNCLEAR, '这一项之后出现待核验记录，无法确认操作是否已发出',
+                return Failure(TASK, previous.step, Kind.UNCLEAR, '没看清上一项的结果',
                                PENDING_ACTION, previous.retries, '' if previous.quiet else previous.brief(), item.record,
                                True)
             return None
@@ -353,28 +268,18 @@ def report_failure(report: 'DailyReport') -> Failure:
     3. 其余第一个未完成的项，「部分完成」排在真正的失败之后。
     除首行那一项外另有需要核验的项时，首行同时点名，建议先核对它。
     """
-    blocked = blocked_by_previous(report)
-    if blocked:
-        return Failure(TASK, '开始前', Kind.NOT_SUBMITTED, report.pending_hint or '上轮操作尚未核验，本轮没有执行任何操作', GLOBAL_PENDING_ACTION,
-                       record=classify_block(report.notes[0]).file_name, pending=True)
     items = [item for item in module_failures(report) if not item.quiet]
     started = [item for item in items if item.kind is not Kind.NOT_RUN]
     halted = _record_mid_round(report) or _halted(report)
-    if report.locks:
-        reason = report.lock_note
-        if halted:
-            reason += f'。后续已停止（{halted.step}，{halted.first or halted.reason}）'
-        return Failure(TASK, '待核验', Kind.UNCLEAR, reason, '这次不用手动归档' if report.waiting_review else report.lock_action,
-                       record=next(iter(report.locks)) if len(report.locks) == 1 else None, pending=True)
+    missed = next((item for item in started if item.reason == MISSED_REWARD), None)
+    if missed and (not halted or halted.kind is Kind.UNCLEAR):
+        return _with_claims(report, missed, started)
+    if report.locks and not halted:
+        return Failure(TASK, '、'.join(report.locks.values()), Kind.UNCLEAR, report.lock_note, pending=True)
     chosen = (halted or next((item for item in started if item.pending), None)
               or next((item for item in started if item.kind is not Kind.PARTIAL), None) or next(iter(started), None))
-    if report.pending and not (chosen and chosen.pending) and not any(item.pending for item in started):
-        # 配置无效时，同一条备注可能列出多笔记录，不能把第一笔当作唯一原因。
-        names = {block.file_name for note in report.notes for part in note.split('；')
-                 if (block := classify_block(part)).file_name}
-        named = next(iter(names)) if len(names) == 1 else None
-        return Failure(TASK, chosen.step if chosen else '整轮', Kind.UNCLEAR, '存在待核验记录，未确定由哪一项留下',
-                       GLOBAL_PENDING_ACTION, first=chosen.brief() if chosen else '', record=named, pending=True)
+    if report.pending and not halted and not any(item.pending for item in started):
+        return Failure(TASK, chosen.step if chosen else '当前项目', Kind.UNCLEAR, '没看清结果，本轮跳过。', pending=True)
     if chosen is not None:
         top = _with_claims(report, chosen, started)
         return replace(top, action=top.suggestion()+report.color_hint) if report.color_hint else top
@@ -411,8 +316,6 @@ def report_detail(report: 'DailyReport') -> str:
     """可展开、可复制的脱敏详情。相同结果的项目合并成一段。"""
     top = report_failure(report)
     lines = [f'任务：{TASK}', *top.lines()]
-    if blocked_by_previous(report):
-        return '\n'.join([*lines, '本轮各项均未开始。'])
     groups: dict[tuple, list[str]] = {}
     for module, item in zip(final_modules(report.modules), module_failures(report)):
         note, extra = _clean(module.note, None), []
@@ -450,7 +353,6 @@ def _now() -> str:
 
 @dataclass
 class DailyReport:
-    lock_action = PENDING_ACTION  # 只用于本轮提示，不写进报告文件
     color_hint = ''  # 只用于本轮显示，不写进报告文件
     run_id: str
     started_at: str
@@ -468,9 +370,6 @@ class DailyReport:
     locks: dict[str, str] = field(default_factory=dict)
     initial_locks: dict | None = field(default=None, kw_only=True, repr=False)
     lock_note: str = ''
-    pending_hint: str = ''
-    rechecked: bool = False
-    waiting_review: bool = False
     unconfirmed_modules: list[str] = field(default_factory=list, kw_only=True)
 
     def mark_unconfirmed(self, module_id):
@@ -481,19 +380,10 @@ class DailyReport:
     def locked(self, records, continued=False):
         self.pending = True
         records = tuple(records)
-        self.locks = {r.file_name: r.title for r in records}
-        self.lock_action = GLOBAL_PENDING_ACTION if any(r.cost != 0 for r in records) else PENDING_ACTION
-        if len(self.locks) > 1:
-            self.pending_hint = ''
-        self.lock_note = self.pending_hint or '已锁定' + '、'.join(name.removesuffix('记录') for name in self.locks.values())
-        self.lock_note += '，其他项目已继续执行' if continued else ''
-        self.notes.append(self.lock_note + '。' + self.lock_action)
-
-    def review_later(self):
-        """所有记录都能自动核对时，替换刚才 locked 写的人工归档提示。"""
-        self.waiting_review = True
-        self.lock_note += '。' + REVIEW_LATER
-        self.notes[-1] = self.lock_note + '。'
+        self.locks = {r.kind: r.title for r in records}
+        self.lock_note = '、'.join(self.locks.values()) + '没看清结果，本轮跳过。'
+        if self.lock_note not in self.notes:
+            self.notes.append(self.lock_note)
 
     @classmethod
     def create(cls) -> 'DailyReport':
@@ -523,41 +413,37 @@ class DailyReport:
         home = ('是' if self.returned_home else '否（停在主菜单）' if self.returned_menu else
                 '否' if self.returned_home is False else '未确认')
         status = {'completed': '完成', 'partial': '部分完成', 'not_authorized': '未授权',
-                  'no_work': '无启用项目', 'busy': '已有任务在运行', 'uncertain': '结果待核验',
+                  'no_work': '无启用项目', 'busy': '已有任务在运行', 'uncertain': '部分项目未确认',
                   'not_returned': '未确认返回', 'failed': '有模块失败', 'unconfirmed': '结果未确认',
                   'timed_out': '总超时'}.get(self.overall_status, self.overall_status)
-        if self.rechecked:
-            status += ' · 已核对上次记录'
+        missed = f' · {MISSED_REWARD}' if any(MISSED_REWARD in (m.note or '') for m in self.modules) else ''
         return (f'一键日常 · {status} · 动作 {self.action_count} / '
-                f'已核验 {self.verified_count} · 返回主界面 {home}')
+                f'已核验 {self.verified_count} · 返回主界面 {home}{missed}')
 
     def to_observation(self) -> Observation:
-        blocked, view = _view(self)
+        view = _view(self)
         # 旧记录的完整摘要只放在单独的记录行。仍保留保存报告异常等独立提示。
-        note = '本轮未执行任何操作。' if blocked else self.summary() + '；' + result_rows(self)[0][1]
+        note = self.summary() + '；' + result_rows(self)[0][1]
         notes = [text for text in (_clean(text, None) for text in self._shown_notes())
-                 if text and text != blocked]
+                 if text]
         if notes:
             note += '；' + '；'.join(dict.fromkeys(notes))
         items = tuple(Item(module.display_name(), 'pending' if group == NOT_STARTED else module.status.value,
                            reason, DONE if module.status is ModuleStatus.COMPLETED else UNKNOWN, '模块')
                       for module, group, label, reason in view)
-        if blocked:
-            detail = blocked.replace('操作 training:training_reward ·', '历练领奖 ·')
-            items = (Item(PENDING_ROW, ModuleStatus.UNCERTAIN.value, detail, UNKNOWN, '记录'), *items)
         plain = Observation('一键日常', items, 'OK BaseTask · 自动执行', note)
         try:
-            return self._result_view(plain, blocked)
+            return self._result_view(plain)
         except Exception:  # 统一说明出错时退回原来的总览，不丢结果
             return plain
 
-    def _result_view(self, plain: Observation, blocked: str | None) -> ResultView:
+    def _result_view(self, plain: Observation) -> ResultView:
         top = report_failure(self)
-        hints = () if blocked else tuple(
+        hints = tuple(
             (module.display_name(), f'{item.brief()}｜建议：{item.suggestion()}')
             for module, item in zip(final_modules(self.modules), module_failures(self))
             if not item.quiet and item.kind is not Kind.NOT_RUN and not _same(item, top))
-        headline = self.pending_hint if self.pending_hint == top.reason else top.headline()
+        headline = top.headline()
         return ResultView(plain.page, plain.items, plain.source, plain.note, headline=headline,
                           detail=report_detail(self), record=top.record, hints=hints,
                           first=redact(top.first, 300), pending=top.pending, locked_files=tuple(self.locks))

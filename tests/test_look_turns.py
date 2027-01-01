@@ -280,8 +280,7 @@ class TurnTests(unittest.TestCase):
     def settings(self, pending=0):
         """带着「设置」那几页的窗口，和它左边那一列。"""
         from src.look.settings import Side
-        self.enterContext(patch('src.overview._status', return_value=(['一笔'] * pending, '')))
-        win = self.window(('通知', '诊断', '待核验', '关于'))
+        win = self.window(('通知', '诊断', '关于'))
         win.side = Side(win)
         return win, win.side
 
@@ -344,21 +343,6 @@ class TurnTests(unittest.TestCase):
         self.rest(win)
         self.assertTrue(side.isHidden())
         self.assertEqual(win.stack.contentsMargins().left(), 0)
-
-    def test_tools_and_pending_records_join_the_column_only_when_needed(self):
-        win, side = self.settings(pending=2)
-        self.click(win.dock, '设置')
-        self.rest(win)
-        self.assertEqual((side.names, side.count), (['设置', '通知', '日志', '待核验', '关于'], 2))
-        last = side.box('关于').top()
-        win.dock.go('设置', '诊断')
-        self.rest(win)
-        self.assertEqual(side.names, ['设置', '通知', '日志', '诊断', '待核验', '关于'])
-        self.assertEqual(side.box('关于').top(), last + side.STEP)
-        self.press(side, '关于')
-        self.rest(win)
-        self.assertNotIn('诊断', side.names)
-        self.assertEqual(side.box('关于').top(), last)
 
     def test_the_route_editor_belongs_to_routes_and_not_to_settings(self):
         win = self.window(('路线编辑', '诊断'))

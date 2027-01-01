@@ -3,6 +3,10 @@ from time import monotonic
 from typing import NamedTuple
 
 
+class VineShopUncertain(RuntimeError):
+    """局内交易已发但没读到回执，退出购物，交回牌局重新识别。"""
+
+
 PHASES = {'table': '牌桌已出现', 'count': '手牌数量未确认', 'counters': '剩余次数未确认',
           'second_frame': '等待第二帧确认', 'transition': '过场'}
 HAND_PHASES = ('count', 'counters', 'second_frame')

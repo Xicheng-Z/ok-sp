@@ -196,7 +196,7 @@ def load(pack, ground, source):
 
 
 class Catalog:
-    """手动进度仅用于浏览，既不读取也不写入游戏任务的待核验记录。"""
+    """手动进度仅用于浏览，既不读取也不写入游戏任务的操作回执。"""
     def __init__(self, items, path):
         self.items = items
         boxes = [p for p in items.values() if p.kind in BOXES]

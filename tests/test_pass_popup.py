@@ -2,7 +2,6 @@
 
 真的一键日常任务、总调度、领奖流程、页面识别、网关、记录文件和点击范围，只替换模板匹配、文字识别和键鼠。合成测试，不连接游戏。"""
 import importlib.util
-import json
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -14,13 +13,13 @@ from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.journal import ActionJournal, PendingOperationError
 from src.daily_flow.modules import pc_ui
 from src.daily_flow.modules.reward_types import (
-    CLOSE, ESC, HOME, MENU, OVERLAY, PASS_CONFIRM, ROAM, TASKS, TRACK, Target,
+    CLOSE, ESC, MENU, OVERLAY, PASS_CONFIRM, ROAM, TASKS, TRACK, Target,
 )
 from src.daily_flow.modules.reward_ui import NativeRewardDriver
 from src.daily_flow.window_retry import INTERRUPTIONS, blocked, hard_stop
 from tests import test_roam_pending as base
 from tests.test_child_session_runtime import make_adapter
-from tests.test_pending_records import Fixture
+from tests.test_pending_records import Fixture, snapshot
 
 RECORD = 'daily-pending-detective.json'
 BUY, OK = (643, 950, 942, 1005), (980, 950, 1275, 1005)   # 截图上量出的两个按钮
@@ -141,7 +140,7 @@ class Outage(Game):
             self.on_back(self)
         self.online = online
         if online and self.start is not None:
-            self.fresh.append((len(self.sent), self.path.exists()))
+            self.fresh.append((len(self.sent), self.journal.for_module('detective').has_pending()))
 
     def press(self, key):
         if not self.online:
@@ -198,7 +197,7 @@ class Cases:
         self.assertEqual(game.sent, [*ONE, *[PASS_CONFIRM]*confirms])
         self.assertFalse(game.bought)
         self.assertTrue(report.pending)
-        record = json.loads(self.path.read_bytes())
+        record = snapshot(game.journal.for_module('detective'))
         self.assertEqual((record['module_id'], record['target_key']), ('detective', TASKS_CLAIM))
         self.assertEqual(bool(record.get('overlay_close_attempted')), bool(confirms))
         self.assertEqual(report.verified_count, 0)
@@ -271,13 +270,13 @@ class Cases:
 
     def test_both_claims_close_the_popup_with_confirm_only(self):
         game, seen = Game(), []
-        game.on_click = lambda key: seen.append((key, self.path.exists()))
+        game.on_click = lambda key: seen.append((key, game.journal.for_module('detective').has_pending()))
         report = self.play(game)
         self.assertEqual(game.sent, FULL)
         self.assertEqual(game.spots, [(1127, 977)]*2)
         self.assertEqual([exists for key, exists in seen if key == PASS_CONFIRM], [True, True])   # 关弹窗时记录还在
         self.assertEqual((report.pending, report.verified_count, game.bought), (False, 2, False))
-        self.assertFalse(self.path.exists())
+        self.assertFalse(game.journal.for_module('detective').has_pending())
 
     def test_old_popup_is_closed_as_before(self):
         game = Game(popup='old')
@@ -317,7 +316,7 @@ class Cases:
                     report = self.play(game)
                     self.assertEqual(stop.hits, 1)
                     self.assertEqual((game.sent, game.bought, report.pending), (ONE, False, True))
-                    self.assertTrue(json.loads(self.path.read_bytes())['overlay_close_attempted'])
+                    self.assertTrue(snapshot(game.journal.for_module('detective'))['overlay_close_attempted'])
                     self.clear()
 
     def refuse(self, game, stop):
@@ -454,7 +453,7 @@ class Cases:
         game.tab, game.back = OVERLAY, TASKS
         self.play(game)
         self.assertEqual((game.sent, game.bought, game.page), (ONE[:2], False, OVERLAY))
-        self.assertFalse(self.path.exists())
+        self.assertFalse(game.journal.for_module('detective').has_pending())
 
     def test_next_item_starts_on_a_confirmed_menu_with_nothing_pending(self):
         self.enterContext(patch.object(daily_order, 'shown', True))
@@ -465,7 +464,7 @@ class Cases:
 
                 def click(key):
                     if key == 'roam_entry':
-                        begun.append((game.page, list(game.queue), self.path.exists()))
+                        begun.append((game.page, list(game.queue), game.journal.for_module('detective').has_pending()))
                         game.popup = 'old'
                 game.on_click = click
                 report = self.play(game, **{'城中漫游/足迹': True, daily_order.KEY: ['侦探行令', '城中漫游/足迹']})
@@ -480,7 +479,7 @@ class Cases:
         game = Game()
         self.play(game, **{'城中漫游/足迹': True, '侦探行令': False})
         self.assertEqual(game.sent, [ESC, 'roam_entry', 'footprint_claim'])
-        self.assertTrue((self.dir / base.RECORD).exists())
+        self.assertTrue(game.journal.for_module('roam').has_pending())
         self.assertEqual((game.page, game.bought), (OVERLAY, False))
 
     def test_only_the_pass_reader_reports_it(self):
@@ -581,49 +580,46 @@ class RangeTests(Fixture):
             with self.subTest(key=key):
                 gateway = self.gateway()
                 token = self.claim(gateway, closes=(CLOSE, PASS_CONFIRM))
-                path = self.dir / 'daily-pending.json'
-                self.assertEqual(list(json.loads(path.read_bytes())), [
-                    'token', 'module_id', 'action_id', 'target_key', 'expected_page', 'expected_effect',
-                    'created_at', 'uncertain'])       # 声明不写进记录
+                self.assertEqual(gateway.journal.current.token, token)
+                self.assertFalse(gateway.journal.current.overlay)
                 self.close(gateway, token, key=key)
-                raw = path.read_bytes()
+                raw = gateway.journal.current
+                self.assertTrue(raw.overlay)
                 for again in (CLOSE, PASS_CONFIRM):
                     with self.assertRaises(PendingOperationError):
                         self.close(gateway, token, key=again)
-                self.assertEqual(path.read_bytes(), raw)
-                path.unlink()
+                self.assertEqual(gateway.journal.current, raw)
 
     def test_undeclared_or_foreign_close_is_refused(self):
         plain = self.gateway()
         token = self.claim(plain)
-        raw = (self.dir / 'daily-pending.json').read_bytes()
-        with self.assertRaisesRegex(RuntimeError, '非法待核验续步'):
+        raw = plain.journal.current
+        with self.assertRaisesRegex(RuntimeError, '非法未确认续步'):
             self.close(plain, token)                  # 没有声明
-        self.assertEqual((self.dir / 'daily-pending.json').read_bytes(), raw)
+        self.assertEqual(plain.journal.current, raw)
         self.close(plain, token, key=CLOSE)
-        (self.dir / 'daily-pending.json').unlink()
         gateway = self.gateway()
         token = self.claim(gateway, closes=(CLOSE, PASS_CONFIRM))
-        raw = (self.dir / 'daily-pending.json').read_bytes()
+        raw = gateway.journal.current
         for options in (dict(token='other'), dict(token=''), dict(key='pass_track_tab'), dict(page=TRACK),
                         dict(mutating=True)):
-            with self.subTest(options), self.assertRaisesRegex(RuntimeError, '非法待核验续步'):
+            with self.subTest(options), self.assertRaisesRegex(RuntimeError, '非法未确认续步'):
                 self.close(gateway, **{'token': token, **options})
         with self.assertRaises(PendingOperationError):
             self.close(gateway, token, module='signin')
         # 重启后不记得声明，只剩原来的「点击空白区域关闭」
-        with self.assertRaisesRegex(RuntimeError, '非法待核验续步'):
+        with self.assertRaisesRegex(RuntimeError, '非法未确认续步'):
             self.close(self.gateway(), token)
-        self.assertEqual((self.dir / 'daily-pending.json').read_bytes(), raw)
-        self.close(self.gateway(), token, key=CLOSE)
+        self.assertEqual(gateway.journal.current, raw)
+        with self.assertRaises(PendingOperationError):
+            self.close(self.gateway(), token, key=CLOSE)
 
     def test_later_claim_replaces_the_declaration(self):
         gateway = self.gateway()
         self.claim(gateway, closes=(CLOSE, PASS_CONFIRM))
-        (self.dir / 'daily-pending.json').unlink()
         gateway.journal = self.gateway().journal
         token = self.claim(gateway, 'signin', 'reward_sign', 'signin_claim')
-        with self.assertRaisesRegex(RuntimeError, '非法待核验续步'):
+        with self.assertRaisesRegex(RuntimeError, '非法未确认续步'):
             self.close(gateway, token, module='signin')
 
     def test_declared_close_needs_a_fixed_area(self):
