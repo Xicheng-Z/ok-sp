@@ -116,6 +116,7 @@ class ToggleCombatAssistTests(unittest.TestCase):
     def test_apply_enable_wakes_executor_and_rechecks_busy(self):
         trigger = self._make_trigger(False)
         executor = SimpleNamespace(current_task=None, trigger_tasks=[trigger],
+                                   get_task_by_class_name={'CombatAssist': trigger}.get,
                                    onetime_task_queue=[], paused=True,
                                    start=MagicMock(), start_controller=None)
         with patch.object(overlay_keys, '_emit_notice'), patch.object(overlay_keys, '_update_task_ui'):
@@ -128,11 +129,10 @@ class ToggleCombatAssistTests(unittest.TestCase):
 
         # 竞态：松开后执行器刚好有排队任务时放弃开启
         queued = SimpleNamespace(name='自动历练', enabled=True, disable=MagicMock())
-        executor_busy = SimpleNamespace(current_task=None, trigger_tasks=[trigger],
-                                        onetime_task_queue=[queued], paused=False,
-                                        start=MagicMock(), start_controller=None)
+        executor.paused = False
+        executor.onetime_task_queue = [queued]
         with patch.object(overlay_keys, '_emit_notice'), patch.object(overlay_keys, '_update_task_ui'):
-            self.assertEqual(apply_quick_toggle('enable', executor_busy), 'skipped_busy')
+            self.assertEqual(apply_quick_toggle('enable', executor), 'skipped_busy')
         self.assertFalse(trigger.enabled)
 
     def test_stops_running_queued_and_starting_onetime_without_enabling(self):
@@ -141,6 +141,7 @@ class ToggleCombatAssistTests(unittest.TestCase):
         queued = SimpleNamespace(name='自动历练', enabled=True, disable=MagicMock())
         controller = SimpleNamespace(starting=True, cancel_start=MagicMock())
         executor = SimpleNamespace(current_task=current, trigger_tasks=[trigger],
+                                   get_task_by_class_name={'CombatAssist': trigger}.get,
                                    onetime_task_queue=[queued], paused=False,
                                    pause=MagicMock(), start_controller=controller)
         with patch.object(overlay_keys, '_emit_notice'), patch.object(overlay_keys, '_update_task_ui'):
@@ -158,6 +159,7 @@ class ToggleCombatAssistTests(unittest.TestCase):
             self.skipTest(f'需要 Windows 运行库：{error}')
         trigger = self._make_trigger(False)
         executor = SimpleNamespace(current_task=None, trigger_tasks=[trigger],
+                                   get_task_by_class_name={'CombatAssist': trigger}.get,
                                    onetime_task_queue=[], paused=True,
                                    start=MagicMock(), pause=MagicMock())
         controller = SimpleNamespace(starting=False, cancel_start=MagicMock())

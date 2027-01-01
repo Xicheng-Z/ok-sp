@@ -269,13 +269,26 @@ def _card_top(band, left):
                 return 720 + int(y)
 
 
-def _rank_scores(gray, templates):
+@lru_cache(maxsize=64)
+def _binary_scores(shape, pixels, patterns):
+    # 只复用完全相同的二值牌角和模板，不持有原帧，也不缓存选牌、花色或点击判断。
     import cv2
     import numpy as np
 
+    glyph = np.frombuffer(pixels, np.uint8).reshape(shape)
+    scores = []
+    for rank, size, data in patterns:
+        template = np.frombuffer(data, np.uint8).reshape(size)
+        scores.append((cv2.matchTemplate(glyph, template, cv2.TM_CCOEFF_NORMED).max(), rank))
+    return tuple(sorted(scores, reverse=True))
+
+
+def _rank_scores(gray, templates):
+    import numpy as np
+
     glyph = (gray < 110).astype(np.uint8)
-    return sorted(((cv2.matchTemplate(glyph, t, cv2.TM_CCOEFF_NORMED).max(), r)
-                   for r, t in templates.items()), reverse=True)
+    patterns = tuple((rank, t.shape, t.tobytes()) for rank, t in templates.items())
+    return _binary_scores(glyph.shape, glyph.tobytes(), patterns)
 
 
 def _rank(frame, x, y, templates):

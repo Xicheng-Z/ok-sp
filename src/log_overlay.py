@@ -161,9 +161,9 @@ def reset(title=''):
 
 
 def _task_name(class_name):
-    from ok import og
-    tasks = getattr(getattr(og, 'executor', None), 'onetime_tasks', None) or ()
-    return next((t.name for t in tasks if type(t).__name__ == class_name), class_name)
+    from src.overlay_keys import find_onetime
+    task = find_onetime(class_name)
+    return task.name if task is not None else class_name
 
 
 class _Feed(logging.Handler):

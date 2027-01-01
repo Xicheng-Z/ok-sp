@@ -26,6 +26,14 @@ class PurchaseTests(unittest.TestCase):
         self.assertEqual(self.buy(3, 99999, liked=('没卖的礼物',)), [])
         self.assertEqual(self.buy(3, 99999, goods=[Good('永生花束', 0)]), [])
 
+    def test_equal_cost_prefers_fewer_of_the_first_good(self):
+        goods = [Good('古董礼品盒'+str(i), price) for i, price in enumerate((100, 200, 300))]
+        self.assertEqual(self.buy(2, 400, goods=goods, liked=('古董礼品盒',)), [('古董礼品盒1', 2)])
+
+    def test_many_matches_can_still_fill_the_order(self):
+        goods = [Good('古董礼品盒'+str(i), 100+i) for i in range(9)]
+        self.assertEqual(self.buy(3, 324, goods=goods, liked=('古董礼品盒',)), [('古董礼品盒8', 3)])
+
     def test_one_misread_character_still_matches(self):
         self.assertEqual(self.buy(1, 99999, liked=('永生花東',)), [('永生花束', 1)])
         self.assertTrue(alike('科学前沿合订本', '合订科学前沿'))

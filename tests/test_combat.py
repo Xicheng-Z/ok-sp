@@ -41,6 +41,26 @@ class CombatReadTests(unittest.TestCase):
                 return (1768+self.dx, 897) if key == 'e_key' else ((x+r)//2, (y+b)//2)
         return self.player.step(self.image, SimpleNamespace(ocr=None, config=config or {}), hit)
 
+    def test_clock_and_swords_are_checked_once_and_only_for_this_frame(self):
+        import cv2
+        from unittest.mock import patch
+        from src.daily_flow.modules import fight_icon
+
+        self.assertEqual(self.detect()['page'], 'combat')
+        self.assertEqual(self.asked.count('clock'), 1)
+        self.player = Player(untimed=True)
+        icon = fight_icon._image('sp_auto_fight_icon_1920x1080_38_258.png', cv2.IMREAD_COLOR)
+        with patch.object(fight_icon, '_locate', wraps=fight_icon._locate) as locate:
+            self.assertEqual(self.detect()['page'], 'combat')  # 交叉剑缺失，仍靠目标文字确认
+            self.assertEqual(locate.call_count, 1)
+            self.markers.remove('clock')
+            self.image[258:258+icon.shape[0], 38:38+icon.shape[1]] = icon
+            self.assertEqual(self.detect()['page'], 'combat')
+            self.assertEqual(locate.call_count, 2)
+            self.image.fill(0)
+            self.assertEqual(self.detect()['page'], 'unknown')
+            self.assertEqual(locate.call_count, 3)
+
     def test_single_objective_is_opt_in_and_stops_with_lingering_skill_hud(self):
         from src.daily_flow.modules.combat import SINGLE
         self.draw_lights()

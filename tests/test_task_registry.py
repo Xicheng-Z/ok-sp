@@ -155,8 +155,10 @@ class PageTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def executor(self, flags):
+        from ok.task.TaskExecutor import TaskExecutor
         config, _ = start(flags)
         executor = SimpleNamespace(scene=None, current_task=None)
+        executor.get_task_by_class_name = lambda name: TaskExecutor.get_task_by_class_name(executor, name)
         for kind in ('trigger_tasks', 'onetime_tasks'):
             tasks = [getattr(importlib.import_module(path), name)(executor=executor, app=None)
                      for path, name in config[kind]]

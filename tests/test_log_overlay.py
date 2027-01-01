@@ -108,6 +108,7 @@ class LogOverlayTests(unittest.TestCase):
         daily, pump = DailyUnifiedTask(), SimpleNamespace(enabled=True, visible=False)
         assist = SimpleNamespace(enabled=True, live_assist=True)
         executor = SimpleNamespace(paused=False, trigger_tasks=[pump], onetime_tasks=[daily], current_task=None,
+                                   get_task_by_class_name={'DailyUnifiedTask': daily, 'FramePumpTask': pump}.get,
                                    pause=Mock())
         held, now = [False], [0.]
         win32api = Mock(GetAsyncKeyState=lambda key: 0x8000 if key == F10 and held[0] else 0)
@@ -120,6 +121,7 @@ class LogOverlayTests(unittest.TestCase):
                 start.assert_called_once()
             self.assertFalse(assisting())
             self.assertIs(keys.next_task(), daily)
+            self.assertEqual(lo._task_name('FramePumpTask'), 'FramePumpTask')
             executor.pause.assert_not_called()
             executor.trigger_tasks = [pump, assist]
             self.assertTrue(assisting())

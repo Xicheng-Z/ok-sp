@@ -182,6 +182,24 @@ class PageTests(unittest.TestCase):
         self.arrows = {ui.BACK: True, ui.NEXT: False}
         self.task = NS(ocr=self.ocr)
 
+    def test_shown_counts_only_dark_rgb_and_checks_uncertain_names(self):
+        frame = np.full((1080, 1920, 4), 217, np.uint8)
+        frame[:, :, 3] = 255
+        for line in range(ui.LINES):
+            stamp = ui._cell(frame, line, ui.TIME)
+            stamp[:2, :200] = 149
+        with patch.object(ui, '_ink', side_effect=AssertionError('时间已确认')):
+            self.assertEqual(ui._shown(frame), ui.LINES)
+        ui._cell(frame, 4, ui.TIME)[0, 0, 2] = 150
+        self.assertEqual(ui._shown(frame), 4)
+        ui._cell(frame, 4, ui.NAME)[0, 0, 0] = 198
+        self.assertEqual(ui._shown(frame), 4)
+        ui._cell(frame, 4, ui.NAME)[0, 0, 0] = 197
+        self.assertIsNone(ui._shown(frame))
+        ui._cell(frame, 4, ui.TIME)[0, 0, 2] = 149
+        ui._cell(frame, 1, ui.TIME)[:] = 255
+        self.assertIsNone(ui._shown(frame))
+
     def picture(self):
         frame = np.full((1080, 1920, 3), 217, np.uint8)
         for line, (name, color, up) in enumerate(self.lines):

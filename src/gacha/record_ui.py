@@ -172,22 +172,42 @@ def _look(frame, task):
     return None if unclear else Page(number, total, pool if shown else '', tuple(rows)), unclear
 
 
-def _cell(frame, line, column):
+def _cell(frame, line, column, channels=3):
     middle = round(TOP+STEP*line)
-    return frame[middle-HALF:middle+HALF, column[0]:column[1], :3]
+    return frame[middle-HALF:middle+HALF, column[0]:column[1], :channels]
 
 
 def _shown(frame):
     """显示着几行。时间都是黑字，一行有 700 到 1000 个深色点，窗口越小字越淡；加载时会整个变淡，有一行说不清就是 None。"""
+    import cv2
     import numpy as np
+
     state = []
     for line in range(LINES):
-        black = int((_cell(frame, line, TIME).max(2) < 150).sum())
-        blank = _ink(_cell(frame, line, NAME)).max() < 20
-        if black < 400 and not blank:
+        stamp = _cell(frame, line, TIME, 4)
+        if stamp.dtype == np.uint8 and stamp.shape[2] in (3, 4) and stamp.size:
+            black = cv2.countNonZero(cv2.inRange(stamp, (0, 0, 0, 0), (149, 149, 149, 255)))
+        else:
+            black = int((stamp[:, :, :3].max(2) < 150).sum())
+        if black < 400 and not _blank_name(_cell(frame, line, NAME)):
             return None
         state.append(black >= 400)
     return sum(state) if state == sorted(state, reverse=True) else None
+
+
+def _blank_name(cell):
+    import cv2
+    import numpy as np
+
+    # 各通道的中位数都在极值之间；极差小于 20 时不可能有相差 20 的像素。
+    if cell.dtype == np.uint8 and cell.size:
+        for channel in cv2.split(cell):
+            low, high, _, _ = cv2.minMaxLoc(channel)
+            if high - low >= 20:
+                break
+        else:
+            return True
+    return _ink(cell).max() < 20
 
 
 def _ink(cell):

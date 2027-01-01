@@ -1588,6 +1588,7 @@ class CombatAssistBackgroundTests(unittest.TestCase):
         fight.config[AssistTask.BG_INPUT] = True
         fight.enable()
         executor = SimpleNamespace(trigger_tasks=[fight], current_task=None, onetime_task_queue=[],
+                                   get_task_by_class_name={'CombatAssist': fight}.get,
                                    paused=False, pause=MagicMock(), start=MagicMock())
         controller = SimpleNamespace(starting=False, cancel_start=MagicMock())
         logic = overlay_keys.QuickToggleLogic()

@@ -211,7 +211,7 @@ class Advanced(QWidget):
         if self.tabs:
             self.tabs.set_current(index)
             category = CATEGORIES[index]
-            tasks = {type(t).__name__: t for t in [*og.executor.onetime_tasks, *og.executor.trigger_tasks]}
+            tasks = {type(t).__name__: t for t in og.executor.get_all_tasks()}
         body = Contents()
         body.setObjectName('advancedContents')
         column = QVBoxLayout(body)
