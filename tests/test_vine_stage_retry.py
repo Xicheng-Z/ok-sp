@@ -26,6 +26,34 @@ def _completed_row_board(frame):
 class StageBeginRetryTests(_Flow):
     """关卡页「开始竞秘」首点被吞时的受限安全补点与防盲点边界。"""
 
+    def _assert_round_after_stage(self, first, lingering):
+        start = dict(marks={'vine_start': (960, 400), 'vine_goal': (1300, 500),
+                            'vine_blank': vine.PROMPT_POINT}, texts={})
+        self.script(([first], 'activity_stage'), ([lingering, start], 'activity_round'), ([NOTICE], None))
+        result = self.run_flow()
+        self.assertEqual(self.keys(), ['activity_stage', 'activity_round'])
+        self.assertIn('确认提示', result)
+
+    def test_paid_stage_begin_waits_one_frame_then_starts_round(self):
+        self.settings['领取次数'] = 1
+        first = dict(stage(), paint=_stage_board)
+        self._assert_round_after_stage(first, first)
+
+    def test_stage_begin_without_first_row_waits_one_frame_then_starts_round(self):
+        self._assert_round_after_stage(stage(), dict(stage(), paint=_stage_board))
+
+    def test_stage_begin_with_missing_row_after_click_still_starts_round(self):
+        self._assert_round_after_stage(dict(stage(), paint=_stage_board), stage())
+
+    def test_stage_begin_stops_on_conflicting_role_rules_even_without_button(self):
+        first = dict(stage(), paint=_stage_board)
+        other = stage(3)
+        del other['marks']['vine_stage_begin']
+        self.script(([first], 'activity_stage'), ([other, NOTICE], None))
+        self.assertEqual(self.run_flow_or_stop(), '新关卡选择已变化，未进入竞秘')
+        self.assertEqual(self.keys(), ['activity_stage'])
+        self.assertEqual(self.pos, 1)
+
     def test_stage_begin_first_click_swallowed_retries_after_2s_and_enters(self):
         click_times = []
         swallowed = [True]
@@ -78,6 +106,8 @@ class StageBeginRetryTests(_Flow):
                 result = self.run_flow_or_stop([patch.object(vine.Player, 'step', new=read)])
                 self.assertEqual(self.keys(), ['activity_stage'])
                 self.assertEqual(failure.known_cause(result).kind, failure.Kind.CONFLICT)
+                if None in change.values():
+                    self.assertGreaterEqual(self.clock, 7)
 
     def test_stage_begin_stops_on_single_changed_or_unreadable_row_even_if_restored(self):
         for paint in (lambda frame: _stage_board(frame, 1), _completed_row_board, None):
@@ -88,6 +118,10 @@ class StageBeginRetryTests(_Flow):
                 result = self.run_flow_or_stop()
                 self.assertEqual(self.keys(), ['activity_stage'])
                 self.assertEqual(failure.known_cause(result).kind, failure.Kind.CONFLICT)
+                if paint is None:
+                    self.assertGreaterEqual(self.clock, 7)
+                else:
+                    self.assertEqual(self.pos, 1)
 
     def test_stage_begin_checks_selected_row_again_on_retry_hover(self):
         def paint(frame):
@@ -98,6 +132,16 @@ class StageBeginRetryTests(_Flow):
         result = self.run_flow_or_stop()
         self.assertEqual(self.keys(), ['activity_stage'])
         self.assertEqual(result, '新关卡选择已变化，未进入竞秘')
+
+    def test_stage_begin_missing_row_on_retry_hover_waits_for_round(self):
+        def paint(frame):
+            if self.native.point is not None:
+                self.pos = 1
+                return frame
+            self.pos = 0
+            return _stage_board(frame)
+
+        self._assert_round_after_stage(dict(stage(), paint=_stage_board), dict(stage(), paint=paint))
 
     def test_stage_begin_does_not_restart_retry_count_after_selection_change(self):
         first = dict(stage(), paint=_stage_board)
@@ -114,6 +158,7 @@ class StageBeginRetryTests(_Flow):
         result = self.run_flow_or_stop()
         self.assertEqual(self.keys(), ['activity_stage'])
         self.assertIn('免费入场', result)
+        self.assertGreaterEqual(self.clock, 7)
 
     def test_stage_begin_stops_when_free_entry_evidence_disappears(self):
         def click(key, point, guard):
@@ -132,6 +177,7 @@ class StageBeginRetryTests(_Flow):
         result = self.run_flow_or_stop()
         self.assertEqual(self.keys(), ['activity_stage'])
         self.assertIn('免费入场', result)
+        self.assertGreaterEqual(self.clock, 7)
 
     def test_advancing_retry_preserves_role_switched_context_and_rechecks_next_stage_ready(self):
         self.settings[vine_roles.AUTO_ROLE_OPTION] = True
