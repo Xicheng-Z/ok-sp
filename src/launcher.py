@@ -1,11 +1,23 @@
 """普通桌面 GUI 和命令行共用的标题页登录。"""
+from dataclasses import dataclass
 import time
 
 from src import game_start
 from src.daily_flow.reconnect import task_clock
 
+UPDATE_EXIT_TIMEOUT = 60.0
+UPDATE_RESTART_REPEAT = '游戏重启后仍提示更新已完成，请手动点「确认」并重新打开游戏，进入后再点运行'
+UPDATE_EXIT_FAILED = '已点击更新弹窗「确认」，但游戏没有自动退出，请手动关闭并重新打开游戏后再点运行'
+UPDATE_RELAUNCH_FAILED = '游戏更新后没能自动重新启动，请手动打开游戏后再点运行'
 
-def enter_game(interaction, task, *, already_running, background=False):
+
+@dataclass(frozen=True)
+class UpdateRestart:
+    """已点击更新完成弹窗的「确认」，等待原游戏进程退出后重启一次。"""
+    identity: object
+
+
+def enter_game(interaction, task, *, already_running, background=False, allow_update_restart=True):
     from src.title_readonly import (
         TITLE_ENTRY_CENTER,
         TITLE_LOAD_TIMEOUT,
@@ -14,6 +26,7 @@ def enter_game(interaction, task, *, already_running, background=False):
         task_start_page as _task_start_page,
         title_entry_snapshot as _title_entry_snapshot,
         title_screen,
+        update_restart_prompt,
     )
 
     from src.daily_flow.frame_gate import FrameGate, read_frame
@@ -28,29 +41,48 @@ def enter_game(interaction, task, *, already_running, background=False):
     identity = getattr(driver, 'identity', None)
     international = game_start._global_install(getattr(identity, 'path', None))
 
+    no_frame = object()
+    screen_cache = (no_frame, None)
+
+    def read_screen(frame):
+        nonlocal screen_cache
+        if screen_cache[0] is not frame:
+            screen_cache = (frame, title_screen(frame, task))
+        return screen_cache[1]
+
     def title_target(frame):
         if international:
-            state, boxes = title_screen(frame, task)
+            state, boxes = read_screen(frame)
             return global_title_target(boxes) if state == 'other' else (None, None)
         return ('entry', TITLE_ENTRY_CENTER) if _title_entry_snapshot(frame, task) else (None, None)
+
+    def update_target(frame):
+        return update_restart_prompt(frame, task, screen=read_screen(frame))
 
     class TitleChanged(Exception):
         """国际服标题特效造成短暂漏识别，按下前重新等待。"""
 
+    class UpdatePromptChanged(Exception):
+        """更新完成弹窗在按下前已变化，取消点击。"""
+
     def still_loading(frame):
         """玩家自己开了游戏就点「运行」：进程刚启动，画面又认不出来，按加载处理。"""
         age = time.time() - getattr(identity, 'started', 0)
-        return 0 <= age < YOUNG_PROCESS and title_screen(frame, task)[0] in ('other', 'unreadable')
+        return 0 <= age < YOUNG_PROCESS and read_screen(frame)[0] in ('other', 'unreadable')
+
+    def same_point(first, second):
+        return max(abs(a - b) for a, b in zip(first, second)) <= 8
 
     def matches(expected, current):
         kind, point = expected
-        return kind == current[0] and max(abs(a - b) for a, b in zip(current[1], point)) <= 8
+        return kind == current[0] and same_point(current[1], point)
 
     now = task_clock(time.monotonic)
 
     try:
         deadline = now() + TITLE_LOAD_TIMEOUT
         previous = None
+        update_previous = None
         attempts = 0
         waiting = False
         global_checks = 0
@@ -60,10 +92,10 @@ def enter_game(interaction, task, *, already_running, background=False):
         gate = FrameGate()
 
         def next_frame():
-            nonlocal previous
+            nonlocal previous, update_previous
             frame = read_frame(gate, task, driver, driver.check)
             if gate.resumed:
-                previous = card.previous = None
+                previous = card.previous = update_previous = None
             return frame
 
         def recheck(expected):
@@ -119,9 +151,9 @@ def enter_game(interaction, task, *, already_running, background=False):
             try:
                 driver.check()
                 frame = next_frame()
-                # 游戏已运行时，仅在标题页或月卡弹窗进入登录流程。
+                # 游戏已运行时，仅在标题页、月卡弹窗或更新重启弹窗进入登录流程。
                 if already_running:
-                    if title_target(frame)[0] or card.target(frame):
+                    if title_target(frame)[0] or card.target(frame) or update_target(frame):
                         already_running = False
                     elif not still_loading(frame):
                         # 复用旧的国际服窗口时，切屏或调窗后的第一帧可能漏掉标题特效中的文字。
@@ -144,9 +176,46 @@ def enter_game(interaction, task, *, already_running, background=False):
                     return
                 previous = page
                 if card.after_esc() or (not page and card.handle(frame, driver, next_frame)):
+                    update_previous = None
                     deadline = max(deadline, card.until)
                     task.sleep(1)
                     continue
+                if not page and not card.sent:
+                    update_point = update_target(frame)
+                    if update_point is not None:
+                        if update_previous is not None and same_point(update_previous, update_point):
+                            update_previous = None
+                            if not allow_update_restart:
+                                raise RuntimeError(UPDATE_RESTART_REPEAT)
+                            driver.check()
+
+                            def update_guard():
+                                driver.check()
+                                current = update_target(next_frame())
+                                if (
+                                    current is None
+                                    or not same_point(update_point, current)
+                                    or now() >= deadline
+                                ):
+                                    raise UpdatePromptChanged(current)
+
+                            try:
+                                driver.click_client("update_confirm", update_point, update_guard)
+                            except UpdatePromptChanged:
+                                task.log_info("更新完成弹窗按下前画面已变化，取消点击")
+                                task.sleep(1)
+                                continue
+                            except WindowTemporarilyBlocked:
+                                task.log_info("更新完成弹窗点击前失焦或被遮挡，未发出点击")
+                                raise
+                            task.log_info(f"识别到更新完成弹窗，已点击「确认」（{update_point}），等待游戏退出")
+                            return UpdateRestart(identity)
+                        update_previous = update_point
+                        task.sleep(1)
+                        continue
+                    update_previous = None
+                else:
+                    update_previous = None
                 if (
                     not page
                     and not card.sent
@@ -183,7 +252,7 @@ def enter_game(interaction, task, *, already_running, background=False):
             except WindowTemporarilyBlocked:
                 task.log_info("登录期间暂时失焦，等待原游戏窗口恢复")
                 # 失焦前的识别作废，恢复后重新核对窗口并取新帧。
-                previous = None
+                previous = update_previous = None
                 if not recovered():
                     break
                 continue
@@ -203,3 +272,42 @@ def enter_game(interaction, task, *, already_running, background=False):
             monitors = driver.hwnd_window.visible_monitors
             if driver in monitors:
                 monitors.remove(driver)
+
+
+def wait_for_game_exit(
+    identity,
+    task,
+    *,
+    exited,
+    cancelled=None,
+    f10_pressed=None,
+    timeout=UPDATE_EXIT_TIMEOUT,
+    poll=0.25,
+):
+    """点击更新弹窗「确认」后，只读等待原游戏进程退出，不主动结束游戏进程。"""
+    from ok.task.exceptions import TaskDisabledException
+    from src.daily_flow.player_input import check_f10
+    from src.daily_flow.window_retry import hard_stop
+
+    if identity is None or getattr(identity, 'pid', None) is None or getattr(identity, 'started', None) is None:
+        raise RuntimeError(UPDATE_EXIT_FAILED)
+
+    now = task_clock(time.monotonic)
+    deadline = now() + timeout
+
+    def check_stop():
+        check_f10(task)
+        if f10_pressed is not None and f10_pressed():
+            raise hard_stop('按下 F10，停止本次前台操作')
+        if cancelled is not None and cancelled():
+            raise TaskDisabledException('游戏启动已取消或超时')
+
+    while True:
+        check_stop()
+        if exited(identity):
+            task.log_info("原游戏进程已退出，准备重新启动游戏")
+            return
+        remaining = deadline - now()
+        if remaining <= 0:
+            raise RuntimeError(UPDATE_EXIT_FAILED)
+        task.sleep(min(poll, remaining))
