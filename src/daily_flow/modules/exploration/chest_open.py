@@ -232,7 +232,7 @@ def open_once(task, gateway, lease, driver, recognise, *, target_id, at, key, ch
     """
     action_id = f'open-{target_id}'
     if not isinstance(target_id, str) or not target_id or not ID.fullmatch(action_id) or LONG_DIGITS.search(action_id):
-        raise ValueError('目标编号无法写入操作回执')
+        raise ValueError('无法确认宝箱编号，未尝试开箱')
     if not isinstance(key, str) or not key.strip():
         raise ValueError('没有指定按键')
     if not isinstance(done, set):

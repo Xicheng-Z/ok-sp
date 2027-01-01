@@ -598,6 +598,8 @@ class ChildInputBase:
                 # idle guards/screenshots may see the cursor drift during animations.
                 self.point = None
 
+    click_client.tracks_press = True  # once 紧贴实际派发，不能由签名推定。
+
     def _click_client_locked(self, action, x, y, guard, once):
         guard()
         self.clickable()

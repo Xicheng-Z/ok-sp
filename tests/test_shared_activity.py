@@ -90,15 +90,18 @@ class SharedActivityTests(unittest.TestCase):
             return 'first'
 
         self.journal.begin.side_effect = change_limit
-        with self.assertRaises(vine.RewardUncertain):
+        self.journal.withdraw_unsent.return_value = True
+        with self.assertRaisesRegex(RuntimeError, '共享预算设置已变更'):
             self.claim(vine, [preview(1)]*3, 5)
-        self.assertEqual(self.shared.pending, 'first')
-        self.journal.mark_uncertain.assert_called_once()
+        self.assertIsNone(self.shared.pending)
+        self.assertEqual((self.shared.spent, self.shared.remaining), (0, 32))
+        self.journal.withdraw_unsent.assert_called_once_with('first')
+        self.journal.mark_uncertain.assert_not_called()
         self.assertEqual(self.clicks, [])
 
     def test_unverified_coffee_locks_vine(self):
         with self.assertRaises(RuntimeError):
-            self.coffee_claim(after=81)
+            self.coffee_claim(after=82)
         self.assertFalse(self.claim(vine, [preview(3)]*3, 15))
         self.assertEqual(self.shared.pending, 'first')
         self.assertEqual(self.shared.spent, 0)
@@ -106,14 +109,30 @@ class SharedActivityTests(unittest.TestCase):
         self.journal.confirm.assert_not_called()
         self.assertEqual(self.clicks, ['coffee_claim'])
 
-    def test_vine_regeneration_is_not_an_exact_balance_change(self):
-        paid = vine.Reward('paid', '竞秘胜利', 76, 300)
-        with self.assertRaises(vine.RewardUncertain):
-            self.claim(vine, [preview(1)]*3 + [paid]*2, 5)
-        self.assertEqual(self.shared.pending, 'first')
-        self.journal.confirm.assert_not_called()
-        self.journal.mark_uncertain.assert_called_once()
-        self.assertEqual(self.clicks, ['vine_claim'])
+    def test_shared_budget_keeps_full_price_with_one_regenerated_point(self):
+        for module, price in ((vine, 5), (coffee, 20)):
+            for delta in (0, 1, 2, -1):
+                with self.subTest(game=module.__name__, delta=delta):
+                    self.setUp()
+
+                    def collect():
+                        if module is coffee:
+                            return self.coffee_claim(after=80+delta)
+                        paid = vine.Reward('paid', '竞秘胜利', 75+delta, 300)
+                        return self.claim(vine, [preview(1)]*3 + [paid]*2, 5)
+
+                    if delta in (0, 1):
+                        self.assertEqual(collect(), price)
+                        self.assertEqual((self.shared.spent, self.shared.remaining), (price, 32-price))
+                        self.assertEqual(self.shared.balance, None if delta else (80 if module is coffee else 75))
+                        self.assertIsNone(self.shared.pending)
+                        self.journal.confirm.assert_called_once()
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            collect()
+                        self.assertEqual((self.shared.pending, self.shared.spent), ('first', 0))
+                        self.journal.confirm.assert_not_called()
+                    self.assertEqual(len(self.clicks), 1)
 
     def test_vine_unread_amount_cannot_hide_a_cap_change(self):
         paid = vine.Reward('paid', '竞秘胜利', 70, 350, shares=0)

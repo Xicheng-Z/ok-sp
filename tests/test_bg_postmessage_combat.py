@@ -282,6 +282,31 @@ class BackgroundLiveInputTests(unittest.TestCase):
             post.click.assert_not_called()
             self.assertFalse(native.acting)
 
+    def test_claim_press_boundary_in_foreground_and_background(self):
+        from src.daily_flow.reward_result import ClaimClick
+        for background in (False, True):
+            with self.subTest(background=background):
+                native, post, _, capture = self._make_bg_input(fg_hwnd=100, background=background)
+                native._settle_cursor = MagicMock()
+                native._wait_keys_clear = MagicMock()
+                native.check = MagicMock()
+                native.click = MagicMock()
+                native._post = post if background else None
+                capture.get_abs_cords.return_value = (610, 250)
+                press = post.click if background else native.click
+                with (patch.object(estate_live.win32gui, 'GetForegroundWindow', return_value=999),
+                      patch.object(estate_live.win32gui, 'ClientToScreen', return_value=(610, 250))):
+                    attempt = ClaimClick()
+                    with self.assertRaises(RuntimeError):
+                        attempt.send(native, 'training_confirm', (600, 230), MagicMock(side_effect=RuntimeError))
+                    self.assertFalse(attempt.possible)
+                    press.assert_not_called()
+                    press.side_effect = RuntimeError('按下后异常')
+                    with self.assertRaisesRegex(RuntimeError, '按下后异常'):
+                        attempt.send(native, 'training_confirm', (600, 230), lambda: None)
+                    self.assertTrue(attempt.possible)
+                    press.assert_called_once()
+
     def test_combat_mouse_buttons_use_only_the_background_window(self):
         from src.daily_flow.modules import combat
         native = object.__new__(estate_live.LiveInput)

@@ -142,7 +142,7 @@ class CoffeePendingIsolationTests(unittest.TestCase):
 
         # 免费流程完全照常跑通到末关
         self.assertIn('末关', status)
-        self.assertTrue(any(k == '咖啡操作回执' for k, _ in info_calls))
+        self.assertTrue(any(k == '咖啡领奖' for k, _ in info_calls))
         # 并且看到入口、关卡列表并跑完新局之后，旧 20 行程记录仍然原封不动存在！
         coffee_scope = journal.coffee_reward()
         self.assertTrue(coffee_scope.has_pending())

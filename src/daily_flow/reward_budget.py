@@ -12,6 +12,21 @@ def claim_allowed(config, budget, cost, *, max_count=10):
 IDLE_MAX_CLAIMS = 15  # 每次运行最多花 300 点，每笔 20 点。
 
 
+TRIP_REGEN = 1
+
+
+def confirm_trip(budget, token, cost, before, after):
+    """只在玩法已确认回执时调用。精确扣减保存余额，恢复 1 点时按标价扣预算。"""
+    gain = after - (before - cost)
+    if gain not in (0, TRIP_REGEN):
+        return False
+    if budget is None:
+        return True
+    if gain:
+        return budget.confirm_charge(token, cost, verified=True)
+    return budget.confirm(token, balance=after, verified=True)
+
+
 def idle_limit(config):
     # 速清的部分次数独立保存，旧版隐藏的 15 次不作为部分授权。
     mode = config.get('消耗模式', '全部')

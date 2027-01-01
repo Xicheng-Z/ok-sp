@@ -25,7 +25,7 @@ class ExploreTask(BaseSPTask):
             f'{supported}\n'
             '从已核实的短线起点开始，客户区 1920×1080。后台需保持其他应用在前台，前台请在启动后 8 秒内切回游戏。\n'
             '只处理唯一且已确认免费的普通宝箱。遇到其他交互、未核实的结果或位置不明时停止。'
-            '在「本次进度」中查看已确认的开箱和操作回执。'
+            '在「本次进度」中查看已开启和结果未确认的宝箱。'
         )
         self.review_request: tuple[str, str] | None = None
         self.approved_review = ''

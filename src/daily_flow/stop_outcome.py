@@ -157,7 +157,7 @@ def _settle(task, outcome, run, step, *, own='', claim=None, wrapper=(), words=N
             found = Failure(task, step, Kind.NOT_SUBMITTED, '本轮已跳过此项', GLOBAL_PENDING_ACTION, retries,
                             record=block.file_name, pending=True)
         else:
-            found = Failure(task, step, Kind.UNCLEAR, '运行中发现操作回执异常，无法确认相关操作是否已发出',
+            found = Failure(task, step, Kind.UNCLEAR, '无法确认刚才的操作是否已发出',
                             PENDING_ACTION if block.file_name else NO_RECORD_DAILY, retries, record=block.file_name,
                             pending=True)
     else:

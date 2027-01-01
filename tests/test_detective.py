@@ -613,8 +613,8 @@ class DetectiveReviewFixTests(StageHarness):
         result = self.run_flow([MENU_VIEW], [TASKS_READY, TASKS_READY, TASKS_DONE] + [TASKS_READY] * 3, [HOME_VIEW])
         self.assertEqual(self.driver.sent, ['pass_entry'])
         self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
-        self.assertStopped(result, '领取阶段停止：存在操作回执，禁止新的输入', '未发出领取',
-                           '存在非本次写入的操作回执')
+        self.assertStopped(result, '领取阶段停止：有一项没看清结果，本轮不再操作', '未发出领取',
+                           '另一项操作的结果还没看清')
         self.assertNotIn('已发出领取', result.note)
 
     def test_foreign_record_during_presend_read_is_not_own_claim(self):
@@ -625,7 +625,7 @@ class DetectiveReviewFixTests(StageHarness):
         result = self.run_flow([MENU_VIEW], [TASKS_READY, TASKS_READY, TASKS_DONE] + [TASKS_READY] * 3, [HOME_VIEW])
         self.assertEqual(self.driver.sent, ['pass_entry'])
         self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
-        self.assertStopped(result, '未发出领取；存在非本次写入的操作回执')
+        self.assertStopped(result, '未发出领取；另一项操作的结果还没看清')
         self.assertNotIn('已发出领取', result.note)
 
 

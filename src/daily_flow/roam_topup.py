@@ -149,7 +149,7 @@ def _advise_from_roam_items(observation, *, pending: bool) -> FootprintResultAdv
             confirmed=False,
             current_points=None,
             deficit=None,
-            summary='存在操作回执，暂不提供足迹补做建议，不推测当前进度。',
+            summary='有一项没看清结果，暂时无法判断还差多少足迹。',
             note='本轮不再补做。',
         )
 
@@ -344,7 +344,7 @@ def _advise_from_daily_result(observation, *, pending: bool) -> FootprintResultA
             confirmed=False,
             current_points=None,
             deficit=None,
-            summary='存在操作回执，无法确认当前足迹，本轮不补做。',
+            summary='有一项没看清结果，本轮不再补做足迹。',
             note='本轮不推测进度，也不执行任何补做或消费。',
         )
 

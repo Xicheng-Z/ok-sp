@@ -722,7 +722,7 @@ class TrainingSingleTests(Training):
         self.assertEqual(self.shown[0].record, 'training')
         self.assertTrue(self.journal.for_module('training').has_pending())
 
-    def test_claim_guard_refusal_after_record_before_click_is_unclear(self):
+    def test_claim_guard_refusal_before_click_withdraws_record(self):
         def before(task):
             original_begin = ActionJournal.begin
 
@@ -735,10 +735,10 @@ class TrainingSingleTests(Training):
             self.enterContext(patch.object(ActionJournal, 'begin', begin))
 
         line = self.enter(self.play(), RuntimeError, before=before)
-        self.assertIn('没看清结果，本轮跳过', line)
+        self.assertIn('领奖前｜运行停止：历练倍率或授权变化', line)
         self.assertNotIn('已提交', line)
         self.assertEqual(self.game.claims, {})
-        self.assertTrue(self.journal.for_module('training').has_pending())
+        self.assertFalse(self.journal.for_module('training').has_pending())
 
     def test_claim_interrupted_during_the_click_is_unclear(self):
         def hook(game, name):

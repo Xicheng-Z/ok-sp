@@ -111,7 +111,8 @@ class CoffeeExtraTest(unittest.TestCase):
         self.assertIsNone(read(('240/300',),('获得道具',),('2000',)))
         after=read(('240/300',),('获得道具',),('20000',))
         self.assertTrue(self.reward.verified(before,after))
-        self.assertFalse(self.reward.verified(before,replace(after,energy=241)))
+        for delta in (0, 1, 2, -1):
+            self.assertEqual(self.reward.verified(before, replace(after, energy=240+delta)), delta in (0, 1))
         self.assertFalse(self.reward.verified(before,replace(after,amount=0)))
         self.assertFalse(self.reward.verified(after,after))
 

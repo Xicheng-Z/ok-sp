@@ -9,6 +9,7 @@ from src.daily_flow.reconnect import monotonic, release_on_reconnect
 
 from src.daily_flow import reward_budget, turn_rate
 from src.daily_flow.contracts import ActionPlan
+from src.daily_flow.reward_result import MISSED_REWARD, RECEIPT_SECONDS, ReceiptTimeout, free_play
 from src.daily_flow.key_runtime import hold_keys
 from src.daily_flow.modules import bounty_ui as ui, combat, fight_icon, people, street_map, street_ui
 from src.daily_flow.modules.bounty import AGAIN, FIGHT, FIGHT_LOST, BountyRun
@@ -104,6 +105,7 @@ class HuntRun(BountyRun):
 
     def __init__(self, *args, person):
         super().__init__(*args)
+        self.missed_reward = False
         if self.plan.claims:
             self.journal = self.journal.for_module(self.KEY)
             self.journal.assert_clear()
@@ -164,7 +166,7 @@ class HuntRun(BountyRun):
 
     def onward(self, here):
         """从大世界往高危人员地图走一页。"""
-        if here == street_ui.CITY and self.plan.claims:
+        if here == street_ui.CITY and self.plan.claims and not self.missed_reward:
             balance = self.wait(lambda frame: street_ui.balance(frame, self.task), 0)
             self.poor = balance is not None and balance.amount < DEAREST
             if reward_budget.shared_resource(self.task, 'idle_trip') is not None:
@@ -770,8 +772,15 @@ class HuntRun(BountyRun):
                 self.task.info_set(DONE, f'{len(self.done)} 个：' + '、'.join(self.done))
                 self.task.info_set('结果 · 抓捕', f'已完成：抓到第 {len(self.done)} 个'      # 小窗里标绿
                                    + (f'：{self.done[-1]}' if kind else f'（在{place}）'))
-                if self.plan.claims:
-                    self.collect(place)
+                if self.plan.claims and not self.missed_reward:
+                    try:
+                        self.collect(place)
+                    except RuntimeError as error:
+                        if not isinstance(error.__cause__, ReceiptTimeout):
+                            raise
+                        self.missed_reward = True
+                        self.journal = free_play(self.task, self.journal, error.__cause__)
+                        self.home()
                 return True
         return False
 
@@ -956,7 +965,7 @@ class HuntRun(BountyRun):
                  lambda frame: street_ui.give_up(frame, self.task), self.world, '点了「放弃」没有关掉领奖窗口，没有领，请手动处理')
 
     def claim(self, price, point):
-        """窗口里的价钱核对过才来。点一次「领取」，看到到账才算领到；看不清就保留记录并停下，不再点。"""
+        """窗口里的价钱核对过才来。点一次「领取」，看到到账才算领到；看不清就锁住本轮领奖，不再点。"""
         task, coins = self.task, price*WORTH
         purse = self.wait(lambda frame: street_ui.balance(frame, task, street_ui.PURSE_AREA), 3)
         before = purse.amount if purse else None
@@ -1005,15 +1014,27 @@ class HuntRun(BountyRun):
             if self.wait(lambda frame: street_ui.receipt(frame, task, coins), 4):
                 verified = budget is None or budget.confirm_charge(token, price, verified=True)
             else:
-                # 没赶上到账提示，回城中动向核对。独立运行时仍容许自然恢复 1 点。
+                # 没赶上到账提示，回城中动向核对。允许行程自然恢复 1 点，预算仍按标价扣减。
                 self.open_city()
-                after = self.wait(lambda frame: street_ui.balance(frame, task), 5)
-                if after is None or after.cap != purse.cap:
-                    verified = False
-                elif budget is None:
-                    verified = after.amount in (before-price, before-price+1)
-                else:
-                    verified = before-price == after.amount and budget.confirm(token, balance=after.amount, verified=True)
+                reason = '城中动向未读清行程余额'
+
+                def matching(frame):
+                    nonlocal reason
+                    balance = street_ui.balance(frame, task)
+                    if balance is None:
+                        return None
+                    if balance.cap != purse.cap:
+                        reason = '空闲行程上限不符'
+                    elif balance.amount - (before - price) not in (0, reward_budget.TRIP_REGEN):
+                        reason = '空闲行程扣减不符'
+                    else:
+                        return balance
+
+                # PageRun.wait 只接受连续两帧相同的有效读数，期间不再点击。
+                after = self.wait(matching, RECEIPT_SECONDS)
+                if after is None:
+                    raise ReceiptTimeout(reason)
+                verified = reward_budget.confirm_trip(budget, token, price, before, after.amount)
             if not verified:
                 raise RuntimeError('点了「领取」没有读到到账')
             self.journal.confirm(token, plan.expected_effect)
@@ -1022,7 +1043,8 @@ class HuntRun(BountyRun):
                 if budget is not None:
                     budget.withdraw_unsent(token)
                 raise
-            self.journal.mark_uncertain(token, '自动刷狼人领奖未核验：' + type(error).__name__)
+            reason = str(error) if isinstance(error, ReceiptTimeout) else type(error).__name__
+            self.journal.mark_uncertain(token, '自动刷狼人领奖未核验：' + reason)
             raise RuntimeError('自动刷狼人领奖结果不明，本轮不再尝试') from error
         self.claimed.append(price)
         task.info_set(CLAIMED, f'{len(self.claimed)} 次，花了 {sum(self.claimed)} 点空闲行程')
@@ -1058,7 +1080,7 @@ class HuntRun(BountyRun):
                 return self.finish('已抓到设定的个数')
             if plan.claims and len(self.claimed) >= plan.claims:
                 return self.finish('已领到设定的次数')
-            if plan.claims and (why := self.short or self.exhausted()):
+            if plan.claims and not self.missed_reward and (why := self.short or self.exhausted()):
                 return self.finish(f'{why}，不再领奖')
             if checked < len(self.done):        # 刚开始，或刚抓完一个：身边还有就先抓，再打开地图
                 checked = len(self.done)
@@ -1086,6 +1108,7 @@ class HuntRun(BountyRun):
     def finish(self, reason):
         """退回大世界，返回本次的结果说明。"""
         self.home()
+        missed = f'，{MISSED_REWARD}' if self.missed_reward else ''
         hint = '。如果打过希尔伯特旅馆，返回登录界面再进来试试' if self.walked >= 2 and not self.seen else ''
         return (f'{reason}。选了 {len(self.plan.spots)} 个巡逻点，走到 {self.walked} 个，看到 {self.seen} 个可疑的人，'
-                f'抓到 {len(self.done)} 个，领奖 {len(self.claimed)} 次{hint}' + ('。' + '、'.join(self.skipped) if self.skipped else ''))
+                f'抓到 {len(self.done)} 个，领奖 {len(self.claimed)} 次{missed}{hint}' + ('。' + '、'.join(self.skipped) if self.skipped else ''))

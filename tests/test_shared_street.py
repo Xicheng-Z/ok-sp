@@ -114,13 +114,21 @@ class SharedStreetTests(sim.Records):
         self.assertTrue(self.budget.pending)
         self.assertEqual(self.street.log.count('claim'), 1)
 
-    def test_one_point_difference_stays_pending_and_cannot_repeat(self):
+    def test_one_point_charges_full_price_two_points_stay_unconfirmed(self):
+        self.simulate_recovery()
+        self.claim(20)
+        self.assertEqual(self.street.log.count('claim'), 1)
+        self.assertEqual(self.run_hunt.claimed, [20])
+        self.assertEqual((self.budget.spent, self.budget.remaining), (20, 10))
+        self.assertIsNone(self.budget.balance)
+        self.assertFalse(self.pending.has_pending() or self.budget.pending)
+
+        # 在同一轮下一笔独立的 10 点领奖上，再多恢复 1 点，合计 +2。
         self.simulate_recovery()
         with self.assertRaisesRegex(RuntimeError, '本轮不再尝试'):
-            self.claim()
-        self.assertTrue(self.pending.has_pending())
-        self.assertTrue(self.budget.pending)
-        self.assertEqual(self.budget.spent, 0)
+            self.claim(10)
+        self.assertTrue(self.pending.has_pending() and self.budget.pending)
+        self.assertEqual(self.budget.spent, 20)
         with self.assertRaises(RuntimeError):
-            self.claim()
-        self.assertEqual(self.street.log.count('claim'), 1)
+            self.claim(10)
+        self.assertEqual(self.street.log.count('claim'), 2)

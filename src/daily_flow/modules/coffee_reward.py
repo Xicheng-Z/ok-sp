@@ -10,8 +10,9 @@ from src.daily_flow import reward_budget
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.idle_balance import Balance, parse_balance
 from src.daily_flow.ocr import read_region_words as _read
+from src.daily_flow.reconnect import monotonic, recoveries
 from src.daily_flow.reward_budget import claim_allowed, idle_limit
-from src.daily_flow.reward_result import NOT_SUBMITTED, Claim
+from src.daily_flow.reward_result import NOT_SUBMITTED, Claim, ClaimClick, ReceiptTimeout, receipt_frames
 from src.daily_flow.window_retry import WindowRetry, read_guarded
 
 COSTS = 4, 6, 15, 20    # 各关领奖要的空闲行程，每点换 1000 古董币
@@ -210,7 +211,7 @@ def verified(before, after):
                 and before.cost in COSTS and before.amount == 0 and after.state == 'paid'
                 and after.point is None and after.cost == 0 and after.amount == before.cost*1000
                 and after.cap == before.cap and 0 <= after.energy < before.energy <= 999
-                and before.energy - after.energy == before.cost)
+                and after.energy - (before.energy - before.cost) in (0, reward_budget.TRIP_REGEN))
 
 
 def _claimable(value):
@@ -223,7 +224,7 @@ def _claimable(value):
 
 def claim_once(task, native, lease, journal, read, guard, budget, *, retry=None) -> int:
     """read 每次使用新的游戏帧，须接受关键字 why（见 read_reward）。
-    只返回已核验的消耗，结果不明时停机并保留记录。未提交时返回 0，text 为没有确认的那一项。"""
+    只返回已核验的消耗，结果不明时锁住本轮领奖。未提交时返回 0，text 为没有确认的那一项。"""
     max_count = getattr(task, 'max_claims', 10)
 
     def allowed():
@@ -278,6 +279,7 @@ def claim_once(task, native, lease, journal, read, guard, budget, *, retry=None)
     token = scope.begin(plan)
     if not token:
         raise RuntimeError('咖啡工坊领奖记录缺失，未提交')
+    click = ClaimClick()
     try:
         def input_guard():
             check()
@@ -290,16 +292,16 @@ def claim_once(task, native, lease, journal, read, guard, budget, *, retry=None)
             reason = shared.blocked(before.cost, balance=before.energy, authorized=budget)
             raise RuntimeError(reason or '咖啡领奖记录未能绑定共享预算')
         input_guard()
-        native.click_client('coffee_claim', before.point, input_guard)
+        click.send(native, 'coffee_claim', before.point, input_guard)
         previous = None
-        for _ in range(26):
-            task.sleep(.15)
-            after = observe()
-            if after and after.cap != before.cap:
-                break
+        detail = '未确认连续两帧一致的到账画面'
+        epoch = recoveries()
+        for after in receipt_frames(task, observe, monotonic, .15):
+            if retry.count or epoch != recoveries():
+                previous, epoch = None, recoveries()
             if verified(before, after):
                 if after == previous:
-                    if shared is not None and not shared.confirm(token, balance=after.energy, verified=True):
+                    if not reward_budget.confirm_trip(shared, token, before.cost, before.energy, after.energy):
                         raise RuntimeError('空闲行程扣减与共享预算不符')
                     scope.confirm(token, plan.expected_effect)
                     task._coffee_last_energy = Balance(after.energy, after.cap)
@@ -307,7 +309,15 @@ def claim_once(task, native, lease, journal, read, guard, budget, *, retry=None)
                 previous = after
             else:
                 previous = None
-        raise RuntimeError('未确认连续两帧一致的到账画面')
+                if after and after.cap != before.cap:
+                    detail = '空闲行程上限不符'
+                elif after and after.state == 'paid':
+                    detail = '到账道具数量不符' if after.amount != before.cost*1000 else '空闲行程扣减不符'
+        raise ReceiptTimeout(detail)
     except Exception as error:
-        scope.mark_uncertain(token, '咖啡工坊领奖未核验：' + type(error).__name__)
+        if click.withdraw(scope, token, shared):
+            token = None
+            raise
+        reason = str(error) if isinstance(error, ReceiptTimeout) else type(error).__name__
+        scope.mark_uncertain(token, '咖啡工坊领奖未核验：' + reason)
         raise RuntimeError('咖啡工坊领奖结果不明，本轮不再尝试') from error

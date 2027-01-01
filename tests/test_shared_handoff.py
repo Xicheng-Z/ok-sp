@@ -743,6 +743,32 @@ class StreetHandoffTests(street.Records):
         self.assertIs(failure.known_cause(result).kind, failure.Kind.FINISHED)
         self.assertFalse(self.journal.for_module('street').has_pending())
 
+    def test_missed_receipt_checks_the_balance_and_charges_the_full_price(self):
+        for delta in (0, 1, 2, -1):
+            with self.subTest(delta=delta):
+                self.setUp()
+                city = street.Street(street.wolf(street.SPOTS[0]))
+                city.silent = True
+                actual = city.on_claim
+
+                def paid(point):
+                    actual(point)
+                    city.trips += delta
+
+                city.on_claim = paid
+                daily = owner(40)
+                account = daily.shared_budget.idle_trip
+                if delta in (0, 1):
+                    self.hunt(city, daily, claims=1)
+                    self.assertEqual((account.spent, account.remaining), (20, 20))
+                    self.assertIsNone(account.pending)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, '结果不明'):
+                        self.hunt(city, daily, claims=1)
+                    self.assertTrue(account.pending)
+                    self.assertEqual(account.spent, 0)
+                self.assertEqual(city.log.count('claim'), 1)
+
     def test_ends_once_the_cap_is_spent(self):
         city = street.Street(*[street.wolf(spot) for spot in street.SPOTS[:3]])
         self.assert_normal_end(self.hunt(city, owner(20)), '共享额度剩余 0，不足 10')

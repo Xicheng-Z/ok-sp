@@ -180,14 +180,14 @@ def module_failure(report: 'DailyReport', module: ModuleResult) -> Failure:
             first = first or f'{cause.kind.value}：{cause.reason}'
         # 只有模块自己写明已发出时才说「已提交」；记录仍在但无法证明发出时写「提交结果不明」。
         if '未发送领取，本轮跳过' in note:
-            return made(Kind.NOT_SUBMITTED, '领取没有发出，但操作回执仍保留', PENDING_ACTION, first=first, pending=True)
+            return made(Kind.NOT_SUBMITTED, '没有点击领取，本轮跳过', PENDING_ACTION, first=first, pending=True)
         if '已发出领取，结果未核验' in note or note.startswith('漫游领取后'):
             return made(Kind.SUBMITTED, '领取已发出，未核验到账', first=first, pending=True)
         return made(Kind.UNCLEAR, '领取结果不明，无法确认是否已发出', first=first, pending=True)
     doubt = (cause.kind is Kind.UNCLEAR if cause else bool(classify_block(note).kind)) or _unverified_receipts(module)
     if doubt:  # 状态说没有留下记录，但回执没有核验或记录异常：不能说没有提交
         known = stop or (cause and cause.kind is not Kind.UNCLEAR and (cause.kind, cause.reason))
-        return made(Kind.UNCLEAR, '操作回执或回执异常，无法确认操作是否已发出', NO_RECORD_DAILY,
+        return made(Kind.UNCLEAR, '无法确认刚才的操作是否已发出', NO_RECORD_DAILY,
                     first=first or (f'{known[0].value}：{known[1]}' if known else ''), pending=True)
     if stop is not None:
         return made(stop[0], stop[1])
@@ -212,7 +212,7 @@ def _record_mid_round(report: 'DailyReport') -> Failure | None:
         item = module_failure(report, module)
         if module.status is ModuleStatus.UNCERTAIN:
             if item.kind is Kind.NOT_SUBMITTED and item.record and previous is not None:
-                return Failure(TASK, previous.step, Kind.UNCLEAR, '这一项之后出现操作回执，无法确认操作是否已发出',
+                return Failure(TASK, previous.step, Kind.UNCLEAR, '没看清上一项的结果',
                                PENDING_ACTION, previous.retries, '' if previous.quiet else previous.brief(), item.record,
                                True)
             return None

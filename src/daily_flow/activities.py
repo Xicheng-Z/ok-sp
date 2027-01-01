@@ -302,7 +302,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
         journal = journal.for_module(mode)
         journal.assert_clear()
     elif mode == 'coffee' and hasattr(journal, 'coffee_reward') and journal.coffee_reward().has_pending():
-        task.info_set('咖啡操作回执', '空闲行程存在未确认操作，已锁定付费领奖，免费刷关可继续')
+        task.info_set('咖啡领奖', '上次领奖没看清结果，本轮只刷关，不再消耗空闲行程领奖')
     shared = reward_budget.shared_resource(task, 'idle_trip') if count else None
     if shared is not None:
         # 价格不明的关按最低一档核对：连最便宜的都付不起，就不为领奖开局。

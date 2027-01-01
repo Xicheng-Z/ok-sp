@@ -336,7 +336,7 @@ _KNOWN_PATTERNS = (
     (r'动作前页面或目标变化，本次未发送|返回前页面变化，本次未发送|点击前地产状态已变化，本次未点击'
      r'|点击前页面或目标变化，本次未点击|咖啡结算或结束提示已变化，停止点击|咖啡订单或选中状态变化，未点击'
      r'|提交前复读与已确认页面不一致，未发送|候选导航路径与当前页面不一致|预期页面状态变化，与提交前确认不一致'
-     r'|行令切页后等级或经验不一致，未提交行录领取|漫游状态冲突或存在操作回执，已停止'
+     r'|行令切页后等级或经验不一致，未提交行录领取|漫游页面前后不一致或上一步没看清结果，已停止'
      r'|足迹礼盒档位与目标不一致，未点击|漫游计划与当前可见目标不一致，未点击|缺少唯一目标', _C, None, ''),
     (r'提交前复读与已确认页面不一致 (?P<n>\d+) 次，未发送', _C, '提交前复读与已确认页面不一致，未发送', ''),
     # 日常页面识别
@@ -503,8 +503,8 @@ _KNOWN_PATTERNS = (
     (r'设置页面或按钮已变化，未继续点击', _C, None, ''),
     (r'正在战斗中，请回到大世界或主菜单后执行日常', _N, '正在战斗中', '战斗结束并回到大世界或主菜单后再启动'),
     # 旅馆
-    (r'付费刷新操作回执缺失，未提交', _N, '付费刷新记录没有写成功，本笔未提交', ''),
-    (r'付费刷新未点击，但操作回执无法撤回，本局不再刷新', _N, None, PENDING_ACTION),
+    (r'无法确认能否付费刷新，未点击', _N, '无法确认能否付费刷新，未点击', ''),
+    (r'没有点击付费刷新，本局不再刷新', _N, None, PENDING_ACTION),
     (r'付费刷新提交结果不明，本轮不再尝试', Kind.UNCLEAR, None, PENDING_ACTION),
     (r'(?:催化剂|礼宾卡|纪念品)付费刷新(?:费用或次数变化异常|已切换选牌页面|核验超时)：预计剩余 \d+ 次、招待券 \d+ 张；'
      r'实读剩余 (?:\d+|未确认)、招待券 (?:\d+|未确认)。本局不再刷新，重新识别后直接选牌',
@@ -935,7 +935,7 @@ _TYPES = {
     'WindowTemporarilyBlocked': (Kind.FOCUS, '窗口被遮挡或不在前台', ''),
     'RetryExhausted': (Kind.FOCUS, '窗口被遮挡或不在前台，复核后仍未恢复', ''),
     # 出错时可能已点过领取，只凭类型不能说没有提交。
-    'PendingOperationError': (Kind.UNCLEAR, '操作回执异常，无法确认操作是否已发出', ''),
+    'PendingOperationError': (Kind.UNCLEAR, '无法确认刚才的操作是否已发出', ''),
     'InputUnclear': (Kind.UNCLEAR, UNCLEAR_INPUT, UNCLEAR_ACTION),
     'InputNotSent': (Kind.NOT_SUBMITTED, '子会话没有发出这次操作', '查看是否有遮挡、手动操作或子会话断开，再决定是否继续'),
     'AgentChanged': (Kind.STOPPED, '子会话或 agent 已更换', '确认子会话里没有按住的键，再重新启动任务'),
@@ -1123,7 +1123,7 @@ COFFEE_KEPT = '咖啡工坊领奖结果不明，本轮不再尝试'
 COFFEE_WAITED = '未确认连续两帧一致的到账画面'
 COFFEE_RECORD = 'coffee'
 COFFEE_NEXT = '想接着打下一关，打开「通关后进入下一关」，从营业列表启动'
-_RECORD_BROKEN = Cause(Kind.STOPPED, '操作回执在领奖期间被改动或无法读取')
+_RECORD_BROKEN = Cause(Kind.STOPPED, '没能确认这次领奖的结果')
 
 
 def _claim_began(chain) -> bool:
@@ -1168,7 +1168,7 @@ def coffee_result(outcome, info=None, *, hard_stop=None, kept=False, start=()) -
         if block.file_name and block.file_name in start:  # 启动时就在，本轮因此没有开始
             return Failure('咖啡工坊', step, Kind.NOT_SUBMITTED, '本轮已跳过此项', GLOBAL_PENDING_ACTION,
                            record=block.file_name, pending=True)
-        return Failure('咖啡工坊', step, Kind.UNCLEAR, '运行中发现操作回执异常，无法确认相关操作是否已发出',
+        return Failure('咖啡工坊', step, Kind.UNCLEAR, '无法确认刚才的操作是否已发出',
                        GLOBAL_PENDING_ACTION if block.file_name else NO_RECORD_ACTION, record=block.file_name, pending=True)
     return _coffee(stop or error_cause(outcome), step, False)
 

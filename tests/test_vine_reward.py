@@ -82,6 +82,68 @@ class VineRewardTest(unittest.TestCase):
         self.assertTrue(self.journal.has_pending())
         self.native.click_client.assert_called_once()
 
+    def _wrong_once_then_exact_twice(self, count):
+        self.task.config['领取次数'] = count
+        before = replace(self.before, shares=count, total=count)
+        correct = replace(self.after, energy=before.energy-5*count, shares=count)
+        wrong = replace(correct, shares=count+1)
+        read = Mock(side_effect=[before]*3 + [wrong, correct, correct])
+        result = claim_once(self.task, self.native, self.lease, self.journal, read, self.guard, count*5)
+        self.assertEqual(result, count*5)
+        self.assertIsNone(result.reason)
+        self.assertEqual(read.call_count, 6)
+        self.assertFalse(self.journal.has_pending())
+        self.native.click_client.assert_called_once()
+
+    def test_single_share_recovers_after_one_wrong_amount(self):
+        self._wrong_once_then_exact_twice(1)
+
+    def test_multiple_shares_recover_after_one_wrong_amount(self):
+        self._wrong_once_then_exact_twice(3)
+
+    def test_conflict_then_unread_amount_waits_until_deadline_and_never_claims_again(self):
+        from src.daily_flow.modules import vine_reward as vine
+        now, pressed = [0.], []
+        self.task.config['领取次数'] = 3
+        self.task.sleep = lambda seconds: now.__setitem__(0, now[0]+seconds)
+        self.native.click_client.side_effect = lambda *_: pressed.append(now[0])
+        before = replace(self.before, shares=3, total=3)
+        wrong = replace(self.after, energy=225, shares=2)
+        blank = replace(wrong, shares=0)
+        with patch.object(vine, 'monotonic', lambda: now[0]), self.assertRaises(vine.RewardUncertain) as caught:
+            self.attempt(*[before]*3, wrong, *[blank]*120, budget=15)
+        self.assertEqual(caught.exception.detail, '到账道具数量与份数不符')
+        self.assertAlmostEqual(now[0] - pressed[0], 10.)
+        self.assertTrue(self.journal.has_pending())
+        self.native.click_client.assert_called_once()
+
+    def test_delayed_receipt_uses_elapsed_time_and_needs_two_matching_frames(self):
+        from src.daily_flow.modules import vine_reward as vine
+        now = [0.]
+        self.task.sleep = lambda seconds: now.__setitem__(0, now[0]+seconds)
+        with patch.object(vine, 'monotonic', lambda: now[0]):
+            self.assertEqual(self.attempt(*[self.before]*3, *[None]*26, self.after, self.after), 5)
+            self.assertGreater(now[0], 2.5)
+            self.native.click_client.assert_called_once()
+
+    def test_slow_recognition_cannot_confirm_a_frame_after_the_deadline(self):
+        from src.daily_flow.modules import vine_reward as vine
+        now, reads = [0.], []
+
+        def read(**_):
+            reads.append(now[0])
+            if len(reads) <= 3:
+                return self.before
+            now[0] += vine.RECEIPT_SECONDS / 2
+            return self.after
+
+        self.task.sleep = lambda seconds: now.__setitem__(0, now[0]+seconds)
+        with patch.object(vine, 'monotonic', lambda: now[0]), self.assertRaises(vine.RewardUncertain):
+            claim_once(self.task, self.native, self.lease, self.journal, read, self.guard, 5)
+        self.assertEqual(len(reads), 5)
+        self.assertTrue(self.journal.has_pending())
+        self.native.click_client.assert_called_once()
+
     def test_preview_and_post_claim_ui(self):
         try:
             import cv2

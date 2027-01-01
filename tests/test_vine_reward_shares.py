@@ -330,14 +330,14 @@ class ReplayWinTests(SharesCase):
                 self.assertFalse(self.journal.has_pending())
 
     def test_shares_changed_during_a_pause_are_not_claimed_on_the_old_reading(self):
-        """光标已经落在领取上时停顿，恢复后选中的份数变了：不提交，留下记录等人核对。"""
+        """光标已经落在领取上时停顿，恢复后选中的份数变了：不提交，撤回这次未发出的记录。"""
         def more(dial):
             dial.selected = 2
         game, dial = self.stalled(lambda game, dial: dial.presses == 3 and (game.native.point or (0, 0))[1] > 900, more)
         self.assertNotIn('vine_claim', game.keys)
         self.assertEqual(dial.presses, 3)
-        self.assertIn('点击前复核画面变化', str(game.result))
-        self.assertTrue(self.journal.has_pending())
+        self.assertIn('点击前变化，未提交', str(game.result))
+        self.assertFalse(self.journal.has_pending())
 
     def test_wrong_fee_or_whole_page_conflict(self):
         page = replay_win(fee=40)
@@ -857,8 +857,8 @@ class ClaimTests(SharesCase):
                 game.advance = lambda: (step(), setattr(game, 'hover', preview(*later) if game.at == 4 else None))
                 game.play()
                 self.assertNotIn('vine_claim', [k for _, k in game.inputs])
-                self.assertTrue(self.journal.has_pending())     # 已写记录，按结果不明保留，不重发
-                self.assertIn('点击前复核画面变化', game.result)
+                self.assertFalse(self.journal.has_pending())  # 落位复核拒绝，未派发。
+                self.assertIn('点击前变化，未提交', game.result)
 
     def test_other_page_evidence_is_required_for_several_shares(self):
         for change in (dict(light=False), dict(title='竞秘失败'), dict(left='退出'), dict(right='重新挑战'), dict(heading='')):
@@ -1060,7 +1060,7 @@ class ClaimTests(SharesCase):
                 ('画面消失后重新计帧', [blank]*7+[gone]+[blank]*7+[gone]*60, True, '结果不明'),
                 ('画面消失后重新两帧核对', [right, gone]*30, True, '结果不明'),
                 # 已知限制：到账画面出现太晚，或读数一帧有一帧无，都保留待核。
-                ('第 13 帧起才没读到', [gone]*13+[blank]*60, True, '结果不明'),
+                ('第 13 帧起才没读到', [gone]*13+[blank]*60, False, '1 笔道具数量未读清'),
                 ('读清和读不到交替', [right, blank]*30, True, '结果不明')):
             with self.subTest(name):
                 self.setUp()

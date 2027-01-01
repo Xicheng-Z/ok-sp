@@ -98,7 +98,7 @@ class Evening(Game):
             if key == 'activity_challenge' or self.page == 'stage':
                 self.pick()
 
-    def read_reward(self, frame, task, hit, *, why=None):
+    def read_reward(self, frame, task, hit, *, why=None, many=False):
         title = '竞秘成功' if self.won else '竞秘失败'
         if self.page == 'paid':
             return Reward('paid', title, self.energy, 300) if self.claimed() <= self.receipts else None

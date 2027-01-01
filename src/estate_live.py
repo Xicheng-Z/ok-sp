@@ -1307,7 +1307,8 @@ class LiveInput(PynputInteraction):
             self.check()
 
     @one_action
-    def click_client(self, action, point, guard):
+    def click_client(self, action, point, guard, *, once=None):
+        # 与子会话相同：进入 once 后即有可能按下，松手、归位或清理失败也不撤回。
         target = click_policy.check_point(point)
         # guard 通过 point 判断是否已悬停。不得把上次的光标位置当作本次落位。
         self.point = None
@@ -1340,7 +1341,8 @@ class LiveInput(PynputInteraction):
                 self._settle_cursor(client, timing.hover, guard, retry_wait=timing.retry)
                 self._click_tol = self._cursor_tol()
                 if getattr(self, '_post', None) is None:
-                    self.click(name=action, down_time=timing.hold)
+                    with once or nullcontext():
+                        self.click(name=action, down_time=timing.hold)
                     return
             else:
                 self.check()
@@ -1409,7 +1411,8 @@ class LiveInput(PynputInteraction):
                                     raise hard_stop('后台光标偏离目标，停止点击。')
                             with _post_button(self._post, hovered=background, strict_click=True,
                                               align_button=placement if window_pos else None):
-                                self._post.click(*client, name=action, down_time=timing.hold, move=False)
+                                with once or nullcontext():
+                                    self._post.click(*client, name=action, down_time=timing.hold, move=False)
                     break
                 except _BusyBeforeMove:
                     if attempt == 3:
@@ -1422,6 +1425,8 @@ class LiveInput(PynputInteraction):
             if app_thread and win32gui.GetForegroundWindow() != self.target:
                 self.check_window(self.hwnd_window)
                 self._post.post(win32con.WM_ACTIVATEAPP, 0, app_thread, hwnd=self.target)
+
+    click_client.tracks_press = True  # 与子会话相同，只有承诺进入 once 才派发的驱动可标记。
 
     @one_action
     def open_harvest_map(self, guard, check):
