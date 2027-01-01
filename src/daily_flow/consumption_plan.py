@@ -287,6 +287,20 @@ def effective_training_mode(config):
     return mode
 
 
+def training_reserve_summary(config) -> str:
+    """卡片只列启用的非零预留，区分历练和共享两项。"""
+    own = _whole(config.get(RESERVE)) or 0
+    shared = 0
+    if config.get(reward_budget.ENABLED) is True:
+        shared = _whole(config.get(reward_budget.ENERGY_RESERVE)) or 0
+    if own > 0 and shared > 0:
+        # 最窄的日常卡片也要在省略号前放下两个三位数。
+        return f'留{own}，共享预留{shared}'
+    if shared > 0:
+        return f'共享预留 {shared}'
+    return f'保留 {own} 精力' if own > 0 else ''
+
+
 def training_limits(config, shared=None):
     """显示已保存的单项预留，区分新一轮上限和执行中的剩余额度。"""
     text = f'预留 {config.get(RESERVE, 0)}'

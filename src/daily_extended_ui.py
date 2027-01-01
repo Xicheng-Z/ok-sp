@@ -24,27 +24,30 @@ def training_summary(task, *_args) -> str:
     config = task.config
     if config.get(run.training_options.AUTO) is not True:
         return '未开启'
-    mode = config.get(cp.TRAIN_MODE_KEY, cp.MODE_NONE)
+    mode = cp.effective_training_mode(config)
     if mode == cp.MODE_NONE:
         return '已开启 · 还没选消耗方式'
     if config.get(cp.ALLOW) is not True:  # 不授权就不会入场，不能只写选好的方式
         return '已开启 · 还没允许消耗精力'
+    reserve = cp.training_reserve_summary(config)
+    prefix = f'{reserve} · ' if reserve else ''
     if config.get(cp.GOAL) is True:
         plan = cp.training_plan(config)
-        return plan.title if plan.ok else f'按培养目标 · {plan.error}'
+        return prefix + plan.title if plan.ok else f'按培养目标 · {plan.error}'
     if mode == cp.MODE_COUNT:
         entries = cp.training_count_entries_from_config(config)
         if entries and all(energy > 0 for _, energy in entries):
-            return f'次数消耗 · {len(entries)} 个副本 · 共 {sum(energy for _, energy in entries)} 精力'
+            amount = '最多' if reserve else '共'
+            return f'{prefix}次数消耗 · {len(entries)} 个副本 · {amount} {sum(energy for _, energy in entries)} 精力'
         return '次数消耗 · 还没选副本'
     if mode == cp.MODE_ALL:
         targets = cp.training_all_targets_from_config(config)
         if targets:
-            return f'全部消耗 · {len(targets)} 个副本 · 余额决定场数'
+            return f'{prefix}全部消耗 · {len(targets)} 个副本 · 余额决定场数'
         return '全部消耗 · 还没选副本'
     if mode == cp.MODE_LEGACY:
         plan = cp.training_plan(config)
-        return plan.title if plan.ok else '旧版预算 · 暂不执行'
+        return prefix + plan.title if plan.ok else '旧版预算 · 暂不执行'
     return '消耗方式设置待调整'
 
 
@@ -80,10 +83,10 @@ def sheet_field_keys(task, keys):
             at = result.index(cp.TRAIN_MODE_KEY) + 1
             result[at:at] = [key for key in (TARGET, task.config.get(TARGET)) if key in task.config and key not in result]
         else:
-            from src.daily_flow.modules import training_run as run
-            # 这两项是旧版预算专属。新方式已有数量清单/全部消耗，不再把旧预算和预留摆在页面上。
-            legacy = {run.BUDGET, run.RESERVE}
-            result = [key for key in result if key not in legacy]
+            # 新方式替代了旧预算，但仍按预留精力限制可用余额。
+            result = [key for key in result if key != cp.BUDGET]
+            if mode not in (cp.MODE_COUNT, cp.MODE_ALL):
+                result = [key for key in result if key != cp.RESERVE]
     return result
 
 

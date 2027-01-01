@@ -68,16 +68,20 @@ def _choice(config, key):
             return energy
         return '选打哪个副本', ''
     goal = config.get(cp.GOAL) is True
+    reserve = cp.training_reserve_summary(config)
+    prefix = f'{reserve}，' if reserve else ''
     if mode == cp.MODE_LEGACY:
         fee = 30 if config[cp.RATE] == cp.SINGLE else 60
         runs = (config.get(cp.BUDGET, 180) or fee) // fee
-        return '', f'最多 {runs} 场，{runs * fee} 精力'
+        return '', f'{prefix}最多 {runs} 场，{runs * fee} 精力'
     if mode == cp.MODE_ALL:
-        if goal:
-            return '', '全部花完，按培养目标打'
-        return '', f'全部花完，打 {len(cp.training_all_targets_from_config(config))} 个副本'
+        target = '按培养目标打' if goal else f'打 {len(cp.training_all_targets_from_config(config))} 个副本'
+        return '', f'{prefix}其余{target}' if reserve else f'全部花完，{target}'
     entries = cp.training_count_entries_from_config(config)
     total = sum(amount for _, amount in entries)
+    if reserve:
+        target = '按培养目标' if goal else f'{len(entries)} 个副本'
+        return '', f'{prefix}最多花 {total} 精力，{target}'
     text = f'按培养目标，花 {total} 精力' if goal else f'{len(entries)} 个副本，共 {total} 精力'
     return '', text if len(text) <= 17 else text.replace(' ', '')
 
