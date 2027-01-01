@@ -1,7 +1,23 @@
 """任务页的纯配置元信息与分组规则：不依赖 Qt、OK 或 Windows，可离线直接单测。"""
-from src import task_registry as registry
+from src import combat_preferences as prefs, task_registry as registry
 from src.daily_flow import extras, roam_topup
-from src.task_registry import ADVANCED
+from src.task_registry import ADVANCED, MAP_ACCESS
+
+TIME = '总超时（秒）'
+ADVANCED_NAMES = {
+    prefs.SINGLE: '接手无计时的单目标战斗', prefs.LOCK_ONCE: '开场锁敌',
+    '优先后台输入（PostMessage，实验）': '后台战斗（实验）',
+    '没开简化模式时自动打开': '战后自动开启简化模式',
+    'E_s 自动出售知情者换卡': '自动出售知情者换卡',
+    'WindowPos 鼠标增量跟随': '移窗时跟随鼠标移动',
+    '前台点击使用 PostMessage（实验）': '前台使用消息点击（实验）',
+    '自动刷新三选一': '自动刷新选牌（每次 20 招待券）',
+    '自动点会员特权': '用会员印章升级特权',
+    '通关后进入下一关': '不领奖时继续下一关',
+    '胜利领奖后继续下一关': '领奖后继续下一关',
+    '仅显示当前危情等级所需材料': '只找当前危情等级需要的材料',
+    MAP_ACCESS: '允许更改小地图锁定',
+}
 
 
 def short(key):
@@ -245,6 +261,71 @@ def daily_items(task):
             ('自动重案回顾', '重案回顾', 'case', extended.weekly_summary,
              weekly_keys, weekly_keys)]),
         *([('其他玩法', after)] if (after := after_items(task)) else [])]
+
+
+def task_advanced_label(key):
+    """高级设置字段的展示名，与全局偏好页保持一致。"""
+    return '最长运行时间' if key == TIME else ADVANCED_NAMES.get(key, short(key))
+
+
+def task_advanced_sections(task, key=None):
+    """单任务私有高级设置的分组列表：[(分组标题, (配置键, ...)), ...]。"""
+    item = registry.definition(task)
+    name = item.name if item is not None else type(task).__name__
+    if name == 'DailyUnifiedTask':
+        from src.daily_flow.modules import gift_plan, weekly_review
+        if key == '每日送礼':
+            return [('送礼细节', (gift_plan.SKIP, gift_plan.ANY, gift_plan.ORDER, gift_plan.RESERVE))]
+        if key == '自动历练':
+            return [('历练高级选项', ('仅显示当前危情等级所需材料', '查看历练试算'))]
+        if key == '自动重案回顾':
+            return [('重案回顾缓存', (weekly_review.LEDGER_UI_KEY,))]
+        return []
+    if name == 'HotelTask':
+        return [
+            ('选人和登记', ('旅馆自动选人', '旅馆目标阵容', '配队推荐', '选人后自动登记')),
+            ('选牌和支援', ('旅馆智能选卡', '自动刷新三选一', '伤害类型偏向', '优先牌名', '自动放支援技', '支援技顺序')),
+            ('通关和奖励', ('四层速刷', '自动点会员特权', '领取旅馆免费奖励', TIME)),
+        ]
+    if name == 'VineTask':
+        return [
+            ('出牌和商店', ('两倍速出牌', '使用秘密线索升级牌型', '自动更换商品', 'E_s 自动出售知情者换卡')),
+            ('换关和换人', ('通关后进入下一关', '胜利领奖后继续下一关', '通关后切换下一位已解锁角色',
+                            '失败重挑战次数', '当前关为末关', TIME)),
+        ]
+    if name == 'CoffeeTask':
+        return [('更多设置', ('当前关为末关', TIME))]
+    if name == 'CoffeeIdleTask':
+        return [('更多设置', (TIME,))]
+    if name == 'BountyTask':
+        return [('更多设置', ('跳过这些悬赏', TIME))]
+    if name == 'StreetHuntTask':
+        return [('更多设置', ('去哪些巡逻点', TIME))]
+    if name == 'TrainingTask':
+        return [('更多设置', (TIME,))]
+    if name == 'WeeklyReviewTask':
+        return [('更多设置', (TIME, '保存执行报告'))]
+    if name == 'HerdTask':
+        return [('更多设置', ('一二号位都力竭时停止', TIME))]
+    if name == 'GatherTask':
+        return [('更多设置', (TIME,))]
+    if name == 'CombatAssist':
+        return [('更多设置', ('没开简化模式时自动打开', '优先后台输入（PostMessage，实验）', TIME))]
+    if name == 'CombatTask':
+        return [('更多设置', (TIME,))]
+    if name == 'AxisTask':
+        return [('更多设置', ('经典预警方式', prefs.PARRY, prefs.DODGE, prefs.FINISH, TIME))]
+    return []
+
+
+def task_advanced_keys(task, key=None):
+    """展开单任务私有高级设置的全部当前可见键，按分组顺序去重。"""
+    out = []
+    for _, keys in task_advanced_sections(task, key):
+        for field_key in shown(task, keys):
+            if field_key not in out:
+                out.append(field_key)
+    return out
 
 
 BRIEF = ('已跳过（无可领）', '没有可领的'), ('已跳过（冷却中）', '还在冷却')

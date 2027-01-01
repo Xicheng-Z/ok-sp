@@ -84,6 +84,12 @@ assert desk_meta.minutes(daily, ['总超时（秒）']) == '最长 10 分钟'
 assert desk_meta.times(coffee, ['领取次数']) == '领 2 次'
 assert desk_meta.times(SimpleNamespace(config={'领取次数': 0}), ['领取次数']) == '不领奖'
 assert desk_meta.setting_keys(coffee, ['领取次数'], coffee.default_config) == ['领取次数']
+assert desk_meta.task_advanced_label(desk_meta.TIME) == '最长运行时间'
+assert desk_meta.task_advanced_label('自动刷新三选一') == '自动刷新选牌（每次 20 招待券）'
+assert desk_meta.task_advanced_sections(coffee) == [('更多设置', ('当前关为末关', desk_meta.TIME))]
+assert desk_meta.task_advanced_keys(coffee) == [desk_meta.TIME]
+assert desk_meta.task_advanced_keys(daily) == []
+assert desk_meta.task_advanced_sections(SimpleNamespace())[0:] == []
 after = desk_meta.after_items(daily)
 assert len(after) == 1 and after[0][0] == '咖啡工坊' and after[0][2] == 'cup'
 items = desk_meta.daily_items(daily)
