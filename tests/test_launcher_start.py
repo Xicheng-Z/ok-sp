@@ -501,7 +501,10 @@ class RegisteredLauncherTest(LauncherCase):
                 launcher = self.register(GLOBAL_EXE)
                 self.register(NATIVE_EXE)      # 同时装着国服也不会选错
                 self.save_game('SilverPalaceGamesGlobal')
-                show = lambda: self.show(own_label(), versioned_launcher(GLOBAL_EXE), title='白银之城Global')
+
+                def show():
+                    self.show(own_label(), versioned_launcher(GLOBAL_EXE), title='白银之城Global')
+
                 if opened_first:
                     show()
                 else:
