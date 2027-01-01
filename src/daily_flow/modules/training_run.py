@@ -64,6 +64,8 @@ NEAR_AIM_DIVISOR = 2        # 对准转向的起始除数（small 转幅的一�
 NEAR_JUMP_M = 3             # 相邻确认之间距离变化超过此值，视为读数跳变
 NEAR_REACQUIRE = (180, 140) # 同一目标须在上次确认位置附近（横、纵像素）
 NEAR_HANDOFF_CAP = 4        # 同一场近点交回转向的次数
+SPRINTS = 3                 # 同一场最多冲刺几次。途中漏看星芒会提前松键，停在离奖励几米处
+STILL_WALKING = 10          # 松键后连着这么多帧都能走动，才说明刚才的 F 没有打开领奖窗口
 UNCLEAR_STOPS = 3           # 转动找星芒时，最多几次因画面认不出而停转再看
 UNCLEAR_LOOKS = 8           # 停转后最多看几张，要连续两张看清才继续
 AIM_FINE_DISTANCE = 260.0  # 星芒离中线这么近时改走末段慢速，避免一次识别延迟冲过中线
@@ -2181,6 +2183,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     reward = True
     reward_routes = {'reward_walk','reward_adjacent','reward_prompt',*TURNS}
     search_missed = False
+    short_sprints = 0
 
     def star_reward(initial):
         """一键日常战后：认领奖点、只用既有 training_turn 对中、一次长按冲刺。
@@ -2190,7 +2193,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         不发送右键拖动，不改独立历练入口。所有实际领奖仍由外层原有精力
         读数、ActionPlan、回执与结果核验完成。
         """
-        nonlocal search_missed
+        nonlocal search_missed, short_sprints
         from time import monotonic as clock
         center_tol = 24        # 1920宽客户区中线±24px（约1.25%）；不在容差内绝不接近或连点F
         turn_cap = 20          # 每次转向后都重新观察领奖点；不对同一帧重复发键
@@ -2648,6 +2651,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         task.info_set('历练星芒', f'冲刺一段已释放：{walked:.2f} 秒，连点 F {taps[0]} 次，{released}')
         until = clock() + 8.0
         last = None
+        epoch, walking = recoveries(), 0
         # 放开按键后只观察，既限制墙钟时间也限制采样次数。
         for index in range(PANEL_FRAMES):
             if clock() >= until:
@@ -2661,6 +2665,11 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 return seen
             if seen.page == 'reward_prompt':
                 return seen
+            walking = walking + 1 if seen.page in field_pages and seen.reward_star_checked else 0
+            if stopped[0] and walking >= STILL_WALKING and short_sprints < SPRINTS-1 and epoch == recoveries():
+                short_sprints += 1
+                task.info_set('历练星芒', f'提前松键后仍可走动，重新对准再接近（第 {short_sprints+1} 次）')
+                return star_reward(seen)
             if index < PANEL_FRAMES-1:
                 task.sleep(.15)
         if last in ('reward_walk', 'reward_adjacent'):

@@ -589,7 +589,7 @@ class StarGuidanceAndCapabilityTests(unittest.TestCase):
                         reward_star_checked=True, energy=240)
 
     def _flow(self, *, reward_world, sweep=None, turn=None, available=None,
-              state=None, sweeps=None, record=None, walk_probe=None, watch=None, prepare=None):
+              state=None, sweeps=None, record=None, walk_probe=None, watch=None, prepare=None, sprint=None):
         state = state if state is not None else {"current": None, "settle": []}
         if state["current"] is None:
             state["current"] = self.first
@@ -636,6 +636,8 @@ class StarGuidanceAndCapabilityTests(unittest.TestCase):
                 self.assertEqual(seconds, 6.0)
                 self.assertTrue(callable(release_when))
                 walks.append((buttons, seconds, release_when))
+                if sprint is not None:
+                    return sprint(buttons, seconds, guard, release_when)
                 try:
                     self.assertIs(release_when(), False)
                     state["current"] = tr.Scene("reward_prompt", energy=240)
@@ -1056,6 +1058,77 @@ class StarGuidanceAndCapabilityTests(unittest.TestCase):
         self.assertLess(now[0], 65.0)
         self.assertFalse(record["walks"] or record["taps"])
         self.assertFalse(self.journal.has_pending())
+
+    def _short_sprints(self, after, *, record, prepare=None):
+        """#1013：冲刺途中漏看一次星芒就松键。after 是每次松键后看到的画面，最后一张一直保持。"""
+        from src.daily_flow.window_retry import INTERRUPTIONS
+        self.addCleanup(INTERRUPTIONS.clear)
+        after, state = [list(frames) for frames in after], {'current': None, 'settle': []}
+        seen = [0]
+
+        def probe():
+            seen[0] += 1
+            if seen[0] % 2:
+                return None, (960, 400)
+            state['settle'] = after.pop(0)
+            return None, None
+
+        def sweep(direction, guard, observe, **kw):
+            guard()
+            record.setdefault('sweeps', []).append(direction)
+            state['settle'] = []
+            state['current'] = self._star(960)
+            return observe()
+
+        def keys(buttons, seconds, guard, release_when=None):
+            record.setdefault('sprints', []).append(buttons)
+            for _ in range(5):
+                if release_when():
+                    return
+            self.fail('漏看星芒后没有松键')
+
+        ticks = iter(range(1, 100000))
+        with patch.object(time, 'monotonic', side_effect=lambda: next(ticks)*.05):
+            return self._flow(reward_world=self._star(960), state=state, sweep=sweep, record=record,
+                              walk_probe=probe, prepare=prepare, sprint=keys)
+
+    def test_star_missed_once_while_sprinting_aims_and_sprints_again(self):
+        panel = tr.Scene('single', (1132, 762), 240, alternate=(1314, 611))
+        walking = tr.replace(self._star(1100), page='reward_walk')
+        record = {}
+        result = self._short_sprints([[walking] * 12, [panel]], record=record)
+        self.assertIn('已显示双倍奖励', result.message)
+        self.assertEqual((len(record['sprints']), record['sweeps']), (2, ['right']))
+        self.assertEqual(result.clicks.count('training_confirm'), 1)
+
+    def test_sprinting_again_is_limited(self):
+        walking, record = tr.replace(self._star(1100), page='reward_walk'), {}
+        with self.assertRaisesRegex(RuntimeError, '仍在战后移动页'):
+            self._short_sprints([[walking] * 30] * 9, record=record)
+        self.assertEqual(len(record['sprints']), 3)
+        self.assertEqual(record['clicks'], ['training_enter'])
+
+    def test_no_second_sprint_when_the_press_may_have_worked(self):
+        """松键后画面不明、页面变过、没核对过星芒，或只稳了几张，都不能补走。"""
+        walking = tr.replace(self._star(1100), page='reward_walk')
+        unknown, unchecked = tr.Scene('unknown', reward_star_checked=True), tr.Scene('reward_walk', energy=240)
+        for name, frames in (('unknown', [unknown] * 30), ('unchecked', [unchecked] * 30),
+                             ('flicker', [walking, walking, unknown] * 10), ('ends unknown', [walking] * 9 + [unknown] * 21)):
+            with self.subTest(name=name):
+                self.setUp()
+                record = {}
+                with self.assertRaises(RuntimeError):
+                    self._short_sprints([frames], record=record)
+                self.assertEqual(len(record['sprints']), 1)
+                self.assertNotIn('sweeps', record)
+                self.assertEqual(record['clicks'], ['training_enter'])
+
+    def test_late_panel_after_walk_pages_is_used_without_sprinting(self):
+        panel = tr.Scene('single', (1132, 762), 240, alternate=(1314, 611))
+        walking, record = tr.replace(self._star(1100), page='reward_walk'), {}
+        result = self._short_sprints([[walking] * 9 + [panel]], record=record)
+        self.assertIn('已显示双倍奖励', result.message)
+        self.assertEqual(len(record['sprints']), 1)
 
     def test_short_physical_movement_is_retained_but_synthetic_input_is_ignored(self):
         from contextlib import nullcontext
