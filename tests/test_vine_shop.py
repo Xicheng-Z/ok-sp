@@ -2,6 +2,7 @@
 from collections import Counter
 from contextlib import contextmanager
 import gc
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -495,6 +496,390 @@ class VineShopSameFrameCacheTest(unittest.TestCase):
             yield case
         finally:
             case.doCleanups()
+
+    def test_buy_price_reverse_three_tokens_is_anchored(self):
+        parse = self.goods.parse_buy_price
+        for bar in ('|', '｜'):
+            for price in (1, 10, 18):
+                self.assertEqual(parse(('购买', bar, str(price))), price)
+                self.assertEqual(parse((str(price), bar, '购买')), price)
+            for text in ('', '0', '19', '01', '10元', '10 20', '10|', '10\n', '-1', '1.0'):
+                self.assertIsNone(parse(('购买', bar, text)))
+        for words in (('购买 10 20',), ('购买', '10', '20'), ('购买|10元',), ('购买', '/', '10')):
+            self.assertIsNone(parse(words))
+
+    def recovery_script(self, scenario, *, cached=True, broken_logger=False):
+        shop = self.shop
+        with self.scene() as case:
+            if not cached:
+                case.enterContext(patch.object(shop._FrameCache, 'lookup',
+                                               new=lambda cache, box, key, compute, anchors=(): compute()))
+            case.names = [''] * 4
+            case.balance = 7
+            case.task.config[shop.REFRESH_OPTION] = True
+            case.frame[290:470, 989:1003] = (30, 140, 170)
+            waits, receipts, messages, events, hover = [], [], [], [], []
+            frames, hits, caches = [], [], []
+            case.task.sleep = waits.append
+            case.task.info_set = lambda *args: messages.append(args)
+            case.before = lambda: hover.append(case.epoch)
+            confirm = case.journal.confirm
+
+            def record(token, evidence):
+                confirm(token, evidence)
+                receipts.append(evidence)
+
+            def log(line):
+                if broken_logger:
+                    raise RuntimeError('logger offline')
+                events.append(json.loads(line.removeprefix('vine_shop_audit ')))
+
+            case.journal.confirm = record
+            case.task.logger = SimpleNamespace(info=log)
+
+            def pay():
+                if case.sent[-1][0] == 'vine_upgrade':
+                    case.balance -= 3
+                    case.names[0] = ''
+                else:
+                    case.change()
+
+            case.after = pay
+
+            def read():
+                canvas, hit = case.read()
+                n = case.epoch
+                # 检查初扫末帧和补读帧，成交回执由原有独立流程处理。
+                if 6 <= n <= (7 if scenario == 'last' else 8):
+                    self.assertIsNone(frames[-1]())
+                    self.assertIsNone(hits[-1]())
+                    self.assertIsNone(caches[-1]())
+                frame = canvas.copy()
+                if not case.sent:
+                    if scenario == 'alternating':
+                        case.names[:2] = ['同心拉格', ''] if n % 2 else ['', '同心拉格']
+                    elif scenario == 'last':
+                        case.names[0] = '同心拉格' if n >= 5 else ''
+                    elif scenario == 'ledger':
+                        if n == 5:
+                            frame[946:990, 576:616] = 0
+                    else:
+                        case.names[0] = '同心拉格' if n == 1 else ''
+                        if n >= 6 and scenario == 'dim':
+                            case.names[0] = '同心拉格'
+                            frame[460:490, 865:922] = 0
+                        if n >= 6 and scenario == 'unknown':
+                            case.names[0] = '?'
+                        if n == 7 and scenario == 'error':
+                            case.dialog = '是否确认'
+
+                def match(*args, **kwargs):
+                    if len(caches) < n:
+                        caches.append(weakref.ref(self.active.get()))
+                    self.assertEqual(frame.shape[:2], (1080, 1920))
+                    return hit(*args, **kwargs)
+
+                frames.append(weakref.ref(frame))
+                hits.append(weakref.ref(match))
+                return frame, match
+
+            def run():
+                return shop.handle_shop(case.task, case.native, case.lease, case.journal, read,
+                                        lambda: None, strategy=case.strategy,
+                                        on_verified=lambda: case.verified.append(case.balance))
+
+            if scenario == 'error':
+                with self.assertRaisesRegex(RuntimeError, '额外确认提示'):
+                    run()
+                result = None
+            else:
+                result = run()
+            self.assertIsNone(self.active.get())
+            self.assertFalse(case.journal.has_pending())
+            gc.collect()
+            self.assertEqual(len(caches), len(frames))
+            self.assertTrue(all(ref() is None for ref in frames + hits + caches))
+            return SimpleNamespace(updated=result, sent=case.sent, receipts=receipts, verified=case.verified,
+                                   messages=messages, waits=waits, hover=hover, reads=case.epoch,
+                                   refreshes=case.strategy.refreshes, money=case.strategy.money), events
+
+    def test_single_transient_offer_requires_two_clear_rereads(self):
+        result, events = self.recovery_script('transient')
+        self.assertEqual(result.sent, [('vine_refresh', (747, 968))])
+        self.assertEqual(result.verified, [3])
+        self.assertEqual(result.waits[:6], [.20]*6)
+        self.assertEqual(result.hover, [7])
+        self.assertEqual(events[0]['offer_scans'], [0])
+        self.assertEqual(events[0]['reason'], 'seen_offer')
+        self.assertFalse(events[0]['policy_called'])
+        self.assertEqual(events[1]['reason'], 'recovered_refresh')
+        self.assertTrue(events[1]['should_refresh'])
+        self.assertEqual(events[2]['verified_refreshes'], 1)
+
+    def test_last_scan_offer_gets_confirmation_before_refresh(self):
+        result, events = self.recovery_script('last')
+        self.assertEqual(result.sent, [('vine_upgrade', (894, 475))])
+        self.assertEqual(result.verified, [4])
+        self.assertEqual(result.hover, [6])
+        self.assertEqual(events[0]['offer_scans'], [4])
+        self.assertEqual(events[1]['reason'], 'recovered_buy')
+
+    def test_buy_prompt_on_second_scan_blocks_purchase_before_journaling(self):
+        shop = self.shop
+        with self.scene() as case:
+            def read():
+                if case.epoch == 1:
+                    case.dialog = '是否确认'
+                return case.read()
+
+            with patch.object(case.journal, 'begin', wraps=case.journal.begin) as begin:
+                shop.handle_shop(case.task, case.native, case.lease, case.journal,
+                                 read, lambda: None, strategy=case.strategy)
+            begin.assert_not_called()
+            self.assertFalse(case.sent)
+            self.assertIsNone(self.active.get())
+
+    def test_buy_guard_leaves_next_frame_for_receipt(self):
+        shop = self.shop
+        with self.scene() as case:
+            case.balance = 3
+            case.names = ['同心拉格', '', '', '']
+            reads = []
+
+            def read():
+                reads.append((case.native.point, len(case.sent)))
+                return case.read()
+
+            def pay():
+                case.balance = 0
+                case.names[0] = ''
+
+            case.after = pay
+            shop.handle_shop(case.task, case.native, case.lease, case.journal,
+                             read, lambda: None, strategy=case.strategy)
+            self.assertEqual(case.sent, [('vine_upgrade', (894, 475))])
+            self.assertEqual(reads, [(None, 0)] * 2 + [(None, 1)] * 2)
+            self.assertFalse(case.journal.has_pending())
+            self.assertIsNone(self.active.get())
+
+    def test_buy_guard_checks_switch_on_hover_without_reading_another_frame(self):
+        shop = self.shop
+        with self.scene() as case:
+            def disable():
+                case.task.config[shop.OPTION] = False
+
+            case.before = disable
+            with self.assertRaisesRegex(RuntimeError, '已关闭秘密线索升级') as caught:
+                shop.handle_shop(case.task, case.native, case.lease, case.journal,
+                                 case.read, lambda: None, strategy=case.strategy)
+            self.assertNotIsInstance(caught.exception, shop.VineShopUncertain)
+            self.assertEqual(case.epoch, 2)
+            self.assertFalse(case.sent)
+            self.assertFalse(case.journal.has_pending())
+            self.assertEqual(case.balance, 30)
+            self.assertIsNone(self.active.get())
+
+    def test_buy_guard_withdraws_on_lease_failure_and_preserves_original_error(self):
+        with self.scene() as case:
+            error = RuntimeError('lease')
+            case.before = lambda: setattr(case.lease, 'assert_valid', Mock(side_effect=error))
+            with self.assertRaises(RuntimeError) as caught:
+                self.shop.handle_shop(case.task, case.native, case.lease, case.journal,
+                                      case.read, lambda: None, strategy=case.strategy)
+            self.assertIs(caught.exception, error)
+            self.assertEqual(case.epoch, 2)
+            self.assertFalse(case.sent)
+            self.assertFalse(case.journal.has_pending())
+
+    def test_buy_guard_failed_withdrawal_keeps_pending_even_if_mark_fails(self):
+        shop = self.shop
+        for failure in ('refused', 'missing', 'storage'):
+            with self.subTest(failure=failure), self.scene() as case:
+                case.before = case.task.config.clear
+                if failure == 'missing':
+                    case.journal.withdraw_unsent = None
+                elif failure == 'storage':
+                    case.journal.withdraw_unsent = Mock(side_effect=OSError('withdraw'))
+                else:
+                    case.journal.withdraw_unsent = Mock(return_value=False)
+                mark_error = OSError('mark') if failure == 'storage' else None
+                with (patch.object(case.journal, 'mark_uncertain', wraps=case.journal.mark_uncertain,
+                                   side_effect=mark_error) as mark,
+                      self.assertRaises(OSError if mark_error else shop.VineShopUncertain) as caught):
+                    shop.handle_shop(case.task, case.native, case.lease, case.journal,
+                                     case.read, lambda: None, strategy=case.strategy)
+                if failure != 'missing':
+                    case.journal.withdraw_unsent.assert_called_once()
+                mark.assert_called_once()
+                if mark_error:
+                    self.assertIs(caught.exception, mark_error)
+                    self.assertEqual(str(caught.exception.__context__), '已关闭秘密线索升级')
+                else:
+                    self.assertEqual(str(caught.exception), '红藤升级结果不明，已停止并保留记录，不重试')
+                    self.assertEqual(str(caught.exception.__cause__), '已关闭秘密线索升级')
+                self.assertEqual(case.epoch, 2)
+                self.assertFalse(case.sent)
+                self.assertTrue(case.journal.has_pending())
+
+    def test_buy_never_withdraws_on_driver_or_post_click_error(self):
+        shop = self.shop
+        for stage in ('driver', 'leave', 'receipt'):
+            with self.subTest(stage=stage), self.scene() as case:
+                def read():
+                    if stage == 'receipt' and case.sent:
+                        raise RuntimeError('receipt')
+                    return case.read()
+
+                if stage == 'driver':
+                    case.native.click_client = Mock(side_effect=RuntimeError('driver'))
+                elif stage == 'leave':
+                    case.after = case.task.config.clear
+                with (patch.object(case.journal, 'withdraw_unsent', wraps=case.journal.withdraw_unsent) as withdraw,
+                      self.assertRaises(shop.VineShopUncertain) as caught):
+                    shop.handle_shop(case.task, case.native, case.lease, case.journal,
+                                     read, lambda: None, strategy=case.strategy)
+                withdraw.assert_not_called()
+                self.assertEqual(str(caught.exception.__cause__), '已关闭秘密线索升级' if stage == 'leave' else stage)
+                self.assertEqual(len(case.sent), 0 if stage == 'driver' else 1)
+                self.assertTrue(case.journal.has_pending())
+
+    def test_stop_outcome_classifies_withdrawn_and_interrupted_shop_paths_accurately(self):
+        from src.daily_flow import stop_outcome
+        from src.daily_flow.failure import Kind
+
+        class _HardInterrupt(BaseException):
+            pass
+
+        shop = self.shop
+        for mode in ('buy_switch_off', 'refresh_switch_off', 'refresh_begin_none', 'buy_base_interrupt'):
+            with self.subTest(mode=mode), self.scene() as case:
+                run = stop_outcome.Run.begin(case.journal)
+                if mode == 'buy_switch_off':
+                    case.before = lambda: case.task.config.__setitem__(shop.OPTION, False)
+                    expected_exc = RuntimeError
+                elif mode in ('refresh_switch_off', 'refresh_begin_none'):
+                    case.task.config[shop.REFRESH_OPTION] = True
+                    case.strategy.prefer = lambda offers: None
+                    case.strategy.should_refresh = lambda *a, **kw: True
+                    if mode == 'refresh_switch_off':
+                        case.before = lambda: case.task.config.__setitem__(shop.OPTION, False)
+                    else:
+                        case.journal.begin = lambda plan: None
+                    expected_exc = RuntimeError
+                else:
+                    case.native.click_client = Mock(side_effect=_HardInterrupt('hard'))
+                    expected_exc = _HardInterrupt
+
+                try:
+                    shop.handle_shop(case.task, case.native, case.lease, case.journal,
+                                     case.read, lambda: None, strategy=case.strategy)
+                except expected_exc as error:
+                    found = stop_outcome.vine_result('红藤秘弈', error, {'当前操作': '桌边服务'}, run)
+                else:
+                    self.fail(f'expected {expected_exc.__name__}')
+                if mode == 'buy_base_interrupt':
+                    self.assertIs(found.kind, Kind.UNCLEAR)
+                    self.assertTrue(found.pending)
+                    self.assertTrue(case.journal.has_pending())
+                elif mode == 'refresh_begin_none':
+                    self.assertIs(found.kind, Kind.NOT_SUBMITTED)
+                    self.assertFalse(found.pending)
+                    self.assertFalse(case.journal.has_pending())
+                else:
+                    self.assertIs(found.kind, Kind.STOPPED)
+                    self.assertFalse(found.pending)
+                    self.assertFalse(case.journal.has_pending())
+        from functools import partial
+        for fake in (Mock(), partial(lambda: None)):
+            with patch.object(shop, '_buy_one', fake):
+                done = stop_outcome.vine_result('红藤秘弈', '已到最后一个挑战角色，不重复循环', {}, stop_outcome.Run())
+                self.assertIs(done.kind, Kind.FINISHED)
+                self.assertFalse(done.pending)
+                try:
+                    raise RuntimeError('已关闭秘密线索升级')
+                except RuntimeError as err:
+                    stopped = stop_outcome.vine_result('红藤秘弈', err, {}, stop_outcome.Run())
+                self.assertIs(stopped.kind, Kind.STOPPED)
+                self.assertFalse(stopped.pending)
+
+    def test_non_callable_hit_during_initial_scan_marks_interrupted_without_type_error(self):
+        # P2-R2-01: frame with hit=None on any initial or recovery scan (sale on/off) never raises TypeError.
+        shop = self.shop
+        from src.daily_flow.modules.vine_sale import SALE_OPTION
+        for bad_read in (4, 5, 6, 7):
+            for sale_on in (False, True):
+                with self.subTest(bad_read=bad_read, sale_on=sale_on), self.scene() as case:
+                    case.task.config[shop.REFRESH_OPTION] = True
+                    case.task.config[SALE_OPTION] = sale_on
+                    case.strategy.prefer = lambda offers: None
+                    reads = [0]
+
+                    def read():
+                        reads[0] += 1
+                        frame, hit = case.read()
+                        if bad_read >= 6 and reads[0] == 5:
+                            # Force recovery entry via missing refresh mark on frame 5.
+                            orig_hit = hit
+                            return frame, (lambda name, *a, **kw: None if name == 'vine_refresh' else orig_hit(name, *a, **kw))
+                        if reads[0] == bad_read:
+                            return frame, None
+                        return frame, hit
+
+                    shop.handle_shop(case.task, case.native, case.lease, case.journal,
+                                     read, lambda: None, strategy=case.strategy)
+                    self.assertFalse(case.sent)
+                    self.assertIsNone(self.active.get())
+
+    def test_alternating_offer_never_authorizes_refresh(self):
+        result, events = self.recovery_script('alternating')
+        self.assertFalse(result.sent)
+        self.assertEqual(result.reads, 5)
+        self.assertEqual(events[0]['reason'], 'offer_unstable')
+        self.assertEqual(events[0]['offer_scans'], list(range(5)))
+
+    def test_transient_offer_with_dim_button_blocks_refresh(self):
+        result, events = self.recovery_script('dim')
+        self.assertFalse(result.sent)
+        self.assertEqual(events[-1]['reason'], 'dim_button')
+
+    def test_transient_offer_with_unknown_slot_blocks_refresh(self):
+        result, events = self.recovery_script('unknown')
+        self.assertFalse(result.sent)
+        self.assertEqual(events[-1]['reason'], 'shelf_incomplete')
+
+    def test_audit_only_emits_whitelisted_fields_and_names(self):
+        lines = []
+        task = SimpleNamespace(logger=SimpleNamespace(info=lines.append))
+        strategy = SimpleNamespace(policy='精算最优', role=2, round='3/14', stock=(0, 6))
+        view = self.shop.Refresh(25, 4, (747, 968), ('同心拉格', '未授权原文', '', None), (0, 6))
+        self.shop._shop_audit(task, strategy=strategy, view=view, event='decision', reason='refresh',
+                              scans=5, offer_scans=[], purchases=0, verified_refreshes=123456789,
+                              policy_called=True, should_refresh=True, token='未授权原文')
+        line, = lines
+        self.assertEqual(len(line.splitlines()), 1)
+        self.assertNotIn('未授权原文', line)
+        event = json.loads(line.removeprefix('vine_shop_audit '))
+        self.assertEqual(set(event), {'event', 'role', 'round', 'policy', 'scans', 'clues', 'expected_balance',
+                                      'stock', 'strategy_stock', 'shelf', 'offer_scans', 'purchases',
+                                      'verified_refreshes', 'refresh_price', 'policy_called', 'should_refresh', 'reason'})
+        self.assertEqual(event['shelf'], ['同心拉格', 'unknown', 'empty', 'unknown'])
+        self.assertEqual(event['policy'], 'precision')
+        self.assertEqual(event['strategy_stock'], [0, 6])
+        self.assertIsNone(event['verified_refreshes'])
+        self.assertNotIn('123456789', line)
+        self.assertEqual(line, 'vine_shop_audit ' + json.dumps(event, ensure_ascii=False, sort_keys=True))
+
+    def test_audit_failure_does_not_change_action_or_receipt(self):
+        for scenario in ('last', 'transient'):
+            reference, events = self.recovery_script(scenario)
+            self.assertTrue(events)
+            actual, _ = self.recovery_script(scenario, broken_logger=True)
+            self.assertEqual(actual, reference)
+
+    def test_recovery_cached_and_uncached_are_identical(self):
+        for scenario in ('last', 'transient', 'ledger', 'dim', 'unknown', 'error'):
+            with self.subTest(scenario=scenario):
+                self.assertEqual(self.recovery_script(scenario), self.recovery_script(scenario, cached=False))
 
     def test_four_slots_reuse_only_primitives(self):
         import cv2

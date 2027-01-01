@@ -185,8 +185,7 @@ def execute_sale(task,native,lease,journal,read,guard,*,offer,index,held,all_off
     def proposal(frame, hit):
         check_input()
         if unchanged(frame, hit):
-            if policy == PRECISION_POLICY and not any(
-                    offer.matches(a) for a in all_offers(frame, task, hit, include_full=True)):
+            if not any(offer.matches(a) for a in all_offers(frame, task, hit, include_full=True)):
                 return None
             return read_sale(frame, task, row, card, held, refund)
 

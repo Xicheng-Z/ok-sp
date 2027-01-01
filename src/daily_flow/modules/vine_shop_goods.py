@@ -179,7 +179,12 @@ def join_refresh_words(words):
 
 def parse_buy_price(words):
     """解析商品购买按钮标价（1~18），容忍「购买」与标价顺序对调及全角竖线。"""
-    text = words[1] + words[0] if len(words) == 2 and words[0] in ('购买', '|购买', '｜购买') else ''.join(words)
+    if len(words) == 3 and words[0] == '购买' and words[1] in ('|', '｜'):
+        text = words[2] + words[1] + words[0]
+    elif len(words) == 2 and words[0] in ('购买', '|购买', '｜购买'):
+        text = words[1] + words[0]
+    else:
+        text = ''.join(words)
     price = re.fullmatch(r'([1-9]|1[0-8])[|｜]?购买', text)
     if price:
         return int(price[1])
@@ -187,6 +192,8 @@ def parse_buy_price(words):
 
 def shop_page(frame, hit, task=None):
     """标题、更换和下一回合都在时，只返回「下一回合」的位置。"""
+    if not callable(hit):
+        return None
     point = hit('vine_next', 1060, 901, 1335, 1037, threshold=.80)
     if not point or not (hit('vine_shop', *TITLE.region) or _letters(lettering_confirmed, frame, TITLE)):
         return None

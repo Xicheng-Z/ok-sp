@@ -1,5 +1,6 @@
 """桌边服务更换商品。只用合成画面和临时记录，不发送真实输入。"""
 from dataclasses import replace
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
@@ -10,10 +11,12 @@ import cv2
 import numpy as np
 
 from src.daily_flow import stop_outcome
-from src.daily_flow.journal import ActionJournal
+from src.daily_flow.failure import Kind, known_cause
+from src.daily_flow.journal import ActionJournal, PendingOperationError
 from src.daily_flow.modules import vine_plan, vine_sale, vine_shop as shop, vine_shop_goods as goods, vine_wait
 from src.daily_flow.window_retry import WindowTemporarilyBlocked
 from src.resolution import normalize_frame
+from tests.test_vine_shop_newgame import Game
 
 
 class SaleReaderTests(unittest.TestCase):
@@ -157,7 +160,6 @@ class ShopCase(unittest.TestCase):
         from src.daily_flow.frame_gate import FrameGate, read_frame
         from tests.test_reconnect import dim, words
         from src.daily_flow.window_retry import INTERRUPTIONS
-        from tests.test_vine_shop_newgame import Game
 
         INTERRUPTIONS.clear()       # 前面的测试可能留下急停
         self.addCleanup(INTERRUPTIONS.clear)
@@ -222,6 +224,64 @@ class ShopCase(unittest.TestCase):
         self.assertEqual([k for k, _ in self.sent], [key])
         self.assertTrue(self.journal.has_pending())
 
+    def interrupt_receipt(self):
+        self.submitted = self.journal.path.read_bytes()
+        self.dialog = '提示' if self.sent[-1][0] == 'vine_upgrade' else '确定'
+
+    def check_shop_stop(self, error, run, what):
+        result = stop_outcome.vine_result('红藤秘弈', error, {}, run)
+        self.assertIs(result.kind, Kind.UNCLEAR)
+        self.assertTrue(result.pending)
+        self.assertEqual(result.step, '局内商店')
+        self.assertEqual(result.record, self.journal.path.name)
+        self.assertIn(what, result.headline())
+        self.assertIn('本局商店核对', result.suggestion())
+        for text in (result.headline(), result.report()):
+            self.assertNotIn(str(self.journal.path.parent), text)
+            self.assertNotIn('private', text)
+            self.assertNotIn('123456789', text)
+        return result
+
+    def check_no_resubmission(self, key):
+        self.assertTrue(self.journal.has_pending())
+        with self.assertRaises(PendingOperationError):
+            self.shop()
+        self.assertEqual([k for k, _ in self.sent], [key])
+        self.assertFalse(self.verified)
+
+    def check_short_hold(self, key, expected_error, note):
+        from tests.test_record_busy import held, no_waiting
+
+        self.after = self.interrupt_receipt
+        busy, calls = held('replace', 3)
+        with no_waiting(), busy, self.assertRaises(expected_error) as caught:
+            self.shop()
+        self.assertIs(type(caught.exception), expected_error)
+        self.assertEqual(str(caught.exception.__cause__ or caught.exception), '出现额外确认提示')
+        self.assertEqual(len(calls), 4)
+        record = json.loads(self.journal.path.read_bytes())
+        self.assertEqual(record['token'], json.loads(self.submitted)['token'])
+        self.assertEqual(record['uncertain'], note)
+        self.check_no_resubmission(key)
+
+    def check_lasting_hold(self, key, what):
+        from tests.test_record_busy import held, no_waiting
+
+        self.after = self.interrupt_receipt
+        run = stop_outcome.Run.begin(self.root)
+        busy, calls = held('replace')
+        with no_waiting(), busy:
+            try:
+                self.shop()
+            except PermissionError as error:
+                self.assertIn('核对这一笔后再启动', str(error))
+                self.check_shop_stop(error, run, what)
+            else:
+                self.fail('待核验记录持续被占用时必须停止任务')
+        self.assertEqual(len(calls), 7)
+        self.assertEqual(self.journal.path.read_bytes(), self.submitted)
+        self.check_no_resubmission(key)
+
 
 class PurchaseTests(ShopCase):
     def setUp(self):
@@ -260,6 +320,39 @@ class PurchaseTests(ShopCase):
 
     def test_blocked_move_keeps_purchase_pending(self):
         self.blocked_after_click('vine_upgrade', '升级结果不明')
+
+    def test_purchase_short_hold_retries_only_the_note(self):
+        self.check_short_hold('vine_upgrade', shop.VineShopUncertain, '红藤升级待核验：RuntimeError')
+
+    def test_purchase_lasting_hold_stops_after_one_click(self):
+        self.check_lasting_hold('vine_upgrade', '购买或出售')
+
+    def test_run_activity_continues_after_uncertain_purchase(self):
+        game = Game(self.root, ['shop', 'round'], shops=['unknown'])
+        stop_outcome.Run.begin(self.root)
+        with patch.object(vine_wait, 'monotonic', new=lambda: game.now):
+            self.assertIn('确认提示', game.run())
+        self.assertEqual(game.inputs, [('shop', 'vine_upgrade'), ('shop', 'activity_shop'),
+                                       ('round', 'activity_round')])
+        self.assertTrue(any('本笔购买结果未确认' in note for note in game.shop_notes()))
+        self.assertTrue(self.journal.has_pending())
+        self.assertEqual(json.loads(self.journal.path.read_bytes())['action_id'], 'shop_upgrade')
+
+    def test_purchase_mark_pending_error_stops_without_exposing_details(self):
+        self.after = self.interrupt_receipt
+        run = stop_outcome.Run.begin(self.root)
+        failure = PendingOperationError(r'C:\Users\private\pending.json UID=123456789')
+        with patch.object(self.journal, 'mark_uncertain', side_effect=failure):
+            try:
+                self.shop()
+            except PendingOperationError as error:
+                self.assertIs(error, failure)
+                self.assertEqual(str(error.__context__), '出现额外确认提示')
+                self.check_shop_stop(error, run, '购买或出售')
+            else:
+                self.fail('待核验记录异常未传出')
+        self.assertEqual(self.journal.path.read_bytes(), self.submitted)
+        self.check_no_resubmission('vine_upgrade')
 
     def test_gap_between_unchanged_frames_rules_out_retry(self):
         def wait(seconds):
@@ -390,6 +483,434 @@ class RefreshTests(ShopCase):
         if x == 246:
             return (self.held,)
         return super().words(frame, task, x, y, r, b)
+
+    def run_recovery(self, change=lambda n: None, *, shelf_miss=True):
+        self.reads = 0
+        self.policies = []
+        self.audit = []
+        self.task.logger = NS(info=lambda line: self.audit.append(json.loads(line.removeprefix('vine_shop_audit '))))
+        policy = self.strategy.should_refresh
+
+        def decide(money, price, count, **kwargs):
+            self.policies.append((self.reads, money, price, count))
+            return policy(money, price, count, **kwargs)
+
+        def read():
+            self.reads += 1
+            if shelf_miss and self.reads == 5:
+                self.missing.add('vine_shop_empty')
+            if self.reads == 6:
+                self.missing.discard('vine_shop_empty')
+            if change(self.reads) == 'reconnect':
+                return None, None
+            return self.frame.copy(), self.hit
+
+        with patch.object(self.strategy, 'should_refresh', new=decide):
+            shop.handle_shop(self.task, self.native, self.lease, self.journal, read, lambda: None,
+                             strategy=self.strategy, on_verified=lambda: self.verified.append(self.balance))
+        self.assertFalse(self.journal.has_pending())
+
+    def test_last_frame_shelf_miss_recovers_on_two_fresh_frames(self):
+        self.balance = 7
+        self.run_recovery()
+        self.assertEqual(self.policies[0], (7, 7, 4, 0))
+        self.assertEqual(self.sent, [('vine_refresh', (747, 968))])
+        self.assertEqual(self.verified, [3])
+        self.assertEqual(self.audit[0]['reason'], 'shelf_incomplete')
+        self.assertEqual(self.audit[1]['shelf'], ['unknown', 'unknown', 'empty', 'unknown'])
+        self.assertEqual(self.audit[1]['stock'], [1, 4])
+        self.assertEqual(self.audit[1]['refresh_price'], 4)
+        self.assertEqual(self.audit[1]['reason'], 'recovered_refresh')
+
+    def test_last_frame_ledger_miss_recovers_without_lowering_threshold(self):
+        self.balance = 7
+        for bad in ({5, 6}, {5, 7}, {5}):
+            def score(frame):
+                return .8799 if self.reads in bad else .88
+
+            with self.subTest(bad=bad), patch.object(shop, '_ledger_score', new=score):
+                self.run_recovery(shelf_miss=False)
+                self.assertEqual(self.audit[0]['reason'], 'ledger_low')
+                if len(bad) == 2:
+                    self.assertFalse(self.policies)
+                    self.assertFalse(self.sent)
+                else:
+                    self.assertEqual(self.policies[0], (7, 7, 4, 0))
+                    self.assertEqual(self.verified, [3])
+
+    def test_recovery_new_buyable_offer_preempts_refresh(self):
+        self.balance = 7
+
+        def show(n):
+            if n == 6:
+                self.names[0] = '琥珀拉格'
+
+        def pay():
+            self.balance -= 3
+            self.names[0] = ''
+
+        self.after = pay
+        self.run_recovery(show)
+        self.assertEqual(self.sent, [('vine_upgrade', (894, 475))])
+        self.assertEqual(self.verified, [4])
+        self.assertTrue(all(n > 7 for n, *_ in self.policies))
+        self.assertEqual(self.audit[1]['reason'], 'recovered_buy')
+
+    def test_recovery_last_reread_offer_cannot_use_a_third_frame(self):
+        def show(n):
+            if n == 7:
+                self.names[0] = '琥珀拉格'
+
+        self.run_recovery(show)
+        self.assertFalse(self.sent)
+        self.assertFalse(self.policies)
+        self.assertEqual(self.reads, 7)
+        self.assertEqual(self.audit[-1]['reason'], 'offer_unstable')
+
+    def test_recovery_never_refreshes_over_an_available_sale(self):
+        self.task.config[vine_sale.SALE_OPTION] = True
+        self.strategy.sell_pair = lambda options: None if self.reads < 7 else (options, 0, 3)
+        self.run_recovery()
+        self.assertFalse(self.sent)
+        self.assertFalse(self.policies)
+        self.assertEqual(self.audit[-1]['reason'], 'sale_available')
+
+    def test_refresh_hover_rechecks_full_inventory_swap_on_frame_eight(self):
+        self.balance = 10
+        self.held = '知情者5/5'
+        self.names[0] = '加冕'
+        self.frame[290:470, 449:463] = 180
+        self.task.config[vine_sale.SALE_OPTION] = True
+        self.strategy.round_shape = (8, 4, 3)
+        self.strategy.stock = (5, 5)
+        self.strategy.knowers = [
+            dict(id='named', name=name, paid=6, fated=i != 0,
+                 description='羽毛花色传闻计分时+3可信度' if i == 0 else '其他效果')
+            for i, name in enumerate(('长风之冠', '节俭', '同谋', '首秀', '饱和集'))]
+
+        def words(frame, task, x, y, r, b):
+            if (x, y) == (821, 460):
+                return '6', '购买'
+            if (x, y) == (589, 285) and self.reads == 8:
+                return '加冕', 'K和Q计分时可信度x2'
+            return self.words(frame, task, x, y, r, b)
+
+        def check_probe(n):
+            if n == 8:
+                self.assertEqual(self.native.point, (747, 968))
+                self.strategy.last_sale_policy = vine_plan.CLASSIC_POLICY
+            if n == 9:
+                self.assertEqual(self.strategy.last_sale_policy, vine_plan.CLASSIC_POLICY)
+
+        self.enterContext(patch.object(shop, '_extra_offers', new=goods.read_offers))
+        self.enterContext(patch.object(goods, '_read', new=words))
+        for policy in (vine_plan.ES_POLICY, vine_plan.HIGHSCORE_POLICY, vine_plan.PRECISION_POLICY):
+            with self.subTest(policy=policy), patch.object(self.journal, 'begin', wraps=self.journal.begin) as begin:
+                self.strategy.policy = policy
+                self.run_recovery(check_probe)
+                self.assertEqual(self.policies, [(7, 10, 4, 0)])
+                self.assertEqual(self.audit[-1]['reason'], 'hover_changed')
+                begin.assert_not_called()
+                self.assertFalse(self.sent)
+                self.assertFalse(self.journal.has_pending())
+                self.assertEqual(self.balance, 10)
+
+    def test_recovery_never_accepts_affordable_missing_button(self):
+        self.balance = 25
+        self.frame[290:470, 449:463] = 180
+        original = self.hit
+
+        def hit(key, x, y, *args, **kwargs):
+            if key == 'vine_shop_buy' and (x, y) == (851, 450):
+                return None
+            return original(key, x, y, *args, **kwargs)
+
+        def words(frame, task, x, y, r, b):
+            if (x, y) == (821, 460):
+                return '购买', '｜', '10'
+            return self.words(frame, task, x, y, r, b)
+
+        self.hit = hit
+        with patch.object(goods, '_read', new=words):
+            self.run_recovery(shelf_miss=False)
+        self.assertFalse(self.policies)
+        self.assertFalse(self.sent)
+        self.assertEqual(self.audit[-1]['reason'], 'shelf_incomplete')
+
+    def test_recovery_balance_or_stock_change_blocks_refresh(self):
+        for field, value in (('balance', 29), ('price', '5'), ('held', '知情者2/4'),
+                             ('held', ''), ('names', ['乙乙', '甲甲', '', '丁丁'])):
+            original = getattr(self, field)
+            with self.subTest(field=field, value=value):
+                self.run_recovery(lambda n: setattr(self, field, value) if n == 7 else None)
+                self.assertFalse(self.sent)
+                self.assertFalse(self.policies)
+                self.assertEqual(self.reads, 7)
+            setattr(self, field, original)
+
+    def test_recovery_reconnect_prompt_or_switch_off_stops(self):
+        for step in (6, 7):
+            for stop in ('reconnect', '提示', '是否确认', shop.OPTION, shop.REFRESH_OPTION):
+                def interrupt(n):
+                    if n != step:
+                        return
+                    if stop == 'reconnect':
+                        return stop
+                    if stop in self.task.config:
+                        self.task.config[stop] = False
+                    else:
+                        self.dialog = stop
+
+                with self.subTest(step=step, stop=stop):
+                    if stop == '是否确认':
+                        with self.assertRaisesRegex(RuntimeError, '额外确认提示'):
+                            self.run_recovery(interrupt)
+                    else:
+                        self.run_recovery(interrupt)
+                    self.assertEqual(self.reads, step)
+                    self.assertFalse(self.sent)
+                    self.assertFalse(self.policies)
+                    self.assertFalse(self.journal.has_pending())
+                self.dialog = ''
+                self.task.config.update({shop.OPTION: True, shop.REFRESH_OPTION: True})
+
+    def test_recovery_does_not_retry_hover_changed(self):
+        hovers = []
+
+        def hover():
+            hovers.append(self.reads)
+            self.price = '5'
+
+        self.before = hover
+        self.run_recovery()
+        self.assertEqual(hovers, [7])
+        self.assertEqual(self.policies, [(7, 30, 4, 0)])
+        self.assertFalse(self.sent)
+        self.assertEqual(self.audit[-1]['reason'], 'hover_changed')
+        self.assertEqual(self.audit[-1]['verified_refreshes'], 0)
+
+    def test_recovery_does_not_expand_missed_retry_budget(self):
+        self.clock()
+        self.after = lambda: None
+        self.run_recovery()
+        self.assertEqual(self.sent, [('vine_refresh', (747, 968))]*2)
+        self.assertGreaterEqual(self.click_times[1]-self.click_times[0], 2.5)
+        self.assertEqual(len(self.policies), 2)
+        self.assertFalse(self.verified)
+        self.assertEqual(self.audit[-1]['reason'], 'missed_twice')
+        self.assertEqual(self.audit[-1]['verified_refreshes'], 0)
+
+    def test_initial_affordable_dim_button_blocks_normal_refresh_even_without_description(self):
+        # P1-01: normal path AND missing-description recovery both block refresh over dimmed affordable buy button.
+        self.balance = 25
+        self.frame[460:490, 865:922] = 0
+        self.run_recovery(shelf_miss=False)
+        self.assertFalse(self.sent)
+        self.assertFalse(self.policies)
+        self.assertEqual(self.audit[-1]['reason'], 'dim_button')
+
+    def test_initial_scan_interruption_blocks_recovery_refresh(self):
+        # P1-05: transient interruption (reconnect or notice) during initial scans blocks recovery even if frame 5 recovers.
+        for kind in ('reconnect', 'notice'):
+            with self.subTest(kind=kind):
+                self.sent.clear()
+                self.dialog = ''
+
+                def inject(n):
+                    if n == 4:
+                        if kind == 'reconnect':
+                            return 'reconnect'
+                        self.dialog = '提示'
+                    elif n == 5:
+                        self.dialog = ''
+
+                self.run_recovery(inject)
+                self.assertFalse(self.sent)
+                self.assertFalse(self.policies)
+                self.assertEqual(self.audit[-1]['reason'], 'page_invalid')
+                self.dialog = ''
+
+    def disable_refresh_on_begin(self, task):
+        begin = self.journal.begin
+
+        def begin_and_disable(plan):
+            token = begin(plan)
+            task.config[shop.REFRESH_OPTION] = False
+            return token
+
+        return patch.object(self.journal, 'begin', new=begin_and_disable)
+
+    def test_refresh_switch_off_during_journal_begin_withdraws_without_click(self):
+        self.balance = 7
+        with self.disable_refresh_on_begin(self.task):
+            self.run_recovery(shelf_miss=False)
+        self.assertFalse(self.sent)
+        self.assertFalse(self.journal.has_pending())
+        self.assertEqual(self.balance, 7)
+
+    def test_refresh_failed_withdrawal_keeps_record_and_reports_unclear(self):
+        self.balance = 7
+        run = stop_outcome.Run.begin(self.root)
+        with (self.disable_refresh_on_begin(self.task),
+              patch.object(self.journal, 'withdraw_unsent', return_value=False) as withdraw):
+            try:
+                self.run_recovery(shelf_miss=False)
+            except RuntimeError as error:
+                self.assertNotIsInstance(error, shop.VineShopUncertain)
+                self.assertIsInstance(error.__cause__, shop.RefreshChanged)
+                cause = known_cause(str(error))
+                self.assertIs(cause.kind, Kind.UNCLEAR)
+                self.assertIn('本局商店', cause.action)
+                result = self.check_shop_stop(error, run, '更换商品')
+                self.assertIn('更换商品记录未撤回', result.first)
+            else:
+                self.fail('更换商品记录撤回失败时必须停止任务')
+        withdraw.assert_called_once()
+        self.assertFalse(self.sent)
+        self.assertTrue(self.journal.has_pending())
+        self.assertEqual((self.audit[-1]['event'], self.audit[-1]['reason']), ('refresh', 'uncertain'))
+
+    def test_run_activity_stops_in_shop_when_refresh_withdrawal_fails(self):
+        game = Game(self.root, ['shop', 'round'], **{shop.REFRESH_OPTION: True,
+                                                     vine_plan.POLICY_OPTION: vine_plan.CLASSIC_POLICY})
+        player = game.player()
+        player.strategy = self.strategy
+        view = shop.Refresh(7, 4, (747, 968), ('',) * 4, (1, 4))
+        run = stop_outcome.Run.begin(self.root)
+        with (patch.object(game, 'player', return_value=player),
+              patch.object(shop, '_refresh_view', return_value=view),
+              patch.object(self.root, 'vine_shop', return_value=self.journal),
+              self.disable_refresh_on_begin(game.task),
+              patch.object(self.journal, 'withdraw_unsent', return_value=False) as withdraw):
+            try:
+                game.run()
+            except RuntimeError as error:
+                self.assertNotIsInstance(error, shop.VineShopUncertain)
+                self.check_shop_stop(error, run, '更换商品')
+            else:
+                self.fail(f'更换商品记录撤回失败后仍继续牌局：{game.inputs}')
+        withdraw.assert_called_once()
+        self.assertEqual(game.screen, 'shop')
+        self.assertEqual(game.inputs, [])
+        self.assertTrue(self.journal.has_pending())
+        record = json.loads(self.journal.path.read_bytes())
+        self.assertEqual(record['action_id'], 'shop_refresh')
+        self.assertEqual(record['uncertain'], '更换商品待核验：RefreshChanged')
+
+    def test_refresh_mark_failure_preserves_changed_cause(self):
+        run = stop_outcome.Run.begin(self.root)
+        failure = FileNotFoundError(2, 'UID=123456789', r'C:\Users\private\pending.json')
+
+        with (self.disable_refresh_on_begin(self.task),
+              patch.object(self.journal, 'withdraw_unsent', return_value=False),
+              patch.object(self.journal, 'mark_uncertain', side_effect=failure) as mark):
+            try:
+                self.run_recovery(shelf_miss=False)
+            except FileNotFoundError as error:
+                self.assertIs(error, failure)
+                self.assertIsInstance(error.__context__, shop.RefreshChanged)
+                self.check_shop_stop(error, run, '更换商品')
+            else:
+                self.fail('写入待核验说明失败时必须停止任务')
+        mark.assert_called_once()
+        self.assertFalse(self.sent)
+        self.assertTrue(self.journal.has_pending())
+        self.assertEqual(self.audit[-1]['reason'], 'uncertain')
+        self.assertNotIn('private', str(self.audit))
+        self.assertNotIn('123456789', str(self.audit))
+
+    def test_refresh_short_hold_retries_only_the_note(self):
+        self.check_short_hold('vine_refresh', RuntimeError, '更换商品待核验：RuntimeError')
+
+    def test_refresh_lasting_hold_stops_after_one_click(self):
+        self.check_lasting_hold('vine_refresh', '更换商品')
+
+    def test_refresh_audit_distinguishes_pre_submit_errors_from_unknown_pending_state(self):
+        for failure, message in (('begin', '无法记录更换商品'), ('off', '已关闭秘密线索升级'),
+                                 ('prompt', '出现额外确认提示'), ('pending_error', '无法记录更换商品')):
+            with self.subTest(failure=failure):
+                self.dialog = ''
+                self.task.config[shop.OPTION] = True
+
+                def hover():
+                    if failure == 'off':
+                        self.task.config[shop.OPTION] = False
+                    elif failure == 'prompt':
+                        self.dialog = '是否确认'
+
+                self.before = hover
+                pending_error = OSError('private') if failure == 'pending_error' else None
+                with (patch.object(self.journal, 'begin', return_value=None),
+                      patch.object(self.journal, 'has_pending', side_effect=pending_error, return_value=False),
+                      self.assertRaisesRegex(RuntimeError, message) as caught):
+                    self.run_recovery(shelf_miss=False)
+                self.assertNotIsInstance(caught.exception, shop.VineShopUncertain)
+                self.assertFalse(self.sent)
+                self.assertFalse(self.journal.has_pending())
+                self.assertEqual(self.audit[-1]['event'], 'refresh')
+                self.assertEqual(self.audit[-1]['reason'], 'uncertain' if pending_error else 'refresh_error')
+
+    def test_recovery_rejects_two_frames_with_unreadable_stock(self):
+        # P2-01: held=None on both recovery frames must NOT be treated as matching stock.
+        self.held = ''
+        self.run_recovery()
+        self.assertFalse(self.sent)
+        self.assertFalse(self.policies)
+        self.assertEqual(self.audit[-1]['reason'], 'stock_unreadable')
+
+    def test_normal_refresh_rejects_unreadable_stock_before_policy(self):
+        self.held = ''
+        self.run_recovery(shelf_miss=False)
+        self.assertFalse(self.sent)
+        self.assertFalse(self.policies)
+        self.assertEqual(self.audit[-1]['reason'], 'stock_unreadable')
+
+    def test_refresh_hover_rejects_unreadable_stock_before_journaling(self):
+        self.before = lambda: setattr(self, 'held', '')
+        with patch.object(self.journal, 'begin', wraps=self.journal.begin) as begin:
+            self.run_recovery(shelf_miss=False)
+            # 即使两次库存都读不到，悬停守卫也不能把两次 None 当作库存一致。
+            view = shop._refresh_view(self.frame, self.task, self.hit)
+            self.assertIsNone(view.held)
+            self.assertIsNone(shop._refresh(self.task, self.native, self.journal,
+                                            lambda: (self.frame, self.hit), lambda: None, view))
+        begin.assert_not_called()
+        self.assertEqual(self.policies, [(5, 30, 4, 0)])
+        self.assertFalse(self.sent)
+        self.assertEqual(self.audit[-1]['reason'], 'hover_changed')
+
+    def test_refresh_hover_dim_button_or_buyable_offer_aborts_refresh(self):
+        # P1-R2-01: refresh hover re-checks dimmed affordable buy buttons AND newly buyable offers.
+        # 1) Normal & recovery hover: buy button dims on hover frame -> abort refresh.
+        for shelf_miss in (False, True):
+            with self.subTest(case='hover_dim', shelf_miss=shelf_miss):
+                self.balance = 7
+                self.frame[460:490, 865:922] = 220
+                self.before = lambda: self.frame.__setitem__((slice(460, 490), slice(865, 922)), 0)
+                self.run_recovery(shelf_miss=shelf_miss)
+                self.assertFalse(self.sent)
+                self.assertEqual(self.audit[-1]['reason'], 'hover_changed')
+                self.frame[460:490, 865:922] = 220
+                self.before = lambda: None
+                self.native.point = None
+        # 2) Hover frame exposes a strategy-selected buyable offer -> abort refresh.
+        self.balance = 7
+        fake_offer = shop.Offer('同族', (15, 3), 7, (0, 0), (894, 475), price=3, name='同心拉格')
+        fired = [False]
+        orig_offer = shop._offer
+
+        def hover_offer(frame, task, hit, blocked=(), strategy=None):
+            if self.native.point == (747, 968) and not fired[0]:
+                fired[0] = True
+                return fake_offer
+            return orig_offer(frame, task, hit, blocked, strategy)
+
+        with patch.object(shop, '_offer', side_effect=hover_offer):
+            self.run_recovery(shelf_miss=False)
+        self.assertTrue(fired[0])
+        self.assertFalse(self.sent)
+        self.assertEqual(self.balance, 7)
+        self.assertEqual(self.audit[-1]['reason'], 'hover_changed')
 
     def test_reconnect_keeps_refresh_pending(self):
         self.reconnect_after_click('vine_refresh', '未确认新商品')
@@ -848,6 +1369,9 @@ class RefreshTests(ShopCase):
         self.assertFalse(self.journal.has_pending())
 
     def test_unknown_result_keeps_record_and_never_retries(self):
+        events = []
+        self.task.logger = NS(info=lambda line: events.append(json.loads(line.removeprefix('vine_shop_audit '))))
+
         def change_price_only():
             self.balance -= 4
             self.price = '5'
@@ -861,6 +1385,7 @@ class RefreshTests(ShopCase):
             self.assertIn('更换商品', result.headline())
         else:
             self.fail('货架未变，不能确认')
+        self.assertEqual((events[-1]['event'], events[-1]['reason']), ('refresh', 'uncertain'))
         self.assertTrue(self.journal.has_pending())
         self.assertIn('shop_refresh', self.journal.path.read_text(encoding='utf8'))
         with self.assertRaises(RuntimeError):
@@ -1491,6 +2016,90 @@ class EsShopTests(ShopCase):
                 self.buy()
 
         self.after = act
+
+    def test_sale_source_missing_does_not_look_like_refresh_limit(self):
+        self.full_shop()
+        self.task.config[shop.REFRESH_OPTION] = True
+        events = []
+        self.task.logger = NS(info=lambda line: events.append(json.loads(line.removeprefix('vine_shop_audit '))))
+        reads = 0
+
+        def read():
+            nonlocal reads
+            reads += 1
+            return (None, None) if reads == 6 else (self.frame, self.hit)
+
+        shop.handle_shop(self.task, self.native, self.lease, self.journal, read,
+                         lambda: None, strategy=self.strategy)
+        self.assertFalse(self.sent)
+        self.assertFalse(self.journal.has_pending())
+        self.assertEqual(events[-1]['reason'], 'sale_skipped')
+        self.assertEqual(events[-1]['verified_refreshes'], 0)
+
+    def test_dim_replacement_never_sells_first(self):
+        self.full_shop()
+        self.frame[460:490, 865:922] = 0
+        self.shop()
+        self.assertFalse(self.sent)
+        self.assertFalse(self.strategy.sold)
+        self.assertFalse(self.journal.has_pending())
+
+    def test_sale_hover_dim_replacement_aborts_before_selling(self):
+        # P1-02: E_s / Highscore sale hover re-checks replacement brightness before clicking vine_sell.
+        self.full_shop()
+
+        def dim_on_sale_hover():
+            if self.open:
+                self.frame[460:490, 865:922] = 0
+
+        self.before = dim_on_sale_hover
+        with self.assertRaisesRegex(RuntimeError, '未确认回到商店'):
+            self.shop()
+        self.assertEqual([k for k, _ in self.sent], ['vine_inspect_knower', 'vine_close_sale'])
+        self.assertFalse(self.strategy.sold)
+        self.assertFalse(self.journal.has_pending())
+
+    def test_post_sale_replacement_requires_two_matching_frames(self):
+        # P1-03: a single matching replacement frame after sale is not enough to trigger vine_upgrade.
+        self.full_shop()
+        post_sale = 0
+        orig_cost = self.cost
+
+        def read():
+            nonlocal post_sale
+            if self.owned == 4:
+                post_sale += 1
+                self.cost = orig_cost if post_sale == 3 else str(int(orig_cost) + 1)
+            return self.frame, self.hit
+
+        with self.assertRaisesRegex(RuntimeError, '替换商品变更'):
+            shop.handle_shop(self.task, self.native, self.lease, self.journal, read,
+                             lambda: None, strategy=self.strategy)
+        self.assertEqual([k for k, _ in self.sent], ['vine_inspect_knower', 'vine_sell'])
+        self.assertFalse(self.journal.has_pending())
+
+    def test_post_sale_replacement_switch_off_withdraws_only_unsent_buy(self):
+        self.full_shop()
+        replacement_reads = 0
+
+        def read():
+            nonlocal replacement_reads
+            if self.strategy.sold:
+                replacement_reads += 1
+                if replacement_reads == 2:
+                    self.task.config[shop.OPTION] = False
+            return self.frame, self.hit
+
+        with (patch.object(self.journal, 'withdraw_unsent', wraps=self.journal.withdraw_unsent) as withdraw,
+              self.assertRaisesRegex(RuntimeError, '已关闭秘密线索升级')):
+            shop.handle_shop(self.task, self.native, self.lease, self.journal, read, lambda: None,
+                             strategy=self.strategy, on_verified=lambda: self.verified.append(self.balance))
+        withdraw.assert_called_once()
+        self.assertEqual(replacement_reads, 2)
+        self.assertEqual([k for k, _ in self.sent], ['vine_inspect_knower', 'vine_sell'])
+        self.assertEqual(self.verified, [13])
+        self.assertEqual((self.balance, self.owned), (13, 4))
+        self.assertFalse(self.journal.has_pending())
 
     def test_reconnect_keeps_sale_pending(self):
         self.full_shop()

@@ -1,9 +1,14 @@
 """红藤桌边服务。只用已核验的本局秘密线索逐笔购买和更换商品。"""
 from collections import Counter
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from functools import wraps
 import inspect
+import json
 import re
+import sys
 from unicodedata import normalize
+from weakref import ref
 
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.modules.vine_prompt import Line, lettering_confirmed
@@ -20,12 +25,8 @@ from src.daily_flow.modules.vine_shop_goods import (
     full_notice as _full_notice, owned_count as _owned_count, read_offers as _extra_offers,
 )
 from src.daily_flow.ocr import read_region_words as _read
-from src.daily_flow.vine_engine.market import LAGER
+from src.daily_flow.vine_engine.market import LAGER, WEIGHTS
 from src.daily_flow.window_retry import WindowTemporarilyBlocked
-from contextvars import ContextVar
-from functools import wraps
-import sys
-from weakref import ref
 
 OPTION = '使用秘密线索升级牌型'
 REFRESH_OPTION = '自动更换商品'
@@ -338,13 +339,13 @@ def _with_samples(transaction):
         if not isinstance(read, _ShopRead):
             read = _ShopRead(read)
         active = _Scope()
-        token = _tx_scope.set(active)
+        scope_token = _tx_scope.set(active)
         try:
             return transaction(task, native, lease, journal, read, guard, *args, **kwargs)
         finally:
             active.close()
             read.scope.clear()
-            _tx_scope.reset(token)
+            _tx_scope.reset(scope_token)
             _clear_cache()
     return run
 
@@ -409,6 +410,38 @@ def _offer(frame, task, hit, blocked=(), strategy=None):
     return next(iter(available), None)
 
 
+def _has_dim_buy_button(frame, task, hit, clues=None):
+    """核对全部四格是否存在未亮起且可能负担得起的购买按钮，避免漏描述时逃过暗钮保护。"""
+    shape = getattr(frame, 'shape', None)
+    if frame is None or not isinstance(shape, tuple) or shape[:2] != (1080, 1920) or not callable(hit):
+        return False
+    for x, y in SLOTS:
+        pt = buy_button(frame, hit, x, y)
+        if pt is not None and not _lit(frame, pt):
+            price = buy_price(frame, task, x, y)
+            if price is None or clues is None or price <= clues:
+                return True
+    return False
+
+
+def _sale_offers(frame, task, hit, *, include_full):
+    # 满仓时也要确认替换商品的按钮已亮，不能先出售再发现无法补买。
+    return tuple(item for item in _all_offers(frame, task, hit, include_full=include_full)
+                 if _lit(frame, item.point))
+
+
+def _sale_available(strategy, offers) -> bool:
+    # 这里只判断是否应停止更换，不把试算结果绑定到下一笔出售。
+    previous = getattr(strategy, 'last_sale_policy', _MISS)
+    try:
+        return bool(strategy.sell_pair(offers))
+    finally:
+        if previous is not _MISS:
+            strategy.last_sale_policy = previous
+        elif hasattr(strategy, 'last_sale_policy'):
+            del strategy.last_sale_policy
+
+
 def _banner(frame, task, offer):
     words = _region(_read, frame, task, 785, 236, 1148, 338)
     if len(words) != 3:
@@ -450,7 +483,15 @@ def _refusal(frame, task, baseline=()):
 
 
 class VineShopUncertain(RuntimeError):
-    """局内商店交易已发或回执不明，不允许重买。"""
+    """仅用于购买结果不明，允许跳过购物继续打牌。出售或更换商品结果不明时必须停手。"""
+
+
+def _withdraw_unsent(journal, token: str) -> bool:
+    try:
+        withdraw = getattr(journal, 'withdraw_unsent', None)
+        return callable(withdraw) and bool(withdraw(token))
+    except Exception:
+        return False
 
 
 def _empty(frame, hit, x, y):
@@ -547,32 +588,61 @@ def _ledger_score(frame):
     return cv2.matchTemplate(area, icon, cv2.TM_CCOEFF_NORMED).max()
 
 
+# 只在决策读数期间保留失败码。独立读取、悬停和回执仍只返回 Refresh 或 None。
+_view_reason = ContextVar('vine_shop_view_reason', default=None)
+# 保持 _refresh 的六参签名，把当前屏蔽集、策略和本店仍可用的出售开关带入悬停复核。
+_refresh_guard_ctx = ContextVar('vine_shop_refresh_guard', default=((), None, None))
+
+
+def _view_miss(reason):
+    if _view_reason.get() is not None:
+        _view_reason.set(reason)
+    return None
+
+
+def _decision_view(frame, task, hit, audit):
+    token = _view_reason.set('view_none')
+    try:
+        view = _refresh_view(frame, task, hit)
+        return view, _view_reason.get() if view is None else None
+    except Exception:
+        audit('view_error', event='exit')
+        raise
+    finally:
+        _view_reason.reset(token)
+
+
 @_one_frame
 def _refresh_view(frame, task, hit):
     if frame is None or frame.shape[:2] != (1080, 1920) or not _shop(frame, hit, task):
-        return None
+        return _view_miss('frame_none' if frame is None else 'page_invalid')
     point = hit('vine_refresh', 612, 902, 866, 1020, threshold=.80)
-    if not point or abs(point[0]-747) > 6 or abs(point[1]-968) > 5 or not _lit(frame, point):
-        return None
+    if not point or abs(point[0]-747) > 6 or abs(point[1]-968) > 5:
+        return _view_miss('refresh_button_missing')
+    if not _lit(frame, point):
+        return _view_miss('refresh_unlit')
     # 更换按钮里的小红本比余额旁的小一号。两处都得是秘密线索。
     score_id, score_anchors = _callable_id(_ledger_score)
     tpl_id, tpl_anchors = _callable_id(template_image)
     score = _vision(frame, (576, 946, 616, 990), ('ledger', score_id, tpl_id),
                     lambda: _ledger_score(frame), (*score_anchors, *tpl_anchors))
     if score is None or not score >= .88:
-        return None
+        return _view_miss('ledger_low')
     clues = _clues(frame, task)
     # 整段读到按钮文字，不能只截第一位数字。两段文字的识别顺序或竖线拆框会变。
     text = join_refresh_words(_region(_read, frame, task, *REFRESH_TEXT))
     # 鼠标移上去按钮会变亮，标价旁边的竖线也会读出来。
     price = re.fullmatch(r'([1-9])[|｜]?更换', text)
-    if clues is None or not price or clues < int(price[1]):
-        return None
+    if clues is None:
+        return _view_miss('clues_unreadable')
+    if not price or clues < int(price[1]):
+        return _view_miss('price_invalid')
     if _extra_prompt(frame, task):
         raise RuntimeError('出现额外确认提示')
     names = _shelf(frame, task, hit, clues)
     if names is not None:
         return Refresh(clues, int(price[1]), point, names, stock(frame, task, 'white'))
+    return _view_miss('shelf_incomplete')
 
 
 class RefreshChanged(RuntimeError):
@@ -599,6 +669,7 @@ def _leave_button(task, native, guard):
 
 def _refresh(task, native, journal, sample, check, view):
     """悬停后复读，留记录再点一次。只认新商品和精确扣款同时稳定的两帧。复读对不上就不点，返回 None。"""
+    blocked, strategy, sale_option = _refresh_guard_ctx.get()
     expected = view.clues - view.price
     plan = ActionPlan('vine', 'shop_refresh', 'shop', 'vine_refresh',
                       f'更换商品，秘密线索 {view.clues} → {expected}', mutating=True)
@@ -618,13 +689,29 @@ def _refresh(task, native, journal, sample, check, view):
             return
         frame, hit = sample()
         now = _refresh_view(frame, task, hit)
-        if now is None or replace(now, names=view.names) != view or not _same_shelf(now.names, view.names):
+        if (now is None or now.held is None or replace(now, names=view.names) != view
+                or not _same_shelf(now.names, view.names)
+                or _has_dim_buy_button(frame, task, hit, now.clues)
+                or (strategy is not None and _offer(frame, task, hit, blocked, strategy) is not None)):
+            raise RefreshChanged
+        if (strategy is not None and sale_option is not None and task.config.get(sale_option) is True
+                and callable(getattr(strategy, 'sell_pair', None))
+                and _sale_available(strategy, _sale_offers(frame, task, hit, include_full=True))):
             raise RefreshChanged
         check_options()
+        just_begun = False
         if not token:
             token = journal.begin(plan)
+            just_begun = bool(token)
             if not token:
                 raise RuntimeError('无法记录更换商品，未提交')
+        # 写入记录期间可能关闭自动更换，尚未进入点击驱动，复核后安全撤回未发出记录。
+        try:
+            check_options()
+        except BaseException:
+            if just_begun and _withdraw_unsent(journal, token):
+                token = None
+            raise
 
     extra_scopes = (getattr(sample, 'scope', None),)
     try:
@@ -657,7 +744,10 @@ def _refresh(task, native, journal, sample, check, view):
                 return expected
             previous = shelf
         raise RuntimeError('更换商品后未确认新商品和秘密线索扣款')
-    except RefreshChanged:
+    except RefreshChanged as error:
+        if token:
+            journal.mark_uncertain(token, '更换商品待核验：RefreshChanged')
+            raise RuntimeError('更换商品记录未撤回，已停止并保留记录，不重试') from error
         return None
     except Exception as error:
         if token:
@@ -699,17 +789,28 @@ def _buy_one(task, native, lease, journal, read, guard, offer, refusal_baseline,
     token = journal.begin(plan)
     if not token:
         raise RuntimeError('红藤升级记录缺失，未提交')
+    before_click = True
+    guard_error = None
 
     def input_guard():
-        check()
-        if task.config.get(OPTION) is not True:
-            raise RuntimeError('已关闭秘密线索升级')
-        _clear_cache()
+        nonlocal guard_error
+        # 购买目标已由连续两帧确认。驱动可多次调用守卫，不能在此消耗重连或回执帧。
+        guard_error = None
+        try:
+            check()
+            if task.config.get(OPTION) is not True:
+                raise RuntimeError('已关闭秘密线索升级')
+            _clear_cache()
+        except Exception as error:
+            if before_click:
+                guard_error = error
+            raise
 
     extra_scopes = (read.scope,) if isinstance(read, _ShopRead) else ()
     try:
         input_guard()
         _click_client(native, 'vine_upgrade', offer.point, input_guard, extra_scopes)
+        before_click = False
         clicked = vine_wait.monotonic()
         moved = _leave_button(task, native, input_guard)
         old = None
@@ -808,8 +909,68 @@ def _buy_one(task, native, lease, journal, read, guard, offer, refusal_baseline,
             settled = True
         raise RuntimeError('缺少牌型升级、空槽或秘密线索差额回执')
     except Exception as error:
+        # 只认按下前由守卫本身抛出的异常。驱动报错或移开鼠标时拒绝都不能证明未发送。
+        if before_click and error is guard_error and _withdraw_unsent(journal, token):
+            token = None
+            raise
         journal.mark_uncertain(token, '红藤升级待核验：'+type(error).__name__)
         raise VineShopUncertain('红藤升级结果不明，已停止并保留记录，不重试') from error
+    finally:
+        guard_error = None
+
+
+def _buy_baseline(frame, task, offer):
+    if offer.category == 'upgrade':
+        return _refusal_texts(frame, task), False
+    return set(), _full_notice(frame, task, offer.category)
+
+
+def _audit_stock(value):
+    if (type(value) is tuple and len(value) == 2 and all(type(n) is int for n in value)
+            and 0 <= value[0] <= 9 and 1 <= value[1] <= 9):
+        return value
+
+
+def _shop_audit(task, **payload):
+    """仅记录已解析的决策证据。策略字段、货架文字和日志接口均不可信。"""
+    try:
+        logger = getattr(getattr(task, 'logger', None), 'info', None)
+        if not callable(logger):
+            return
+        strategy = payload.get('strategy')
+        view = payload.get('view')
+        offer = payload.get('offer')
+        role = getattr(strategy, 'role', None)
+        rnd = getattr(strategy, 'round', None)
+        policy = getattr(strategy, 'policy', None)
+        policies = {'精算最优': 'precision', '高分稳过': 'highscore', '上游经典': 'classic',
+                    '上游新策略 E_s': 'es', '原版': 'local'}
+        names = getattr(view, 'names', None)
+        shelf = None
+        if names is not None:
+            shelf = [name if type(name) is str and (name in LAGER or name in WEIGHTS)
+                     else 'empty' if name == '' else 'unknown' for name in names]
+        clues = getattr(view if view is not None else offer, 'clues', None)
+        price = getattr(view, 'price', None)
+        balance = payload.get('expected_balance')
+        refreshes = payload.get('verified_refreshes')
+        payload = dict(
+            event=payload['event'], reason=payload['reason'],
+            scans=payload['scans'], offer_scans=payload['offer_scans'], purchases=payload['purchases'],
+            expected_balance=balance if type(balance) is int else None,
+            verified_refreshes=refreshes if type(refreshes) is int and 0 <= refreshes <= 2 else None,
+            policy_called=payload['policy_called'], should_refresh=payload['should_refresh'],
+            role=role if type(role) is int and 1 <= role <= 6 else None,
+            round=rnd if type(rnd) is str and re.fullmatch('[1-9][0-9]?/[1-9][0-9]?', rnd) else None,
+            policy=policies.get(policy) if type(policy) is str else None,
+            clues=clues if type(clues) is int else None,
+            stock=_audit_stock(getattr(view, 'held', None)),
+            strategy_stock=_audit_stock(getattr(strategy, 'stock', None)),
+            shelf=shelf, refresh_price=price if type(price) is int else None,
+        )
+        logger('vine_shop_audit ' + json.dumps(payload, ensure_ascii=False, sort_keys=True))
+    except Exception:
+        pass
 
 
 @_with_samples
@@ -835,9 +996,15 @@ def handle_shop(task, native, lease, journal, read, guard, *, strategy=None, lev
     if isinstance(read, _ShopRead):
         sample.scope = read.scope
 
-    def buy(frame, offer, baseline, *, replacement=False):
-        held = stock(frame, task, 'white') if offer.category == 'upgrade' else None
-        result = _buy_one(task, native, lease, journal, read, guard, offer, baseline, False, levels, held)
+    def buy(offer, baseline, held, *, replacement=False):
+        def submit():
+            try:
+                return _buy_one(task, native, lease, journal, read, guard, offer, baseline, False, levels, held)
+            except VineShopUncertain:
+                audit('uncertain', event='buy', offer=offer)
+                raise
+
+        result = submit()
         if result[0] is not _MISSED:
             return result
         journal.assert_clear()
@@ -858,7 +1025,7 @@ def handle_shop(task, native, lease, journal, read, guard, *, strategy=None, lev
                     return _MISSED, {}
             elif _full_notice(frame, task, offer.category):
                 return _MISSED, {}
-        return _buy_one(task, native, lease, journal, read, guard, offer, baseline, False, levels, held)
+        return submit()
 
     retries = getattr(task, 'vine_retry', {}).get('红藤重新识别次数', 3)
     if type(retries) is not int or not 1 <= retries <= 5:
@@ -866,22 +1033,110 @@ def handle_shop(task, native, lease, journal, read, guard, *, strategy=None, lev
     attempts = 0
     purchases = 0
     refreshes = getattr(strategy, 'refreshes', 0)
+    refresh_stop = None
     tried_sale = getattr(strategy, 'sold', False)
+    scans = 0
+    offer_scans = []
+
+    def audit(reason, *, event='decision', view=None, offer=None, decision=None):
+        _shop_audit(task, event=event, reason=reason, strategy=strategy, view=view, offer=offer,
+                    scans=scans, offer_scans=offer_scans, purchases=purchases,
+                    verified_refreshes=refreshes, expected_balance=expected_balance,
+                    policy_called=decision is not None, should_refresh=decision)
+
+    def can_refresh(v):
+        if getattr(strategy, 'policy', None) == '精算最优':
+            sale_enabled = not tried_sale and task.config.get(SALE_OPTION) is True
+            try:
+                params = inspect.signature(strategy.should_refresh).parameters
+            except (TypeError, ValueError):
+                params = {}
+            if 'allow_sale' in params or any(
+                p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+            ):
+                return strategy.should_refresh(v.clues, v.price, refreshes, allow_sale=sale_enabled)
+        return strategy.should_refresh(v.clues, v.price, refreshes)
+
+    def submit_refresh(view):
+        ctx_token = _refresh_guard_ctx.set((blocked, strategy, SALE_OPTION if not tried_sale else None))
+        try:
+            return _refresh(task, native, journal, sample, check, view)
+        except Exception as error:
+            try:
+                uncertain = (isinstance(error, VineShopUncertain)
+                             or bool(getattr(journal, 'has_pending', lambda: False)()))
+            except Exception:
+                uncertain = True
+            audit('uncertain' if uncertain else 'refresh_error', event='refresh', view=view, decision=True)
+            raise
+        finally:
+            _refresh_guard_ctx.reset(ctx_token)
+
+    def recovery_frame(frame, hit):
+        """每次补读先看购买，再判断能否把此帧作为更换证据。"""
+        if task.config.get(OPTION) is not True:
+            return None, None, 'shop_off'
+        if task.config.get(REFRESH_OPTION) is not True:
+            return None, None, 'refresh_off'
+        if frame is None:
+            return None, None, 'frame_none'
+        if not callable(hit):
+            return None, None, 'page_invalid'
+        if getattr(strategy, 'hold', False):
+            return None, None, 'hold'
+        offer = _offer(frame, task, hit, blocked, strategy)
+        options = _all_offers(frame, task, hit, include_full=True)
+        if (_has_dim_buy_button(frame, task, hit, _clues(frame, task))
+                or any((item.kind, item.slot) not in blocked and not _lit(frame, item.point) for item in options)):
+            return None, None, 'dim_button'
+        if offer is not None:
+            return offer, None, None
+        if (task.config.get(SALE_OPTION) is True and callable(getattr(strategy, 'sell_pair', None))
+                and _sale_available(strategy, options)):
+            return None, None, 'sale_available'
+        view, reason = _decision_view(frame, task, hit, audit)
+        if view is not None and (len(view.names) != len(SLOTS) or None in view.names):
+            return None, None, 'shelf_incomplete'
+        if view is not None and view.held is None:
+            return None, None, 'stock_unreadable'
+        return None, view, reason
+
     if getattr(strategy, 'hold', False):
+        audit('hold', event='exit')
         return updated
     while task.config.get(OPTION) is True:
         journal.assert_clear()
         if limit is not None and attempts >= limit:
+            audit('attempt_limit', event='exit')
             return updated
         # 动画刚结束时商品、价格和余额可能分帧出现。只重读，不补发购买。
         candidate = None
-        seen_offer = False
+        offer = None
+        offer_scans = []
+        scan_interrupted = False
+        bad_hit = False
+        seen_callable_hit = False
+        recovered_buy = False
         for scan in range(2 + retries):
             if scan:
                 task.sleep(.20)
             frame, hit = sample()
+            scans = scan + 1
             if task.config.get(OPTION) is not True:
+                audit('shop_off', event='exit')
                 return updated
+            shape = getattr(frame, 'shape', None)
+            if callable(hit):
+                seen_callable_hit = True
+            else:
+                bad_hit = True
+            if (frame is None or not isinstance(shape, tuple) or shape[:2] != (1080, 1920)
+                    or (callable(hit) and hit('vine_notice', 870, 355, 1050, 469, threshold=.86))
+                    or (frame is not None and _extra_prompt(frame, task))):
+                scan_interrupted = True
+            if frame is None or not callable(hit):
+                candidate = None
+                continue
             offer = _offer(frame, task, hit, blocked, strategy)
             # 刚买完时，下一件的按钮可能还暗着。不能当成无货去花线索更换。
             if purchases and not offer and any(
@@ -890,22 +1145,23 @@ def handle_shop(task, native, lease, journal, read, guard, *, strategy=None, lev
                 candidate = None
                 for frame, hit, _ in shop_frames(task, sample):
                     if task.config.get(OPTION) is not True:
+                        audit('shop_off', event='exit')
                         return updated
                     offer = _offer(frame, task, hit, blocked, strategy)
                     if offer:
                         break
                 else:
+                    audit('post_buy_dim_timeout', event='exit')
                     return updated
-            seen_offer = seen_offer or offer is not None
+            if offer is not None:
+                offer_scans.append(scan)
             if not offer or (expected_balance is not None and offer.clues != expected_balance):
                 candidate = None
                 continue
             if offer.matches(candidate):
                 break
             candidate = offer
-            refusal_baseline = _refusal_texts(frame, task) if offer.category == 'upgrade' else set()
-            full_baseline = (offer.category != 'upgrade'
-                             and _full_notice(frame, task, offer.category))
+            refusal_baseline, full_baseline = _buy_baseline(frame, task, offer)
         else:
             from src.daily_flow.modules.vine_sale import SALE_OPTION, execute_sale
             if (not tried_sale and task.config.get(SALE_OPTION) is True and strategy is not None
@@ -920,19 +1176,25 @@ def handle_shop(task, native, lease, journal, read, guard, *, strategy=None, lev
                     if before_policy is not None and (
                             getattr(strategy, 'policy', None) != before_policy
                             or plan_policy != before_policy):
+                        audit('sale_skipped', event='exit')
                         return updated
                     wanted,index,refund=pair
                     if expected_balance is not None and wanted.clues != expected_balance:
+                        audit('expected_balance', event='exit', offer=wanted)
                         return updated
                     tried_sale = True
+                    audit('sale', offer=wanted)
                     _clear_cache()
                     try:
                         sale_scopes = (read.scope,) if isinstance(read, _ShopRead) else ()
                         balance=execute_sale(task,native if native is None else _SaleNative(native, sale_scopes),lease,journal,read,guard,offer=wanted,index=index,
-                                             held=strategy.knowers,all_offers=_all_offers,
+                                             held=strategy.knowers,all_offers=_sale_offers,
                                              shop=lambda frame, hit: _shop(frame, hit, task) and not _confirmation(frame, task),
                                              clues=_clues,refund=refund,
                                              strategy=strategy,plan_policy=plan_policy)
+                    except Exception:
+                        audit('sale_error', event='exit', offer=wanted)
+                        raise
                     finally:
                         _clear_cache()
                     if balance is not None:
@@ -940,65 +1202,157 @@ def handle_shop(task, native, lease, journal, read, guard, *, strategy=None, lev
                         strategy.sold = True
                         strategy.stock = wanted.owned-1, wanted.capacity
                         strategy.money=expected_balance=balance
+                        audit('verified', event='sale', offer=wanted)
                         on_verified()
-                        frame,hit=sample()
-                        wanted=replace(wanted,clues=balance,owned=wanted.owned-1)
-                        found=next((o for o in _all_offers(frame,task,hit) if wanted.matches(o)),None)
+                        wanted = replace(wanted, clues=balance, owned=wanted.owned-1)
+                        found = None
+                        matched = None
+                        for scan in range(2 + retries):
+                            if scan:
+                                task.sleep(.20)
+                            frame, hit = sample()
+                            cand = next((o for o in _all_offers(frame, task, hit) if wanted.matches(o)), None)
+                            if cand is not None and cand.matches(matched):
+                                found = cand
+                                break
+                            matched = cand
                         if not found:
+                            audit('replacement_changed', event='exit')
                             raise RuntimeError('已核验出售，替换商品变更，未购买')
-                        bought, values = buy(frame, found, set(), replacement=True)
+                        bought, values = buy(found, set(), None, replacement=True)
                         if bought is _MISSED:
+                            audit('missed', event='buy', offer=found)
                             blocked.add((found.kind, found.slot))
                             continue
                         if not bought:
+                            audit('replacement_refused', event='exit', offer=found)
                             raise RuntimeError('已核验出售，未核验替换商品买入')
                         strategy.bought(found)
                         on_verified()
                         updated.update(values)
                         expected_balance=balance-found.price
                         purchases+=1
+                        audit('verified', event='buy', offer=found)
                         continue
                     # 没有出售，只复查原货架，既不重复开格也不花线索换货。
                     expected_balance = wanted.clues
-                    refreshes = 2
+                    refresh_stop = 'sale_skipped'
+                    audit(refresh_stop, event='sale')
                     continue
-            if (task.config.get(REFRESH_OPTION) is True and not seen_offer and refreshes < 2 and frame is not None
-                    and strategy is not None and strategy.refresh_rounds()[0]):
-                view = _refresh_view(frame, task, hit)
-
-                def can_refresh(v):
-                    if getattr(strategy, 'policy', None) == '精算最优':
-                        sale_enabled = not tried_sale and task.config.get(SALE_OPTION) is True
-                        try:
-                            params = inspect.signature(strategy.should_refresh).parameters
-                        except (TypeError, ValueError):
-                            params = {}
-                        if 'allow_sale' in params or any(
-                            p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
-                        ):
-                            return strategy.should_refresh(v.clues, v.price, refreshes, allow_sale=sale_enabled)
-                    return strategy.should_refresh(v.clues, v.price, refreshes)
-
-                if view and expected_balance in (None, view.clues) and can_refresh(view):
-                    balance = _refresh(task, native, journal, sample, check, view)
+            view = None
+            recovered_refresh = False
+            clean = (purchases == attempts == refreshes == 0 and expected_balance is None
+                     and not tried_sale and not blocked and not getattr(strategy, 'hold', False))
+            if refresh_stop:
+                reason = refresh_stop
+            elif task.config.get(REFRESH_OPTION) is not True:
+                reason = 'refresh_off'
+            elif refreshes >= 2:
+                reason = 'refresh_limit'
+            elif frame is None:
+                reason = 'frame_none'
+            elif len(offer_scans) > 1:
+                reason = 'offer_unstable'
+            elif offer_scans and not clean:
+                reason = 'seen_offer'
+            elif strategy is None or not strategy.refresh_rounds()[0]:
+                reason = 'refresh_rounds_none'
+            else:
+                reason = 'seen_offer'
+                if not offer_scans:
+                    view, reason = _decision_view(frame, task, hit, audit)
+                    if view is not None and _has_dim_buy_button(frame, task, hit, view.clues):
+                        view, reason = None, 'dim_button'
+                if scan_interrupted or (bad_hit and seen_callable_hit):
+                    view, reason = None, 'page_invalid'
+                if (view is None and clean and not scan_interrupted and not bad_hit
+                        and task.config.get(OPTION) is True
+                        and task.config.get(REFRESH_OPTION) is True):
+                    audit(reason, offer=offer)
+                    # 初扫任一帧出现重连或提示均不得恢复换货。末帧候选只与紧随其后的新帧比对。
+                    shape = getattr(frame, 'shape', None)
+                    interrupted = (scan_interrupted
+                                   or not isinstance(shape, tuple) or shape[:2] != (1080, 1920)
+                                   or not callable(hit)
+                                   or hit('vine_notice', 870, 355, 1050, 469, threshold=.86)
+                                   or _extra_prompt(frame, task))
+                    first = None
+                    for step in range(2):
+                        if interrupted:
+                            reason = 'page_invalid'
+                            break
+                        del frame, hit
+                        task.sleep(.20)
+                        journal.assert_clear()
+                        frame, hit = sample()
+                        offer, fresh, reason = recovery_frame(frame, hit)
+                        if reason:
+                            break
+                        if offer is not None:
+                            if offer.matches(candidate):
+                                recovered_buy = True
+                                break
+                            reason = 'offer_unstable'
+                            if step:
+                                break
+                            candidate = offer
+                            refusal_baseline, full_baseline = _buy_baseline(frame, task, offer)
+                            continue
+                        candidate = None
+                        if step == 0:
+                            first = fresh
+                            continue
+                        if first is None:
+                            reason = 'offer_unstable'
+                        elif (first.clues, first.price, first.held) != (fresh.clues, fresh.price, fresh.held):
+                            reason = 'view_changed'
+                        elif not _same_shelf(first.names, fresh.names):
+                            reason = 'shelf_conflict'
+                        else:
+                            view = fresh
+                            recovered_refresh = True
+            if view is not None:
+                del frame, hit
+                # 续局测试替身只提供余额和价格。实际 Refresh 的 held 为 None 表示库存不可读。
+                if getattr(view, 'held', _MISS) is None:
+                    reason = 'stock_unreadable'
+                elif expected_balance not in (None, view.clues):
+                    reason = 'expected_balance'
+                elif not can_refresh(view):
+                    audit('policy_false', event='exit', view=view, decision=False)
+                    reason = None
+                else:
+                    audit('recovered_refresh' if recovered_refresh else 'refresh', view=view, decision=True)
+                    balance = submit_refresh(view)
                     if balance is _MISSED:
                         journal.assert_clear()
                         frame, hit = sample()
-                        if _refresh_view(frame, task, hit) == view and can_refresh(view):
-                            balance = _refresh(task, native, journal, sample, check, view)
+                        if _refresh_view(frame, task, hit) != view:
+                            refresh_stop = 'missed_changed'
+                        elif not can_refresh(view):
+                            refresh_stop = 'policy_false'
+                        else:
+                            audit('missed_retry', view=view, decision=True)
+                            balance = submit_refresh(view)
                     if balance is None or balance is _MISSED:
-                        refreshes = 2  # 这家店不再更换，接着打牌
+                        refresh_stop = refresh_stop or ('hover_changed' if balance is None else 'missed_twice')
+                        audit(refresh_stop, event='refresh', view=view, decision=refresh_stop != 'policy_false')
                         continue
                     expected_balance = balance
                     strategy.money = expected_balance
                     refreshes += 1
                     strategy.refreshes = refreshes
+                    audit('verified', event='refresh', view=view, decision=True)
                     on_verified()
                     task.info_set('更换商品', f'已核验第 {refreshes} 次，花费 {view.price}，剩余 {expected_balance} 枚本局线索')
                     continue
-            if callable(getattr(task, 'info_set', None)):
-                task.info_set('购物结束', f'已核验 {purchases} 件，复查后未发现可确认购买的商品')
-            return updated
+            if not recovered_buy:
+                if reason:
+                    audit(reason, event='exit', view=view, offer=offer)
+                if callable(getattr(task, 'info_set', None)):
+                    task.info_set('购物结束', f'已核验 {purchases} 件，复查后未发现可确认购买的商品')
+                return updated
+        audit('recovered_buy' if recovered_buy else 'buy', offer=offer)
         if limit is None:
             limit = offer.clues + 4
         if offer.category == 'upgrade':
@@ -1007,8 +1361,11 @@ def handle_shop(task, native, lease, journal, read, guard, *, strategy=None, lev
             full_baseline = full_baseline or _full_notice(frame, task, offer.category)
             if full_baseline:
                 blocked.add((offer.kind, offer.slot))
+                audit('full_notice', event='buy', offer=offer)
                 continue
-        bought, values = buy(frame, offer, refusal_baseline)
+        held = stock(frame, task, 'white') if offer.category == 'upgrade' else None
+        del frame, hit
+        bought, values = buy(offer, refusal_baseline, held)
         attempts += 1
         if bought is True:
             if strategy is not None:
@@ -1018,12 +1375,16 @@ def handle_shop(task, native, lease, journal, read, guard, *, strategy=None, lev
             updated.update(values)
             expected_balance = offer.clues - offer.price
             purchases += 1
+            audit('verified', event='buy', offer=offer)
             info = getattr(task, 'info_set', None)
             if callable(info):
                 info('本次购物', f'已核验 {purchases} 件，刚买入{offer.name or offer.kind}，剩余 {expected_balance} 枚本局线索')
             if expected_balance == 0:
+                audit('balance_zero', event='exit', offer=offer)
                 return updated
         else:
             blocked.add((offer.kind, offer.slot))
             expected_balance = offer.clues
+            audit('missed' if bought is _MISSED else 'refused', event='buy', offer=offer)
+    audit('shop_off', event='exit')
     return updated

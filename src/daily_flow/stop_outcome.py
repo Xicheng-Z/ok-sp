@@ -6,6 +6,7 @@
 from collections import deque
 from dataclasses import dataclass, replace
 from functools import wraps
+import inspect
 import re
 
 from src.daily_flow import color_check
@@ -98,10 +99,19 @@ class Claim:
 
 def _frames(chain, function):
     """异常现场里 function 的局部变量，以及它正在调用的函数名。只读，不依赖记录文件现在是否还在。"""
+    if not chain:
+        return
+    try:
+        target = inspect.unwrap(function)
+    except ValueError:
+        target = function
+    code = getattr(target, '__code__', None)
+    if code is None:
+        return
     for error in chain:
         trace = error.__traceback__
         while trace is not None:
-            if trace.tb_frame.f_code is function.__code__:
+            if trace.tb_frame.f_code is code:
                 yield trace.tb_frame.f_locals, trace.tb_next.tb_frame.f_code.co_name if trace.tb_next else ''
             trace = trace.tb_next
 
