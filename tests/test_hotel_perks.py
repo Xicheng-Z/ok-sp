@@ -234,6 +234,18 @@ class PerkTests(RunCase):
         self.assertIn('点了特殊保障', self.task.logs[0])
         self.assertEqual(self.actions.count(perks.ACTIVATE), 1)
 
+    def test_offer_accepts_dark_gold_trim_on_right_edge(self):
+        self.here, self.selected = '特权', '逾期清算'
+        frame = self.read()
+        frame[960:1010, 1740:1780] = (100, 155, 190)
+        self.assertEqual(perks.offer(frame, self.task), perks.Offer(self.selected, BONUS.rstrip('。'), 95, 50))
+
+    def test_offer_rejects_dim_right_wing_even_with_bright_trim(self):
+        self.here, self.selected = '特权', '逾期清算'
+        frame = self.read()
+        frame[960:1010, 1680:1740] = 80
+        self.assertIsNone(perks.offer(frame, self.task))
+
     def test_cannot_pay_or_read(self):
         for self.price, self.mode in [('100', ''), ('', ''), ('5O', ''), ('50', '暗按钮'), ('50', '红字'),
                                       ('50', '按钮不明'), ('50', '标签不明'), ('50', '效果不明'),
