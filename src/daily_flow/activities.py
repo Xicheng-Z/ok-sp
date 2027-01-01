@@ -80,6 +80,26 @@ VINE_ENTRY_PAGES = {'challenge': '角色页', 'stage': '关卡页'}
 VINE_STAGE_RETRY_LIMIT = 2
 
 
+def _vine_stage_target(task, frame, state):
+    """只有明确免费且左栏唯一选中时，才允许用这次入场作为补点依据。"""
+    from src.daily_flow.modules.vine_progress import _observe
+
+    claims = task.config.get('领取次数')
+    if (type(claims) is not int or claims != 0 or getattr(task, 'vine_paid_receipt', None) is not False
+            or (state.get('page'), state.get('label')) != ('stage', '开始竞秘')):
+        return None
+    # _stage 核验红蔷薇立绘后省略 chapter；关卡页通常没有轮播页的 chapter_progress。
+    chapter = state.get('chapter', (1, 8))
+    progress = state.get('chapter_progress', ())
+    if (not chapter or len(chapter) != 2 or None in chapter
+            or progress is None or None in progress):
+        return None
+    selected, rows = _observe(frame, chapter[1])
+    if len(selected) != 1 or rows[selected[0]][1]:
+        return None
+    return tuple(chapter), tuple(progress), selected[0], rows, claims
+
+
 def _vine_step(pending_hand, last_click, starting, advancing, shopping):
     """停止说明里的当前步骤。只写固定名称，不含牌面、分数或识别文字。"""
     if pending_hand is not None:
@@ -350,6 +370,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
     # 切关后首次点击「开始竞秘」若被吞，补点前仍须按切关上下文复核 next_stage_ready；
     # 真正离开关卡页或不再是「开始竞秘」时清空。值为 bool(role_switched) 或 None。
     stage_advance_retry = None
+    stage_retry_target = None
     stage_proposed = None
     stage_selection_sent = False
     waiting_animation = False
@@ -604,6 +625,17 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
         if settlement_sent and (state['page'], state.get('label')) == ('stage', '结算'):
             state = entry_gap('stage', '按钮', '已点过一次结算，关卡页仍在等待结算')
         page = state['page']
+        stage_begin = mode == 'vine' and page == 'stage' and state.get('label') == '开始竞秘'
+        if not stage_begin:
+            # 淡出时仍可等待正常入局，但证据中断后不能再补点。
+            stage_retry_target = None
+        elif last_click == ('stage', '开始竞秘'):
+            observed = _vine_stage_target(task, frame, state)
+            if stage_retry_target is None or observed != stage_retry_target:
+                save_unrecognized(frame)
+                if stage_retry_target is None or observed is None:
+                    return '红藤点击前复核未通过：无法确认首点的角色、关卡或免费入场条件，未点击'
+                return '新关卡选择已变化，未进入竞秘'
         if mode == 'vine' and stage_advance_retry is not None and (
                 page not in ('stage', 'unknown', 'transition')
                 or (page == 'stage' and state.get('label') != '开始竞秘')):
@@ -1215,12 +1247,12 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
             signature += (state.get('scores'), state.get('choice'), state.get('action'), state.get('won'))
         if point:
             # 按钮在悬停时可能偏移几像素。同一操作须等内容更新，不能靠坐标变化重发。
-            identity = signature[:2] + signature[3:]
+            # 开始竞秘的目标单独对照首点，签名变化不能把补点变成新的首次点击。
+            identity = signature[:2] if stage_begin else signature[:2] + signature[3:]
             same = identity == last_click
             # 仅在原页原目标仍清晰可见时重试。牌序、已选、弃牌和出牌次数均在签名中。
             card = (mode == 'vine' and page == 'hand' and point[1] in (780, 965)
                     and len(state.get('cards', ())) in vine_rules.LIVE_HAND_COUNTS and state.get('selected') is not None)
-            stage_begin = mode == 'vine' and page == 'stage' and label == '开始竞秘'
             # 回合胜利点空白后仍停在同页：按原重试次数和间隔，经发送前复核后有限重试。
             # 红藤关卡页「开始竞秘」入场动画尾段偶发吞点，限定最多补点 2 次；严格排除「结算」「继续游戏」。
             # 咖啡「开始制作」不花任何东西，列表还开着就是没点上，同样补点。
@@ -1385,6 +1417,9 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                     native.click_client('activity_'+page, point, coffee_guard)
                 elif (advancing or page in ('skip_reward', 'loss_summary', 'win_summary', 'tutorial', 'win_settle')
                       or (mode == 'vine' and page in ('hand', 'result', 'stage', 'challenge', 'round', 'round_win'))):
+                    if stage_begin and not retry:
+                        stage_retry_target = _vine_stage_target(task, frame, state)
+
                     def still_on_page():
                         guard()
                         if pending_hand and page in ('hand', 'round_win', 'win_settle'):
@@ -1494,7 +1529,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                                 and current.get('page') in (page, 'unknown', 'transition')):
                             # 提示闪动或位置微移：本次不点、继续观察；确认换成其他页才按原规则停止。
                             raise _VineRecheckMiss(f"{current['gap'][1]}未确认" if current.get('gap') else '')
-                        if (page in ('challenge', 'stage') and current.get('page') == 'unknown'
+                        if (page in ('challenge', 'stage') and not (stage_begin and retry)
+                                and current.get('page') == 'unknown'
                                 and current.get('unconfirmed') and current.get('where') == page):
                             # 入口页发送前复核遇到单帧证据暂缺（#61）：本次不点，按同一上限继续观察。
                             raise _VineRecheckMiss(f"{current['unconfirmed']}未确认")
@@ -1506,6 +1542,9 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                         if not same_entry_action(state, current):
                             raise RuntimeError(f'红藤点击前复核未通过：{page} → {current.get("page")}，'
                                                f'角色 {state.get("chapter")} → {current.get("chapter")}，未点击')
+                        if (stage_begin and stage_retry_target is not None
+                                and _vine_stage_target(task, fresh, current) != stage_retry_target):
+                            raise RuntimeError('新关卡选择已变化，未进入竞秘')
                         if (advancing or stage_advance_retry is not None) and page == 'stage':
                             from src.daily_flow.modules.vine_progress import next_stage_ready
                             allow_first = role_switched if advancing else stage_advance_retry

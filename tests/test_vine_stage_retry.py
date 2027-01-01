@@ -3,15 +3,15 @@ import unittest
 from unittest.mock import Mock, patch
 
 from src.daily_flow import failure
-from src.daily_flow.modules import vine_progress, vine_roles
+from src.daily_flow.modules import vine, vine_progress, vine_roles
 from tests import test_vine_settle as settle
 from tests import test_vine_shop_newgame as games
 from tests.test_vine_afu_start import NOTICE, _Flow, carousel, stage
 
 
-def _first_row_board(frame):
+def _stage_board(frame, selected=0):
     from tests.test_vine_progress import VineProgressTests
-    board = VineProgressTests().image(0, completed=(), locked=(1, 2))
+    board = VineProgressTests().image(selected)
     board[900:1080, 1400:1920] = 220
     return board
 
@@ -46,7 +46,7 @@ class StageBeginRetryTests(_Flow):
             base_click(key, point, guard)
 
         self.native.click_client.side_effect = click
-        self.script(([stage()], 'activity_stage'), ([NOTICE], None))
+        self.script(([dict(stage(), paint=_stage_board)], 'activity_stage'), ([NOTICE], None))
         result = self.run_flow()
 
         self.assertIn('确认提示', result)
@@ -58,6 +58,80 @@ class StageBeginRetryTests(_Flow):
         infos = [call.args for call in self.task.info_set.call_args_list]
         self.assertIn(('本次重试', '开始竞秘 · 1/2'), infos)
         self.assertIn(('牌局状态', '已点但未换页，复核后重试 1/2'), infos)
+
+    def test_stage_begin_stops_on_changed_or_unknown_role_or_progress(self):
+        real_step = vine.Player.step
+
+        def read(player, frame, task, hit):
+            state = real_step(player, frame, task, hit)
+            if state['page'] == 'stage':
+                state.update(self.current['observed'])
+            return state
+
+        for change in ({'chapter': (3, 3)}, {'chapter': None},
+                       {'chapter_progress': (1, 3)}, {'chapter_progress': None}):
+            with self.subTest(change=change):
+                self.setUp()
+                first = dict(stage(), paint=_stage_board, observed={'chapter_progress': (0, 3)})
+                changed = dict(first, observed={**first['observed'], **change})
+                self.script(([first], 'activity_stage'), ([changed], None))
+                result = self.run_flow_or_stop([patch.object(vine.Player, 'step', new=read)])
+                self.assertEqual(self.keys(), ['activity_stage'])
+                self.assertEqual(failure.known_cause(result).kind, failure.Kind.CONFLICT)
+
+    def test_stage_begin_stops_on_single_changed_or_unreadable_row_even_if_restored(self):
+        for paint in (lambda frame: _stage_board(frame, 1), _completed_row_board, None):
+            with self.subTest(paint=paint):
+                self.setUp()
+                first = dict(stage(), paint=_stage_board)
+                self.script(([first], 'activity_stage'), ([dict(first, paint=paint), first], None))
+                result = self.run_flow_or_stop()
+                self.assertEqual(self.keys(), ['activity_stage'])
+                self.assertEqual(failure.known_cause(result).kind, failure.Kind.CONFLICT)
+
+    def test_stage_begin_checks_selected_row_again_on_retry_hover(self):
+        def paint(frame):
+            return _stage_board(frame, 1 if self.native.point is not None else 0)
+
+        self.script(([dict(stage(), paint=_stage_board)], 'activity_stage'),
+                    ([dict(stage(), paint=paint)], None))
+        result = self.run_flow_or_stop()
+        self.assertEqual(self.keys(), ['activity_stage'])
+        self.assertEqual(result, '新关卡选择已变化，未进入竞秘')
+
+    def test_stage_begin_does_not_restart_retry_count_after_selection_change(self):
+        first = dict(stage(), paint=_stage_board)
+        changed = dict(stage(), paint=lambda frame: _stage_board(frame, 1))
+        self.script(([first], 'activity_stage'), ([first], 'activity_stage'), ([changed], None))
+        result = self.run_flow_or_stop()
+        self.assertEqual(self.keys(), ['activity_stage'] * 2)
+        self.assertEqual(result, '新关卡选择已变化，未进入竞秘')
+        retries = [c.args[1] for c in self.task.info_set.call_args_list if c.args[0] == '本次重试']
+        self.assertEqual(retries, ['开始竞秘 · 1/2'])
+
+    def test_stage_begin_never_retries_without_first_row_evidence(self):
+        self.script(([stage()], 'activity_stage'), ([dict(stage(), paint=_stage_board)], None))
+        result = self.run_flow_or_stop()
+        self.assertEqual(self.keys(), ['activity_stage'])
+        self.assertIn('免费入场', result)
+
+    def test_stage_begin_stops_when_free_entry_evidence_disappears(self):
+        def click(key, point, guard):
+            self.click(key, point, guard)
+            self.settings.pop('领取次数', None)
+
+        self.native.click_client.side_effect = click
+        self.script(([dict(stage(), paint=_stage_board)], None))
+        result = self.run_flow_or_stop()
+        self.assertEqual(self.keys(), ['activity_stage'])
+        self.assertIn('免费入场', result)
+
+    def test_stage_begin_never_retries_with_paid_claims(self):
+        self.settings['领取次数'] = 1
+        self.script(([dict(stage(), paint=_stage_board)], None))
+        result = self.run_flow_or_stop()
+        self.assertEqual(self.keys(), ['activity_stage'])
+        self.assertIn('免费入场', result)
 
     def test_advancing_retry_preserves_role_switched_context_and_rechecks_next_stage_ready(self):
         self.settings[vine_roles.AUTO_ROLE_OPTION] = True
@@ -83,7 +157,7 @@ class StageBeginRetryTests(_Flow):
             base_click(key, point, guard)
 
         self.native.click_client.side_effect = click
-        afu_stage = dict(stage(), paint=_first_row_board)
+        afu_stage = dict(stage(), paint=_stage_board)
         self.script(([carousel(1, status='已通关 8/8')], 'vine_next_role'),
                     ([carousel(2)], 'activity_challenge'),
                     ([afu_stage], 'activity_stage'),
@@ -102,7 +176,7 @@ class StageBeginRetryTests(_Flow):
     def test_advancing_retry_aborts_when_next_stage_ready_becomes_false(self):
         self.settings[vine_roles.AUTO_ROLE_OPTION] = True
         swallowed = [True]
-        board = [_first_row_board]
+        board = [_stage_board]
         base_click = self.click
 
         def paint(frame):
@@ -163,7 +237,7 @@ class StageBeginRetryTests(_Flow):
 
         self.native.click_client.side_effect = click
         self.task.next_frame = capture
-        afu_stage = dict(stage(), paint=_first_row_board)
+        afu_stage = dict(stage(), paint=_stage_board)
         self.script(([carousel(1, status='已通关 8/8')], 'vine_next_role'),
                     ([carousel(2)], 'activity_challenge'),
                     ([afu_stage], 'activity_stage'),
@@ -182,7 +256,7 @@ class StageBeginRetryTests(_Flow):
                 self.task.vine_retry = {'红藤重试次数': configured_limit, '红藤重试间隔（秒）': 2}
                 if has_shot:
                     self.task.screenshot = Mock()
-                self.script(([stage()], None))
+                self.script(([dict(stage(), paint=_stage_board)], None))
                 result = self.run_flow()
 
                 # 首次点击 + 最多 2 次补点 = 共 3 次
