@@ -178,7 +178,7 @@ class ClaimReasonTest(unittest.TestCase):
             self.assertIn(part, text)
         self.assertNotIn('消耗 0', text)
         self.assertTrue(self.journal.has_pending())
-        self.assertIn('提交后回执不明', self.journal._read()['uncertain'])
+        self.assertIn('提交后回执不明', self.journal.current.uncertain)
         # 同一会话或恢复后再次调用：待核记录阻止，不再点击。
         with self.assertRaises(RuntimeError):
             self.attempt(self.before, self.before, self.before)

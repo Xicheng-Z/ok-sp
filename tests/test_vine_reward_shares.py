@@ -1077,11 +1077,11 @@ class ClaimTests(SharesCase):
 
     def test_pending_record_blocks_a_new_claim(self):
         self.game(self.claims(10), preview('8/8', '消耗:40'), received(240, '40000'), after=['challenge'])
-        record = self.journal.path.read_bytes()
-        self.assertIn('领取 8 份', record.decode('utf8'))
+        record = self.journal.current
+        self.assertIn('领取 8 份', record.plan.expected_effect)
         game = Settlement(self.journal, [*START, preview('1/15', '消耗:5'), received(235)], **self.claims(10)).play()
         self.assertNotIn('vine_claim', game.keys)
-        self.assertEqual(self.journal.path.read_bytes(), record)
+        self.assertEqual(self.journal.current, record)
 
 
 class SafetyNetTests(unittest.TestCase):
