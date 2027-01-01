@@ -551,7 +551,7 @@ class PageTests(unittest.TestCase):
         from ok import og
         from src import look
         from src.look import desk
-        from src.look.advanced import Group, sections
+        from src.look.advanced import Group
         from src.look.motion import clock
         from src.log_overlay import _task_name
         from src.overlay_keys import running_task
@@ -565,17 +565,18 @@ class PageTests(unittest.TestCase):
         row, = tile.options
         self.assertTrue(row.isVisible())
         self.assertEqual(row.accessibleName(), '只打一场')
-        tasks = {'CombatAssist': live, 'CombatTask': once}
-        for _, task, keys in sections('战斗', tasks):
-            if task is once or task is live:
-                group = Group(task, keys, lambda key: None, page)
-                timeout = next(f.control for f in group.fields if f.key == '总超时（秒）')
-                if task is live:
-                    self.assertEqual(timeout.value, 300)
-                else:
-                    self.assertEqual(timeout.value, 123)
-                    timeout.turn(1)
-                    self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['总超时（秒）'], 183)
+        from src.look.desk_meta import task_advanced_keys
+        for task in (live, once):
+            keys = [key for key in task_advanced_keys(task) if key == '总超时（秒）']
+            self.assertEqual(keys, ['总超时（秒）'])
+            group = Group(task, keys, lambda key: None, page)
+            timeout = next(f.control for f in group.fields if f.key == '总超时（秒）')
+            if task is live:
+                self.assertEqual(timeout.value, 300)
+            else:
+                self.assertEqual(timeout.value, 123)
+                timeout.turn(1)
+                self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['总超时（秒）'], 183)
         self.assertEqual(live.config['总超时（秒）'], 300)
         row.click()
         og.app.start_controller.start.assert_called_once_with(once)
@@ -690,6 +691,13 @@ class PageTests(unittest.TestCase):
             for key, _, _, _, _, full, *owner in rows:
                 visible[daily].add(key)
                 visible[owner[0] if owner else daily].update(full)
+                for _, keys in desk_meta.task_advanced_sections(daily, key):
+                    visible[daily].update(keys)
+        for task in tasks.values():
+            if task is daily:
+                continue
+            for _, keys in desk_meta.task_advanced_sections(task):
+                visible[task].update(keys)
         for category in CATEGORIES:
             for title, task, keys in sections(category, tasks):
                 if task is None or type(task).__name__ not in tasks:
@@ -722,7 +730,7 @@ class PageTests(unittest.TestCase):
             self.assertEqual(full, quick)
             self.assertLessEqual(set(quick), other.default_config.keys())
         vine = tasks['VineTask']
-        cards, keys = [keys for _, owner, keys in sections('活动', tasks) if owner is vine]
+        cards, keys = [keys for _, keys in desk_meta.task_advanced_sections(vine)]
         quick = next(row[4] for row in after if row[0] == '红藤秘弈')
         self.assertNotIn('自动更换商品', quick)
         self.assertEqual(cards.index('自动更换商品'), cards.index('使用秘密线索升级牌型') + 1)

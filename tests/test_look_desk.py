@@ -2278,3 +2278,117 @@ class DeskTests(unittest.TestCase):
                 clock.settle()
                 self.assertIsNone(d.task)
                 self.assertTrue(d.shelf.isVisible())
+
+    def test_axis_program_mode_keeps_defense_keys_in_one_place(self):
+        from src import combat_preferences as prefs
+        from src.tasks.AxisTask import PROGRAM, SELF, WHO
+        rows = self.helpers()
+        axis = rows['AxisTask'].task
+        d = self.desk
+        d.page.select_task(axis)
+        clock.settle()
+        body = d.cards.body
+        self.assertEqual(axis.config[WHO], SELF)
+        self.assertNotIn(prefs.PARRY, [f.key for f in body.fields])
+        self.assertNotIn(prefs.DODGE, [f.key for f in body.fields])
+        body.toggle_advanced(True)
+        clock.settle()
+        self.assertIn(prefs.PARRY, [f.key for f in body.advanced_fields])
+        self.assertIn(prefs.DODGE, [f.key for f in body.advanced_fields])
+        who = next(f for f in body.fields if f.key == WHO)
+        who.control.picked.emit(who.choices.index(PROGRAM))
+        clock.settle()
+        body = d.cards.body
+        ordinary = [f.key for f in body.fields]
+        advanced = [f.key for f in body.advanced_fields]
+        self.assertEqual(axis.config[WHO], PROGRAM)
+        self.assertIn(prefs.PARRY, ordinary)
+        self.assertIn(prefs.DODGE, ordinary)
+        self.assertNotIn(prefs.PARRY, advanced)
+        self.assertNotIn(prefs.DODGE, advanced)
+        self.assertEqual(ordinary.count(prefs.PARRY) + advanced.count(prefs.PARRY), 1)
+        self.assertEqual(ordinary.count(prefs.DODGE) + advanced.count(prefs.DODGE), 1)
+        parry = next(f for f in body.fields if f.key == prefs.PARRY)
+        before = axis.config[prefs.PARRY]
+        parry.control.click()
+        clock.settle()
+        self.assertEqual(axis.config[prefs.PARRY], (not before))
+        who = next(f for f in d.cards.body.fields if f.key == WHO)
+        who.control.picked.emit(who.choices.index(SELF))
+        clock.settle()
+        body = d.cards.body
+        self.assertEqual(axis.config[WHO], SELF)
+        self.assertNotIn(prefs.PARRY, [f.key for f in body.fields])
+        self.assertNotIn(prefs.DODGE, [f.key for f in body.fields])
+        self.assertIn(prefs.PARRY, [f.key for f in body.advanced_fields])
+        self.assertIn(prefs.DODGE, [f.key for f in body.advanced_fields])
+        self.assertEqual(axis.config[prefs.PARRY], (not before))
+
+    def test_advanced_toggle_keeps_original_config_keys_and_independent_values(self):
+        import json
+        from pathlib import Path
+        from ok.util.config import Config
+        from src.daily_flow.modules import gift_plan as gift
+        from src.daily_flow.modules.hotel_strategy import CFG_AUTO_REFRESH
+
+        daily_timeout, hotel_timeout = 777, 888
+        self.daily.config['总超时（秒）'] = daily_timeout
+        self.hotel.config['总超时（秒）'] = hotel_timeout
+        self.daily.config[gift.ANY] = True
+        self.hotel.config[CFG_AUTO_REFRESH] = False
+        folder = Path(Config.config_folder)
+        watched = ('DailyUnifiedTask.json', 'HotelTask.json', 'TrainingTask.json')
+
+        def snapshot():
+            files = {name: (folder / name).read_bytes() for name in watched if (folder / name).exists()}
+            memory = {
+                'daily': dict(self.daily.config),
+                'hotel': dict(self.hotel.config),
+                'training': dict(self.training.config),
+            }
+            return files, memory
+
+        before_files, before_memory = snapshot()
+        self.pick(self.hotel)
+        clock.settle()
+        body = self.desk.cards.body
+        body.toggle_advanced(True)
+        clock.settle()
+        body.toggle_advanced(False)
+        clock.settle()
+        self.pick(self.training)
+        clock.settle()
+        self.pick(self.daily)
+        clock.settle()
+        self.desk.board.open(next(t for t in self.desk.board.tiles if t.key == '每日送礼'))
+        clock.settle()
+        self.desk.close_sheet(True)
+        clock.settle()
+        after_files, after_memory = snapshot()
+        self.assertEqual(after_files, before_files)
+        self.assertEqual(after_memory, before_memory)
+
+        board = self.full_board()
+        tile = next(t for t in board.tiles if t.key == '每日送礼')
+        self.desk.unfold(tile, open_advanced=True)
+        clock.settle()
+        body = self.desk.cards.body
+        self.assertTrue(body.advanced_open)
+        any_gift = next(f for f in body.advanced_fields if f.key == gift.ANY)
+        any_gift.control.click()
+        clock.settle()
+        self.assertFalse(self.daily.config[gift.ANY])
+
+        daily_saved = json.loads((folder / 'DailyUnifiedTask.json').read_text(encoding='utf-8'))
+        hotel_saved = json.loads((folder / 'HotelTask.json').read_text(encoding='utf-8'))
+        self.assertIs(daily_saved[gift.ANY], False)
+        self.assertEqual(daily_saved['总超时（秒）'], daily_timeout)
+        self.assertEqual(hotel_saved['总超时（秒）'], hotel_timeout)
+        self.assertIs(hotel_saved[CFG_AUTO_REFRESH], False)
+        self.daily.load_config()
+        self.hotel.load_config()
+        self.assertIs(self.daily.config[gift.ANY], False)
+        self.assertEqual(self.daily.config['总超时（秒）'], daily_timeout)
+        self.assertEqual(self.hotel.config['总超时（秒）'], hotel_timeout)
+        self.assertIs(self.hotel.config[CFG_AUTO_REFRESH], False)
+        self.assertNotIn(gift.ANY, hotel_saved)

@@ -563,10 +563,15 @@ class CardsBody(Panel):
                 self.energy_key = cp.TRAIN_MODE_KEY
         self.build()
 
+    def _ordinary_visible_keys(self):
+        from src import daily_extended_ui as extended
+        return set(extended.sheet_field_keys(self.task, shown(self.task, self.keys)))
+
     def _live_advanced_sections(self):
+        taken = self._ordinary_visible_keys()
         return [(title, visible)
                 for title, keys in task_advanced_sections(self.task, self.card_key)
-                if (visible := shown(self.task, keys))]
+                if (visible := [key for key in shown(self.task, keys) if key not in taken])]
 
     def _clear_advanced_groups(self):
         for heading, fields in self.advanced_groups:

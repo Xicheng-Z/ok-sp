@@ -184,7 +184,7 @@ class DailyLedgerTests(unittest.TestCase):
             return
         from src.look import advanced, desk_meta
         self.assertFalse(any(rb.ENABLED in row[5] for _, rows in desk_meta.daily_items(task) for row in rows))
-        groups = advanced.sections('日常', {'DailyUnifiedTask': task})
+        groups = advanced.sections('通用', {'DailyUnifiedTask': task})
         fields, = [keys for _, owner, keys in groups if owner is task and rb.ENABLED in keys]
         self.assertFalse(task.config[rb.ENABLED])
         self.assertTrue(set(rb.MAXIMUM).isdisjoint(desk_meta.shown(task, fields)))
