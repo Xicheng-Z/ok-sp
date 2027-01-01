@@ -394,10 +394,13 @@ class RewardModule:
             status = (ModuleStatus.UNCERTAIN if pending else
                       ModuleStatus.PARTIAL if counts.verified else ModuleStatus.FAILED)
             reason = str(error) if isinstance(error, FlowError) else type(error).__name__
-            interrupted = pc and (INTERRUPTIONS.blocked is not None or INTERRUPTIONS.hard_stop is not None)
-            if (interrupted and counts.verified and not staged and not pending
-                    and getattr(gateway.journal, 'daily_active', False) is True):
-                # 已核验的领取没有在途回执。失焦时仍要阻止从入口重跑，只交还返回流程。
+            window_interrupted = INTERRUPTIONS.blocked is not None or INTERRUPTIONS.hard_stop is not None
+            interrupted = staged and window_interrupted
+            # 菜单领奖在核验后被打断，只交给外层恢复返回路线，不能从入口重跑。
+            skip_verified = (pc and self.collect is not None and not staged and window_interrupted
+                             and counts.verified > 0 and not pending
+                             and getattr(gateway.journal, 'daily_active', False) is True)
+            if skip_verified:
                 gateway.journal.skip(self.module_id)
                 status = ModuleStatus.NOT_RETURNED
             if staged:
@@ -423,7 +426,7 @@ class RewardModule:
                 except Exception:
                     at_home = False
             if (pc and not pending and not at_home and not gateway.expired()
-                    and not interrupted and INTERRUPTIONS.hard_stop is None):
+                    and not interrupted and not skip_verified and INTERRUPTIONS.hard_stop is None):
                 from src.daily_flow.modules.pc_cycle import recover_pc
                 try:
                     recovered = recover_pc(self, stable, send, exited)
