@@ -316,16 +316,22 @@ def _halted(report: 'DailyReport') -> Failure | None:
     for module in final_modules(report.modules):
         item, name = module_failure(report, module), module.display_name()
         stop = _interruption(report, name)
+        action, pending = '', item.pending
         if stop is None and f'{name} 未确认返回主界面，停止后续自动模块。' in report.notes:
-            stop = Kind.UNRECOGNIZED, '未确认返回主界面'
-        elif stop is None and not {f'{name} 结果不明，停止后续自动输入。',
-                                   f'超过总超时，未开始「{name}」。'}.intersection(report.notes):
+            stop, action = (Kind.UNRECOGNIZED, '未确认返回主界面'), RETURN_HOME
+        elif stop is None and f'{name} 结果不明，停止后续自动输入。' in report.notes:
+            stop, pending = (Kind.UNCLEAR, '结果不明'), True
+        elif stop is None and f'超过总超时，未开始「{name}」。' in report.notes:
+            stop, action = (Kind.TIMEOUT, '整轮达到总超时'), TOTAL_TIMEOUT
+        elif stop is None:
             continue
-        if (item.quiet or item.kind is Kind.NOT_RUN  # 本项自身没有失败，但整轮停在这里
-                or item.kind is Kind.PARTIAL and stop is not None):
-            action = RETURN_HOME if stop[0] is Kind.UNRECOGNIZED else ''
+        elif stop[0] is Kind.UNRECOGNIZED:
+            action = RETURN_HOME
+        if item.quiet or item.kind is Kind.NOT_RUN or item.kind is Kind.PARTIAL:  # 本项自身没有失败，但整轮停在这里
+            if item.kind is Kind.NOT_RUN and action == TOTAL_TIMEOUT:
+                return replace(item, kind=Kind.TIMEOUT, reason='整轮达到总超时，本项未开始', action=TOTAL_TIMEOUT)
             said = item.reason if item.kind is Kind.VERIFIED else status_label(module)[1]
-            return replace(item, kind=stop[0], reason=f'{stop[1]}（{said}）', action=action)
+            return replace(item, kind=stop[0], reason=f'{stop[1]}（{said}）', action=action, pending=pending)
         return item
     return None
 

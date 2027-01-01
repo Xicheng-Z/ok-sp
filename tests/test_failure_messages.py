@@ -804,6 +804,41 @@ class HaltPriorityTests(unittest.TestCase):
         view = self.check(report, '邮件', '等待超时', '超过总超时，未开始')
         self.assertIn('本项未开始', view.headline)
 
+    def test_total_timeout_note_with_stopped_pending_does_not_raise(self):
+        """前序附加项触发总超时后，下一项记为 PENDING（前序步骤停止，未执行）且备注含总超时整句。"""
+        from src.daily_flow.report import report_failure
+        report = DailyReport.create()
+        report.modules.extend([
+            ModuleResult('extra_coffee', ModuleStatus.COMPLETED, '咖啡工坊', EvidenceLevel.LIVE_VERIFIED,
+                         returned_home=True),
+            ModuleResult('roam', ModuleStatus.PENDING, '城中漫游/足迹', EvidenceLevel.LIVE_VERIFIED,
+                         note='前序步骤停止，未执行。'),
+        ])
+        report.notes.append('超过总超时，未开始「城中漫游/足迹」。')
+        report.finish('timed_out')
+        top = report_failure(report)
+        self.assertEqual((top.step, top.kind, top.reason), ('城中漫游/足迹', failure().Kind.TIMEOUT, '整轮达到总超时，本项未开始'))
+        view = self.check(report, '城中漫游/足迹', '等待超时', '超过总超时，未开始')
+        self.assertIn('在高级设置调大', view.headline)
+
+    def test_unclear_halt_note_without_interruption_does_not_raise(self):
+        """备注含「结果不明，停止后续自动输入」但最终结果自身未失败或未执行时，不因 stop 为 None 崩溃。"""
+        from src.daily_flow.report import report_failure
+        for status, note, expected in (
+                (ModuleStatus.COMPLETED, '', '结果不明（本项已核验）'),
+                (ModuleStatus.PENDING, '前序步骤停止，未执行。', '结果不明（未开始）')):
+            with self.subTest(status=status):
+                report = DailyReport.create()
+                report.pending = True
+                report.modules.append(ModuleResult('mail', status, '邮件', EvidenceLevel.LIVE_VERIFIED,
+                                                   note=note, returned_home=status is ModuleStatus.COMPLETED))
+                report.notes.append('邮件 结果不明，停止后续自动输入。')
+                report.finish('uncertain')
+                top = report_failure(report)
+                self.assertEqual((top.step, top.kind, top.reason), ('邮件', failure().Kind.UNCLEAR, expected))
+                self.assertTrue(top.pending)
+                self.check(report, '邮件', '提交结果不明', '结果不明，停止后续自动输入')
+
     def test_f10_after_an_earlier_partial(self):
         report = self.run_round(estate=[self.partial()], mail=[lambda g: hard_stop('按下 F10，停止本次前台操作')], roam=[])
         self.check(report, '邮件', '手动接管', '停止整轮自动输入')
