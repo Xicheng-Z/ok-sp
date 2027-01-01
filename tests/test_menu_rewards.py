@@ -1,8 +1,5 @@
-from tests.test_pending_records import snapshot
 """只用合成画面和模拟游戏，操作仍经过日常的复读、记录和核验。"""
 import ast
-from datetime import datetime, timedelta
-import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -12,7 +9,7 @@ from unittest.mock import patch
 import numpy as np
 
 from src.daily_flow.actions import ActionGateway, WindowLeaseManager
-from src.daily_flow.contracts import ActionPlan, ModuleStatus
+from src.daily_flow.contracts import ModuleStatus
 from src.daily_flow.failure import known_cause
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules import pc_ui
@@ -23,6 +20,7 @@ from src.daily_flow.modules.reward_ui import CLOSE, ESC, HOME, MENU, OVERLAY, PC
 from src.daily_flow.report import display_reason
 from src.daily_flow.window_retry import INTERRUPTIONS, hard_stop
 from src.log_overlay import translate
+from tests.test_pending_records import snapshot
 
 WORLD = page(HOME)
 FIRST = page(MENU, (Target('rep_entry', (960, 210)), Target('menu_arrow', (1680, 518))), (38,))
@@ -117,6 +115,23 @@ class MenuRun(unittest.TestCase):
         self.play(AchievementModule, OTHER, frames, keep=True)
         self.assertNotIn('achievement_claim', self.sent)
 
+    def test_slow_achievement_recheck_waits_for_two_matches_and_a_fresh_target(self):
+        for missing in (Snapshot(), Snapshot(UNREAD, payload=('成就',))):
+            with self.subTest(missing=missing):
+                reads = []
+
+                def frames():
+                    for view in (READY, READY, missing, READY, READY, READY):
+                        self.now += 3.5
+                        reads.append((list(self.sent), self.journal.has_pending()))
+                        yield view
+
+                result = self.play(AchievementModule, OTHER, frames(), GOT, GONE, OTHER, FIRST, keep=True)
+                self.assertEqual(reads[2:], [(['achievement_entry'], False)] * 4)
+                self.assertEqual(self.sent, ['achievement_entry', 'achievement_claim', CLOSE, ESC, 'menu_back'])
+                self.assertEqual(result.verified_actions, 1)
+                self.assertTrue(result.returned_menu)
+
     def test_empty_readings_expire_and_restart_after_a_change(self):
         grey = page(ACHIEVEMENT, payload=('grey',))
         for module, start, empty, gap, changes in (
@@ -173,7 +188,9 @@ class MenuRun(unittest.TestCase):
         moved = page(ACHIEVEMENT, (Target('achievement_claim', (1523, 990)),), ('ready',))
         for module, start, ready, gap, changes in (
                 (AchievementModule, OTHER, READY, Snapshot(UNREAD, payload=('成就',)),
-                 (GONE, moved, GOT, FIRST, Snapshot(), Snapshot(UNREAD, payload=('履迹',)))),
+                 (GONE, moved, GOT, FIRST, Snapshot(targets=READY.targets), Snapshot(UNREAD, payload=('履迹',)))),
+                (AchievementModule, OTHER, READY, Snapshot(),
+                 (GONE, moved, GOT, FIRST, Snapshot(payload=('弹窗',)))),
                 (ReputationModule, FIRST, level(ready=True), Snapshot(UNREAD, payload=('履迹', '按钮漏字', 38, 38)),
                  (level(), level(37, True), GOT, FIRST, Snapshot(), Snapshot(UNREAD, payload=('成就',))))):
             for change in changes:
@@ -188,7 +205,7 @@ class MenuRun(unittest.TestCase):
 
     def test_claim_rechecks_share_the_original_action_and_round_deadlines(self):
         gap = Snapshot(UNREAD, payload=('成就',))
-        for deadline, delay in ((None, 5.), (1., 1.)):
+        for deadline, delay in ((None, 16.), (1., 1.)):
             with self.subTest(deadline=deadline):
                 self.root = ActionJournal()
                 def frames():
@@ -205,7 +222,7 @@ class MenuRun(unittest.TestCase):
 
     def test_persistent_ocr_loss_is_bounded_before_press(self):
         gap = Snapshot(UNREAD, payload=('成就',))
-        for missing in ([gap] * 30, [gap, READY, READY] * 3 + [READY] * 10):
+        for missing in ([Snapshot()] * 30, [gap] * 30, [gap, READY, READY] * 3 + [READY] * 10):
             with self.subTest(missing=missing[:2]):
                 self.root = ActionJournal()
                 frames = iter([READY, READY, *missing])
@@ -607,6 +624,21 @@ class MenuVision(unittest.TestCase):
         self.words[60, 320].append(box('60', 260, 30))
         self.assertEqual(self.read('achievement'), Snapshot(UNREAD, payload=('成就',)))
 
+    def test_partial_popup_or_price_after_ready_blocks_claim_recheck(self):
+        reader = AchievementModule.page_reader('achievement')
+        self.ach(box('一键领取', 1520, 990))
+
+        def read():
+            return pc_ui.read_pc(self.frame, self.task, None, 'achievement', read_page=reader)
+
+        self.assertEqual(read(), READY)
+        for mark in ('obtained', 'close_text'):
+            self.marks[mark] = True
+            self.assertFalse(AchievementModule.claim_gap(READY, read()))
+            del self.marks[mark]
+        self.words[60, 320].append(box('60', 260, 30))
+        self.assertFalse(AchievementModule.claim_gap(READY, read()))
+
     def test_missing_text_with_same_bright_button_is_not_a_receipt(self):
         window = SimpleNamespace(hwnd=3)
         driver = SimpleNamespace(guard=lambda: None, native=SimpleNamespace(
@@ -626,7 +658,7 @@ class MenuVision(unittest.TestCase):
         self.ach()
         self.assertEqual(read(), Snapshot(UNREAD, payload=('成就',)))
         self.ach(box('一键领取', 1200, 300), bright=60)
-        self.assertEqual(read(), Snapshot())  # 另一个位置出现灰按钮，原处仍亮，不能确认到账
+        self.assertEqual(read(), Snapshot(payload=('成就', '冲突')))  # 另一个位置出现灰按钮，原处仍亮，不能确认到账
         self.ach()
         self.frame[960:1020, 1380:1700] = 30
         self.assertEqual(read(), GONE)
@@ -636,9 +668,9 @@ class MenuVision(unittest.TestCase):
         self.words[204, 344] = [box('获得道具', 172, 102)]
         self.assertEqual(self.read(), GOT)
         self.assertEqual(self.read('achievement'), GOT)
-        self.assertEqual(self.read('mail'), Snapshot())
+        self.assertEqual(self.read('mail'), Snapshot(payload=('弹窗',)))
         self.words[204, 344].append(box('购买', 270, 102))
-        self.assertEqual(self.read(), Snapshot())
+        self.assertEqual(self.read(), Snapshot(payload=('弹窗',)))
 
     def test_covered_title_and_conflicting_menu_block_claims(self):
         self.frame[51:81, 108:162] = 110
@@ -652,7 +684,7 @@ class MenuVision(unittest.TestCase):
     def test_only_complete_overlay_can_close(self):
         for mode in ('reputation', 'achievement'):
             self.marks = {'obtained': True}
-            self.assertEqual(self.read(mode), Snapshot())
+            self.assertEqual(self.read(mode), Snapshot(payload=('弹窗',)))
             self.marks['close_text'] = True
             self.assertEqual(self.read(mode), GOT)
 

@@ -70,6 +70,7 @@ class RewardModule:
     turns = ()
     resume_pages = frozenset()
     page_reader = collect = empty_gap = claim_gap = None
+    claim_timeout = ActionPlan.timeout
     # 分阶段报告与提交前有限复核，只由声明 staged 的模块启用（#80，侦探行令）。
     staged = False
     jitter_retries = 0
@@ -243,8 +244,11 @@ class RewardModule:
             def read_claim():
                 # 在网关记账和按下之前复核，所有读数共用这一次动作的时限。
                 online = recoveries()
+                deadline = gateway.clock() + plan.timeout
 
                 def same_target(view):
+                    if gateway.clock() >= deadline:
+                        raise FlowError('动作超时，未发送。')
                     if online != recoveries() or INTERRUPTIONS.blocked or INTERRUPTIONS.hard_stop:
                         raise FlowError(PRESEND_REJECTED)
                     if unchanged(view):
@@ -270,7 +274,8 @@ class RewardModule:
             for attempt in range(retries + 1):
                 counts.sequence += 1
                 plan = ActionPlan(self.module_id, f'{self.module_id}-{counts.sequence}',
-                                  before.page, key, effect, mutating=claim, closes=closes)
+                                  before.page, key, effect, mutating=claim, closes=closes,
+                                  timeout=self.claim_timeout if recheck_claim else ActionPlan.timeout)
                 seen = []
                 def fresh():
                     current = read_claim() if recheck_claim else sample()

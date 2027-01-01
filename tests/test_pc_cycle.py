@@ -66,7 +66,8 @@ class PcCycleTests(unittest.TestCase):
             confirm.return_value = True
             for blocker in ('obtained', 'close_text', 'menu_anchor', 'menu_label', 'events_anchor'):
                 hits.add(blocker)
-                self.assertEqual(read_pc(frame, self.task, None, 'signin'), Snapshot())
+                expected = Snapshot(payload=('弹窗',)) if blocker in ('obtained', 'close_text') else Snapshot()
+                self.assertEqual(read_pc(frame, self.task, None, 'signin'), expected)
                 hits.remove(blocker)
             for remaining in (set(), {'mail_footer'}, {'mail_footer', 'hud_h'}):
                 hits.clear()
@@ -622,6 +623,13 @@ class MailEscRetryTests(unittest.TestCase):
         self.assertEqual(self.sent[4:], ['mail_entry', 'mail_all', ESC, ESC])
         self.assertTrue(result.returned_menu)
         self.assertEqual(result.status, ModuleStatus.COMPLETED)
+
+    def test_retry_landing_on_menu_with_small_entry_jitter(self):
+        shifted = page(MENU, (Target('mail_entry', (1416, 325)),))
+        result = self.run_phases((self.menu,), (self.done,), (self.done,), (self.menu, shifted) * 50,
+                                 keep_menu=True)
+        self.assert_clean(result, ['mail_entry', ESC, ESC], home=False)
+        self.assertTrue(result.returned_menu)
 
     def test_delayed_switch_inside_settle_window_is_not_retried(self):
         for path in ((self.done,)*14 + (self.home,),

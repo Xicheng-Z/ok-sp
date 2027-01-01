@@ -503,7 +503,7 @@ class DailyUnifiedTask(BaseSPTask):
                         previous = None
                         self.sleep(.5)
                         if retry:
-                            previous = settled_after_retry(read_after_retry)
+                            previous = settled_after_retry(read_after_retry, equal=same_snapshot)
                             if previous is None:
                                 return None
                         continue

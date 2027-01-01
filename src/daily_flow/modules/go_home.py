@@ -6,6 +6,7 @@
 from src.daily_flow.daily_catalog import UNCLAIMED
 from src.daily_flow.loading import loading_percent
 from src.daily_flow.modules import coffee_business
+from src.daily_flow.modules.detective_reader import reward_popup_visible
 from src.daily_flow.page_run import PageRun
 from src.daily_flow.modules.esc_retry import settled_after_retry
 from src.daily_flow.modules.hotel_entry import _ocr_boxes, _text
@@ -121,6 +122,9 @@ def full_page(frame, task):
     title = matched[0] if matched else _text(frame, task, HEADER)
     if title in PASS_TABS:
         title = PASS
+    # 行令弹窗变暗时仍露出页头。普通退页和待核退页都不能向底层整页发 Esc。
+    if title == PASS and reward_popup_visible(frame, task):
+        return None
     if title not in ('履迹', '成就', '邮件', '同谋', PASS):
         if '商' in title or '交换' in title or _text(frame, task, (770, 215, 900, 275)) != '赠礼':
             return None

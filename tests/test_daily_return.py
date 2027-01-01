@@ -179,7 +179,32 @@ class PendingRewardTests(Fixture):
                            second=True, obstruction=SECOND)
         self.assertEqual(result, (['menu_arrow', 'achievement_entry', 'achievement_claim', ESC], 0))
 
+    def test_dimmed_popup_blocks_both_visible_pass_page_and_daily_return(self):
+        from src.daily_flow.modules import go_home, pc_ui
+        from src.daily_flow.modules.reward_types import OVERLAY, TASKS
+        from tests.test_pass_popup import Game
+        from tests.test_roam_pending import picture
+
+        popup, behind = Game(), Game()
+        popup.page, popup.shown, popup.buttons = OVERLAY, .8, []
+        behind.page = TASKS
+        frame = picture(popup)
+        task = SimpleNamespace(ocr=popup.words, executor=SimpleNamespace(feature_set=None))
+        with patch.object(pc_ui, 'unique_hit', behind.hit), patch.object(pc_ui, 'hud_key', return_value=None), \
+                patch.object(go_home, 'page_icons', return_value=True), \
+                patch.object(go_home, '_text', return_value='侦探行令纪事'):
+            with self.subTest('行令内'):
+                self.assertFalse(pc_ui.read_pc(frame, task, None, 'detective').targets)
+            with self.subTest('日常退页'):
+                self.assertIsNone(go_home.full_page(frame, task))
+
     def test_pending_detective_popup_never_sends_escape(self):
+        for shown, title, buttons in ((1., True, True), (.8, True, True), (1., True, False),
+                                      (.8, True, False), (.8, False, True)):
+            with self.subTest(shown=shown, title=title, buttons=buttons):
+                self.check_detective_popup(shown, title, buttons)
+
+    def check_detective_popup(self, shown, title, buttons):
         from src.daily_flow.modules import go_home, pc_ui
         from src.daily_flow.modules.detective import DetectiveModule
         from src.daily_flow.modules.reward_types import OVERLAY
@@ -188,19 +213,29 @@ class PendingRewardTests(Fixture):
 
         game = Game()
         game.page = OVERLAY
+        game.shown = shown
+        if not title:
+            game.title = []
+        if not buttons:
+            game.buttons = []
         game.native = Native(game)
         game.native.clickable = game.native.check
         task, _ = load_task()
         task.config = {'自动执行授权': True}
         task.executor, task.ocr = Executor(game), game.words
-        gateway = ActionGateway(task, self.journal)
-        claim = self.journal.for_module('detective')
+        journal = ActionJournal()
+        gateway = ActionGateway(task, journal)
+        claim = journal.for_module('detective')
         claim.begin(ActionPlan('detective', 'claim', 'pass_tasks', 'pass_tasks_claim', '领取'))
         with self.leases.acquire() as lease, patch.object(pc_ui, 'unique_hit', game.hit), \
                 patch.object(pc_ui, 'hud_key', return_value=None), patch.object(go_home, 'page_icons', return_value=True), \
                 patch.object(go_home, '_text', return_value='侦探行令纪事'):
             frame = task.executor.next_frame()
-            self.assertEqual(pc_ui.read_pc(frame, task, None, 'detective').page, OVERLAY)
+            view = pc_ui.read_pc(frame, task, None, 'detective')
+            if shown == 1. and buttons:
+                self.assertEqual(view.page, OVERLAY)
+            else:
+                self.assertFalse(view.targets)
             result = task.recover_daily(MailModule(), lease, gateway, exit_page=DetectiveModule.pending_exit_page,
                                         pending=claim.current)
         self.assertEqual(game.sent, [])
@@ -452,7 +487,10 @@ class DailyReturnTests(Fixture):
         executor.next_frame.side_effect = capture
         self.native.click_client = click
         first = FakeModule(title='每日送礼')
-        read_words = lambda f, t, *box: [words.get(self.here, {}).get(box, '')]
+
+        def read_words(f, t, *box):
+            return [words.get(self.here, {}).get(box, '')]
+
         with patch.object(hotel_entry, '_read', read_words), \
                 patch.object(ocr, 'read_region_words', read_words), \
                 patch.object(go_home, '_ocr_boxes', buttons), patch.object(go_home, 'LOADING', 1):
@@ -833,6 +871,25 @@ class DailyReturnTests(Fixture):
             result = self.task.recover_daily(self.mail, lease, self.gateway, exit_page=self.mail.pending_exit_page)
         self.assertEqual((result, self.here, self.sent), ('menu', '菜单', ['Esc', 'Esc']))
         self.assertGreaterEqual(self.task.executor.next_frame.call_count - self.esc_at[-1], 35)
+
+    def test_pending_retry_accepts_menu_jitter_but_not_state_or_page_changes(self):
+        from src.daily_flow.modules.pc_ui import PENDING_EXIT
+
+        self.native.clickable = self.native.check
+        self.views['邮件'] = Snapshot(PENDING_EXIT, payload=('邮件',))
+        self.views['微移'] = page(MENU, (Target('mail_entry', (1416, 325)),))
+        self.views['偏移'] = page(MENU, (Target('mail_entry', (1417, 326)),))
+        self.views['变化'] = page(MENU, self.views['菜单'].targets[1:], ('changed',))
+        for alternate in ('微移', '偏移', '变化', '世界'):
+            with self.subTest(alternate=alternate):
+                self.sent.clear()
+                self.here = '邮件'
+                self.pages_after_esc([], ['菜单', alternate] * 25)
+                with self.leases.acquire() as lease:
+                    result = self.task.recover_daily(self.mail, lease, self.gateway, exit_page=self.mail.pending_exit_page)
+                self.assertEqual(self.sent, ['Esc', 'Esc'])
+                reads = self.task.executor.next_frame.call_count - self.esc_at[-1]
+                self.assertEqual((result, reads), ('menu', 33) if alternate == '微移' else (None, 48))
 
     def test_start_daily_skips_modal_dialog(self):
         self.start_on('邮件')
