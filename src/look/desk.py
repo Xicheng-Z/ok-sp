@@ -62,7 +62,7 @@ def deal_rows(owner, parent, keys, kind):
             if kind == 'card':
                 field.lit.heard.append(owner.update)
             yield
-        elif key == weekly.PANEL:
+        elif key in (weekly.PANEL, '刷取次数'):  # 旅馆切换模式时，原值 0 的显示文字也要随之更新。
             field.refresh()
         fields.append(field)
     for i, field in enumerate(owner.fields):

@@ -79,7 +79,7 @@ def first_screen():
         'TrainingTask': [tr.TARGET, GOAL, tr.ALLOW, tr.RATE, tr.energy_refill.LIMIT],
         'CoffeeTask': ['领取次数', '通关后进入下一关'],
         'VineTask': ['领取次数', '两倍速出牌'],
-        'HotelTask': ['自动领取宝箱奖励', hotel.LEVEL, hotel.MODE, '旅馆自动选人', '主 C', '旅馆选牌策略'],
+        'HotelTask': ['自动领取宝箱奖励', '刷取次数', hotel.LEVEL, hotel.MODE, '旅馆自动选人', '主 C', '旅馆选牌策略'],
         'GatherTask': ['操作方式'],
         'HerdTask': ['刷哪种材料', '打几处就停', '录一条去聚集区的路', '总超时（秒）'],
         'BountyTask': [bounty.LIMIT, bounty.WAIT, bounty.SKIP],
@@ -736,6 +736,29 @@ class SavedConfigTests(unittest.TestCase):
                 for config in (self.load('HotelTask').config, self.load('HotelTask').config):
                     self.assertEqual({k: config[k] for k in expected}, expected)
 
+    def test_hotel_weekly_runs_keep_the_saved_chest_count(self):
+        def finish(task, native, lease, journal, receipt):
+            self.assertFalse(receipt.until_empty)
+            receipt.left = True
+            receipt.won.add((12, 12))
+            receipt.skipped.update(receipt.won)
+            return '已点击退房结算页退出，未操作奖励或重新挑战。'
+
+        for saved, rounds in ((3, 3), (0, 1)):
+            with self.subTest(saved=saved):
+                self.write('HotelTask', {'自动领取宝箱奖励': True, '刷取次数': saved})
+                task = self.load('HotelTask')
+                task.config['自动领取宝箱奖励'] = False
+                with patch('src.tasks.HotelTask.run_hotel', side_effect=finish) as play, \
+                        patch.object(task, 'sleep'), patch.object(task, 'info_set') as info:
+                    task.run_flow(None, None, None)
+                self.assertEqual(play.call_count, rounds)
+                info.assert_called_with('旅馆轮次', f'{rounds}/{rounds}')
+                self.assertEqual(task.config['刷取次数'], saved)
+                stored = json.loads(self.path('HotelTask').read_text(encoding='utf-8'))
+                self.assertIs(stored['自动领取宝箱奖励'], False)
+                self.assertEqual(stored['刷取次数'], saved)
+
     def test_hotel_free_rewards_default_on_and_keep_saved_off(self):
         key = '领取旅馆免费奖励'
         self.write('HotelTask', {'刷取次数': 2})
@@ -1130,21 +1153,31 @@ class OffscreenFormTests(unittest.TestCase):
 
     def test_hotel_modes_keep_saved_values_and_write_booleans(self):
         key = '自动领取宝箱奖励'
-        for claim in (False, True):
-            saved = {key: claim, '刷取次数': 4, '领奖倍率': '双倍领取'}
+        for claim, count in ((False, 3), (True, 0)):
+            saved = {key: claim, '刷取次数': count, '领奖倍率': '双倍领取'}
             task, form = self.form('HotelTask', saved)
             field = form.config_widget_by_key[key]
             self.assertEqual(field.title_label.text(), '旅馆模式')
             self.assertEqual(field.combo_box.currentIndex(), int(claim))
             self.assertIs(task.will_claim, claim)
             self.assertEqual('领奖倍率' in self.visible(form), claim)
+            self.assertIn('刷取次数', self.visible(form))
+            runs = form.config_widget_by_key['刷取次数'].spin_box
+            self.assertEqual(runs.value(), count)
             field.combo_box.setCurrentIndex(int(not claim))
-            self.assertEqual('刷取次数' in self.visible(form), not claim)
+            self.assertEqual('领奖倍率' in self.visible(form), not claim)
+            self.assertIn('刷取次数', self.visible(form))
+            self.assertEqual(runs.value(), count)
             self.assertIs(task.config[key], not claim)
+            stored = json.loads(Path(self.folder, 'HotelTask.json').read_text(encoding='utf-8'))
+            self.assertIs(stored[key], not claim)
+            self.assertEqual(stored['刷取次数'], count)
             field.combo_box.setCurrentIndex(int(claim))
             stored = json.loads(Path(self.folder, 'HotelTask.json').read_text(encoding='utf-8'))
             self.assertIs(stored[key], claim)
             self.assertEqual({k: stored[k] for k in saved}, saved)
+            runs.setValue(2)
+            self.assertEqual(task.config['刷取次数'], 2)
 
     def test_hotel_lead_on_first_screen(self):
         task, form = self.form('HotelTask', {'旅馆自动选人': False})

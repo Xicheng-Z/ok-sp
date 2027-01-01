@@ -960,14 +960,22 @@ class DeskTests(unittest.TestCase):
     def test_daily_hotel_modes_and_zero_count(self):
         board = self.desk.board
         tile = next(t for t in board.tiles if t.key == '希尔伯特旅馆')
-        self.assertEqual(tile.words(), '只打每周报酬 · 不领宝箱')
+        self.hotel.config['刷取次数'] = 3
+        self.assertEqual(tile.words(), '每周报酬 3 轮，不领宝箱')
         board.open(tile)
         clock.settle()
         body = self.desk.cards.body
         field = body.fields[0]
         self.assertEqual(field.name, '旅馆模式')
         self.assertEqual(field.control.options, ['只打每周报酬（不领宝箱）', '刷宝箱领奖（花精力）'])
-        self.assertNotIn('刷取次数', [f.key for f in body.fields])
+        fields = {f.key: f.control for f in body.fields}
+        self.assertNotIn('领奖倍率', fields)
+        runs = fields['刷取次数']
+        self.assertEqual(runs.text.text, '3 次')
+        self.assertEqual(self.hotel.config['刷取次数'], 3)
+        runs.turn(-1)
+        self.assertEqual(tile.words(), '每周报酬 2 轮，不领宝箱')
+        runs.turn(-1)
         field.control.picked.emit(1)
         clock.settle()
         fields = {f.key: f.control for f in body.fields}
@@ -977,8 +985,17 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(fields['刷取次数'].text.text, '刷到精力用完')
         self.assertEqual(tile.words(), '刷宝箱领奖 · 双倍 · 刷到精力用完')
         field.control.picked.emit(0)
+        clock.settle()
         self.assertIs(self.hotel.config[field.key], False)
-        self.assertEqual(tile.words(), '只打每周报酬 · 不领宝箱')
+        fields = {f.key: f.control for f in body.fields}
+        self.assertNotIn('领奖倍率', fields)
+        self.assertEqual(fields['刷取次数'].text.text, '0（刷 1 次）')
+        self.assertEqual(tile.words(), '每周报酬 1 轮，不领宝箱')
+        self.assertEqual(self.hotel.config['刷取次数'], 0)
+        field.control.picked.emit(1)
+        clock.settle()
+        self.assertEqual(fields['刷取次数'].text.text, '刷到精力用完')
+        self.assertEqual(tile.words(), '刷宝箱领奖 · 双倍 · 刷到精力用完')
 
     def test_daily_hotel_lead_is_the_same_setting(self):
         board = self.desk.board

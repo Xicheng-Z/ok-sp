@@ -90,7 +90,8 @@ def summary(task, key):
         config = task.config
         runs = config.get('刷取次数', 1)
         if config.get('自动领取宝箱奖励') is not True:
-            return '只打每周报酬 · 不领宝箱' + (f' · 刷 {runs} 次' if type(runs) is int and runs > 1 else '')
+            rounds = max(1, min(99, runs)) if type(runs) is int else 1
+            return f'每周报酬 {rounds} 轮，不领宝箱'
         multiple = config.get('领奖倍率', '单倍领取')
         rate = {'单倍领取': '单倍', '双倍领取': '双倍'}.get(multiple, '请检查倍率')
         count = '刷到精力用完' if runs == 0 else f'刷 {runs} 次'

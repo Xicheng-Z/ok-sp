@@ -55,7 +55,7 @@ class HotelTask(CombatTask):
         self.config_type[hotel_special.CFG_CLAIM_REWARD] = {
             'title': '旅馆模式',
             'choice_labels': {False: '只打每周报酬（不领宝箱）', True: '刷宝箱领奖（花精力）'},
-            'sub_configs': {True: [hotel_special.CFG_REWARD_MULT, CFG_RUN_COUNT]},
+            'sub_configs': {True: [hotel_special.CFG_REWARD_MULT]},
         }
         self.default_config[hotel_special.CFG_REWARD_MULT] = hotel_special.REWARD_MULT_SINGLE
         self.config_type[hotel_special.CFG_REWARD_MULT] = {
@@ -78,8 +78,8 @@ class HotelTask(CombatTask):
             hotel_roster.CFG_LINEUP, hotel_roster.CFG_AUTO_REGISTER, hotel_policy.TRACK, hotel_policy.WISHLIST)
             if key in descriptions}
         task_settings.arrange(
-            self, [hotel_special.CFG_CLAIM_REWARD, hotel_difficulty.LEVEL, hotel_difficulty.MODE, hotel_roster.CFG_AUTO_ROSTER,
-                   hotel_roster.CFG_LEAD, hotel_policy.MODE],
+            self, [hotel_special.CFG_CLAIM_REWARD, CFG_RUN_COUNT, hotel_difficulty.LEVEL, hotel_difficulty.MODE,
+                   hotel_roster.CFG_AUTO_ROSTER, hotel_roster.CFG_LEAD, hotel_policy.MODE],
             [CFG_PERKS, CFG_FREE, hotel_special.CFG_FOUR_FLOOR,
              hotel_roster.CFG_LINEUP, '配队推荐',
              hotel_roster.CFG_AUTO_REGISTER, hotel_strategy.CFG_SMART_CARDS, hotel_strategy.CFG_AUTO_REFRESH, hotel_policy.TRACK,
@@ -90,7 +90,7 @@ class HotelTask(CombatTask):
                 hotel_policy.MODE: '伤害先输出与联动，平衡成型后补辅助保命，保守优先防御保命。',
                 CFG_PERKS: '打完攒的会员印章自动加点，不花别的货币',
                 CFG_FREE: '最后一轮退房后只领每周报酬和积分兑换，会员特权单独设置。',
-                CFG_RUN_COUNT: '0 = 刷到精力用完，1 只刷一轮，最多 99 轮。',
+                CFG_RUN_COUNT: '设为 0 时，不领宝箱刷一轮，领宝箱刷到精力用完。设为 1 只刷一轮。',
                 hotel_special.CFG_CLAIM_REWARD: '打每周积分不领宝箱。刷宝箱时每箱消耗精力。',
                 hotel_special.CFG_REWARD_MULT: '每个宝箱消耗的精力。',
                 hotel_special.CFG_FOUR_FLOOR: '开启后在第四层精英房（5/12）自动结束本局。',
@@ -137,7 +137,7 @@ class HotelTask(CombatTask):
                 hotel_policy.WISHLIST: (
                     '支持礼宾卡和催化剂名，逗号分隔；忽略中间点/括号噪音并兼容旧别名，命中时直接优先于三档评分。'
                 ),
-                CFG_RUN_COUNT: '0 = 刷到精力用完。精力或共享额度不够下一箱就不再开局，最多 99 轮。',
+                CFG_RUN_COUNT: '设为 0 时，不领宝箱只刷 1 轮，领宝箱则刷到精力或共享额度不够下一箱。最多 99 轮。',
                 hotel_special.CFG_CLAIM_REWARD: '开启后在 5/12 与 12/12 自动靠近紫色宝箱「住宿激励」按 F 并按「领奖倍率」领取（消耗精力）；关闭时 5/12 仅借紫箱定位后跳过、12/12 直接找退房离店门。',
                 hotel_special.CFG_REWARD_MULT: '开启自动领取宝箱奖励时生效：单倍领取消耗 60 精力，双倍领取消耗 120 精力。',
                 hotel_special.CFG_FOUR_FLOOR: '开启后在第四层打完精英房（5/12）自动结束：开了领奖则领完再退，没开直接退出。',
@@ -178,6 +178,7 @@ class HotelTask(CombatTask):
 
     def run_flow(self, native, lease, journal):
         runs = self.config.get(CFG_RUN_COUNT, 1)
+        # 只有领宝箱时 0 才表示刷到精力用完。不领宝箱时按 1 轮执行，保留原值供切回使用。
         until_empty = self.will_claim and type(runs) is int and runs == 0
         total = 99 if until_empty else max(1, min(99, int(runs or 1)))
         multiple = self.config.get(hotel_special.CFG_REWARD_MULT, hotel_special.REWARD_MULT_SINGLE)

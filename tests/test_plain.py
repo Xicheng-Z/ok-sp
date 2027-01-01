@@ -21,11 +21,15 @@ class Choices(unittest.TestCase):
         task = SimpleNamespace(config={'领奖倍率': '双倍领取', '刷取次数': 0})
         for value in (False, None, 'False', 1):
             task.config['自动领取宝箱奖励'] = value
-            self.assertEqual(plain.summary(task, '希尔伯特旅馆'), '只打每周报酬 · 不领宝箱')
+            self.assertEqual(plain.summary(task, '希尔伯特旅馆'), '每周报酬 1 轮，不领宝箱')
+            self.assertEqual(task.config['刷取次数'], 0)
         task.config['自动领取宝箱奖励'] = True
         self.assertEqual(plain.summary(task, '希尔伯特旅馆'), '刷宝箱领奖 · 双倍 · 刷到精力用完')
         task.config.update(领奖倍率='单倍领取', 刷取次数=3)
         self.assertEqual(plain.summary(task, '希尔伯特旅馆'), '刷宝箱领奖 · 单倍 · 刷 3 次')
+        task.config['自动领取宝箱奖励'] = False
+        self.assertEqual(plain.summary(task, '希尔伯特旅馆'), '每周报酬 3 轮，不领宝箱')
+        self.assertEqual(task.config['刷取次数'], 3)
 
     def test_native_config_can_refuse_a_write(self):
         class RefuseMode(dict):

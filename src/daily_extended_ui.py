@@ -52,7 +52,7 @@ def sheet_field_keys(task, keys):
     result = list(keys)
     if type(task).__name__ == 'HotelTask':
         if task.config.get('自动领取宝箱奖励') is not True:
-            result = [key for key in result if key not in ('领奖倍率', '刷取次数')]
+            result = [key for key in result if key != '领奖倍率']
     if not _daily(task):
         return result
     mode = task.config.get(cp.TRAIN_MODE_KEY)

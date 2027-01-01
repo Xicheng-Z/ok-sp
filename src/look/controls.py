@@ -1423,7 +1423,7 @@ def brief(option):
     return match[1].strip() if match else option
 
 
-def number(key, value, spec, default):
+def number(key, config, spec, default):
     """数字的范围、步长和写法。"""
     spec = spec if isinstance(spec, dict) else {}
     low = spec.get('min', 0 if not default else 1 if default > 0 else -999999)
@@ -1433,6 +1433,8 @@ def number(key, value, spec, default):
 
     def say(v):
         if v == 0 and zero:
+            if key == '刷取次数' and config.get('自动领取宝箱奖励') is not True:
+                return '0（刷 1 次）'
             return zero
         text = f'{v:g}' if isinstance(v, float) else f'{v:,}'.replace(',', ' ') if abs(v) >= 10000 else str(v)
         return text + unit
@@ -1534,7 +1536,7 @@ class Field(QWidget):
             control.toggled.connect(self._write)
             return control
         if not kind and isinstance(default, (int, float)):
-            low, top, step, say = number(key, value, spec, default)
+            low, top, step, say = number(key, config, spec, default)
             control = Stepper(value if isinstance(value, (int, float)) else default, low, top, step, say, height=high)
             control.changed.connect(self._write)
             return control
