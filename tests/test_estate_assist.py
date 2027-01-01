@@ -533,7 +533,7 @@ class ClaimTests(Fakes):
     def test_repeat_return_matches_overview_or_settled_estate(self):
         run = assist.EstateAssistRun(NS(log_info=self.logs.append), None, None, None)
         report = [NS(name=ESTATES[0])]
-        run.wait = Mock(side_effect=[report, report, True, ui.OVERVIEW, None])
+        run.wait = Mock(side_effect=[report, report, True, ui.OVERVIEW, (Mock(), (0,))])
         run.submit = lambda *args: args[-1]()
         run.claim()
         back = run.wait.call_args_list[-2].args[0]
@@ -703,6 +703,71 @@ class ClaimTests(Fakes):
         self.assertEqual((result.status, result.verified_actions), (ModuleStatus.UNCERTAIN, 1))
         self.assertEqual((game.clicks.count('again'), self.kept()[0]), (1, 'assist_again'))
         self.assertIn('无法一一对应', self.logs[-1])
+
+    def test_repeat_rejects_busy_count_below_visible_running_rows(self):
+        for done in ((0, 1), (0,)):
+            with self.subTest(done=done):
+                game = Game('召回', '召回', total=3, done=done, again='overview')
+                words = game.words
+                game.words = lambda: [(text.replace('2/3', '1/3'), x, y) for text, x, y in words()]
+                result = self.play(game)
+                self.assertEqual((result.status, result.verified_actions), (ModuleStatus.UNCERTAIN, 1))
+                self.assertEqual((game.clicks.count('again'), self.kept()[0]), (1, 'assist_again'))
+                self.assertIn('总览 1/3', self.logs[-1])
+
+    def test_repeat_waits_for_two_frames_after_busy_count_recovers(self):
+        game = Game('召回', '召回', total=3, done=(0, 1), again='overview')
+        overview = ui.overview
+
+        def delayed_count(frame, task):
+            view = overview(frame, task)
+            return replace(view, count=ui.Count(1, 3)) if read.call_count <= 2 else view
+
+        with patch.object(ui, 'overview', side_effect=delayed_count) as read:
+            result = self.play(game)
+        self.assertEqual((result.status, result.verified_actions), (ModuleStatus.COMPLETED, 2))
+        self.assertEqual((read.call_count, game.clicks.count('again')), (4, 1))
+
+    def test_repeat_needs_the_same_assignment_on_two_consecutive_frames(self):
+        overview = ui.overview
+        for recover in (False, True):
+            with self.subTest(recover=recover):
+                game = Game('召回', '召回', done=(0, 1), again='overview')
+
+                def swap_images(frame, task):
+                    view = overview(frame, task)
+                    if read.call_count == 1 or (not recover and read.call_count % 2):
+                        return view
+                    first, second = view.rows
+                    return replace(view, rows=(replace(first, reward=second.reward, faces=second.faces),
+                                               replace(second, reward=first.reward, faces=first.faces)))
+
+                with patch.object(ui, 'overview', side_effect=swap_images) as read:
+                    result = self.play(game)
+                self.assertEqual(game.clicks.count('again'), 1)
+                if recover:
+                    self.assertEqual((result.status, result.verified_actions), (ModuleStatus.COMPLETED, 2))
+                    self.assertEqual(read.call_count, 3)
+                else:
+                    self.assertEqual((result.status, result.verified_actions), (ModuleStatus.UNCERTAIN, 1))
+                    self.assertEqual(self.kept()[0], 'assist_again')
+
+    def test_repeat_rejects_two_possible_assignments(self):
+        game = Game('召回', '召回', done=(0, 1), again='overview')
+        game.rows[1].team = game.rows[0].team
+        game.report_rewards[1] = 100
+        overview = ui.overview
+
+        def identical_rewards(frame, task):
+            view = overview(frame, task)
+            first, second = view.rows
+            return replace(view, rows=(first, replace(second, reward=first.reward)))
+
+        with patch.object(ui, 'overview', identical_rewards):
+            result = self.play(game)
+        self.assertEqual((result.status, result.verified_actions), (ModuleStatus.UNCERTAIN, 1))
+        self.assertEqual((game.clicks.count('again'), self.kept()[0]), (1, 'assist_again'))
+        self.assertIn('对应不唯一', self.logs[-1])
 
     def test_after_claiming_the_estate_that_is_still_free_gets_people(self):
         game = Game('召回', '协助', done=(0,))
@@ -1237,7 +1302,9 @@ class ReadingTests(unittest.TestCase):
         for case, same in ((row(), True), (row(button='协助'), False), (row(reward=101), False), (row(team=(2, 1)), False),
                            (row(team=(1, 3)), False)):
             with self.subTest(case):
-                self.assertIs(ui.running(ui.Overview(ui.Count(1, 2), (row(reward=101, team=(5, 6)), case)), done), same)
+                rows = (row(reward=101, team=(5, 6)), case)
+                count = ui.Count(sum(item.state == ui.RUNNING for item in rows), 2)
+                self.assertIs(ui.running(ui.Overview(count, rows), done), same)
 
     def test_report_with_a_flat_reward_template_cannot_be_locked(self):
         faces = (picture(1)[20:56, 20:56],)
@@ -1261,8 +1328,8 @@ class ReadingTests(unittest.TestCase):
         primary = ui.Done('读得不一样的名字', first.reward, first.faces)
         fallback = ui.Done(first.name, picture(101), first.faces)
         view = ui.Overview(ui.Count(2, 2), (first, other))
-        for reports in ((primary, fallback), (fallback, primary)):
-            self.assertTrue(ui.match_running(view, reports)[0])
+        for reports, expected in (((primary, fallback), (1, 0)), ((fallback, primary), (0, 1))):
+            self.assertEqual(ui.match_running(view, reports)[0], expected)
             self.assertFalse(ui.match_running(replace(view, rows=(first,)), reports)[0])
 
     def test_the_team_is_read_only_on_the_picking_page(self):

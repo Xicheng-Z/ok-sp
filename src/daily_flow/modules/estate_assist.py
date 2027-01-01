@@ -272,10 +272,11 @@ class EstateAssistRun(PageSession):
                 trace('未读到总览次数和地产行')
                 return None
             all_timed = all(row.state == ui.RUNNING for row in view.rows)
-            matched, detail = ui.match_running(view, done)
+            assignment, detail = ui.match_running(view, done)
             rows = '、'.join(row.state for row in view.rows)
             trace(f'总览 {view.count}，逐行 {rows}，报告 {len(done)} 处，{detail}')
-            return view if matched else None
+            # 总览行相等不比较小图，另核对每支原队伍是否连续留在同一行。
+            return (view, assignment) if assignment is not None else None
 
         def receipt():
             nonlocal started
@@ -285,7 +286,7 @@ class EstateAssistRun(PageSession):
                 if self.wait(back, 15, missing) == ESTATE:
                     trace('已确认地产页，准备打开总览')
                     self.open_overview()
-                result = self.wait(counting, 10, missing)
+                result, _ = self.wait(counting, 10, missing)
             except UnstableEvidence:
                 trace(f'未连续核对成功，最后读数：{previous}')
                 if all_timed:

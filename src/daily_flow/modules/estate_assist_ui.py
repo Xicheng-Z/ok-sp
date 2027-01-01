@@ -214,14 +214,18 @@ def overview(frame, task):
 
 def running(view, done):
     """核对单处协助。多处同时完成时必须整份报告一起核对。"""
-    return match_running(view, (done,))[0]
+    return match_running(view, (done,))[0] is not None
 
 
-def match_running(view: Overview, reports: tuple[Done, ...]) -> tuple[bool, str]:
-    """逐处核对原队伍是否在计时，返回能否一一对应和本帧的核对详情。"""
+def match_running(view: Overview, reports: tuple[Done, ...]) -> tuple[tuple[int, ...] | None, str]:
+    """按报告顺序返回唯一对应的总览行下标和核对详情。无法唯一对应时下标为 None。"""
+    if not reports:
+        return None, '没有可核对的报告行'
     if view.has_unnamed_row:
-        return False, '总览存在地名漏读的行，无法完整核对'
+        return None, '总览存在地名漏读的行，无法完整核对'
     active = [i for i, row in enumerate(view.rows) if row.state == RUNNING]
+    if view.count.busy < len(reports) or view.count.busy < len(active):
+        return None, f'已派队数与报告或计时行数矛盾，当前可见计时行 {len(active)} 处'
     names = [row.name for row in view.rows]
     reported = [item.name for item in reports]
     choices, problems = [], []
@@ -249,13 +253,18 @@ def match_running(view: Overview, reports: tuple[Done, ...]) -> tuple[bool, str]
                 reason = '奖励不符、同名行头像不符'
         problems.append(f'报告第{number}处{reason}')
 
-    # 总览最多四行，试完所有排法也只有 24 种，避免先匹配的报告占掉别处唯一能用的行。
-    if not problems:
-        orders = permutations(active, len(reports))
-        if not any(all(i in options for i, options in zip(order, choices)) for order in orders):
-            problems.append('报告与计时行无法一一对应')
     detail = f'奖励和头像均吻合 {by_reward} 处，地名和头像补核 {by_name} 处'
-    return bool(reports) and not problems, '；'.join([detail, *problems])
+    if problems:
+        return None, '；'.join([detail, *problems])
+
+    # 总览最多四行，只有整份报告的排法唯一时才能锁定各队所在行。
+    assignments = [order for order in permutations(active, len(reports))
+                   if all(i in options for i, options in zip(order, choices))]
+    if not assignments:
+        return None, f'{detail}；报告与计时行无法一一对应'
+    if len(assignments) > 1:
+        return None, f'{detail}；报告与计时行对应不唯一'
+    return assignments[0], detail
 
 
 def _unread_slot(frame, y: int, dark_names: list[int]) -> bool:
