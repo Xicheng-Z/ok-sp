@@ -114,9 +114,9 @@ def full_page(frame, task):
     if not page_icons(frame):
         return None
     titles = (('rep_title', '履迹'), ('achievement_title', '成就'), ('mail_anchor', '邮件'))
-    region = (48/1920, 22/1080, 222/1920, 115/1080)
+    region = (48, 22, 222, 115)
     matched = [label for key, label in titles
-               if unique_hit(frame, task.executor.feature_set, Feature('sp_auto_'+key, region), .84)]
+               if unique_hit(frame, task.executor.feature_set, Feature.auto(key, *region), .84)]
     if len(matched) > 1:
         return None
     title = matched[0] if matched else _text(frame, task, HEADER)

@@ -1,6 +1,6 @@
 """简中 PC 咖啡工坊地图与到店导航。仅返回当前画面的动作，交互由原 Player 接管。"""
 
-from src.daily_flow.key_vision import key_inside
+from src.daily_flow.key_vision import KEY_INSIDE
 from src.daily_flow.modules import activity_marker
 
 NEEDS = tuple('coffee_nav_' + key for key in (
@@ -16,18 +16,43 @@ STALL_PX, STALL_CAP, ALIGN_CAP, ALIGN_SECONDS = 6, 2, 6, 30
 # 静止画面中同一柜台的识别抖动（像素）：连续两帧在此范围内且方向相同即视为稳定。AI 默认值。
 STEADY_PX = 4
 KEY_BOX, HINT_BOX = (903, 529, 982, 600), (986, 526, 1170, 602)
+KEY_INNER_ROWS, KEY_INNER_COLS = slice(4, 30), slice(8, 34)
+KEY_INNER_SCALES = (1., 1.02, .98, .94, .90, .88, .86)
+
+
+def _enter_key_inside(frame, cap):
+    """亮背景透边或 4K 缩放使整块模板失分时，仅比不透明键帽内部并返回其中心坐标。"""
+    import cv2
+    from src.resolution import BASE, source_size
+
+    if source_size()[0] < BASE[0]:
+        cap = cv2.GaussianBlur(cap, (0, 0), .65)
+    x, y, r, b = KEY_BOX
+    crop = cv2.resize(frame[y:b, x:r, :3], None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+    inner = cap[KEY_INNER_ROWS, KEY_INNER_COLS, :3]
+    best_score, best_point = 0., None
+    for scale in KEY_INNER_SCALES:
+        sample = cv2.resize(inner, None, fx=2 * scale, fy=2 * scale, interpolation=cv2.INTER_CUBIC)
+        _, score, _, (mx, my) = cv2.minMaxLoc(cv2.matchTemplate(crop, sample, cv2.TM_CCOEFF_NORMED))
+        if score > best_score:
+            h, w = sample.shape[:2]
+            best_score = score
+            best_point = round(x + (mx + w / 2) / 2), round(y + (my + h / 2) / 2)
+    return best_point if best_score >= KEY_INSIDE else None
 
 
 def enter_prompt(frame, task, hit):
     """柜台前的「F 咖啡工坊」，返回 F 键的位置。导航停步和进店按 F 共用，免得一边认得、一边认不得。
 
-    整块模板带着透出来的背景，字的大小和笔画也随窗口变：4K、2K 有 0.91～0.95，真实的 720p 窗口只有 0.86。
-    F 键不到 0.90 时再比键帽内部。读到别的名字时，即使整块提示匹配也不进店。"""
+    整块模板带着透出来的背景，字的大小和笔画也随窗口变：4K、2K 有 0.91～0.95，真实的 720p 窗口只有 0.86，
+    4K 缩回 1080p 且背景发亮时整块 F 键可低至 0.42、键帽略缩至约 0.88～0.90 倍。
+    F 键不到 0.90 时再按多尺度比对键帽内部，整块过不了 0.78 时直接取键帽内部中心；读到别的名字时不进店。"""
     key = hit('coffee_enter_key', *KEY_BOX, threshold=.90)
-    if not key:
+    if not key and (frame[544:587, 1012:1147, :3].min(axis=2) > 175).sum() >= 175:
         cap = activity_marker.template(frame, task, 'coffee_enter_key')
-        if cap is not None and key_inside(frame, cap, KEY_BOX, slice(4, 30), slice(8, 34)):
-            key = hit('coffee_enter_key', *KEY_BOX, threshold=.78)
+        inner = _enter_key_inside(frame, cap) if cap is not None else None
+        if inner:
+            key = hit('coffee_enter_key', *KEY_BOX, threshold=.78) or inner
     if not key:
         return None
     x, y = key
@@ -69,10 +94,12 @@ def step(frame, task, hit):
             return 'travel', travel
         return None
 
+    if enter_prompt(frame, task, hit):
+        # 提示出现即停止移动。实际按 F 仍由 Player 连续两帧复核，导航层不按键。
+        return 'ready', None
     if (hit('coffee_enter_key', *KEY_BOX, threshold=.78)
             or hit('coffee_enter_hint', *HINT_BOX, threshold=.85)):
-        # 提示出现即停止移动。实际按 F 仍由 Player 连续两帧复核，导航层不按键。
-        return ('ready', None) if enter_prompt(frame, task, hit) else None
+        return None
 
     found = activity_marker.signs(frame, task, 'coffee_nav_cup', WIDE, .85)
     if found:

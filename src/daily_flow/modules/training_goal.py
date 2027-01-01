@@ -12,10 +12,10 @@ from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.modules import training_return
 from src.daily_flow.modules.training_catalog import category, has_heading, match_label, norm_text, price_30
 from src.daily_flow.modules.training_options import GOAL, ONLY
-from src.daily_flow.modules.training_run import TargetUnavailable, TrainingSkip, open_session, unique_hit
+from src.daily_flow.modules.training_run import TargetUnavailable, TrainingSkip, open_session
 from src.daily_flow.modules.training_targets import EXERCISE, TARGETS
 from src.daily_flow.modules.training_vision import _read
-from src.daily_flow.template_match import Feature
+from src.daily_flow.template_match import Feature, unique_hit
 
 RESULT = '培养目标'
 TITLE = '培养还需获取资源'
@@ -184,7 +184,7 @@ def choose(task, native, lease, journal, prepare, skipped=()):
         frame = read_frame(gate, task, native, session.guard)
 
         def hit(name, x, y, r, b, threshold=.90):
-            return unique_hit(frame, features, Feature('sp_auto_'+name, (x/1920, y/1080, r/1920, b/1080)), threshold)
+            return unique_hit(frame, features, Feature.auto(name, x, y, r, b), threshold)
         return frame, hit
 
     def view():

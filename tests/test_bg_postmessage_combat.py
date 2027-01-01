@@ -236,8 +236,7 @@ class BackgroundLiveInputTests(unittest.TestCase):
                     # ok-script DeviceManager 仅在 isinstance 不匹配时重新创建交互实例。
                     active = old if isinstance(old, selected) else selected(old.capture)
                     self.assertIs(type(active), selected)
-                    task = SimpleNamespace(executor=SimpleNamespace(interaction=active))
-                    self.assertEqual(background_clicks(task), selected is not windows.地产前台键鼠)
+                    self.assertEqual(background_clicks(active), selected is not windows.地产前台键鼠)
                     self.assertEqual(active.window_pos, selected is windows.后台WindowPos)
 
     def test_window_switch_applies_to_all_desktop_input_factories(self):

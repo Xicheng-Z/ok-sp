@@ -16,7 +16,7 @@ from src.look.controls import (CENTER, VEIL, Drawn, Ink, Menu, behind, blend, dr
 from src.look.motion import LEAD, LIGHT, OUT, PAGE, POP, SLIDE, TRAIL, Spring, animations, clock, cut, mix
 from src.look.patching import restore
 
-NAV = ('日常', 'check'), ('辅助', 'bolt'), ('打轴', 'bars'), ('路线', 'route'), ('抽卡', 'star'), ('工坊', 'box'), ('手机远程', 'phone'), ('设置', 'gear')
+NAV = ('日常', 'check'), ('辅助', 'bolt'), ('打轴', 'bars'), ('路线', 'route'), ('抽卡', 'star'), ('工坊', 'box'), ('手机远程', 'phone'), ('子会话', 'monitor'), ('设置', 'gear')
 ICONS = {'任务': 'check', **dict(NAV)}
 FOOT = '设置',
 # 「设置」里的几页在它左边排成一列。查问题用的「诊断」从日志页进，进去了才多出这一行
@@ -30,6 +30,8 @@ SMOOTH = QPainter.Antialiasing | QPainter.TextAntialiasing | QPainter.SmoothPixm
 
 def page_name(title):
     """导航里的标题 → 这里用的短名字。"""
+    if title == 'Child Session':
+        return '子会话'
     if title == 'Notification':
         return '通知'
     # HOME 在前：「路线编辑」不能认成「路线」那一格

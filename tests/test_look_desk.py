@@ -620,11 +620,8 @@ class DeskTests(unittest.TestCase):
 
     def test_hotel_advanced_groups_match_live_card_and_combat_settings(self):
         from src.look.advanced import sections
-        from src.look.desk_meta import regular
-        grouped = {}
-        for name, task, keys in sections('旅馆', {'HotelTask': self.hotel}):
-            self.assertIs(task, self.hotel)
-            grouped[name] = keys
+        from src.look.desk_meta import regular, task_advanced_sections
+        grouped = {name: list(keys) for name, keys in task_advanced_sections(self.hotel)}
         self.assertEqual(grouped['选人和登记'], ['旅馆自动选人', '旅馆目标阵容', '配队推荐', '选人后自动登记'])
         self.assertEqual(grouped['选牌和支援'], ['旅馆智能选卡', '自动刷新三选一', '伤害类型偏向', '优先牌名',
                                                 '自动放支援技', '支援技顺序'])
@@ -633,6 +630,21 @@ class DeskTests(unittest.TestCase):
         self.assertCountEqual(actual + regular(self.hotel), [
             *[k for k in self.hotel.default_config if not k.startswith('_') and k not in ('高级设置', 'X（降低档数）')],
             '配队推荐'])
+        # 全局通用设置不再包含旅馆私有项
+        global_keys = [k for _, task, keys in sections('通用', {'HotelTask': self.hotel})
+                       if task is self.hotel for k in keys]
+        self.assertEqual(global_keys, [])
+        # 打开旅馆任务页默认收起高级设置，点击展开后显示全部 14 项（含配队推荐）
+        self.pick(self.hotel)
+        clock.settle()
+        body = self.desk.cards.body
+        self.assertIsNotNone(body.advanced_toggle)
+        self.assertFalse(body.advanced_open)
+        self.assertEqual(body.advanced_fields, [])
+        body.advanced_toggle.click()
+        clock.settle()
+        self.assertTrue(body.advanced_open)
+        self.assertCountEqual([f.key for f in body.advanced_fields], actual)
 
     def test_replacing_a_partial_page_and_rolling_back_cancel_work(self):
         from shiboken6 import isValid
@@ -854,14 +866,17 @@ class DeskTests(unittest.TestCase):
         clock.settle()
         fields = {f.key: f for f in self.desk.cards.body.fields}
         names = ['阿斯特丽德', '馨西亚二世', '咯噔队长', '汀思黎']
-        from src.look.advanced import Group, sections
         self.assertNotIn(gift.SKIP, fields)
-        _, owner, keys = next(row for row in sections('日常', {'DailyUnifiedTask': self.daily}) if gift.SKIP in row[2])
-        group = Group(owner, keys, lambda _: None, self.win)
-        group.show()
+        body = self.desk.cards.body
+        self.assertIsNotNone(body.advanced_toggle)
+        self.assertFalse(body.advanced_open)
+        body.toggle_advanced(True)
+        clock.settle()
+        adv_fields = {f.key: f for f in body.advanced_fields}
+        self.assertIn(gift.SKIP, adv_fields)
         for key in (gift.ONLY, gift.SKIP):
             if key == gift.SKIP:
-                fields = {f.key: f for f in group.fields}
+                fields = adv_fields
             field = fields[key]
             editor = field.editor
             editor.options_available = names
@@ -871,7 +886,7 @@ class DeskTests(unittest.TestCase):
                     with self.subTest(key=key, count=count, size=size):
                         self.win.resize(*size)
                         self.page.setGeometry(self.win.rect().adjusted(100, 60, 0, 0))
-                        group.resize(self.win.width() - 320, group.height())
+                        body.resize(self.win.width() - 320, body.height())
                         self.app.processEvents()
                         clock.settle()
                         label, button = editor.list_label, editor.modify_button
@@ -972,11 +987,20 @@ class DeskTests(unittest.TestCase):
         self.daily.config[cp.ALLOW] = False
         self.assertIs(self.daily.config[cp.ONLY], True)
         from src import daily_extended_ui
-        from src.look.advanced import sections
-        advanced = [k for _, task, group in sections('日常', {'DailyUnifiedTask': self.daily})
-                    if task is self.daily for k in group]
+        from src.look.desk_meta import task_advanced_keys
+        advanced = task_advanced_keys(self.daily, '自动历练')
         self.assertIn(cp.ONLY, advanced)
         self.assertIn(cp.TRAIN_PREVIEW_KEY, advanced)
+        self.desk.board.open(tile)
+        clock.settle()
+        body = self.desk.cards.body
+        self.assertIsNotNone(body.advanced_toggle)
+        self.assertFalse(body.advanced_open)
+        body.toggle_advanced(True)
+        clock.settle()
+        adv_keys = [f.key for f in body.advanced_fields]
+        self.assertIn(cp.ONLY, adv_keys)
+        self.assertIn(cp.TRAIN_PREVIEW_KEY, adv_keys)
         for keys in (tile.keys, tile.every):
             shown = daily_extended_ui.sheet_field_keys(self.daily, desk.shown(self.daily, keys))
             self.assertIn(cp.GOAL, shown)
@@ -2010,9 +2034,9 @@ class DeskTests(unittest.TestCase):
         clock.settle()
 
     def helpers(self):
-        from src.tasks.AssistTask import AxisTask, CombatAssist, StoryAssist, TravelAssist
+        from src.tasks.AssistTask import AxisTask, CombatAssist, NearbyAssist, StoryAssist, TravelAssist
         executor = self.daily.executor
-        for kind in (AxisTask, CombatAssist, StoryAssist, TravelAssist):
+        for kind in (AxisTask, CombatAssist, StoryAssist, TravelAssist, NearbyAssist):
             task = kind(executor=executor, app=None)
             task.load_config()
             task._enabled = False
@@ -2042,6 +2066,14 @@ class DeskTests(unittest.TestCase):
         clock.settle()
         self.assertIsNone(self.desk.task)
         self.assertTrue(self.desk.shelf.isVisible())
+
+    def test_nearby_helper_opens_its_choices(self):
+        tile = self.helpers()['NearbyAssist']
+        self.assertEqual((tile.options, tile.deep), ([], True))
+        self.assertFalse(tile.task.enabled)
+        tile.click(tile.rect().center())
+        clock.settle()
+        self.assertIs(self.desk.task, tile.task)
 
     def test_helpers_switch(self):
         rows = self.helpers()
@@ -2084,7 +2116,7 @@ class DeskTests(unittest.TestCase):
             button.click()
             stop.assert_called_once_with(self.single)
             self.single._enabled = False
-        _, owner, _ = next(sections('战斗', {name: row.task for name, row in rows.items()}))
+        _, owner, _ = next(sections('通用', {name: row.task for name, row in rows.items()}))
         field = Actions(owner, self.win)
         field.resize(680, 104)
         field.show()
@@ -2131,3 +2163,240 @@ class DeskTests(unittest.TestCase):
         b.show()
         clock.settle()
         self.assertEqual(link.text, '另一套')
+
+    def test_global_advanced_keeps_only_cross_task_settings(self):
+        from src.look.advanced import Advanced, CATEGORIES, sections
+        from src.look.desk_meta import task_advanced_keys
+        self.assertEqual(CATEGORIES, ('通用',))
+        tasks = {'DailyUnifiedTask': self.daily, 'HotelTask': self.hotel, 'TrainingTask': self.training}
+        self.daily.executor.get_all_tasks = lambda: list(tasks.values())
+        groups = list(sections('通用', tasks))
+        titles = [title for title, _, _ in groups]
+        self.assertEqual(titles, [
+            '自动战斗 · 不影响打轴',
+            '一键日常 · 全局运行',
+            '小地图 · 仅勾选的任务可以改为锁定玩家视角',
+        ])
+        page = Advanced(self.win)
+        self.addCleanup(page.deleteLater)
+        self.assertIsNone(page.tabs)
+        page.open()
+        self.assertNotIn(self.hotel, [t for _, t, _ in groups])
+        self.assertTrue(task_advanced_keys(self.hotel))
+
+    def test_task_page_advanced_section_collapsed_by_default_and_dynamic(self):
+        from src.tasks.ActivityTask import CoffeeTask
+        coffee = CoffeeTask(executor=self.daily.executor, app=None)
+        coffee.load_config()
+        coffee._enabled = False
+        self.daily.executor.onetime_tasks.append(coffee)
+        self.pick(coffee)
+        clock.settle()
+        body = self.desk.cards.body
+        self.assertIsNotNone(body.advanced_toggle)
+        self.assertFalse(body.advanced_open)
+        self.assertEqual(body.advanced_fields, [])
+        body.toggle_advanced(True)
+        clock.settle()
+        self.assertEqual([f.key for f in body.advanced_fields], ['当前关为末关', '总超时（秒）'])
+        # 切换「当前关为末关」动态显示/隐藏「末关额外次数」
+        coffee.config['当前关为末关'] = True
+        body.advanced_edited('当前关为末关')
+        clock.settle()
+        self.assertIn('末关额外次数', [f.key for f in body.advanced_fields])
+        coffee.config['当前关为末关'] = False
+        body.advanced_edited('当前关为末关')
+        clock.settle()
+        self.assertNotIn('末关额外次数', [f.key for f in body.advanced_fields])
+        # 收起后清理展开控件，且实时修改保留
+        body.toggle_advanced(False)
+        clock.settle()
+        self.assertFalse(body.advanced_open)
+        self.assertEqual(body.advanced_fields, [])
+        # 旅馆高级项展开后可就地修改配置
+        self.pick(self.hotel)
+        clock.settle()
+        body = self.desk.cards.body
+        self.assertFalse(body.advanced_open)
+        body.toggle_advanced(True)
+        clock.settle()
+        four = next(f for f in body.advanced_fields if f.key == '四层速刷')
+        four.control.click()
+        clock.settle()
+        self.assertTrue(self.hotel.config['四层速刷'])
+
+    def test_small_daily_sheet_uses_more_to_open_full_page_with_advanced(self):
+        b = self.full_board()
+        d = self.desk
+        # 无高级设置的卡片小窗不显示「更多设置」
+        mail = next(t for t in b.tiles if t.key == '邮件')
+        b.open(mail)
+        clock.settle()
+        self.assertIsNotNone(d.sheet)
+        self.assertIsNone(d.sheet.all)
+        d.close_sheet(True)
+        clock.settle()
+        # 有高级设置的小窗显示「更多设置」，点击展开整页时直接展开高级设置
+        for key in ('自动重案回顾', '红藤秘弈', '咖啡工坊', '自动悬赏', '自动刷狼人', '速清空闲行程'):
+            with self.subTest(key=key):
+                tile = next(t for t in b.tiles if t.key == key)
+                b.reveal(tile)
+                clock.settle()
+                b.open(tile)
+                clock.settle()
+                self.assertIsNotNone(d.sheet)
+                self.assertIsNotNone(d.sheet.all)
+                self.assertEqual(d.sheet.all.text, '更多设置')
+                d.sheet.all.clicked.emit()
+                clock.settle()
+                self.assertIsNone(d.sheet)
+                self.assertIs(d.came, tile)
+                self.assertIsNotNone(d.cards.body.advanced_toggle)
+                self.assertTrue(d.cards.body.advanced_open)
+                self.assertTrue(d.cards.body.advanced_fields)
+                d.fold()
+                clock.settle()
+
+    def test_helpers_more_menu_opens_combat_and_axis_advanced_pages(self):
+        rows = self.helpers()
+        d = self.desk
+        self.assertTrue(d.dots.isVisible())
+        d.menu = None
+        d.shelf.more()
+        self.assertIsNotNone(d.menu)
+        self.assertEqual([label for label, _ in d.menu.items], ['常驻战斗设置', '只打一场设置', '打轴设置'])
+        d.menu.hide()
+        # 只有高级设置的页面（常驻战斗）自动展开高级设置
+        d.page.select_task(rows['CombatAssist'].task)
+        clock.settle()
+        self.assertIs(d.task, rows['CombatAssist'].task)
+        self.assertIsNotNone(d.cards.body.advanced_toggle)
+        self.assertTrue(d.cards.body.advanced_open)
+        self.assertTrue(d.cards.body.advanced_fields)
+        # 打轴设置含常用项，直接打开时高级设置默认收起
+        d.page.select_task(rows['AxisTask'].task)
+        clock.settle()
+        self.assertIs(d.task, rows['AxisTask'].task)
+        self.assertIsNotNone(d.cards.body.advanced_toggle)
+        self.assertFalse(d.cards.body.advanced_open)
+        # 没有高级设置的辅助项依然停留在「辅助」页
+        for name in ('StoryAssist', 'TravelAssist'):
+            with self.subTest(task=name):
+                d.page.detail.show_task(rows[name].task, True)
+                clock.settle()
+                self.assertIsNone(d.task)
+                self.assertTrue(d.shelf.isVisible())
+
+    def test_axis_program_mode_keeps_defense_keys_in_one_place(self):
+        from src import combat_preferences as prefs
+        from src.tasks.AxisTask import PROGRAM, SELF, WHO
+        rows = self.helpers()
+        axis = rows['AxisTask'].task
+        d = self.desk
+        d.page.select_task(axis)
+        clock.settle()
+        body = d.cards.body
+        self.assertEqual(axis.config[WHO], SELF)
+        self.assertNotIn(prefs.PARRY, [f.key for f in body.fields])
+        self.assertNotIn(prefs.DODGE, [f.key for f in body.fields])
+        body.toggle_advanced(True)
+        clock.settle()
+        self.assertIn(prefs.PARRY, [f.key for f in body.advanced_fields])
+        self.assertIn(prefs.DODGE, [f.key for f in body.advanced_fields])
+        who = next(f for f in body.fields if f.key == WHO)
+        who.control.picked.emit(who.choices.index(PROGRAM))
+        clock.settle()
+        body = d.cards.body
+        ordinary = [f.key for f in body.fields]
+        advanced = [f.key for f in body.advanced_fields]
+        self.assertEqual(axis.config[WHO], PROGRAM)
+        self.assertIn(prefs.PARRY, ordinary)
+        self.assertIn(prefs.DODGE, ordinary)
+        self.assertNotIn(prefs.PARRY, advanced)
+        self.assertNotIn(prefs.DODGE, advanced)
+        self.assertEqual(ordinary.count(prefs.PARRY) + advanced.count(prefs.PARRY), 1)
+        self.assertEqual(ordinary.count(prefs.DODGE) + advanced.count(prefs.DODGE), 1)
+        parry = next(f for f in body.fields if f.key == prefs.PARRY)
+        before = axis.config[prefs.PARRY]
+        parry.control.click()
+        clock.settle()
+        self.assertEqual(axis.config[prefs.PARRY], (not before))
+        who = next(f for f in d.cards.body.fields if f.key == WHO)
+        who.control.picked.emit(who.choices.index(SELF))
+        clock.settle()
+        body = d.cards.body
+        self.assertEqual(axis.config[WHO], SELF)
+        self.assertNotIn(prefs.PARRY, [f.key for f in body.fields])
+        self.assertNotIn(prefs.DODGE, [f.key for f in body.fields])
+        self.assertIn(prefs.PARRY, [f.key for f in body.advanced_fields])
+        self.assertIn(prefs.DODGE, [f.key for f in body.advanced_fields])
+        self.assertEqual(axis.config[prefs.PARRY], (not before))
+
+    def test_advanced_toggle_keeps_original_config_keys_and_independent_values(self):
+        import json
+        from pathlib import Path
+        from ok.util.config import Config
+        from src.daily_flow.modules import gift_plan as gift
+        from src.daily_flow.modules.hotel_strategy import CFG_AUTO_REFRESH
+
+        daily_timeout, hotel_timeout = 777, 888
+        self.daily.config['总超时（秒）'] = daily_timeout
+        self.hotel.config['总超时（秒）'] = hotel_timeout
+        self.daily.config[gift.ANY] = True
+        self.hotel.config[CFG_AUTO_REFRESH] = False
+        folder = Path(Config.config_folder)
+        watched = ('DailyUnifiedTask.json', 'HotelTask.json', 'TrainingTask.json')
+
+        def snapshot():
+            files = {name: (folder / name).read_bytes() for name in watched if (folder / name).exists()}
+            memory = {
+                'daily': dict(self.daily.config),
+                'hotel': dict(self.hotel.config),
+                'training': dict(self.training.config),
+            }
+            return files, memory
+
+        before_files, before_memory = snapshot()
+        self.pick(self.hotel)
+        clock.settle()
+        body = self.desk.cards.body
+        body.toggle_advanced(True)
+        clock.settle()
+        body.toggle_advanced(False)
+        clock.settle()
+        self.pick(self.training)
+        clock.settle()
+        self.pick(self.daily)
+        clock.settle()
+        self.desk.board.open(next(t for t in self.desk.board.tiles if t.key == '每日送礼'))
+        clock.settle()
+        self.desk.close_sheet(True)
+        clock.settle()
+        after_files, after_memory = snapshot()
+        self.assertEqual(after_files, before_files)
+        self.assertEqual(after_memory, before_memory)
+
+        board = self.full_board()
+        tile = next(t for t in board.tiles if t.key == '每日送礼')
+        self.desk.unfold(tile, open_advanced=True)
+        clock.settle()
+        body = self.desk.cards.body
+        self.assertTrue(body.advanced_open)
+        any_gift = next(f for f in body.advanced_fields if f.key == gift.ANY)
+        any_gift.control.click()
+        clock.settle()
+        self.assertFalse(self.daily.config[gift.ANY])
+
+        daily_saved = json.loads((folder / 'DailyUnifiedTask.json').read_text(encoding='utf-8'))
+        hotel_saved = json.loads((folder / 'HotelTask.json').read_text(encoding='utf-8'))
+        self.assertIs(daily_saved[gift.ANY], False)
+        self.assertEqual(daily_saved['总超时（秒）'], daily_timeout)
+        self.assertEqual(hotel_saved['总超时（秒）'], hotel_timeout)
+        self.assertIs(hotel_saved[CFG_AUTO_REFRESH], False)
+        self.daily.load_config()
+        self.hotel.load_config()
+        self.assertIs(self.daily.config[gift.ANY], False)
+        self.assertEqual(self.daily.config['总超时（秒）'], daily_timeout)
+        self.assertEqual(self.hotel.config['总超时（秒）'], hotel_timeout)
+        self.assertIs(self.hotel.config[CFG_AUTO_REFRESH], False)
+        self.assertNotIn(gift.ANY, hotel_saved)

@@ -256,7 +256,7 @@ def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None
 
         def hit(key,x,y,r,b,threshold):
             nonlocal screen
-            spec = Feature('sp_auto_'+key,(x/1920,y/1080,r/1920,b/1080))
+            spec = Feature.auto(key, x, y, r, b)
             point = unique_hit(screen, features, spec, threshold)
             if not point and not recognize and key in ('settings_empty', 'settings_empty_lower'):
                 # 900p 放大后空圈会错半个像素，和键帽一样放大对齐，仍要认到空圈。
@@ -284,11 +284,10 @@ def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None
             hit, lambda: hud_key(frame, features), lambda: fight_icon.simple_mode(frame),
             tab_key=lambda: hud_key(frame, features, 'hud_tab'), hover=hover, restore=restore)
         if restore and previous is None:
-            from src.daily_flow.modules.pc_ui import read_pc
             from src.daily_flow.modules.reward_types import HOME, MENU
             if (not view or view[0] not in ('menu', 'world')
                     or hit('combat_clock', 870, 140, 999, 214, .74)
-                    or read_pc(frame, task, features, 'roam').page != (HOME if view[0] == 'world' else MENU)):
+                    or task.main_page(frame) != (HOME if view[0] == 'world' else MENU)):
                 raise _RestoreSkipped('未确认大世界或主菜单')
         changed = from_world and previous is None and (view != ('world', None) or not from_world(frame))
         guard(frame if previous else None)

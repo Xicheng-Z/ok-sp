@@ -389,6 +389,29 @@ class Helpers(Shelf):
             for read in tile.reads:
                 read()
 
+    def more(self):
+        from src.look.desk_meta import task_advanced_keys
+        desk, rows, seen_names = self.desk, [], set()
+        for tile in self.tiles:
+            host = tile.task
+            host_name = type(host).__name__
+            if host_name not in seen_names and task_advanced_keys(host):
+                seen_names.add(host_name)
+                label = {'CombatAssist': '常驻战斗设置', 'AxisTask': '打轴设置'}.get(
+                    host_name, f'{tile.name}设置')
+                rows.append((label, lambda t=host: desk.page.select_task(t)))
+            once = registry.advanced_task(host)
+            once_name = type(once).__name__ if once is not None else ''
+            if once is not None and once_name not in seen_names and task_advanced_keys(once):
+                seen_names.add(once_name)
+                label = {'CombatTask': '只打一场设置'}.get(
+                    once_name, f'{once.entry_title}设置')
+                rows.append((label, lambda t=once: desk.page.select_task(t)))
+        if not rows:
+            return
+        desk.menu = Menu(desk.dots, [label for label, _ in rows], -1, lambda i: rows[i][1]())
+        desk.menu.popup()
+
 
 class RoadBar(Segments):
     def keyPressEvent(self, event):

@@ -13,6 +13,26 @@ from src.game_start import (
 
 
 class GameStartTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == 'win32', '需要 Windows Win32 API')
+    def test_unreadable_key_state_blocks_launcher_click(self):
+        rect = (0, 0, 800, 600)
+        self.enterContext(patch('win32gui.GetForegroundWindow', return_value=16))
+        self.enterContext(patch('win32gui.GetCursorPos', return_value=(10, 10)))
+        self.enterContext(patch('src.game_start._point_belongs_to_window', return_value=True))
+        self.enterContext(patch('src.game_start._window_rect', return_value=rect))
+        self.enterContext(patch('src.game_start.time.sleep'))
+        for moves in (0, 1):
+            with (
+                self.subTest(moves=moves),
+                patch('win32api.GetAsyncKeyState', side_effect=[0]*5*moves + [OSError()]) as keys,
+                patch('win32api.SetCursorPos') as move,
+                patch('win32api.mouse_event') as click,
+            ):
+                self.assertFalse(_click_screen_point(16, (10, 10), rect=rect))
+                self.assertEqual(keys.call_count, 5*moves + 1)
+                self.assertEqual(move.call_count, moves)
+                click.assert_not_called()
+
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)

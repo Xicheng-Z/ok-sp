@@ -26,9 +26,12 @@ def floors():
         return rows
 
 
-def floor(p):
+def floor(p, *, table=None):
+    """按名称、编号和世界坐标复核楼层，批量筛选时可传入本批已读取的分类表。"""
     try:
-        entry = floors().get((p.get('name'), p.get('id')))
+        if table is None:
+            table = floors()
+        entry = table.get((p.get('name'), p.get('id')))
         if entry and dist(entry[0], tuple(p[k] for k in 'xyz')) < .1:
             return entry[1]
     except ERRORS:

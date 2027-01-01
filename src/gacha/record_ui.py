@@ -8,7 +8,7 @@ from unicodedata import normalize
 
 from src.daily_flow.ocr import UID_AREA, find, read, uid
 from src.daily_flow.template_match import Feature, unique_hit
-from src.gacha.names import STARS, closest
+from src.gacha.names import STARS, closest, confirms_reread, matches_star, strip_noise
 from src.gacha.sheets import Row
 
 POOLS = {'2001': '限时剧目', '3001': '限时独白', '1001': '固定剧目', '1002': '固定独白', '4001': '首演剧目'}   # 游戏里的叫法
@@ -22,7 +22,7 @@ STAGE_AREA, PULL_AREA = (102, 40, 240, 92), (1190, 960, 1870, 1020)     # 破幕
 BOX_AREA, FIELD_AREA = (860, 255, 1040, 312), (535, 360, 760, 400)      # 记录页的标题；正在看的卡池
 OPTION_AREA, ROW = (535, 418, 760, 672), 442     # 下拉框展开后的五个卡池，最后一个只露出上半截；第一个的中线，往下每隔 52 一个
 HEAD_AREA, BUSY_AREA = (1250, 460, 1430, 497), (845, 455, 1075, 512)    # 表头「破幕时间」；「网络繁忙」的提示
-ICON = Feature('sp_auto_gacha_record', (200/1920, 950/1080, 800/1920, 1025/1080))
+ICON = Feature.auto('gacha_record', 200, 950, 800, 1025)
 # 表格
 LINES, TOP, STEP, HALF = 5, 526, 46.6, 15   # 每页最多 5 行，第一行的中线，行距，一行取上下各多少
 NAME, POOL, TIME, NUMBER = (624, 896), (965, 1130), (1234, 1445), (880, 781, 1040, 817)
@@ -217,17 +217,38 @@ def _ink(cell):
 
 
 def _sub_spans(columns, ink, cell):
-    """把有效列按 >1px 空白切成连续子块：[(x0, x1, y0, y1, pixels, star), ...]。"""
+    """按空列切块，合回同一字内的短笔画：[(x0, x1, y0, y1, pixels, star), ...]。"""
     import numpy as np
-    sub_breaks = np.flatnonzero(np.diff(columns) > 1)
-    bounds = [0, *(int(b)+1 for b in sub_breaks), len(columns)]
-    spans = []
-    for a, b in zip(bounds, bounds[1:]):
-        x0, x1 = int(columns[a]), int(columns[b-1])
+
+    def measure(x0, x1):
         seg = ink[:, x0:x1+1]
         rows = np.flatnonzero(seg.any(1))
-        spans.append((x0, x1, int(rows[0]), int(rows[-1]), int(seg.sum()), _star(cell[:, x0:x1+1][seg])))
+        return x0, x1, int(rows[0]), int(rows[-1]), int(seg.sum()), _star(cell[:, x0:x1+1][seg])
+
+    spans = []
+    for block in np.split(columns, np.flatnonzero(np.diff(columns) > 1)+1):
+        span = measure(int(block[0]), int(block[-1]))
+        if spans and _same_purple_glyph(spans[-1], span, ink, cell):
+            span = measure(spans.pop()[0], span[1])
+        spans.append(span)
     return spans
+
+
+def _same_purple_glyph(left, right, ink, cell):
+    # 1080p 每字占 20 列。「小」的左右点须落在竖钩高度内，不能跨空隙吞掉 UP 或点号。
+    if right[0]-left[1] > GAP or right[1]-left[0] >= 20:
+        return False
+    stroke, body = sorted((left, right), key=lambda s: s[3]-s[2])
+    # 只给高而窄的偏旁补笔画，已够一个完整字宽的紫字旁边仍按独立噪点检查。
+    bx0, bx1, top, bottom, _, star = body
+    if star != 4 or not bx1-bx0 < 12 <= bottom-top:
+        return False
+    x0, x1, y0, y1, pixels, _ = stroke
+    if not top <= y0 < y1 <= bottom or not 6 <= y1-y0 < 12 or x0 == x1 or pixels < 12:
+        return False
+    # 淡紫短笔画仍须有过半像素呈紫色，不能让整字的中位数掩盖黑、金笔画。
+    points = cell[:, x0:x1+1][ink[:, x0:x1+1]]
+    return _purple_pixels(points, 21)*2 > pixels
 
 
 def _is_dot_span(span, cell_h, expected_star):
@@ -300,11 +321,19 @@ def _name(cell):
     return (cell, star, up) if star == base_star else None
 
 
+def _purple_pixels(ink, contrast):
+    blue, green, red = ink.T
+    return int(((blue > red) & (red > green) & (blue.astype(float)-green >= contrast)).sum())
+
+
 def _star(ink):
     """按字的颜色分星级，说不清为 0。实录：黑字的红绿蓝最多差 20，紫字 56 到 79，金字 97 到 120。"""
     import numpy as np
     blue, green, red = np.median(ink, 0)
     if max(blue, green, red)-min(blue, green, red) < 40:
+        # 压缩后紫字中位色差可降到 26；须超过黑字上限，且至少一成像素仍达到原紫色门槛。
+        if blue > red > green and blue-green > 20 and _purple_pixels(ink, 40)*10 >= len(ink):
+            return 4
         return 3
     return 4 if blue > red > green else 5 if red > green > blue else 0
 
@@ -332,18 +361,23 @@ def _row(task, cell, star, up, name, time, again, raw=None):
     raw_name = re.sub(r'\s', '', normalize('NFKC', name))
     if raw_name and raw_name[-1] in '·•・-—':
         return '名字'
-    name, digits = closest(raw_name), re.sub(r'\D', '', time)
+    digits = re.sub(r'\D', '', time)
     if len(digits) != 14 or digits != re.sub(r'\D', '', again):
         return '时间'
-    if STARS.get(name, 0) not in (0, star):
+    name = closest(raw_name, star=star, strict=True) if up else strip_noise(raw_name)
+    if not matches_star(name, star):
         return '名字'
-    if name not in STARS:       # 名单里没有的名字：换个大小再读一次，一样才照着存
+    if name not in STARS:
         other_raw = re.sub(r'\s', '', normalize('NFKC', _read_text(cell, task, 2.5)))
         if not other_raw or other_raw[-1] in '·•・-—':
             return '名字'
-        other = closest(other_raw)
-        if not name or other != name:
-            return '名字'
+        if raw_name == other_raw:
+            name = raw_name  # 新名字可能恰好是旧名字的前缀，保留两次一致的原文。
+        else:
+            other_exact = strip_noise(other_raw)
+            if up or not confirms_reread(raw_name, other_exact, star):
+                return '名字'
+            name = other_exact
         if up and raw is not None:
             # 无法仅凭原格更长字符串区分「真实 UP 末字漏读」与「非 UP 金色末字误擦」；
             # 已知名字的严格前缀或原格命中已知名字一律拒认，绝不静默将 UP 改判为非 UP。

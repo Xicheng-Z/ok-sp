@@ -49,6 +49,7 @@ class WindowsStartupBindingTest(unittest.TestCase):
             self.assertEqual(config["windows"]["capture_method"], ["WGC"])
             self.assertEqual(config["windows"]["interaction"], [windows.地产前台键鼠, windows.后台PostMessage, windows.后台WindowPos])
             self.assertFalse(config["windows"]["start_exe"])
+            self.assertTrue(config["child_session"])
             self.assertTrue(config["oksp_start_from_ui"])
             self.assertIn(["src.tasks.TrainingTask", "TrainingTask"], config["onetime_tasks"])
         finally:
@@ -134,6 +135,19 @@ class GameDeviceStartTest(unittest.TestCase):
             login.assert_called_once_with(executor.interaction, task, already_running=True, background=True)
         executor.interaction.capture.hwnd_window.bring_to_front.assert_not_called()
         executor.interaction.foreground_input.assert_not_called()
+
+    def test_global_background_login_takes_priority_over_following_task(self):
+        from src.tasks.LauncherTask import LauncherTask
+        following = Mock(enabled=True)
+        executor = Mock(lock=threading.Lock(), paused=False, onetime_task_queue=[following])
+        task = LauncherTask(executor, SimpleNamespace(start_controller=self.ctrl))
+        task._enabled = True
+        executor.interaction.post_enabled.return_value = True
+        with patch('src.tasks.LauncherTask.enter_game') as login:
+            task.run()
+        login.assert_called_once_with(executor.interaction, task, already_running=True, background=True)
+        following.wants_background.assert_not_called()
+        executor.interaction.capture.hwnd_window.bring_to_front.assert_not_called()
 
     def test_login_task_uses_connection_result_and_blocks_daily_on_failure(self):
         from src.tasks.LauncherTask import LauncherTask

@@ -231,8 +231,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
         if speedrun_state != 'quit_sent' or speedrun_confirmed:  # 只有四层速刷刚点了「退出战斗」，才等着确认它
             hotel_special.check_settlement(frame, task)
         def hit(key, x, y, r, b, threshold=.90, **part):
-            spec = Feature('sp_auto_'+key, (x/1920, y/1080, r/1920, b/1080))
-            return unique_hit(frame, features, spec, threshold, **part)
+            return unique_hit(frame, features, Feature.auto(key, x, y, r, b), threshold, **part)
         return frame, hit
 
     run = HotelProgress()

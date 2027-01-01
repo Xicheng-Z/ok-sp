@@ -81,6 +81,31 @@ class PopupTests(unittest.TestCase):
         from PySide6.QtCore import QPoint, QRect
         return QRect(widget.mapTo(self.win, QPoint()), widget.size())
 
+    def test_child_start_remember_only_after_accepting_same_selection(self):
+        from PySide6.QtWidgets import QWidget, QCheckBox
+        from ok.ui.qt.kit.dialogs import Dialog
+        from src.child_session_runtime import _confirm_child_start
+        tab = QWidget(self.win)
+        tab.settings = {}
+        rows = [('Run', 'QQNT', 'QQ.exe')]
+        def choose(dialog):
+            box = dialog.findChild(QCheckBox)
+            self.assertEqual(box.text(), '下次不再提示')
+            self.assertFalse(box.isChecked())
+            box.click()
+            return accepted
+        with patch.object(Dialog, 'exec', autospec=True, side_effect=choose) as show:
+            accepted = False
+            self.assertFalse(_confirm_child_start(tab, rows, '测试'))
+            self.assertFalse(tab.settings)
+            accepted = True
+            self.assertTrue(_confirm_child_start(tab, rows, '测试'))
+            self.assertTrue(_confirm_child_start(tab, rows, '测试'))
+            self.assertEqual(show.call_count, 2)
+            accepted = False
+            self.assertFalse(_confirm_child_start(tab, [('Run', 'Weixin', 'Weixin.exe')], '测试'))
+            self.assertEqual(show.call_count, 3)
+
     def test_mode_switch_updates_only_its_own_advanced_setting(self):
         from types import SimpleNamespace as NS
         from ok import og
@@ -134,6 +159,15 @@ class PopupTests(unittest.TestCase):
             group.set_options([('子会话', '原有输入', None)], 0)
             self.assertTrue(front.input_setting.isHidden())
             self.assertEqual(front.description_label.text(), '原有输入')
+            card._interaction_names = ['ChildSession']
+            group.set_options([('ChildSession', '', None)], 0)
+            self.assertIn('前台键鼠', front.title_label.text())
+            self.assertIn('WGC', front.description_label.text())
+            self.assertTrue(front.input_setting.isHidden())
+            card._interaction_names = [item[0] for item in options]
+            group.set_options(options, 2)
+            self.assertIn('PostMessage', group.cards[1].title_label.text())
+            self.assertIn('WindowPos', group.cards[2].title_label.text())
             group.set_options([], 0)
             self.assertEqual(group.cards, [])
 

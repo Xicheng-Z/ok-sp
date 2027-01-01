@@ -14,6 +14,27 @@ from src.resolution import normalize_frame
 from tests.test_harvest_walk import City
 
 
+class MaterialFilterTests(TestCase):
+    def test_missing_table_is_retried_next_batch_and_equal_distance_keeps_input_order(self):
+        material = '可回收白砂'
+        point = dict(name=material, id='1', x=0, y=0, z=900, u=0, v=0)
+        lower = dict(point, id='2', z=800)
+        refs = [dict(u=1, v=0, z=z) for z in (0, 0, 0, 900, 900, 900)]
+        table = {(material, '1'): ((0, 0, 900), 'ground'), (material, '2'): ((0, 0, 800), 'roof')}
+        with (patch.object(hr.harvest_nav, 'floors', side_effect=[FileNotFoundError, table]) as load,
+              patch.object(hr.harvest_materials, 'materials', return_value={'其他': refs}) as materials):
+            self.assertEqual(hr.visible_materials(material, [point, lower]), [lower])
+            self.assertEqual(hr.visible_materials(material, [point, lower]), [point])
+            self.assertEqual(load.call_count, 2)
+            materials.assert_called_once_with()
+
+    def test_distance_includes_height_and_keeps_exact_boundary(self):
+        a = dict(x=3000, y=0, z=4000)
+        b = dict(a, z=4001)
+        ports = [(dict(x=0, y=0, z=0), None)]
+        self.assertEqual(hr.near_targets('金枝槲寄生', [a, b], ports, 50), [a])
+
+
 @skipUnless(hr.atlas_points.ROOT.is_dir(), '未安装本地资料')
 class AutoTests(TestCase):
     def setUp(self):

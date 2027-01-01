@@ -140,11 +140,10 @@ def respect_remote_desktop_focus(app) -> None:
 
 
 def connect_child_session():
-    """--child-session：与普通入口相同的配置，另加子会话。OK 会把 ChildSession 列在 WGC 之后供切换。"""
+    """普通窗口提供原生子会话页。OK 会把 ChildSession 列在 WGC 之后供切换。"""
     from src.config import child_session_config
     config = game_config()
     config['child_session'] = child_session_config()
-    config['windows']['start_exe'] = True
     return config
 
 
@@ -1192,7 +1191,13 @@ def install_game_start(app):
     controller = app.start_controller
     if getattr(controller, '_oksp_ui_start', False):
         return
+    # 桌面由 LauncherTask 在核实窗口和画面后调窗，不能让 OK 在入队前执行 --resize。
+    controller._oksp_resize = controller.resize_to_requested_size
+    controller.resize_to_requested_size = lambda: None
+    controller.start_exe = False
+    from src.start_queue import install_full_start
     if app.config.get('child_session'):
+        # 直接调用 start_device 的入口也要按当前截图方式分流，保留宿主标题识别和调窗保护。
         native_start = controller.start_device
 
         def start_device(initial_refresh_done=False):
@@ -1202,13 +1207,9 @@ def install_game_start(app):
             return _start_game_device(controller, initial_refresh_done=initial_refresh_done)
 
         controller.start_device = start_device
+        install_full_start(controller, _use_child_backend)
     else:
-        # OK 3.0.26 在启动任务入队前就会执行 --resize。留给核实过窗口和画面的启动任务调用。
-        controller._oksp_resize = controller.resize_to_requested_size
-        controller.resize_to_requested_size = lambda: None
-    controller.start_exe = bool(app.config.get('child_session'))
-    from src.start_queue import install_full_start
-    install_full_start(controller)
+        install_full_start(controller)
     controller._oksp_ui_start = True
 
 

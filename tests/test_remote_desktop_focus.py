@@ -14,6 +14,32 @@ except ImportError as error:
 
 
 class RemoteDesktopFocusTests(unittest.TestCase):
+    def test_remote_pause_and_resume_keep_host_policy_separate_from_child(self):
+        from src.daily_flow.window_retry import INTERRUPTIONS, WindowRetry, blocked
+        INTERRUPTIONS.clear()
+        self.addCleanup(INTERRUPTIONS.clear)
+        app = self.app()
+        dm = app.device_manager
+        host = dm.hwnd_window
+        windows.respect_remote_desktop_focus(app)
+        dm.hwnd_window = object.__new__(ChildSessionWindow)
+        windows.respect_remote_desktop_focus(app)
+        self.assertNotIn('_should_keep_on_top', vars(dm.hwnd_window))
+        dm.hwnd_window = host
+        now = 0.
+
+        def sleep(seconds):
+            nonlocal now
+            self.assertFalse(host._should_keep_on_top())
+            now += seconds
+
+        task = SimpleNamespace(sleep=sleep, info_set=Mock())
+        dm.executor.current_task = task
+        retry = WindowRetry(task, clock=lambda: now)
+        retry.pause(blocked('切窗', probe=lambda: '失焦' if now < 1 else None))
+        self.assertEqual(now, 3.)
+        self.assertFalse(host._should_keep_on_top())
+
     def app(self, *, remote=True, headless=False):
         executor = SimpleNamespace(paused=False, current_task=None, current_job=None)
         window = object.__new__(HwndWindow)

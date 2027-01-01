@@ -5,8 +5,8 @@ from src.daily_flow import mode_prompt
 from src.daily_flow.modules.reward_ui import HOME, MENU
 
 
-def background_clicks(task):
-    interaction = getattr(getattr(task, 'executor', None), 'interaction', None)
+def background_clicks(interaction) -> bool:
+    """当前交互对象是否启用全局后台点击，不含任务自己的后台开关。"""
     return getattr(interaction, 'post_enabled', lambda: False)() is True
 
 
@@ -40,3 +40,9 @@ class BaseSPTask(BaseTask):
     def in_menu(self, frame=None, mode='roam'):
         """判断当前帧是否在主菜单第一页。"""
         return self.main_page(frame, mode) == MENU
+
+    def exit_after_task_enabled(self) -> bool:
+        """检查任务、执行器或任务配置中是否启用了「完成后退出」。"""
+        return bool(getattr(self, 'exit_after_task', False)
+                    or getattr(self.executor, 'exit_after_task', False)
+                    or getattr(self, 'config', {}).get('Exit After Task'))

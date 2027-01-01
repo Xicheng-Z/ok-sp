@@ -174,10 +174,9 @@ def frame_hit(frame, features):
     from src.daily_flow.template_match import Feature, unique_hit
 
     def hit(name, x, y, r, b, threshold=.90, scale=1.0):
-        feature = Feature('sp_auto_'+name, (x/1920, y/1080, r/1920, b/1080))
         if scale not in PROMPT_SCALES:
             return None
-        return unique_hit(frame, features, feature, threshold, scale=scale)
+        return unique_hit(frame, features, Feature.auto(name, x, y, r, b), threshold, scale=scale)
 
     def score(name, x, y, r, b):
         """搜索区内最高匹配分。只供两种样式互相比较，不能单独当作命中。"""

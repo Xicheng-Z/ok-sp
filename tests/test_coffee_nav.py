@@ -134,6 +134,57 @@ class CoffeeNavTests(unittest.TestCase):
             with self.subTest(words=words):
                 self.assertEqual(pages(frame, words), (None, ['unknown']*3))
 
+    def test_scaled_key_on_bright_background_enters_only_for_coffee_prompt(self):
+        """亮银色背景叠加 4K 缩放（约 0.88～0.90 倍）时，整块 F 键与提示条都可能低于模板门槛。"""
+        import cv2
+        from pathlib import Path
+        from types import SimpleNamespace as NS
+        from src.daily_flow.modules.coffee import Player
+
+        path = Path(__file__).resolve().parents[1]/'assets/templates/sp_auto_coffee_enter_key_1920x1080_924_546.png'
+        key = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
+        inner = key[nav.KEY_INNER_ROWS, nav.KEY_INNER_COLS]
+
+        def make_frame(scale, *, bright_bar=True):
+            frame = np.full((1080, 1920, 3), 60, np.uint8)
+            # 模拟门口亮银色背景覆盖 F 键与提示条区域（整帧全白会触发 error_dialog）
+            frame[520:610, 895:1175] = 230
+            scaled = cv2.resize(inner, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+            h, w = scaled.shape[:2]
+            top, left = 563 - h // 2, 944 - w // 2
+            frame[top:top+h, left:left+w] = scaled
+            if not bright_bar:
+                frame[540:590, 1005:1165] = 80
+            return frame
+
+        # 仅保留 HUD，模拟整块 coffee_enter_key (<0.78) 与 coffee_enter_hint (<0.85) 均未过线
+        def hit(name, x, y, r, b, threshold=.9):
+            return (335, 55) if name == 'hud_h' else None
+
+        def run(frame, words):
+            features = NS(get_feature_by_name=lambda img, name: NS(mat=key) if name == 'sp_auto_coffee_enter_key' else None)
+            ocr = None if words is None else (lambda **_: [NS(name=w) for w in words])
+            task = NS(executor=NS(feature_set=features), ocr=ocr)
+            player = Player()
+            return (nav.enter_prompt(frame, task, hit), nav.step(frame, task, hit),
+                    [player.step(frame, task, hit)['page'] for _ in range(3)])
+
+        for scale in (.88, .90):
+            with self.subTest(scale=scale):
+                frame = make_frame(scale)
+                point, action, pages = run(frame, ('咖啡工坊',))
+                self.assertIsNotNone(point)
+                self.assertTrue(nav.KEY_BOX[0] <= point[0] < nav.KEY_BOX[2]
+                                and nav.KEY_BOX[1] <= point[1] < nav.KEY_BOX[3])
+                self.assertEqual(action, ('ready', None))
+                self.assertEqual(pages, ['transition', 'enter', 'unknown'])
+                # 普通大世界 F 交互提示、OCR 读空/无 OCR 或无亮提示条均严格拦截
+                for bad_words in (('拾取',), ('对话',), ('红藤秘弈',), (), None):
+                    with self.subTest(bad_words=bad_words):
+                        self.assertEqual(run(frame, bad_words), (None, None, ['unknown']*3))
+                self.assertEqual(run(make_frame(scale, bright_bar=False), ('咖啡工坊',)),
+                                 (None, None, ['unknown']*3))
+
     def test_counter_tracks_vertical_camera_shift_but_never_a_different_column(self):
         for suffix, x, y in [('',841,310), ('_near',822,288), ('',839,420)]:
             label = 'coffee_nav_counter'+suffix

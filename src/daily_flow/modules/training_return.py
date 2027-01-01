@@ -122,8 +122,7 @@ def back(task, native, lease, gateway, target, *, keep_menu=False, home_only=Fal
             raise RuntimeError('历练返回时画面尺寸变化')
 
         def hit(name, x, y, r, b, threshold=.90):
-            spec = Feature('sp_auto_'+name, (x/1920, y/1080, r/1920, b/1080))
-            return unique_hit(frame, features, spec, threshold)
+            return unique_hit(frame, features, Feature.auto(name, x, y, r, b), threshold)
 
         view = recognize(frame, task, features, hit)
         guard()

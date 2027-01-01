@@ -213,9 +213,7 @@ class VineTask(_ActivityTask):
             vine_shop.NEEDS if self.config.get(vine_shop.OPTION) is True else ())]
         self.vine_cut_short, self.vine_free, self.vine_claimed = False, '', ''
         super().run()
-        if self.vine_cut_short and (getattr(self, 'exit_after_task', False)
-                                    or getattr(self.executor, 'exit_after_task', False)
-                                    or self.config.get('Exit After Task')):
+        if self.vine_cut_short and self.exit_after_task_enabled():
             # 正常返回会让 OK 按「完成后退出」关闭游戏。到时或停滞时牌局没有打完，与战斗任务一样改为停用任务；
             # 结果已经显示，正常打完时仍会退出。
             from ok.task.exceptions import TaskDisabledException

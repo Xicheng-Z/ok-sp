@@ -7,6 +7,12 @@ class Feature:
     name: str
     region: tuple[float, float, float, float]  # x0,y0,x1,y1
 
+    @classmethod
+    def auto(cls, name: str, left: float, top: float, right: float, bottom: float) -> 'Feature':
+        """给短名加 sp_auto_ 前缀，将 1920×1080 的搜索区域换成 OK 的相对坐标。"""
+        return cls('sp_auto_' + name, (left / 1920, top / 1080, right / 1920, bottom / 1080))
+
+
 def valid_point(point):
     return (isinstance(point, tuple) and len(point) == 2
             and all(type(v) is int for v in point)

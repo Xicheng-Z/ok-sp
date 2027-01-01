@@ -90,6 +90,8 @@ def describe_interactions(window):
             QTimer.singleShot(0, card, card.reposition)
 
     def described(options, current=0):
+        if len(options) == 1 and getattr(card, '_interaction_names', None) == ['ChildSession']:
+            options = [('子会话 · 前台键鼠', '仅操作子会话。切换到 WGC 后可选主桌面的 PostMessage 和 WindowPos。', None)]
         names[:] = [name for name, _, _ in options]
         set_options(options, current)
         refresh(current)

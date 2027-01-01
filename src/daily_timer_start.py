@@ -138,6 +138,9 @@ def reason(runtime):
     try:
         if problem := blocked():
             return problem
+        from src.config import host_input_ready
+        if not host_input_ready(getattr(runtime, "device_manager", None)):
+            return BUSY
         task = runtime.get_onetime_task(timer.TASK)
         if task.first_run_alert and not task.config.get('_first_run_alert'):
             return '请先手动运行一次一键日常，确认首次提示。'
@@ -219,6 +222,9 @@ def request_start(runtime, window=None, *, cold=False):
             record(plan='未能还原日常设置，请重新打开助手检查。')
 
     try:
+        from src.config import host_input_ready
+        if not host_input_ready(getattr(runtime, "device_manager", None)):
+            return record(BUSY, window)
         task = runtime.get_onetime_task(timer.TASK)
         if getattr(task, '_timed_plan', False) is True:
             return record(BUSY, window)

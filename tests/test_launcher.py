@@ -52,6 +52,12 @@ class LauncherClickTests(unittest.TestCase):
             agent._click_launcher_button(7, self.point, **kwargs)
         self.assert_no_mouse()
 
+    def test_child_rechecks_button_after_move(self):
+        self.gui.GetForegroundWindow.return_value = 7
+        with self.assertRaisesRegex(RuntimeError, "launcher or start button changed"):
+            agent._click_launcher_button(7, self.point, verify=lambda: False)
+        self.user32.mouse_event.assert_not_called()
+
     def test_already_in_front_only_checks_keys_before_move_and_down(self):
         self.gui.GetForegroundWindow.return_value = 7
         self.keys.side_effect = [set(), set()]
@@ -1121,6 +1127,14 @@ class UpdateRestartLauncherTests(unittest.TestCase):
             with self.subTest(message=message):
                 self.assertEqual(redact(message), message)
                 self.assertEqual(known_cause(message).kind, expected_kind)
+
+    def test_child_session_does_not_run_host_update_restart(self):
+        from src.tasks import LauncherTask as launcher_task_mod
+        dm = SimpleNamespace(child_session_config={'enabled': True}, _active_capture=lambda: 'ChildSession')
+        with (patch('ok.og', SimpleNamespace(device_manager=dm)),
+              patch.object(launcher_task_mod, '_start_game_device') as start):
+            launcher_task_mod.LauncherTask.run(SimpleNamespace())
+            start.assert_not_called()
 
     def test_launcher_task_restarts_once_then_enters_normally(self):
         import threading

@@ -35,8 +35,7 @@ def _read_ocr_boxes(pixels, task):
                          ('hud_tab', (1780, 966, 1895, 1027)),
                          ('obtained', (874, 182, 1046, 284)),
                          ('close_text', (814, 932, 1106, 1030))):
-            spec = Feature('sp_auto_' + key, tuple(value / size for value, size in
-                                                     zip(box, (1920, 1080, 1920, 1080))))
+            spec = Feature.auto(key, *box)
             try:
                 if unique_hit(pixels, features, spec, 0.82):
                     return 'game', ()

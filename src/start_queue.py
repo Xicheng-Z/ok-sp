@@ -60,14 +60,26 @@ def paused_holder(executor):
             and (current in getattr(executor, 'onetime_tasks', ()) or getattr(current, 'live_assist', False)))
 
 
-def install_full_start(controller):
+def install_full_start(controller, use_child_backend=None):
     """只替换这个启动控制器实例的 _do_start；OK 内部逻辑变化时 tests/test_start_queue.py 会失败。"""
     native = controller._do_start
+
+    def start(task, exit_after):
+        from ok import og
+        if use_child_backend is None or not use_child_backend(og.device_manager):
+            return native(task, exit_after)
+        # 仅本次子会话启动由 OK 调用 start_device，失败或取消也要还原桌面默认值。
+        previous = controller.start_exe
+        controller.start_exe = True
+        try:
+            return native(task, exit_after)
+        finally:
+            controller.start_exe = previous
 
     def _do_start(task=None, exit_after=False):
         from ok import og
         if task is None or isinstance(task, int) or onetime_active(getattr(og, 'executor', None)):
-            return native(task, exit_after)
+            return start(task, exit_after)
         # 任务已在 OK 的待启动列表里。不带任务执行完整启动，OK 在最后启用列表里的任务；取消过的不在其中。
         mark = controller._mark_task_enabled
 
@@ -77,7 +89,7 @@ def install_full_start(controller):
             mark(enabled)
         controller._mark_task_enabled = mark_enabled
         try:
-            return native(None, False)
+            return start(None, False)
         finally:
             controller._mark_task_enabled = mark
     controller._do_start = _do_start

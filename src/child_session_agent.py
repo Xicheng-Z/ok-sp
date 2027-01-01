@@ -291,22 +291,29 @@ def _manual_pressed(agent, extra=()):
     return _pressed_vks() - set(getattr(agent, "_ok_owned_vk", set())) - set(extra)
 
 
-def _latch_if_unsafe(agent, result):
+def _latch_if_unsafe(agent, result, *, sizing=False):
     down = set(result.get("down") or [])
     result['aim_watched'] = getattr(agent, '_ok_aim_player', None) is not None
-    if _aim_taken(agent) or F10_VK in down or not result.get("exists") or not result.get("foreground"):
+    manual = _aim_taken(agent) or (sizing and bool(down))
+    # 刚启动时启动器可能还在前面。调窗探测不发送输入，也不能清除已有停止记录。
+    lost_focus = not result.get("exists") or not result.get("foreground")
+    if F10_VK in down or manual or (not sizing and lost_focus):
+        if not getattr(agent, '_ok_stop_latch', False):
+            agent._ok_stop_reason = ('F10' if F10_VK in down else 'manual' if manual else
+                                     'missing' if not result.get('exists') else 'focus')
         agent._ok_stop_latch = True
     result["safety_stop"] = bool(getattr(agent, "_ok_stop_latch", False))
+    result['stop_reason'] = getattr(agent, '_ok_stop_reason', None) if result['safety_stop'] else None
 
 
-def _agent_probe(agent, req):
+def _agent_probe(agent, req, *, sizing=False):
     """Read-only session state; never activates a window or sends input."""
     import psutil
     import win32api
     import win32gui
     import win32process
     hwnd = int(agent.window.hwnd or 0)
-    result = {"agent_pid": os.getpid(), "session": int(agent.session), "window_binding": True,
+    result = {"agent_pid": os.getpid(), "session": int(agent.session), "window_binding": True, "loading_probe": True,
               "elevated": bool(agent.elevated), "exists": False, "hwnd": hwnd,
               "title": "", "width": 0, "height": 0, "visible": False, "iconic": False,
               "foreground": False, "foreground_hwnd": int(win32gui.GetForegroundWindow() or 0),
@@ -342,7 +349,7 @@ def _agent_probe(agent, req):
         result["match_count"] = -1
     try:
         if not hwnd or not win32gui.IsWindow(hwnd):
-            _latch_if_unsafe(agent, result)
+            _latch_if_unsafe(agent, result, sizing=sizing)
             return result
         visible = bool(win32gui.IsWindowVisible(hwnd))
         iconic = bool(win32gui.IsIconic(hwnd))
@@ -383,7 +390,11 @@ def _agent_probe(agent, req):
     except Exception as exc:
         result["exists"] = False
         result["error"] = f"probe failed: {exc}"
-    _latch_if_unsafe(agent, result)
+    if req.get('loading') and result['exists'] and not result['foreground']:
+        front = result['foreground_hwnd']
+        result['launcher_in_front'] = bool(front and any(
+            item[0] == front for item in _visible_launcher_entries(win32gui)))
+    _latch_if_unsafe(agent, result, sizing=sizing)
     return result
 
 
@@ -528,7 +539,7 @@ def _focus_launcher_window(hwnd, win32gui, win_err):
         _check_launcher_keys()
 
 
-def _click_launcher_button(hwnd, point, *, before_down=None):
+def _click_launcher_button(hwnd, point, *, before_down=None, verify=None):
     import win32api
     import win32gui
 
@@ -563,6 +574,8 @@ def _click_launcher_button(hwnd, point, *, before_down=None):
     time.sleep(0.15)
     if before_down is not None and not before_down():
         return
+    if verify is not None and not verify():
+        raise RuntimeError("launcher or start button changed before click")
     try:
         cursor = tuple(win32gui.GetCursorPos())
     except win_err as exc:
@@ -655,7 +668,13 @@ def _launcher_control_on_sta(invoke=False, expected_edition=None, expected_hwnd=
         point = _launcher_button_center(rect)
         result["point"] = [point[0], point[1]]
         try:
-            _click_launcher_button(hwnd, point)
+            def still_startable():
+                current = _launcher_control_on_sta(False, expected_edition, hwnd)
+                return (current.get("startable") and current.get("rect") == result["rect"]
+                        and current.get("launcher_path") == exe_path
+                        and bool(button.GetCurrentPropertyValue(uia_module.UIA_IsEnabledPropertyId)))
+
+            _click_launcher_button(hwnd, point, verify=still_startable)
             result["invoked"] = True
             result["method"] = "guarded_mouse_click"
             return result
@@ -779,6 +798,86 @@ def _install_game_window_title(agent_server):
         except Exception:
             return False
     Window._matches = matches
+
+
+def _wait_game_size(agent, hwnd, pid, size, *, fullscreen=False):
+    """等待游戏处理尺寸变化，连续确认客户区，换窗时立即停止。"""
+    import win32gui
+    import win32process
+    deadline = time.monotonic() + 2.5
+    stable = None
+    actual = None
+    while time.monotonic() < deadline:
+        if not agent.window._matches(hwnd) or win32process.GetWindowThreadProcessId(hwnd)[1] != pid:
+            return {'ok': False, 'reason': 'window changed'}
+        if (_manual_pressed(agent) or getattr(agent, '_ok_stop_latch', False) is True):
+            agent._ok_stop_latch = True
+            return {'ok': False, 'reason': 'manual stop'}
+        actual = win32gui.GetClientRect(hwnd)[2:]
+        if actual == size and (not fullscreen or win32gui.ClientToScreen(hwnd, (0, 0)) == (0, 0)):
+            if stable is None:
+                stable = time.monotonic()
+            elif time.monotonic() - stable >= .3:
+                return {'ok': True, 'actual': actual}
+        else:
+            stable = None
+        time.sleep(.1)
+    return {'ok': False, 'reason': 'size timeout', 'actual': actual}
+
+
+def _resize_game(agent, req):
+    """只调刚确认的唯一游戏窗口。无边框铺满和退出前恢复不需要抢前台。"""
+    import win32api
+    import win32con
+    import win32gui
+    import win32process
+    from ok.util.win32_window import resize_window
+    from src.resolution import CHILD_DESKTOPS, CHILD_SIZES
+
+    fullscreen = req.get('fullscreen') is True
+    screen = win32api.GetSystemMetrics(0), win32api.GetSystemMetrics(1)
+    if fullscreen and screen not in CHILD_DESKTOPS.values():
+        return {'ok': False}
+    size = screen if fullscreen else CHILD_SIZES.get(req.get('size'))
+    probe = _agent_probe(agent, {}, sizing=True)
+    hwnd = probe['hwnd']
+    if (not size or not probe['exists'] or not probe['visible'] or probe['iconic']
+            or probe['safety_stop'] or _manual_pressed(agent)
+            or (not fullscreen and not probe['foreground'])
+            or probe['match_count'] != 1 or not probe['target_matches_spec']
+            or probe['game_pid'] <= 0
+            or probe['game_age'] is None or not 0 <= probe['game_age'] <= 120
+            or req.get('expected_window') != {k: probe[k] for k in ('hwnd', 'game_pid', 'width', 'height')}):
+        return {'ok': False, 'reason': 'window or input guard', 'actual': (probe['width'], probe['height'])}
+    left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+    width = size[0] + right - left - probe['width']
+    height = size[1] + bottom - top - probe['height']
+    if ((not fullscreen and (width > screen[0] or height > screen[1]))
+            or not agent.window._matches(hwnd) or win32process.GetWindowThreadProcessId(hwnd)[1] != probe['game_pid']):
+        return {'ok': False, 'reason': 'window changed or insufficient space'}
+    if win32gui.GetWindowPlacement(hwnd)[1] == win32con.SW_SHOWMAXIMIZED:
+        return {'ok': False, 'reason': 'maximized'}
+    if fullscreen:
+        # 只改本次新窗口的样式，不发送切换快捷键，不写游戏配置。
+        style = win32gui.GetWindowLong(hwnd, win32con.GWL_STYLE)
+        borderless = style & ~(win32con.WS_CAPTION | win32con.WS_THICKFRAME)
+        flags = win32con.SWP_FRAMECHANGED | win32con.SWP_NOACTIVATE | win32con.SWP_NOZORDER
+        applied = False
+        try:
+            if style != borderless:
+                win32gui.SetWindowLong(hwnd, win32con.GWL_STYLE, borderless)
+            win32gui.SetWindowPos(hwnd, 0, 0, 0, *screen, flags)
+            result = _wait_game_size(agent, hwnd, probe['game_pid'], screen, fullscreen=True)
+            applied = result['ok']
+            return result
+        finally:
+            if (not applied and agent.window._matches(hwnd)
+                    and win32process.GetWindowThreadProcessId(hwnd)[1] == probe['game_pid']
+                    and win32gui.GetWindowLong(hwnd, win32con.GWL_STYLE) == borderless):
+                win32gui.SetWindowLong(hwnd, win32con.GWL_STYLE, style)
+                win32gui.SetWindowPos(hwnd, 0, left, top, right-left, bottom-top, flags)
+    resize_window(hwnd, width, height)
+    return _wait_game_size(agent, hwnd, probe['game_pid'], size)
 
 
 def _install():
@@ -1001,6 +1100,10 @@ def _install():
     def handle(self, cmd, req):
         if cmd == "ok_probe":
             return _agent_probe(self, req), None
+        if cmd == "ok_size_probe":
+            return _agent_probe(self, req, sizing=True), None
+        if cmd == "ok_game_size":
+            return _resize_game(self, req), None
         if cmd == "launcher_info":
             edition = req.get("expected_edition")
             return (_launcher_control(invoke=False, expected_edition=edition)
@@ -1018,6 +1121,7 @@ def _install():
             # Only a fresh task may clear the latch. If a manual key or F10 is
             # still down, the very next probe/input re-latches it.
             self._ok_stop_latch = False
+            self._ok_stop_reason = None
             return {"ok": True}, None
         if cmd in ("click", "send_key", "key_down", "mouse_down", "move", "move_relative",
                    "scroll", "swipe", "input_text"):

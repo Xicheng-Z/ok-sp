@@ -11,7 +11,7 @@ from src.launcher import (
     enter_game,
     wait_for_game_exit,
 )
-from src.tasks.BaseSPTask import BaseSPTask
+from src.tasks.BaseSPTask import BaseSPTask, background_clicks
 from src.windows import _start_game_device
 
 
@@ -30,7 +30,7 @@ class LauncherTask(BaseSPTask):
             with self.executor.lock:
                 following = next((item for item in queue if item is not self and item.enabled), None)
         wants_background = getattr(following, 'wants_background', None)
-        global_post = getattr(interaction, 'post_enabled', lambda: False)() is True
+        global_post = background_clicks(interaction)
         return (
             (global_post or (callable(wants_background) and wants_background() is True))
             and hasattr(interaction, 'background_input')
@@ -64,6 +64,11 @@ class LauncherTask(BaseSPTask):
         return bool(callable(check_cancelled) and check_cancelled())
 
     def run(self):
+        from ok import og
+        from src.config import child_selected
+        # 子会话已由 OK 的 start_device 连接，不能再次启动宿主游戏。
+        if child_selected(getattr(og, 'device_manager', None)):
+            return
         controller = self._app.start_controller
         try:
             if not _start_game_device(controller, task=self):

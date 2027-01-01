@@ -7,6 +7,8 @@ import cv2
 import numpy as np
 
 from src.daily_flow import battle_mode as mode, click_policy, failure
+from src.daily_flow.modules.pc_ui import read_pc
+from src.daily_flow.modules.reward_types import HOME
 from tests.test_training_reward_glow import template
 
 
@@ -51,6 +53,7 @@ class SettingsPageTests(unittest.TestCase):
         executor = NS(feature_set=self.features, method=NS(hwnd_window=window), check_enabled=lambda **kw: None)
         self.task = NS(executor=executor, next_frame=lambda: self.frame.copy(), sleep=self.advance,
                        info_set=lambda *_: None)
+        self.task.main_page = lambda frame: read_pc(frame, self.task, self.features, 'roam').page
         self.native = NS(size=(1920, 1080), target=7, hwnd_window=window, check=lambda: None,
                          clickable=lambda: None, send_reward_point=self.click)
 
@@ -152,6 +155,12 @@ class SettingsPageTests(unittest.TestCase):
 
     def test_restore_from_world_with_real_option_templates(self):
         self.restore_template_path(True)
+
+    def test_restore_stops_when_menu_disagrees_with_main_page(self):
+        self.task.main_page = lambda frame: HOME
+        with self.assertRaisesRegex(mode._RestoreSkipped, '未确认大世界或主菜单'):
+            self.restore_template_path(False)
+        self.assertEqual(self.actions, [])
 
     def test_confirmed_classic_but_close_failed(self):
         self.restore_template_path(False, fail_close=True)

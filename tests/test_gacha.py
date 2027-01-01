@@ -70,6 +70,38 @@ class NameTests(unittest.TestCase):
         for name in ('雾凝', '海棠', '林边', '白蔷花', '新的武器之谜', '心跳', '', '灰姑娘二世'):
             self.assertEqual(closest(name), name)
 
+    def test_noise_prefix_and_single_edit_are_recovered(self):
+        for seen, expected in (
+                ('心跳率', '心跳率之谜'), ('心跳率之', '心跳率之谜'), ('石中流火', '石中流火之谜'),
+                ('心率之谜', '心跳率之谜'), ('心跳率谜', '心跳率之谜'), ('石中火之谜', '石中流火之谜'),
+                ('心跳率之谜一', '心跳率之谜'), ('心跳1率之谜', '心跳率之谜'),
+                ('心跳率之谜»', '心跳率之谜'), ('·心跳率之谜>', '心跳率之谜'),
+                ('心跳率·之谜', '心跳率之谜'), ('心跳率　之谜', '心跳率之谜'), ('红蔷薇 »', '红蔷薇')):
+            with self.subTest(seen=seen):
+                self.assertEqual(closest(seen), expected)
+
+    def test_star_filter_strict_mode_and_ambiguity_guards(self):
+        # 跨星级绝不误配，同星级正常还原
+        self.assertEqual(closest('心跳率', star=3), '心跳率之谜')
+        self.assertEqual(closest('心跳率', star=4), '心跳率之谜')
+        self.assertEqual(closest('心跳率', star=5), '心跳率')
+        self.assertEqual(closest('铅弹之', star=3), '铅弹之谜')
+        self.assertEqual(closest('铅弹之', star=5), '铅弹之')
+        self.assertEqual(closest('石中流火', star=5), '石中流火之谜')
+        self.assertEqual(closest('石中流火', star=3), '石中流火')
+        # strict=True（用于 UP 已擦格）禁止截断与插删，仅保留杂符清洗与等长 1 字替换
+        self.assertEqual(closest('石中流火之', star=5, strict=True), '石中流火之')
+        self.assertEqual(closest('心跳率', star=3, strict=True), '心跳率')
+        self.assertEqual(closest('红薔薇', star=5, strict=True), '红蔷薇')
+        self.assertEqual(closest('红蔷薇»', star=5, strict=True), '红蔷薇')
+        # 新出名字不被二字名或二字词干吞掉，未知名字中的分隔符保留
+        for unknown in ('心跳', '雾宁儿', '海基斯', '蓝舌头', '弹之谜', '凯撒·兰'):
+            with self.subTest(unknown=unknown):
+                self.assertEqual(closest(unknown), unknown)
+        # 存在多个前缀或编辑距离 1 候选时绝不误猜
+        with patch.dict('src.gacha.names.STARS', {'心跳率甲之谜': 0, '心跳率乙之谜': 0}):
+            self.assertEqual(closest('心跳率', star=3), '心跳率')
+
 
 class ReadingTests(unittest.TestCase):
     """一页一页拼起来：对不上的一页都不收。"""
@@ -253,6 +285,35 @@ class PageTests(unittest.TestCase):
     def test_a_page_with_all_three_colours(self):
         rows = (Row('红蔷薇', self.times[0], 5, True), Row('蓝舌', self.times[1], 4, False), Row('铅弹之谜', self.times[2], 3, False))
         self.assertEqual(self.page(), ui.Page(2, 2, '限时剧目', rows))
+
+    def test_split_purple_strokes_are_checked_as_one_glyph(self):
+        self.second = '小聪明之谜'
+        self.lines[0] = (self.second, self.PURPLE, False)
+        frame = self.picture()
+        name = ui._cell(frame, 0, ui.NAME)
+        name[:] = 217
+        # 压缩后其余字的紫色也变淡，只有部分笔画像素仍有明显色差。
+        for x in range(20, 100, 20):
+            name[6:24, x:x+17] = (184, 155, 161)
+            name[6:24, x:x+2] = (190, 146, 158)
+        # 「小」的右点单看色差不到 40，高度也不足一个字。左点可能与竖钩相连，也可能分开。
+        for split_left in (False, True):
+            with self.subTest(split_left=split_left):
+                name[:, :20] = 217
+                name[8:26, 8:10] = (190, 136, 150)
+                name[25, 6 if split_left else 4:10] = (190, 136, 150)
+                name[13:22, :5] = (190, 136, 150)
+                name[13:18, 14:16] = name[18:22, 16:18] = (174, 152, 155)
+                page = ui.page(frame, self.task)
+                self.assertEqual(page and page.rows[0], Row('小聪明之谜', self.times[0], 4, False))
+
+        for color in (self.BLACK, self.GOLD):
+            with self.subTest(mixed_stroke=color):
+                name[13:22, 14:19] = color
+                self.assertIsNone(ui.page(frame, self.task))
+        name[:, 14:19] = 217
+        name[:9, 14:19] = self.PURPLE
+        self.assertIsNone(ui.page(frame, self.task))
 
     def test_a_name_that_is_not_listed_must_read_the_same_twice(self):
         self.lines[0] = ('新来的人', self.GOLD, False)
@@ -525,6 +586,7 @@ class PageTests(unittest.TestCase):
                 ('金色11x1横线伪UP', [(40, 57, 6, 24, self.PURPLE), (60, 77, 6, 24, self.PURPLE),
                                   (87, 99, 14, 15, self.GOLD)]),
                 ('首字前独立噪点', [(30, 31, 14, 15, self.GOLD), (40, 57, 6, 24, self.GOLD)]),
+                ('完整紫字紧邻短噪点', [(40, 57, 6, 24, self.PURPLE), (58, 60, 10, 19, self.PURPLE)]),
                 ('非UP名字末尾独立噪点', [(40, 57, 6, 24, self.GOLD), (60, 77, 6, 24, self.GOLD),
                                     (87, 90, 14, 17, self.GOLD)]),
                 ('末尾悬挂点号残段', [(40, 57, 6, 24, self.PURPLE), (67, 71, 13, 17, self.PURPLE)])):
@@ -610,6 +672,79 @@ class PageTests(unittest.TestCase):
                 ('5星金字原格读出3星武器', '铅弹之', '铅弹之', '铅弹之谜', self.GOLD)):
             with self.subTest(reject=label):
                 self.assertIsNone(self._page_with_tail(sheet, cell_25, raw_25, color=color))
+
+    def test_non_up_name_recovers_from_truncation_noise_and_clear_enlarged_reread(self):
+        # 仅清理杂符就命中全名，无需放大。
+        for seen in ('心跳率之谜»', '心跳率·之谜'):
+            with self.subTest(direct=seen):
+                self.lines = [(seen, self.BLACK, False)]
+                self.times = self.again = [self.times[0]]
+                self.number, self.arrows, self.second = '1/1', {ui.BACK: False, ui.NEXT: False}, None
+                got = self.page()
+                self.assertEqual(got and got.rows, (Row('心跳率之谜', self.times[0], 3, False),))
+        # 截断、插删或错字，放大后同一格确切读到同星级全名。
+        for seen, second, color, star, expected in (
+                ('心跳率', '心跳率之谜', self.BLACK, 3, '心跳率之谜'),
+                ('心率之谜', '心跳率之谜', self.BLACK, 3, '心跳率之谜'),
+                ('心跳率1之谜', '心跳率之谜', self.BLACK, 3, '心跳率之谜'),
+                ('心跳', '心跳率之谜', self.BLACK, 3, '心跳率之谜'),
+                ('心跳丰之迷', '心跳率之谜', self.PURPLE, 4, '心跳率之谜'),
+                ('心率谜', '心跳率之谜»', self.BLACK, 3, '心跳率之谜'),
+                ('红蔷', '红蔷薇', self.GOLD, 5, '红蔷薇')):
+            with self.subTest(reread=(seen, second)):
+                self.lines = [(seen, color, False)]
+                self.times = self.again = [self.times[0]]
+                self.number, self.arrows, self.second = '1/1', {ui.BACK: False, ui.NEXT: False}, second
+                got = self.page()
+                self.assertEqual(got and got.rows, (Row(expected, self.times[0], star, False),))
+
+    def test_matching_unknown_readings_take_priority_over_name_completion(self):
+        for seen in ('心跳率之谜一', '心跳率', '心率之谜', '心跳率1之谜', '凯撒·兰'):
+            with self.subTest(seen=seen), patch.object(ui, '_read_text', return_value=seen) as reread:
+                cell = object()
+                row = ui._row(self.task, cell, 3, False, seen, self.times[0], self.times[0])
+                self.assertEqual(row, Row(seen, self.times[0], 3, False))
+                reread.assert_called_once_with(cell, self.task, 2.5)
+
+    def test_similar_names_cannot_confirm_each_other_by_shared_characters(self):
+        for seen, second, star in (
+                ('蓝古', '蓝舌', 4), ('海其', '海基', 5), ('蓝舌头', '蓝舌', 4),
+                ('率跳心之谜', '心跳率之谜', 3), ('流火石中之谜', '石中流火之谜', 5),
+                ('心动之谜', '心跳率之谜', 3), ('心跳率', '假真心之谜', 3)):
+            with self.subTest(seen=seen, second=second), patch.object(ui, '_read_text', return_value=second):
+                self.assertEqual(ui._row(self.task, None, star, False, seen, self.times[0], self.times[0]), '名字')
+
+    def test_fuzzy_readings_require_an_exact_enlarged_name(self):
+        for seen, second in (
+                ('心跳率', ''), ('心跳率', '心跳率之'), ('心率之谜', '心跳率之谜一'),
+                ('心跳', '心跳率'), ('心跳率', '心跳率之迷'), ('心跳率', '石中流火之谜')):
+            with self.subTest(seen=seen, second=second), patch.object(ui, '_read_text', return_value=second):
+                self.assertEqual(ui._row(self.task, None, 3, False, seen, self.times[0], self.times[0]), '名字')
+
+    def test_enlarged_reread_rejects_drift_cross_star_and_keeps_unknown_double_check(self):
+        # 整行漂移、仅「之谜」后缀重合、1.5x 读空、以及跨星级命中：一律拒认
+        for label, seen, second, color in (
+                ('整行漂移', '完全不同', '心跳率之谜', self.BLACK),
+                ('仅重合之谜后缀', '之谜', '心跳率之谜', self.BLACK),
+                ('新武器名仅重合之谜后缀', '陌生物之谜', '心跳率之谜', self.BLACK),
+                ('单字对长名证据不足', '红', '红蔷薇', self.GOLD),
+                ('3星黑字读出5星红蔷薇', '红蔷', '红蔷薇', self.BLACK),
+                ('5星金字直接读出3星武器', '铅弹之谜', '铅弹之谜', self.GOLD),
+                ('5星金字2.5x读出3星武器', '心跳', '心跳率之谜', self.GOLD)):
+            with self.subTest(reject=label):
+                self.lines = [(seen, color, False)]
+                self.times = self.again = [self.times[0]]
+                self.number, self.arrows, self.second = '1/1', {ui.BACK: False, ui.NEXT: False}, second
+                self.assertIsNone(self.page())
+                self.assertEqual(ui.doubt(self.picture(), self.task), '第 1 行的名字')
+        # 未收录新名字仍走双读一致核验，不被错配成旧名字
+        self.lines = [('雾宁儿', self.GOLD, False)]
+        self.times = self.again = [self.times[0]]
+        self.number, self.arrows = '1/1', {ui.BACK: False, ui.NEXT: False}
+        self.second = '雾宁儿'
+        self.assertEqual(self.page().rows, (Row('雾宁儿', self.times[0], 5, False),))
+        self.second = '雾宁人'
+        self.assertIsNone(self.page())
 
 
 class Frame(np.ndarray if importer else object):

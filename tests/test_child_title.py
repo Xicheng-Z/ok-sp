@@ -16,7 +16,17 @@ if HAS_OK:
     from src.daily_flow.modules.reward_types import HOME, MENU
 
 
+SPLIT = (('CLICK', 754, 750, 154, 28), ('TO', 896, 752, 90, 26), ('START', 1008, 748, 148, 28))
+
+
 class EnterTests(TitleCase):
+    def test_split_prompt_after_wake(self):
+        with patch.dict(SCENES, {'split': (*TITLE, *SPLIT)}):
+            game = self.play('static')
+            game.after = [['split'], ['loading', 'home']]
+            self.assertEqual(self.launch().runs, 1)
+            self.assertEqual(game.clicks, [WAKE_POINT, (955, 763)])
+
     def test_wake_then_confirm_then_two_start_pages(self):
         game = self.play('static')
         game.after = [['static', 'prompt'], ['prompt', 'black', 'loading', 'home', 'loading', 'home']]
@@ -1261,11 +1271,49 @@ class TargetTests(unittest.TestCase):
         noise = ('口', 1450, 544, 18, 20, .89)
         self.assertEqual((self.target(PROMPT, noise)[0], self.target(noise)[0]), ('confirm', None))
 
+    def test_lower_left_version_on_720p_child_title(self):
+        version = ('版本号：1.0.0.41', 36, 1011, 166, 27)
+        self.assertEqual(self.target(version, base=TITLE[:-1]), ('wake', WAKE_POINT))
+        badge = ('适龄示', 1818, 103, 56, 22)
+        self.assertEqual(self.target(('任意小字', *version[1:]), badge, base=TITLE[:-3]), ('wake', WAKE_POINT))
+        for extra in ((version[0], 36, 900, 166, 27),
+                      ('连接失败', 780, 450, 160, 40)):
+            self.assertEqual(self.target(extra, base=TITLE[:-1]), (None, None))
+
+    def test_partial_line_needs_complete_local_read(self):
+        import numpy as np
+        from unittest.mock import Mock
+        from src.child_title import _read_prompt_line
+
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        task = Mock()
+        task.ocr.return_value = boxes([('CLICK TO START', 90, 84, 446, 42)])
+        partial = boxes((*TITLE, SPLIT[-1]))
+        self.assertEqual(_read_prompt_line(frame, task, partial), ('confirm', (953, 764)))
+        self.assertEqual(task.ocr.call_args.kwargs['frame'].shape, (210, 640, 3))
+        task.ocr.return_value = boxes([('CLICK TO START', 90, 84, 446, 42, .85)])
+        self.assertEqual(_read_prompt_line(frame, task, partial), (None, None))
+        task.reset_mock()
+        self.assertEqual(_read_prompt_line(frame, task, partial + boxes([('错误', 820, 450, 160, 40)])),
+                         (None, None))
+        task.ocr.assert_not_called()
+
+    def test_split_line_requires_every_word_and_no_dialog(self):
+        click, to, start = SPLIT
+        for parts in ((start, to, click), (('CLICK TO', 754, 750, 232, 28), start)):
+            self.assertEqual(self.target(*parts), ('confirm', (955, 763)))
+        for parts in ((click, start), (*SPLIT, PROMPT), (*SPLIT, ('连接失败', 800, 450, 150, 40)),
+                      (click, (*to, .89), start), (click, ('TO', 920, 783, 48, 24), start),
+                      (click, ('TO', 810, 750, 70, 28), start), (*SPLIT, to)):
+            self.assertEqual(self.target(*parts), (None, None))
+
     def test_taptap_bottom_left_version_still_requires_a_complete_title(self):
         version = ('版本号：1.0.0.46', 36, 1011, 172, 25)
         base = TITLE[:-1]  # 去掉原来的右下角版本号
         self.assertEqual(self.target(version, base=base), ('wake', WAKE_POINT))
         self.assertEqual(self.target(version, PROMPT, base=base), ('confirm', PROMPT_POINT))
+        self.assertEqual(self.target(version, *SPLIT, base=base), ('confirm', (955, 763)))
+        self.assertEqual(self.target(version, *SPLIT, ('提示', 880, 650, 90, 32), base=base), (None, None))
         wrong = (('白银之都', *TITLE[0][1:]), *base[1:])
         for scene in (base[1:], wrong):
             self.assertEqual(self.target(version, base=scene), (None, None))
