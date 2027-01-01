@@ -593,7 +593,7 @@ def _user_input_busy():
         # 鼠标按下或 Esc / F10 按下时不抢焦点或鼠标
         return any(win32api.GetAsyncKeyState(k) & 0x8000 for k in (1, 2, 4, 27, 0x79))
     except Exception:
-        return False
+        return True  # 无法确认玩家是否正在操作，暂不抢焦点或点击。
 
 
 def _click_screen_point(hwnd, point, *, rect, pid=None):
@@ -603,7 +603,7 @@ def _click_screen_point(hwnd, point, *, rect, pid=None):
     import win32gui
 
     if _user_input_busy():
-        logger.info('跳过点击: 检测到鼠标按键或 Esc/F10 按下')
+        logger.info('跳过点击: 鼠标按键或 Esc/F10 按下，或无法读取按键状态')
         return False
     if win32gui.GetForegroundWindow() != hwnd:
         logger.info('跳过点击: 启动器不在前台')
@@ -617,7 +617,7 @@ def _click_screen_point(hwnd, point, *, rect, pid=None):
     win32api.SetCursorPos(point)
     time.sleep(0.02)
     if _user_input_busy():
-        logger.info('跳过点击: 移动后检测到鼠标按键或 Esc/F10 按下')
+        logger.info('跳过点击: 移动后鼠标按键或 Esc/F10 按下，或无法读取按键状态')
         return False
     if win32gui.GetForegroundWindow() != hwnd:
         logger.info('跳过点击: 移动后启动器失去前台焦点')
