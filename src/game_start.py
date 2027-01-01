@@ -10,7 +10,7 @@ import time
 from unicodedata import normalize
 
 from src.launcher_readonly import (
-    EPIC_GAME_DIR, EPIC_ROOT, GLOBAL_ROOT, LAUNCHER_EXES, LAUNCHER_TITLE,
+    EPIC_GAME_DIR, EPIC_ROOT, GLOBAL_GAMES, GLOBAL_ROOT, LAUNCHER_EXES, LAUNCHER_TITLE,
     global_install as _global_install, launcher_button_center, launcher_button_status,
 )
 from src.config import GAME_EXE
@@ -166,7 +166,7 @@ def _registered_launcher(game_path):
         entries = (
             ((EPIC_UNINSTALL_KEY, EPIC_ROOT, 'epic', (_CN_ROOT, GLOBAL_ROOT)),)
             if is_epic else (
-                ('SilverPalaceLauncherCN', _CN_ROOT, '', (GLOBAL_ROOT, EPIC_ROOT)),
+                ('SilverPalaceLauncherCN', _CN_ROOT, '', (GLOBAL_ROOT, GLOBAL_GAMES, EPIC_ROOT)),
                 ('SilverPalaceLauncherGlobal', GLOBAL_ROOT, '', (_CN_ROOT, EPIC_ROOT)),
             )
         )
@@ -221,6 +221,10 @@ def _epic_install(game_path):
     folder = _game_folder(game_path)
     return bool(folder and (folder.name.casefold() == EPIC_GAME_DIR
                             or EPIC_ROOT in {p.casefold() for p in folder.parts}))
+
+
+def _in_global_games(game_path):
+    return GLOBAL_GAMES in {p.casefold() for p in Path(game_path).parts}
 
 
 def _epic_launcher(path):
@@ -1161,10 +1165,12 @@ class LauncherPlay:
         return self._trusted_exe(window.exe, window.stamp)
 
     def _ensure_registered_launcher(self):
-        """已打开 Epic 启动器跳过 request_start 时，也在首次复用前解析并核验注册表绑定。"""
+        """启动器已打开而跳过 request_start 时，也在首次复用前解析并核验注册表绑定。
+
+        只用于游戏不在启动器目录里的 Epic 版和国际服独立版。"""
         if self.registered_launcher is not None:
             return 'ok', self.registered_launcher
-        if not self.game_path or not _epic_install(self.game_path):
+        if not self.game_path or not (_epic_install(self.game_path) or _in_global_games(self.game_path)):
             return 'none', None
         if not self._registered_checked:
             self._registered_checked = True

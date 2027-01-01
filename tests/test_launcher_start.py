@@ -493,6 +493,47 @@ class RegisteredLauncherTest(LauncherCase):
         self.assert_started()
         self.assertEqual(self.opened, [game_start.EPIC_URL])
 
+    def test_global_games_folder_uses_the_registered_global_launcher(self):
+        """#1000：游戏在 SilverPalaceGamesGlobal，启动器在别的目录。先打开和后打开启动器都要能点「开始游戏」。"""
+        for opened_first in (True, False):
+            with self.subTest(opened_first=opened_first):
+                self.setUp()
+                launcher = self.register(GLOBAL_EXE)
+                self.register(NATIVE_EXE)      # 同时装着国服也不会选错
+                self.save_game('SilverPalaceGamesGlobal')
+                show = lambda: self.show(own_label(), versioned_launcher(GLOBAL_EXE), title='白银之城Global')
+                if opened_first:
+                    show()
+                else:
+                    self.on_open = show
+                self.assert_started()
+                self.assertEqual(self.opened, [] if opened_first else [str(launcher)])
+
+    def test_global_games_folder_refuses_every_other_launcher(self):
+        cases = ((NATIVE_EXE, '白银之城'), (versioned_launcher(NATIVE_EXE), '白银之城'),
+                 ('另一份/' + versioned_launcher(GLOBAL_EXE), '白银之城Global'),
+                 (versioned_launcher(GLOBAL_EXE).replace('1.2.8', 'backup'), '白银之城Global'),
+                 (EPIC_VERSIONED_EXE, '白银之城Global'))
+        for exe, title in cases:
+            with self.subTest(exe=exe):
+                self.setUp()
+                self.register(GLOBAL_EXE)
+                self.save_game('SilverPalaceGamesGlobal')
+                self.show(button := own_label(), exe, title=title)
+                self.assert_no_click('.', button)
+
+    def test_global_games_folder_without_a_trusted_registered_launcher_is_not_clicked(self):
+        for broken in ('unregistered', 'unsigned', 'only_cn'):
+            with self.subTest(broken=broken):
+                self.setUp()
+                if broken == 'only_cn':
+                    self.register(NATIVE_EXE)
+                elif broken == 'unsigned':
+                    self.world.unsigned.add(self.register(GLOBAL_EXE))
+                self.save_game('SilverPalaceGamesGlobal')
+                self.show(button := own_label(), versioned_launcher(GLOBAL_EXE), title='白银之城Global')
+                self.assert_no_click('.', button)
+
     def test_registered_epic_launcher_reuses_already_open_launcher_and_rejects_other_channels(self):
         epic_launcher = self.world.exe(EPIC_EXE)
         self.entries['用户', game_start.EPIC_UNINSTALL_KEY, 64 | 1] = epic_launcher.parent.parent

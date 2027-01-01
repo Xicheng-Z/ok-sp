@@ -94,6 +94,16 @@ class LauncherReadonlyTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'tree unavailable'):
             reader.launcher_button_status(button, uia, api)
 
+    def test_global_games_folder_is_the_global_client(self):
+        """#1000：国际服启动器把游戏装在旁边的 SilverPalaceGamesGlobal，不在启动器目录里。"""
+        tail = r'\Silver Palace\SilverPalace\Binaries\Win64\SilverPalaceClient-Win64-Shipping.exe'
+        for root, is_global in ((r'C:\SilverPalace\SilverPalaceGamesGlobal', True),
+                                ('D:/Games/silverpalacegamesglobal', True),
+                                (r'C:\SilverPalace\SilverPalaceGamesGlobal_backup', False),
+                                (r'C:\SilverPalace\SilverPalaceGamesCN', False)):
+            with self.subTest(root=root):
+                self.assertIs(reader.global_install(root + tail), is_global)
+
     def test_epic_global_paths_are_classified_as_global(self):
         epic_game = (r'D:\EpicLibrary\SilverPalaceLauncherEpic\epic\Game'
                      r'\Silver Palace Epic\SilverPalace\Binaries\Win64\SilverPalaceClient-Win64-Shipping.exe')

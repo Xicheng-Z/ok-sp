@@ -4,6 +4,7 @@ LAUNCHER_TITLE = "白银之城"
 LAUNCHER_NAMES = ("Launcher.exe", "SilverPalaceLauncherCN.exe", "SilverPalaceLauncherGlobal.exe")
 LAUNCHER_EXES = {name.casefold() for name in LAUNCHER_NAMES}
 GLOBAL_ROOT = "silverpalacelauncherglobal"
+GLOBAL_GAMES = "silverpalacegamesglobal"  # 国际服启动器安装游戏的目录，与启动器目录分开
 EPIC_ROOT = "silverpalacelauncherepic"
 EPIC_GAME_DIR = "silver palace epic"
 CN_ROOT = "silverpalacelaunchercn"
@@ -14,7 +15,7 @@ def global_install(game_path):
     if not game_path:
         return False
     parts = str(game_path).replace('\\', '/').casefold().split('/')
-    return GLOBAL_ROOT in parts or EPIC_ROOT in parts or EPIC_GAME_DIR in parts
+    return any(name in parts for name in (GLOBAL_ROOT, GLOBAL_GAMES, EPIC_ROOT, EPIC_GAME_DIR))
 
 
 def _edition_flags(path_or_exe, title=""):
