@@ -29,13 +29,18 @@ if __package__:
         launcher_button_center as _launcher_button_center,
     )
 else:
-    from launcher_readonly import (
-        LAUNCHER_EXES, LAUNCHER_TITLE,
-        launcher_edition as _launcher_edition,
-        launcher_edition_conflict as _launcher_edition_conflict,
-        launcher_button_status as _launcher_button_status,
-        launcher_button_center as _launcher_button_center,
-    )
+    # 便携版隔离 Python 不自动搜索脚本目录。只在导入同目录的只读模块时临时加入它。
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+    try:
+        from launcher_readonly import (
+            LAUNCHER_EXES, LAUNCHER_TITLE,
+            launcher_edition as _launcher_edition,
+            launcher_edition_conflict as _launcher_edition_conflict,
+            launcher_button_status as _launcher_button_status,
+            launcher_button_center as _launcher_button_center,
+        )
+    finally:
+        sys.path.pop(0)
 
 _SCRIPT = os.path.realpath(os.path.abspath(__file__))
 _PATCHED = False
