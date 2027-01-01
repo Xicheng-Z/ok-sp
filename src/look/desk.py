@@ -35,7 +35,7 @@ from src.look.tasklist import TaskList
 from src.task_settings import ADVANCED, assist_hint, resume_label
 
 from src.look.board import LIST, GAP, Panel, Sliding, Board, More, summary, snapped, picture
-from src.look.today import Today, Line, PlanRow, ClearButton
+from src.look.today import Today, Line, PlanRow, ClearButton, SupplyBar
 from src.look.shelf import PAGES, SAY, Veil, deep
 
 
@@ -184,7 +184,6 @@ class Sheet(QWidget):
         self.raise_()
 
     def build(self):
-        from src import daily_extended_ui as extended
         from src.daily_flow import consumption_plan as cp
         if self.plan is not None:
             self.plan.hide()
@@ -871,7 +870,7 @@ class Stage(QWidget):
     def lift(self):
         self.raise_()
         if self.y():        # 只换内容区时，方案那一排压在它的上沿：盖住了会先剩几个空框，过渡完才突然冒出来
-            for name in ('plan_row', 'clear_button'):
+            for name in ('plan_row', 'clear_button', 'supply'):
                 if widget := getattr(self.desk, name, None):
                     widget.raise_()
 
@@ -1043,6 +1042,7 @@ class Desk(QWidget):
         self.tip = Roll(self.right.update, shift=9, eps=.004)
         self.plans, self.loading_plan, self.temporary = None, False, None
         self.plan_row, self.clear_button = PlanRow(self), ClearButton(self)
+        self.supply = None
         self.line = Line(head)      # 一键日常标题下面那一句
         self.tabs = Segments(['全部', '已选', '本次进度'], 0, 42, parent=self.right)
         self.tabs.picked.connect(self.tab)
@@ -1129,7 +1129,10 @@ class Desk(QWidget):
         if self.shelf:
             self.shelf.setGeometry(GAP - self.shelf.LEFT, 88, w - GAP + self.shelf.LEFT, self.height() - 88)
         if self.board:
-            y = 149 - Board.TOP     # 和「路线」第一排一样高，切过去不跳
+            y = 149 - Board.TOP
+            self.supply.setVisible(not self.board.isHidden())
+            self.supply.place(GAP, y, max(1, w - GAP - 14))
+            y += self.supply.height()
             self.board.setGeometry(GAP - Board.LEFT, y, w - GAP + Board.LEFT, self.height() - y)
         for view in (self.cards, self.info):
             if view:
@@ -1334,6 +1337,10 @@ class Desk(QWidget):
         """只留最近三页。进度、展开的子页和带定时器的控件不留。"""
         self.plan_row.hide()
         self.clear_button.hide()
+        if self.supply:
+            self.supply.hide()
+            self.supply.deleteLater()
+            self.supply = None
         self.close_sheet(True)
         self.cancel_build()
         self.reset.setParent(self.kept)
@@ -1438,6 +1445,7 @@ class Desk(QWidget):
                             self.plan_notice = str(error)
             if self.plans:
                 self.plan_row.sync()
+            self.supply = SupplyBar(self, task)
             self.board = view or Today(self, task, self.right)
             if view:
                 view.resume()
@@ -1759,6 +1767,7 @@ class Desk(QWidget):
                 tile.tick(self.board.picked(tile), (0., 0.))
             self.board.changed()
             self.board.place()
+            self.arrange()
         if self.cards:
             for field in self.cards.body.fields:
                 field.refresh()
@@ -1799,6 +1808,8 @@ class Desk(QWidget):
         """小窗和整页改的是同一份设置，改完把另一处也刷新。"""
         self.stage.stop()
         self.save_plan()
+        if self.board:
+            self.arrange()
         if self.sheet and self.sheet.once:
             self.prepare_once(self.sheet.once, self.sheet.tile)
         elif isinstance(self.came, Today.make):
@@ -1934,7 +1945,7 @@ class Desk(QWidget):
             return
         self.close_sheet(True)
         self.release_header()
-        d, top = self.devicePixelRatioF(), QPointF(cards.x(), cards.y() - cards.verticalScrollBar().value())
+        top = QPointF(cards.x(), cards.y() - cards.verticalScrollBar().value())
         live = seen(self.right)
         parts = []
         if live:
@@ -2302,7 +2313,7 @@ def attach(page):
     layout.addWidget(desk, 1)
     page.desk = desk
     base.communicate.task_list_updated.connect(desk.rebuild)
-    desk.watcher = watcher = Watcher(desk)
+    desk.watcher = Watcher(desk)
     QTimer.singleShot(0, desk, desk.settle)
     return True
 
