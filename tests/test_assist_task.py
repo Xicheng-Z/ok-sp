@@ -1078,6 +1078,26 @@ class StoryNudgeTests(unittest.TestCase):
                 self.assertIn('先让开', task.info['状态'])
                 self.assertEqual(len(clicked), 3)
 
+    def test_click_yields_but_only_real_motion_clears_the_nudge(self):
+        for moved in (False, True):
+            events = [(.1, 'move'), (.15, 'click')] if moved else [(.15, 'click')]
+            with self.subTest(moved=moved), patch.object(module, 'last_input_tick', return_value=12):
+                task, _, clicks = self.simulate(events)
+                self.assertIn('先让开', task.info['状态'])
+                self.assertEqual(len(clicks), 3)
+                self.assertEqual(task._stuck_tick, None if moved else 12)
+                self.assertEqual(task._waiting_move is None, moved)
+
+                # 松手后系统输入时刻没再变，分别只出现跳过或确认框。
+                with (patch.object(module.story, 'skip_button', return_value=(1., (1840, 78))) as button,
+                      patch.object(module.story, 'in_control', return_value=False),
+                      patch.object(module.story, 'auto_button', return_value=(None, None)),
+                      patch.object(module.story, 'summary_skip', return_value=(1254, 844)),
+                      patch.object(module.qte, 'find', return_value=None)):
+                    self.assertEqual(module.StoryAssist.seen(task, True), moved)
+                    button.return_value = (0., None)
+                    self.assertEqual(module.StoryAssist.seen(task, True), moved)
+
     def test_nudge_still_honours_f10(self):
         task, _, clicked = self.simulate([(.1, 'f10')])
         task.executor.pause.assert_called_once()

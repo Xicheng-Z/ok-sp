@@ -415,6 +415,9 @@ class StoryAssist(Assist, StoryTask):
             finally:
                 # 交回常驻辅助时才记录系统时刻，避免助手自己按 F 或处理 QTE 解锁鼠标。
                 if hasattr(self, '_waiting_move'):
+                    # 移动后紧接着点击或窗口被挡，guard 可能先于循环处理这次移动就让开。
+                    if self._waiting_move is not None and raw_player.move_last != self._waiting_move:
+                        self._waiting_move = None
                     self._stuck_tick = last_input_tick() if self._waiting_move is not None else None
 
 
