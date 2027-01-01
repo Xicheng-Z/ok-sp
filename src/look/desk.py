@@ -8,20 +8,28 @@ from typing import NamedTuple
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QLinearGradient, QPainter, QPixmap, QRegion
-from PySide6.QtWidgets import QApplication, QFrame, QScrollArea, QTextBrowser, QWidget
+from PySide6.QtWidgets import QAbstractButton, QApplication, QFrame, QScrollArea, QTextBrowser, QWidget
 
 from ok import og
-from ok.ui.qt.kit import theme
+from ok.ui.qt.kit import Label, theme
 from ok.ui.qt.tasks import tasks_page as base
 from src import task_registry as registry
 from src.daily_flow import daily_order, roam_topup
 from src.look import glass, weekly
-from src.look.controls import LEFT, Field, Menu, Pill, Roll, Segments, Toggle, font, ramp
-from src.look.desk_meta import SYMBOL, regular, short, shown
+from src.look.controls import LEFT, Field, Menu, Pill, Roll, Segments, Toggle, font, ramp, solid, symbol, tone
+from src.look.desk_meta import (
+    SYMBOL,
+    regular,
+    short,
+    shown,
+    task_advanced_keys,
+    task_advanced_label,
+    task_advanced_sections,
+)
 from src.look.desk_meta import after_items as after_items, common as common, daily_items as daily_items, setting_keys as setting_keys
 from src.look.board import Tile as Tile
 from src.look.melt import FOLD, seen
-from src.look.motion import CLOSE, OUT, PAGE, POP, WINDOW, Spring, clock, cut, mix
+from src.look.motion import CLOSE, LIGHT, OUT, PAGE, POP, WINDOW, Spring, clock, cut, mix
 from src.look.popups import Help, Twin
 from src.look.tasklist import TaskList
 from src.task_settings import ADVANCED, assist_hint, resume_label
@@ -157,6 +165,9 @@ class Sheet(QWidget):
             self.plan_toggle = Pill('soft', '移出' if picked else '加入', 'minus' if picked else 'plus', self.rows)
             self.plan_toggle.clicked.connect(self.toggle_plan)
             self.sync_plan_toggle()
+            if task_advanced_keys(self.task, tile.key):
+                self.all = More(self.rows, '更多设置')
+                self.all.clicked.connect(self.whole)
         elif not getattr(tile, 'flat', False) and (tile.task is not owner.task
                 or extended.has_full_settings(self.task, tile)
                 or len(shown(self.task, tile.every)) > len(shown(self.task, tile.keys))):
@@ -202,7 +213,7 @@ class Sheet(QWidget):
     def whole(self):
         """「全部设置」：日常的卡片就地展开；别处没有这块清单，进那一项自己的设置页。"""
         if isinstance(self.owner, Today):
-            return self.desk.unfold(self.tile)
+            return self.desk.unfold(self.tile, open_advanced=True)
         self.desk.close_sheet(True)
         self.desk.page.select_task(self.tile.task)
 
@@ -483,6 +494,56 @@ class Cards(QScrollArea):
         return min(max(width - cls.LEFT - 14, 280), cls.MOST)
 
 
+class AdvancedToggle(QAbstractButton):
+    """任务页底部默认收起的「高级设置」折叠栏。"""
+
+    def __init__(self, parent, count=0):
+        super().__init__(parent)
+        self.count, self.is_open = count, False
+        self.lit = Spring(0, LIGHT, heard=[self.update])
+        self.over = Spring(0, LIGHT, heard=[self.update])
+        self.turn = Spring(0, POP, heard=[self.update])
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.TabFocus)
+        self.setAccessibleName('高级设置')
+        self.setMinimumHeight(48)
+
+    def set_count(self, count):
+        self.count = count
+        self.update()
+
+    def set_open(self, on):
+        self.is_open = bool(on)
+        target = float(self.is_open)
+        self.turn.aim(target) if seen(self) else self.turn.jump(target)
+        self.update()
+
+    def enterEvent(self, event):
+        self.over.aim(1)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self.over.aim(0)
+        super().leaveEvent(event)
+
+    def paintEvent(self, _):
+        dpr, mid = self.devicePixelRatioF(), self.height() / 2
+        with QPainter(self) as p:
+            p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform | QPainter.TextAntialiasing)
+            box = QRectF(18, mid - 15, 30, 30)
+            solid(p, box, 9, tone('tile'))
+            symbol(p, 'gear', tone('text_secondary'), 15, box.center().x(), mid, dpr)
+            p.setFont(font(14.5, 600))
+            p.setPen(tone('text'))
+            p.drawText(QRectF(60, 0, max(60, self.width() - 160), self.height()), LEFT, '高级设置')
+            p.setFont(font(12.5))
+            p.setPen(tone('text_secondary'))
+            p.drawText(QRectF(self.width() - 124, 0, 82, self.height()),
+                       Qt.AlignRight | Qt.AlignVCenter, f'{self.count} 项')
+            symbol(p, 'down', tone('text_secondary'), 13, self.width() - 28, mid, dpr,
+                   turn=180 * cut(self.turn.x))
+
+
 class CardsBody(Panel):
     def __init__(self, desk, task, keys, more, area):
         super().__init__(desk, task, None)
@@ -491,11 +552,114 @@ class CardsBody(Panel):
         self.plan, self.plain_keys = None, []
         self.tiles, self.title = [], 0
         self.energy_key = None
+        self.advanced_open = False
+        self.advanced_toggle = None
+        self.advanced_groups = []
+        self.advanced_fields = []
+        self.card_key = desk.came.key if isinstance(getattr(desk, 'came', None), Today.make) else None
         if isinstance(getattr(desk, 'came', None), Today.make):
             from src.daily_flow import consumption_plan as cp
             if desk.came.key == cp.AUTO:
                 self.energy_key = cp.TRAIN_MODE_KEY
         self.build()
+
+    def _live_advanced_sections(self):
+        return [(title, visible)
+                for title, keys in task_advanced_sections(self.task, self.card_key)
+                if (visible := shown(self.task, keys))]
+
+    def _clear_advanced_groups(self):
+        for heading, fields in self.advanced_groups:
+            if heading is not None:
+                heading.hide()
+                heading.deleteLater()
+            for field in fields:
+                field.hide()
+                field.deleteLater()
+        self.advanced_groups = []
+        self.advanced_fields = []
+
+    def _sync_advanced_toggle(self):
+        sections = self._live_advanced_sections()
+        count = sum(len(keys) for _, keys in sections)
+        if not count:
+            self._clear_advanced_groups()
+            self.advanced_open = False
+            if self.advanced_toggle is not None:
+                self.advanced_toggle.hide()
+                self.advanced_toggle.deleteLater()
+                self.advanced_toggle = None
+            return sections
+        if self.advanced_toggle is None:
+            self.advanced_toggle = AdvancedToggle(self, count)
+            self.advanced_toggle.over.heard.append(self.update)
+            self.advanced_toggle.clicked.connect(lambda: self.toggle_advanced())
+            self.advanced_toggle.show()
+        else:
+            self.advanced_toggle.set_count(count)
+            self.advanced_toggle.set_open(self.advanced_open)
+        return sections
+
+    def _build_advanced_groups(self, sections=None):
+        self._clear_advanced_groups()
+        if sections is None:
+            sections = self._live_advanced_sections()
+        if not self.advanced_open or not sections:
+            return
+        multi = len(sections) > 1
+        for title, keys in sections:
+            heading = None
+            if multi:
+                heading = Label(title, 'section', self)
+                heading.setFont(font(13.5, 600))
+                heading.setContentsMargins(6, 4, 0, 0)
+                heading.show()
+            fields = []
+            for key in keys:
+                field = Field(self.task, key, 'card', SYMBOL.get(short(key), 'gear'),
+                              name=task_advanced_label(key), parent=self)
+                field.changed.connect(self.advanced_edited)
+                field.lit.heard.append(self.update)
+                field.show()
+                fields.append(field)
+                self.advanced_fields.append(field)
+            self.advanced_groups.append((heading, fields))
+
+    def toggle_advanced(self, on=None):
+        target = (not self.advanced_open) if on is None else bool(on)
+        if target == self.advanced_open and (not target or self.advanced_fields):
+            return
+        self.advanced_open = target
+        sections = self._sync_advanced_toggle()
+        if self.advanced_toggle is not None:
+            self.advanced_toggle.set_open(self.advanced_open)
+        if self.advanced_open:
+            self._build_advanced_groups(sections)
+        else:
+            self._clear_advanced_groups()
+        self.arrange()
+        self.update()
+
+    def advanced_edited(self, key):
+        sections = self._sync_advanced_toggle()
+        flat = [k for _, keys in sections for k in keys]
+        if self.advanced_open and [f.key for f in self.advanced_fields] != flat:
+            self._build_advanced_groups(sections)
+        self.arrange()
+        self.desk.edited(self)
+        self.update()
+
+    def refresh_advanced(self):
+        sections = self._sync_advanced_toggle()
+        flat = [k for _, keys in sections for k in keys]
+        if self.advanced_open:
+            if [f.key for f in self.advanced_fields] != flat:
+                self._build_advanced_groups(sections)
+            else:
+                for field in self.advanced_fields:
+                    field.refresh()
+        self.arrange()
+        self.update()
 
     def build(self):
         from src import daily_extended_ui as extended
@@ -527,6 +691,9 @@ class CardsBody(Panel):
             field.control.set_options([names[mode] for mode in field.choices], field.control.index)
             if not self.task.config.get(cp.ALLOW) and self.task.config.get(cp.TRAIN_MODE_KEY) != cp.MODE_LEGACY:
                 field.control.set_index(-1)
+        sections = self._sync_advanced_toggle()
+        if self.advanced_open:
+            self._build_advanced_groups(sections)
         self.arrange()
 
     def edited(self, key):
@@ -574,6 +741,23 @@ class CardsBody(Panel):
             self.fields = [*before, *after]
         else:
             y = place_fields(self.fields, x, Cards.TOP, wide, 10)
+        if self.advanced_toggle is not None:
+            if y > Cards.TOP:
+                y += 4
+            self.advanced_toggle.setGeometry(x, y, wide, 48)
+            self.advanced_toggle.show()
+            y += 48 + 10
+            if self.advanced_open:
+                for heading, fields in self.advanced_groups:
+                    if heading is not None:
+                        heading.setGeometry(x, y, wide, 24)
+                        heading.show()
+                        y += 28
+                    for field in fields:
+                        high = max(field.minimumHeight(), field.preferred_height(wide))
+                        field.setGeometry(x, y, wide, high)
+                        field.show()
+                        y += high + 10
         self.title, reset = y + 10, self.desk.reset
         if reset.parent() is self:
             reset.move(int(x + wide - reset.width()), y + 4)
@@ -607,6 +791,14 @@ class CardsBody(Panel):
                         p.setBrush(Qt.NoBrush)
                         p.drawRoundedRect(box.adjusted(1, 1, -1, -1), 24, 24)
                 p.restore()
+        if self.advanced_toggle is not None and self.advanced_toggle.isVisible():
+            box = QRectF(self.advanced_toggle.geometry())
+            if clip is None or clip.intersects(box):
+                glass.plate(p, box, 'card', d, lit=.35 * cut(self.advanced_toggle.over.x))
+        for field in self.advanced_fields:
+            box = QRectF(field.geometry())
+            if field.isVisible() and box.height() > 1 and (clip is None or clip.intersects(box)):
+                glass.plate(p, box, 'card', d, lit=.8 * cut(field.lit.x))
 
     def paintEvent(self, event):
         d = self.devicePixelRatioF()
@@ -1090,7 +1282,7 @@ class Desk(QWidget):
         self.sub.put(SAY[name], animate=animate, start=.6)
         for widget in (self.go, self.hold, self.power, self.schedule, self.dots, self.back, self.plan_toggle):
             widget.hide()
-        self.dots.setVisible(name == '路线')
+        self.dots.setVisible(name in ('路线', '辅助'))
         self.shelf = PAGES[name](self, name, self.right)
         self.arrange()
 
@@ -1114,7 +1306,7 @@ class Desk(QWidget):
 
     def open_menu(self):
         """「…」：不常用的几样，从按钮里长出来。"""
-        if self.shelf and self.shelf.name == '路线':
+        if self.shelf and hasattr(self.shelf, 'more'):
             return self.shelf.more()
         rows = [('使用说明', self.explain)] if getattr(self.task, 'instructions', None) else []
         if self.daily and self.came is None and not base.task_active(self.task):
@@ -1167,7 +1359,8 @@ class Desk(QWidget):
             button.hide()
 
     def show_task(self, task, trigger):
-        if trigger and task is not None and not deep(task) and not registry.advanced_task(task):     # 「辅助」那一行里就调完了，没有单独的一页
+        if (trigger and task is not None and not deep(task)
+                and not registry.advanced_task(task) and not task_advanced_keys(task)):     # 「辅助」那一行里就调完了，没有单独的一页
             return self.show_shelf('辅助')
         detail = self.page.detail
         detail.task, detail.is_trigger = task, trigger
@@ -1249,6 +1442,8 @@ class Desk(QWidget):
                 self.making = view
                 for field in view.body.fields:
                     field.refresh()
+                view.body.toggle_advanced(False)
+                view.body.refresh_advanced()
                 view.body.words(still=True)
             else:
                 view = self.making = Cards(self, task, [], [], self.right)
@@ -1274,6 +1469,8 @@ class Desk(QWidget):
         if self.info and not self.info.isHidden():
             return
         if self.cards:
+            if not self.cards.body.fields and self.cards.body.advanced_toggle is not None:
+                self.cards.body.toggle_advanced(True)
             self.cards.show()
             self.cards.body.arrange()
         if not stage.isHidden():
@@ -1607,6 +1804,7 @@ class Desk(QWidget):
         if self.cards and self.cards.body is not source:
             for field in self.cards.body.fields:
                 field.refresh()
+            self.cards.body.refresh_advanced()
 
     def release_header(self):
         """同页切换不会触发换页通知，正在收起的提示条不能继续垫着旧标题栏。"""
@@ -1617,7 +1815,7 @@ class Desk(QWidget):
             if twin.moving and twin.back is not None and twin.geometry().intersects(head):
                 twin.live()
 
-    def unfold(self, tile):
+    def unfold(self, tile, *, open_advanced=False):
         """从卡片原位直接展开，不经过中间小窗。"""
         board = self.board
         at = tile.rect().translated(board.x(), board.y())
@@ -1634,6 +1832,8 @@ class Desk(QWidget):
         self.reset.hide()
         self.undo.hide()
         self.cards = Cards(self, tile.task, tile.settings(), [], self.right)
+        if open_advanced and self.cards.body.advanced_toggle is not None:
+            self.cards.body.toggle_advanced(True)
         self.back.set('返回一键日常', 'back', 'glass')
         self.cards.show()
         self.title.put(tile.name, animate=False)
@@ -1656,9 +1856,17 @@ class Desk(QWidget):
                 glass.plate(p, at, 'window', d)
 
         movers.append(shade)
-        for i, field in enumerate(body.fields):
+        items = list(body.fields)
+        if body.advanced_toggle is not None and body.advanced_toggle.isVisible():
+            items.append(body.advanced_toggle)
+        if body.advanced_open:
+            items.extend(f for f in body.advanced_fields if f.isVisible())
+        limit = self.right.height() + 40
+        items = [w for w in items if QRectF(w.geometry()).translated(top).top() < limit]
+        for i, field in enumerate(items):
             end = QRectF(field.geometry()).translated(top)
-            start = rows.get(field.key)
+            key = getattr(field, 'key', None)
+            start = rows.get(key) if key is not None else None
             known = start is not None
             start = start or QRectF(at.x() + 12, at.bottom() - 52, at.width() - 24, 40)
             spring = Spring(0, (.48, .85), .002)
@@ -1723,7 +1931,18 @@ class Desk(QWidget):
         self.release_header()
         d, top = self.devicePixelRatioF(), QPointF(cards.x(), cards.y() - cards.verticalScrollBar().value())
         live = seen(self.right)
-        parts = [(QRectF(f.geometry()).translated(top), picture(f), cut(f.lit.x)) for f in cards.body.fields] if live else []
+        parts = []
+        if live:
+            items = list(cards.body.fields)
+            if cards.body.advanced_toggle is not None and cards.body.advanced_toggle.isVisible():
+                items.append(cards.body.advanced_toggle)
+            if cards.body.advanced_open:
+                items.extend(f for f in cards.body.advanced_fields if f.isVisible())
+            limit = self.right.height() + 40
+            for f in items:
+                rect = QRectF(f.geometry()).translated(top)
+                if rect.bottom() > 0 and rect.top() < limit:
+                    parts.append((rect, picture(f), cut(f.lit.x)))
         self.came = self.cards = None
         cards.hide()
         cards.deleteLater()
@@ -1922,6 +2141,7 @@ class Desk(QWidget):
                 field.hide()
                 field.deleteLater()
             body.fields = []
+            body._clear_advanced_groups()
             body.build()
         ready = self.board is not None or self.cards is not None
         self.reset.setVisible(ready and bool(task.default_config) and not (active and not self.trigger)
