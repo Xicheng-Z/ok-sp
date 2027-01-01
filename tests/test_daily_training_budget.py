@@ -727,7 +727,7 @@ class DailyPlanSkipReturnTests(TestCase):
 
 @skipIf(tr is None, '需要 numpy')
 class LastBalanceTests(TestCase):
-    def read(self, readings, reserve=0, common=0, limit=150, cap=240, pending=False):
+    def read(self, readings, reserve=0, common=0, limit=150, cap=240, pending=False, slow=0.):
         cfg = {reward_budget.ENABLED: True, reward_budget.ENERGY_LIMIT: limit,
                reward_budget.ENERGY_RESERVE: common, tr.RESERVE: reserve}
         task = SimpleNamespace(config=cfg, shared_budget=reward_budget.SharedBudget.start(cfg),
@@ -736,14 +736,22 @@ class LastBalanceTests(TestCase):
         shared.journal_locked = pending
         gateway = SimpleNamespace(expired=lambda:False, journal=NoPendingJournal())
         last = tr.TrainingReceipt(energy_before=89 + max(reserve, common), charged=60, energy_cap=240)
-        session = SimpleNamespace(guard=Mock(), sample=Mock(side_effect=[
-            tr.Scene('list', energy=n, energy_cap=cap) for n in readings]))
-        with patch.object(tr, 'open_session', return_value=session), patch.object(daily_training.training_nav, 'prepare'):
+        now = [0.]
+
+        def frames():
+            for n in readings:
+                now[0] += slow
+                yield tr.Scene() if n == '漏认' else tr.Scene('list', energy=n, energy_cap=cap)
+
+        session = SimpleNamespace(guard=Mock(), sample=Mock(side_effect=frames()))
+        with patch.object(tr, 'open_session', return_value=session), patch.object(daily_training.training_nav, 'prepare'), \
+                patch.object(daily_training, 'monotonic', lambda: now[0]):
             usable = daily_training._settled_balance(task, Mock(), Mock(), gateway, tr.EXERCISE, last,
                                                    lambda:None, shared, reserve)
 
-        self.assertEqual(last.energy_after, readings[-1])
         self.assertEqual(last.charged, 60)
+        if usable is not None:
+            self.assertEqual(last.energy_after, readings[-1])
         return usable
 
     def test_recovery_keeps_actual_balance_separate_from_shared_permission(self):
@@ -765,6 +773,15 @@ class LastBalanceTests(TestCase):
             self.read([30,30],pending=True)
 
     def test_unreliable_reading_does_not_authorize_a_round(self):
-        for values,cap in [([None]*6,240),([30]*6,350),([28]*6,240),([60]*6,240),([30,29]*3,240)]:
-            with self.subTest(values=values,cap=cap),self.assertRaises(RuntimeError):
-                self.read(values,cap=cap)
+        # 读不清、上限变了或和扣费对不上：看满时限后返回 None，由调用处放弃追加，不停整轮。
+        for values,cap in [([None],240),([30],350),([28],240),([60],240),([30,29],240)]:
+            with self.subTest(values=values,cap=cap):
+                self.assertIsNone(self.read(values*40,cap=cap))
+
+    def test_one_unread_frame_does_not_lose_the_settled_balance(self):
+        self.assertEqual(self.read([30,None,30,30]), 30)
+        self.assertEqual(self.read(['漏认',30,30]), 30)
+        self.assertEqual(self.read([30,'漏认',30,30]), 30)
+
+    def test_balance_read_after_the_limit_is_not_used(self):
+        self.assertIsNone(self.read([30,30], slow=3.))

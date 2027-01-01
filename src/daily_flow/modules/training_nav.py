@@ -72,6 +72,10 @@ def _ocr_training_tab(frame, task):
     return cx, cy
 
 
+RECHECK_SECONDS = 2.5   # 发送前那一眼对不上时，最多原地重看这么久
+RECHECK_FRAMES = 30
+
+
 def _same_nav(before, after):
     # 顶栏 OCR 复核允许 4 像素内微动，避免 1px 抖动卡住切页；其他页面及非坐标字段仍要求完全一致。
     return before == after or bool(
@@ -133,6 +137,27 @@ def prepare(task, native, lease, journal, sample, guard, *, after_combat=False):
             task.info_set('历练导航', reason)
         raise TrainingSkip(reason)
 
+    def reconfirm(wanted, destinations):
+        """发送前那一眼对不上：先不发，限时重看。连续两帧是原页面或下一页才算数。"""
+        until, last, seen = monotonic()+RECHECK_SECONDS, None, recoveries()
+        for _ in range(RECHECK_FRAMES):
+            if monotonic() >= until:
+                break
+            task.sleep(.08)
+            check()
+            now = sample()
+            if seen != recoveries():     # 断线前后的画面不算连续两帧
+                last, seen = None, recoveries()
+                continue
+            if _same_nav(last, now) and (_same_nav(wanted, now) or now.page in destinations):
+                if monotonic() >= until:    # 取帧太慢就不算刚看过
+                    break
+                if now.page == 'menu' and now.point is None:
+                    raise TrainingSkip(TODO_LOCKED)
+                return now
+            last = now
+        return None
+
     # 战后已经在奖励画面按过一次 Esc，只接受主菜单，不重开菜单或更改操作模式。
     view = wait({'menu'} if after_combat else {
         'world','menu','roam','prep','scroll','list','travel','gate_walk','open_prompt','difficulty','enter','battle'})
@@ -146,9 +171,18 @@ def prepare(task, native, lease, journal, sample, guard, *, after_combat=False):
         if view.page != page:
             continue
         check()
+        before = recoveries()
         fresh = sample()
-        if not _same_nav(view, fresh):
-            raise RuntimeError('页面已切换，未发送历练操作')
+        if before != recoveries() or not _same_nav(view, fresh):
+            fresh = reconfirm(view, destinations)
+            if fresh is None:
+                if after_combat:
+                    raise RuntimeError('页面已切换，未发送历练操作')
+                raise TrainingSkip('页面已切换，未发送历练操作', page_timeout=True)
+            if fresh.page != page:      # 已经自己切过去了，不再按
+                view = fresh
+                continue
+            check()
         if page == 'world':
             native.send_reward_esc(check)
         else:

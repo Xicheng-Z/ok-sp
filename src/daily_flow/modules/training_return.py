@@ -88,6 +88,13 @@ def recognize(frame, task, features, hit):
     return (page, None) if page in _END else None
 
 
+def _same(before, after):
+    """同一页。「取消」按钮的识别位置可能差几像素。"""
+    return before == after or bool(
+        before and after and before[0] == after[0] and before[1] and after[1]
+        and max(abs(a-b) for a, b in zip(before[1], after[1])) <= 4)
+
+
 def back(task, native, lease, gateway, target, *, keep_menu=False, home_only=False, settings=None):
     """settings：独立队列传入自己的设置核对（变化时抛出），代替按一键日常下拉框核对目标。"""
     gate = FrameGate()
@@ -132,21 +139,20 @@ def back(task, native, lease, gateway, target, *, keep_menu=False, home_only=Fal
     previous = None
     for _ in range(48):
         current = sample()
-        stable = not gate.resumed and current and current == previous
+        stable = not gate.resumed and current and _same(previous, current)
         if stable:
             last = _PAGES[current[0]]
         if stable and current[0] in allowed:
-            page, point = current
+            page = current[0]
             if page == 'world' or (page == 'menu' and keep_menu):
                 return page
             fresh = sample()
-            if gate.resumed:
-                previous = fresh
+            if gate.resumed or not _same(current, fresh):
+                previous = fresh        # 还没按键：接着看，由 8 秒时限兜底
+                task.sleep(.12)
                 continue
-            if fresh != current:
-                raise ReturnStopped(f'历练返回前画面变化，最后确认：{last}，没有按键')
             if page == 'pin':
-                native.click_client('training_cancel', point, guard)
+                native.click_client('training_cancel', fresh[1], guard)
             else:
                 native.send_reward_esc(guard)
             # 每次确认并操作后单独留 8 秒验下一页。最长为详情→地图→列表→菜单，最多 4 次 Esc。

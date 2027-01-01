@@ -136,7 +136,8 @@ def refill(task, native, journal, frame, guard, plus, balance, count, used=None)
             guard()
             view = read(frame(), task)
             now = view, recoveries()     # 断线前后的画面不算连续两帧
-            if view.page in pages and now == last:
+            # 弹窗刚淡入时精力可能还读不出，接着等，不拿空读数去核对。
+            if view.page in pages and now == last and (view.page == 'obtained' or view.energy):
                 return view
             last = now
             task.sleep(.1)
