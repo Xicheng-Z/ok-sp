@@ -51,6 +51,8 @@ NEAR_SECONDS = 60.          # 每个阶段（开始对齐、近点补位）在�
 NEAR_LOST = 5.              # 单次丢标原地复核时长
 NEAR_WIDE_PX = 130          # 横移跨过目标后，正前方容差放宽到此值
 NEAR_GROW_PX = 20           # 横移后同侧偏差增大超过此值，不再重复该方向
+UNCLEAR_STOPS = 3           # 转动找星芒时，最多几次因画面认不出而停转再看
+UNCLEAR_LOOKS = 8           # 停转后最多看几张，要连续两张看清才继续
 ENTRANCE_WAIT = 5           # 续战退出后等入口提示的秒数；4K 录像里比大世界画面晚约 1 秒
 NEAR_STALL_PX = 4           # 动作后标记位移不超过此值且距离不变，记一次无进展
 NEAR_STALL_CAP = 3          # 同一键连续无进展次数
@@ -1954,9 +1956,30 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         guide_deadline = None
         guide_direction = None
         crossings = 0
+        unclear = 0
         sidestepped = False
         field_pages = {'reward_world', 'reward_walk', 'reward_adjacent'}
         interaction = {'reward_prompt', 'single', 'double', 'result'}
+
+        def readable(view):
+            return view.page in interaction or (view.page in reward_routes | search_pages and view.reward_star_checked)
+
+        def look_again():
+            """转动途中有一张认不出来，驱动已停转。原地看清了才继续，一直看不清就停下。"""
+            nonlocal unclear
+            unclear += 1
+            epoch, clear = recoveries(), 0
+            for _ in range(UNCLEAR_LOOKS if unclear <= UNCLEAR_STOPS else 0):
+                task.sleep(.15)
+                check_budget()
+                view = sample(True)
+                if epoch != recoveries():
+                    break
+                clear = clear + 1 if readable(view) else 0
+                if clear == 2:
+                    task.info_set('历练星芒', f'转动时画面没认出，停转后已看清，继续寻找（第 {unclear} 次）')
+                    return view
+            raise hard_stop('星芒搜索时画面不明，未回传或领取')
 
         def clear_view(view):
             """两次近中线过冲后，仅在停稳并复认同一个目标时向左让位一次。"""
@@ -2051,10 +2074,9 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
 
                     def observe_guide():
                         seen = sample(True)
-                        if (prepare and seen.page not in interaction
-                                and (seen.page not in reward_routes | search_pages or not seen.reward_star_checked)):
-                            raise hard_stop('星芒搜索时画面不明，未回传或领取')
                         state['last'] = seen
+                        if prepare and not readable(seen):
+                            return seen     # 先停转，再原地复看
                         if (seen.page in ('reward_prompt', 'single', 'double', 'result')
                                 or seen.reward_star is not None):
                             state['seen'] = seen
@@ -2065,6 +2087,9 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                                   f'屏内未见领奖点；平滑单向 {sweep} 寻找（当前方向页 {page} 仅参考，不逐帧反向）')
                     found = native.training_aim_sweep(sweep, check_budget, observe_guide, max_seconds=15.0)
                     current = found if found is not None else state['last']
+                    if prepare and not readable(current):
+                        current = look_again()
+                        continue    # 这一段没扫完，不算找过
                     guide_sweeps += 1
                     star = current.reward_star
                     saw_star |= star is not None
@@ -2139,10 +2164,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 def observe_sweep():
                     seen = sample(True)
                     state['last'] = seen
-                    if seen.page in ('reward_prompt', 'single', 'double', 'result'):
-                        return seen
-                    if seen.page not in reward_routes | search_pages or not seen.reward_star_checked:
-                        raise hard_stop('星芒搜索时画面不明，未回传或领取')
+                    if seen.page in interaction or not readable(seen):
+                        return seen     # 认不出时先停转，再原地复看
                     star = seen.reward_star
                     if star is None:
                         return None
@@ -2173,6 +2196,12 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 current = result if result is not None else state['last']
                 turns += 1
                 attempts += 1
+                if not readable(current):
+                    current = look_again()
+                    crossings = 0
+                    guide_deadline = clock() + 60.0
+                    guide_direction = 'right_far' if sign > 0 else 'left_far'
+                    continue
                 finished = current.reward_star
                 task.info_set('历练星芒 连续转向', f'{source} 结束于 ' + (f'x={finished[0]:.0f}' if finished is not None else f'页面 {current.page}') + f'；第 {turns} 次连续转向')
                 if current.page not in ('reward_prompt', 'single', 'double', 'result'):
