@@ -910,3 +910,125 @@ class DailyReturnTests(Fixture):
                 patch('src.daily_flow.extras.task_of', side_effect=lambda _d, k: bad_extra if k == '希尔伯特旅馆' else bad_hunt):
             lines = list(preview(self.task, {}, shared, est))
         self.assertEqual(len(lines), 2)
+
+    def test_second_page_single_frame_miss_rechecks_and_continues(self):
+        # 已按过一次 Esc（履迹 -> 邮件），退邮件前单帧漏认，原地重读两帧恢复后继续退回，不升级 hard_stop。
+        self.start_on('履迹')
+        self.pages_after_esc(['邮件', '邮件', '未知', '邮件', '邮件'], ['菜单', '菜单'])
+        report = self.daily(self.later)
+        self.assertFalse(report.round_stopped)
+        self.assertIsNone(INTERRUPTIONS.hard_stop)
+        self.assertEqual((self.sent, self.later.calls), (['Esc', 'Esc'], 1))
+
+    def test_world_only_menu_single_frame_miss_recovers_and_accepts_home(self):
+        from src.daily_flow.modules.go_home import DailyHome
+
+        # 1) 已发过一次 Esc 退到菜单后，world_only 按 Esc 前单帧漏认，两帧恢复菜单后正常退回大世界。
+        self.start_on('履迹')
+        self.pages_after_esc(['菜单', '菜单', '未知', '菜单', '菜单'], ['世界', '世界'])
+        with self.leases.acquire() as lease:
+            home = DailyHome(self.task, self.native, lease, self.journal, lambda: None)
+            self.assertEqual(home.run(world_only=True), HOME)
+        self.assertIsNone(INTERRUPTIONS.hard_stop)
+        self.assertEqual(self.sent, ['Esc', 'Esc'])
+
+        # 2) world_only 按 Esc 前画面已自行切到大世界，顺势接受，不重复按 Esc。
+        self.sent.clear()
+        self.start_on('履迹')
+        self.pages_after_esc(['菜单', '菜单', '世界', '世界', '世界'], ['菜单', '菜单'])
+        with self.leases.acquire() as lease:
+            home = DailyHome(self.task, self.native, lease, self.journal, lambda: None)
+            self.assertEqual(home.run(world_only=True), HOME)
+        self.assertIsNone(INTERRUPTIONS.hard_stop)
+        self.assertEqual(self.sent, ['Esc'])
+
+    def test_retry_after_miss_keeps_settled_wait_and_sent_state(self):
+        # 补按过 Esc（retried=True）后在下一页复核遇到单帧漏认，原地重读到菜单时仍须做补按后的稳定等待。
+        self.start_on('履迹')
+        self.later.supports_menu = True
+        self.pages_after_esc(['履迹', '履迹', '履迹'], ['邮件', '邮件', '未知', '菜单', '菜单'] + ['菜单']*40)
+        report = self.daily(self.later)
+        self.assertFalse(report.round_stopped)
+        self.assertEqual((self.sent, self.later.calls), (['Esc', 'Esc'], 1))
+        self.assertGreaterEqual(self.task.executor.next_frame.call_count - self.esc_at[-1], 36)
+
+    def test_loading_during_presend_recheck_never_repeats_escape_on_the_old_page(self):
+        from src.daily_flow.modules import go_home
+
+        for gap in (['加载'], ['未知', '加载']):
+            with self.subTest(gap=gap):
+                self.sent.clear()
+                self.start_on('履迹')
+                self.pages_after_esc(['履迹', '履迹', *gap, '履迹', '履迹', '世界', '世界'], ['世界']*40)
+                with self.leases.acquire() as lease, patch.object(
+                        go_home, 'loading_percent', lambda *_: '40%' if self.here == '加载' else None):
+                    home = go_home.DailyHome(self.task, self.native, lease, self.journal, lambda: None)
+                    self.assertEqual(home.run(), HOME)
+                self.assertEqual(self.sent, ['Esc'])
+                self.assertFalse(home.retried)
+
+    def test_slow_last_recheck_cannot_authorize_another_escape(self):
+        from src.daily_flow.modules.go_home import DailyHome
+
+        self.start_on('履迹')
+        self.pages_after_esc(['邮件', '邮件', '未知', '邮件', '邮件'], ['世界']*40)
+        with self.leases.acquire() as lease:
+            home = DailyHome(self.task, self.native, lease, self.journal, lambda: None)
+            capture = home.frame
+
+            def slow():
+                frame = capture()
+                if len(self.sent) == 1 and self.task.executor.next_frame.call_count == 8:
+                    self.now += 2.5
+                return frame
+
+            with patch.object(home, 'frame', slow), self.assertRaisesRegex(RuntimeError, '没有退回大世界'):
+                home.run()
+        self.assertEqual(self.sent, ['Esc'])
+
+    def test_persistent_miss_or_obstruction_after_sent_stops_at_recheck_deadline(self):
+        from src.daily_flow.modules import go_home
+        from src.daily_flow.modules.go_home import DailyHome
+
+        # 1) 已发过一次 Esc 后持续漏认，限时重读到时限才升级 hard_stop，不再多按 Esc。
+        self.start_on('履迹')
+        self.now = 0.0
+        self.pages_after_esc(['邮件', '邮件', '未知'])
+        with self.leases.acquire() as lease:
+            home = DailyHome(self.task, self.native, lease, self.journal, lambda: None)
+            with self.assertRaisesRegex(RuntimeError, '没有退回大世界'):
+                home.run()
+        self.assertEqual(self.sent, ['Esc'])
+        self.assertEqual(INTERRUPTIONS.hard_stop, '没有退回大世界')
+        self.assertGreaterEqual(self.now, 4.0)  # 1.5s 过场 + 2.5s 复核时限
+        self.assertLess(self.now, 6.0)
+
+        # 2) 来回刷新（邮件/未知交替）共用同一截止时间，不无限延期，也不多按 Esc。
+        INTERRUPTIONS.clear()
+        self.sent.clear()
+        self.now = 0.0
+        self.start_on('履迹')
+        self.pages_after_esc(['邮件', '邮件', '未知'] + ['邮件', '未知'] * 30)
+        with self.leases.acquire() as lease:
+            home = DailyHome(self.task, self.native, lease, self.journal, lambda: None)
+            with self.assertRaisesRegex(RuntimeError, '没有退回大世界'):
+                home.run()
+        self.assertEqual(self.sent, ['Esc'])
+        self.assertEqual(INTERRUPTIONS.hard_stop, '没有退回大世界')
+        self.assertGreaterEqual(self.now, 4.0)
+        self.assertLess(self.now, 6.0)
+
+        # 3) world_only 菜单上持续存在遮挡弹窗时，重读到时限仍不发送 Esc。
+        INTERRUPTIONS.clear()
+        self.sent.clear()
+        self.now = 0.0
+        self.start_on('履迹')
+        self.pages_after_esc(['菜单', '菜单'])
+        with self.leases.acquire() as lease, patch.object(go_home, 'obstructed', return_value=True):
+            home = DailyHome(self.task, self.native, lease, self.journal, lambda: None)
+            with self.assertRaisesRegex(RuntimeError, '没有退回大世界'):
+                home.run(world_only=True)
+        self.assertEqual(self.sent, ['Esc'])
+        self.assertEqual(INTERRUPTIONS.hard_stop, '没有退回大世界')
+        self.assertGreaterEqual(self.now, 4.0)
+        self.assertLess(self.now, 6.0)
