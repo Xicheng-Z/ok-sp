@@ -80,8 +80,9 @@ class ChestFinder:
         # 两次定位都指向同一个箱号。光效使左右边缘摆动，限制位置和尺寸，不能只比中心。
         same = (previous is not None and box is not None and previous.point == point
                 and max(abs(a - b) for a, b in zip(previous.box, box)) <= 15)
-        answer = self.nearby.look(frame, stamp, hold=not same)
-        if point is None or box is None or not self.tracker.is_current(fix, self.clock()):
-            return None
-        self._last = Sighting(point, box, stamp)
-        return self._last if same and answer.stopped_at_chest_price_unknown else None
+        # 只在 Nearby 即将记为已答时复核本帧时效。超时可保留作前一帧比对，但不能报告。
+        answer = self.nearby.look(frame, stamp, hold=not same,
+                                  can_answer=lambda: self.tracker.is_current(fix, self.clock()))
+        if point is not None and box is not None:
+            self._last = Sighting(point, box, stamp)
+        return self._last if answer.stopped_at_chest_price_unknown else None

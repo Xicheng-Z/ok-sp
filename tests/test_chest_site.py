@@ -120,6 +120,31 @@ class FinderTests(TestCase):
         self.assertIsNone(self.look())  # 第一帧还不能报告
         self.assertIsNotNone(self.look())
 
+    def test_slow_ocr_does_not_spend_the_only_answer(self):
+        # 先让小地图和画面稳定。第 4 帧取图时有效，读提示期间超过时限。
+        for _ in range(3):
+            self.assertIsNone(self.look())
+        reads = iter((.05, .6))
+        self.finder.clock = lambda: self.stamp + next(reads)
+        self.assertIsNone(self.look())
+        self.finder.clock = lambda: self.stamp + .05
+        self.stamp += .35  # 超时帧之后的真实新帧，仍在原处
+        hit = self.look()
+        self.assertIsNotNone(hit)
+        self.assertEqual(hit.point, self.point)
+        self.assertEqual(hit.stamp, self.stamp)
+        for _ in range(3):
+            self.assertIsNone(self.look())
+
+    def test_ambiguous_repeated_map_and_residual_beam(self):
+        ground, crop = street()
+        twin = np.hstack((ground, ground))
+        # 只核对完全相同的两份纹理，不能推广到全图所有近似地点。
+        self.assertFalse(ChestMatcher(twin).locate(crop).ok)
+        self.frame[690:, 340:850] = (35, 92, 60)
+        for _ in range(6):
+            self.assertIsNone(self.look())
+
     def test_changing_box_does_not_get_a_sighting(self):
         boxes = [(375, 690, 400, 320), (425, 690, 402, 322)] * 4
         with patch.object(site, 'silver_candidate', side_effect=boxes):

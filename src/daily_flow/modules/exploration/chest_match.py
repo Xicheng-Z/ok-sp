@@ -13,12 +13,14 @@ _RATIO = .54  # 降采样底图，避免同时保留原图所有描述子
 
 class ChestMatcher:
     """给 Tracker 提供单帧匹配。初始化时传入 load_resource_ground 解码的主图，切换资源须重建。"""
+    # 近似搜索不能证明全图唯一。另查高度重复的街区，仍可能漏掉比例或朝向不同的相似地点。
     spec = SPEC
     rules = Rules()
 
     def __init__(self, ground: np.ndarray):
         self.detector = cv2.SIFT_create(contrastThreshold=.022)
         reduced = cv2.resize(ground, None, fx=_RATIO, fy=_RATIO, interpolation=cv2.INTER_AREA)
+        self.overview = cv2.resize(ground, None, fx=.25, fy=.25, interpolation=cv2.INTER_AREA)
         keys, desc = self.detector.detectAndCompute(reduced, None)
         if len(keys) < 16:
             raise ValueError('灰度底图缺少可区分的地标')
@@ -64,4 +66,18 @@ class ChestMatcher:
         x, y = matrix @ np.array([92., 92.5, 1.])
         if near is not None and hypot(x-near[0], y-near[1]) > radius:
             return Match('jump')
+        if self._repeated(x, y):
+            return Match('ambiguous')
         return Match('ok', (float(x), float(y)))
+
+    def _repeated(self, x, y):
+        # 取约一个小地图直径的街区。缩图时像素相位会改变，同一街区的两份副本也可能通过描述子比值检验。
+        left, top = round(x / 4) - 24, round(y / 4) - 24
+        if left < 0 or top < 0:
+            return True
+        area = self.overview[top:top + 49, left:left + 49]
+        if area.shape != (49, 49) or area.std() < 2:
+            return True
+        scores = cv2.matchTemplate(self.overview, area, cv2.TM_CCOEFF_NORMED)
+        scores[max(0, top - 1):top + 2, max(0, left - 1):left + 2] = 0
+        return not scores.max() < .90
