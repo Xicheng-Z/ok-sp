@@ -756,6 +756,30 @@ class WeeklyRunnerFlowTests(_FakeGameCase):
             values = iter([True]*9)
             self.assertFalse(runner._still(task, lambda: sample(4.), True))      # 第一眼就对上，但画面已经旧了
 
+    def test_last_look_cannot_join_frames_across_recovery_between_reads(self):
+        for fresh_match in (False, True):
+            with self.subTest(fresh_match=fresh_match):
+                now, epoch, sleeps = [0.], [0], [0]
+                values = iter([False, True, True, fresh_match])
+                samples = []
+
+                def sleep(seconds):
+                    now[0] += seconds
+                    sleeps[0] += 1
+                    if sleeps[0] == 2:
+                        epoch[0] += 1
+
+                def sample():
+                    value = next(values, False)
+                    samples.append((epoch[0], value))
+                    return value
+
+                with patch.object(runner, 'monotonic', lambda: now[0]), \
+                        patch.object(runner, 'recoveries', lambda: epoch[0]):
+                    self.assertIs(runner._still(SimpleNamespace(sleep=sleep), sample, True), fresh_match)
+                if fresh_match:
+                    self.assertEqual(samples, [(0, False), (0, True), (1, True), (1, True)])
+
     def test_entry_failure_that_cannot_get_home_still_stops_the_round(self):
         self.game.title = wr.DUNGEONS[0]
         self.native.send_reward_esc = lambda guard: guard()     # 按了没有反应

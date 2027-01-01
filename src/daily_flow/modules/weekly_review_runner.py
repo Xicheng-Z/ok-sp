@@ -281,20 +281,24 @@ def _still(task, sample, wanted):
     """点之前的最后一眼。对不上时还没点，接着看，连着两张都对上才算；一直对不上返回 False。
 
     取一张画面用了太久，看到的已经旧了，不算对上。"""
-    def matched():
+    def matched_epoch():
         began, before = monotonic(), recoveries()
-        return sample() == wanted and before == recoveries() and monotonic()-began < RECHECK_SECONDS
+        if sample() == wanted and before == recoveries() and monotonic()-began < RECHECK_SECONDS:
+            return before
+        return None
 
-    if matched():
+    if matched_epoch() is not None:
         return True
-    until, same = monotonic()+RECHECK_SECONDS, 0
+    until, previous = monotonic()+RECHECK_SECONDS, None
     for _ in range(RECHECK_FRAMES):
         task.sleep(.1)
         if monotonic() >= until:
             break
-        same = same+1 if matched() else 0
-        if same == 2:
+        current = matched_epoch()
+        # 连续两帧不仅各自未断线，还必须来自同一个恢复代次。
+        if current is not None and current == previous:
             return monotonic() < until
+        previous = current
     return False
 
 
