@@ -177,9 +177,7 @@ class PerkTests(RunCase):
         self.play(2)
         self.assertEqual(self.actions, [LEVEL, EXIT, perks.ENTRY, perks.CENTER, perks.ACTIVATE, perks.CLOSE, LEVEL, EXIT])
 
-    def test_weekly_full_before_first_round_returns_home_without_spending_stamps(self):
-        self.weekly = '3000/3000'
-        self.task.config[hotel_free.CFG_FREE] = True
+    def finish_weekly_at_home(self):
         self.task.main_page = lambda frame, mode: hotel.go_home.HOME if self.here == '大世界' else None
 
         def close(label, point, check):
@@ -196,6 +194,12 @@ class PerkTests(RunCase):
         self.assertEqual(self.actions, [hotel_free.CORNER])
         self.assertEqual(self.here, '大世界')
         self.mode_check.assert_not_called()
+        return line
+
+    def test_weekly_full_before_first_round_returns_home_without_spending_stamps(self):
+        self.weekly = '3000/3000'
+        self.task.config[hotel_free.CFG_FREE] = True
+        self.finish_weekly_at_home()
 
     def test_weekly_full_does_not_report_success_if_return_failed(self):
         self.weekly = '3000/3000'
@@ -242,21 +246,36 @@ class PerkTests(RunCase):
 
         self.weekly = progress
         with patch.object(hotel_free, 'collect', side_effect=collect) as claim:
-            self.assertIn('每周报酬已满', self.finish(self.task))
+            self.assertIn('每周报酬已满（3000/3000），已领完并停止刷取', self.finish_weekly_at_home())
         claim.assert_called_once()
         for dot in (True, False):
             self.assertGreaterEqual(len({frame for red, frame in seen if red == dot}), 2)
-        self.assertEqual(self.actions, [])
 
-    def test_weekly_red_dot_without_collection_or_after_failed_claim_does_not_stop(self):
-        self.weekly, self.weekly_dot, self.dot = '3000/3000', True, False
-        with patch.object(hotel_free, 'collect', return_value='没认出可领的奖励') as claim:
-            self.play()
-            claim.assert_not_called()
-            self.actions.clear()
-            self.task.config.update(领取旅馆免费奖励=True, 自动点会员特权=False)
-            self.play()
-            self.assertEqual(claim.call_count, 2)  # 开局尝试一次，原有末轮收尾一次
+    def test_weekly_red_dot_with_collection_disabled_returns_home(self):
+        self.weekly, self.weekly_dot = '3000/3000', True
+        with patch.object(hotel_free, 'collect') as claim:
+            self.assertIn('免费奖励领取已关闭，已停止刷取', self.finish_weekly_at_home())
+        claim.assert_not_called()
+
+    def test_weekly_red_dot_persists_after_claim_returns_home(self):
+        self.task.config[hotel_free.CFG_FREE] = True
+        self.weekly, self.weekly_dot = '3000/3000', True
+        with patch.object(hotel_free, 'collect', return_value='每周报酬已领取') as claim:
+            self.assertIn('红点仍在，已停止刷取', self.finish_weekly_at_home())
+        claim.assert_called_once()
+        self.assertTrue(claim.call_args.kwargs['weekly_only'])
+
+    def test_weekly_failed_claim_with_unreadable_recheck_returns_home(self):
+        self.task.config[hotel_free.CFG_FREE] = True
+        self.weekly, self.weekly_dot = '3000/3000', True
+
+        def failed(*args, **kwargs):
+            self.weekly = None
+            return '没认出可领的奖励'
+
+        with patch.object(hotel_free, 'collect', side_effect=failed) as claim:
+            self.assertIn('领取结果未确认，已停止刷取', self.finish_weekly_at_home())
+        claim.assert_called_once()
 
     def test_weekly_unclear_or_not_full_still_opens_level(self):
         self.task.config['自动点会员特权'] = False

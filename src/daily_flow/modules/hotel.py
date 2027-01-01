@@ -318,7 +318,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
     claim_on = bool(task.config.get(hotel_special.CFG_CLAIM_REWARD, False))
     check_weekly_back = receipt.between_rounds and not claim_on
     previous_weekly = None
-    weekly_attempted = False
+    weekly_stop = None
     cleared_frames = 0
     leaving = None  # 已点结算页的退出，等待确认离开；值是确认后返回的说明
     leave_deadline = leave_clicked = 0.
@@ -1205,6 +1205,11 @@ def run_hotel(task, native, lease, journal, receipt=None):
 
     while True:
         try:
+            if weekly_stop:
+                guard()
+                go_home.HomeRun(task, native, lease, journal, leave=False).run()
+                receipt.weekly_full = True
+                return weekly_stop
             if door_wait.by_hand:
                 if manual_foreground() and window_away(native) and not manual_window_ready():
                     return stop(door_wait.by_hand, screenshot=False)
@@ -1675,17 +1680,23 @@ def run_hotel(task, native, lease, journal, receipt=None):
 
             if weekly and weekly == previous_weekly:
                 progress, target_value, dot = weekly
-                if not dot:
-                    guard()
-                    go_home.HomeRun(task, native, lease, journal, leave=False).run()
-                    receipt.weekly_full = True
-                    return f'每周报酬已满（{progress}/{target_value}），不再继续刷取。'
-                if not weekly_attempted and task.config.get(hotel_free.CFG_FREE, True) is True:
-                    weekly_attempted = True
+                full = f'每周报酬已满（{progress}/{target_value}），'
+                weekly_stop = full + '不再继续刷取。'
+                if dot and task.config.get(hotel_free.CFG_FREE, True) is not True:
+                    weekly_stop = full + '仍有红点，免费奖励领取已关闭，已停止刷取。'
+                elif dot:
+                    # 满额后只复核领取结果。即使窗口暂停或进度读不清，也不再领奖或开局。
+                    weekly_stop = full + '领取结果未确认，已停止刷取。'
                     note = hotel_free.collect(task, native, journal, lambda: sample()[0], guard, weekly_only=True)
                     task.info_set('旅馆免费奖励', note)
-                    changed = step_time()
-                    continue  # 领奖后重新认两帧大厅，不用点击或弹窗推断进度和红点
+                    first = hotel_free.full_weekly_reward(sample()[0], task)
+                    task.sleep(.09)
+                    second = hotel_free.full_weekly_reward(sample()[0], task)
+                    if first == second == weekly:
+                        weekly_stop = full + '红点仍在，已停止刷取。'
+                    elif first == second == (progress, target_value, False) and not gate.resumed:
+                        weekly_stop = full + '已领完并停止刷取。'
+                continue
 
             # 直接用核对选门提示的两帧。刚进门时标记还在陆续显示，两帧说法不同就重看；再往后只有一帧看到，照常走门。
             if action == NEXT_DOOR:
