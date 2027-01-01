@@ -73,7 +73,7 @@ class GatewayTests(scenes.Scene):
         self.assertEqual(visit(progress, open_once=lambda **kw: self.play(
             [scenes.READY], [scenes.after()], **kw)), Status.PENDING)
         self.assert_released()
-        original = self.journal.path.read_bytes()
+        original = self.journal.current
         for profile in ('slot-A', 'slot-B'):
             resumed = load(self.root, profile=profile)
             self.assertTrue(resumed.filters()['pending_review'])
@@ -81,7 +81,7 @@ class GatewayTests(scenes.Scene):
                 visit(resumed, EAST)
             with self.assertRaises(PendingOperationError):
                 resumed.skip_after_review('box-2', reviewed=True)
-        self.assertEqual(self.journal.path.read_bytes(), original)
+        self.assertEqual(self.journal.current, original)
 
     def test_previously_open_and_restricted_are_not_new_receipts(self):
         progress = load(self.root)

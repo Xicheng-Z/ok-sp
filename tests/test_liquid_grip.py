@@ -73,7 +73,7 @@ class Background(unittest.TestCase):
         return self.frame
 
     def down(self, key):
-        self.assertTrue(self.log.path.is_file())
+        self.assertTrue(self.log.has_pending())
         self.assertEqual(self.count, 4)
         self.events.append(('down', key))
         if self.pause:
@@ -99,7 +99,7 @@ class Background(unittest.TestCase):
         self.assertIs(self.play(), Grip.HELD)
         self.assertEqual(self.events, [('down', 'left'), ('up', 'left')])
         self.assertEqual(self.count, 6)
-        self.assertFalse(self.log.path.exists())
+        self.assertFalse(self.log.has_pending())
         self.assertIs(self.gateway.journal, self.root)
         self.assertFalse(self.native.acting)
 
@@ -134,31 +134,30 @@ class Background(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.play()
         self.assertFalse(self.events)
-        self.assertFalse(self.log.path.exists())
+        self.assertFalse(self.log.has_pending())
 
     def test_target_changed_before_dispatch(self):
         self.wrong = 3
         with self.assertRaises(RuntimeError):
             self.play()
         self.assertFalse(self.events)
-        self.assertFalse(self.log.path.exists())
+        self.assertFalse(self.log.has_pending())
 
     def test_caller_revoked_after_journal(self):
-        from src.daily_flow.journal import _check_text, list_pending_records
-        self.check = lambda: not self.log.path.exists()
+        from src.daily_flow.journal import list_pending_records
+        self.check = lambda: not self.log.has_pending()
         with self.assertRaisesRegex(RuntimeError, '许可已撤销'):
             self.play()
         self.assertFalse(self.events)
         pending, = list_pending_records(self.root)
-        self.assertIn('光釜', pending.check_hint())
-        self.assertNotIn('宝箱', pending.check_hint())
-        self.assertIn('宝箱', _check_text('exploration', 'exploration:open-well'))
+        self.assertTrue(pending.operation.startswith('exploration:grip-'))
+        self.assertNotIn('open-', pending.operation)
         with self.assertRaises(PendingOperationError):
             self.play()
 
     def test_check_then_fresh_scene_after_journal(self):
         def changed():
-            if self.log.path.exists():
+            if self.log.has_pending():
                 self.states[0] = Grip.HELD
 
         self.check = changed
@@ -180,7 +179,7 @@ class Background(unittest.TestCase):
         self.gateway.clock = lambda: now[0]
 
         def slow():
-            if self.log.path.exists():
+            if self.log.has_pending():
                 now[0] += 1.1
 
         self.check = slow
@@ -199,7 +198,7 @@ class Background(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.play()
         self.assertIs(self.gateway.journal, self.root)
-        self.assertTrue(self.log.path.is_file())
+        self.assertTrue(self.log.has_pending())
         with self.assertRaises(PendingOperationError):
             self.play()
         self.assertEqual(self.events, [('down', 'left'), ('up', 'left')])

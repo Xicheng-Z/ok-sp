@@ -1,4 +1,5 @@
 """地产协助：用一个小状态机代替游戏走完整流程，再单独核对几条读画面的规则。不启动游戏，不发真实输入。"""
+from tests.test_pending_records import snapshot, next_round
 from contextlib import ExitStack
 from dataclasses import replace
 from functools import cache
@@ -16,7 +17,7 @@ try:
     from src.daily_flow.contracts import ModuleResult, ModuleStatus
     from src.daily_flow.failure import note_cause
     from src.daily_flow.frame_gate import FrameGate, read_frame
-    from src.daily_flow.journal import ARCHIVE_DIR_NAME, ActionJournal, _ACTION_CHECK
+    from src.daily_flow.journal import ActionJournal
     from src.daily_flow import estate_runner, page_run
     from src.daily_flow.modules import estate, estate_assist as assist, estate_assist_ui as ui, gift_ui
     from src.daily_flow.orchestrator import DailyOrchestrator
@@ -290,10 +291,10 @@ class Fakes(unittest.TestCase):
 
     def kept(self):
         """留下的那笔记录：是哪个动作，待核验记录里怎么说明。"""
-        record = json.loads(self.own.path.read_text('utf8'))
+        record = snapshot(self.own)
         self.assertTrue(record['uncertain'])
-        self.assertIn(f'{record["module_id"]}:{record["action_id"]}', _ACTION_CHECK)
-        self.own.path.unlink()
+        self.assertEqual(record['module_id'], 'estate_assist')
+        next_round(self.own)
         return record['action_id'], record['expected_effect']
 
 
@@ -959,7 +960,6 @@ class HandoverTests(Fakes):
         self.assertEqual((game.missing, report.overall_status), (0, 'completed'))
 
     def test_autofile_preserves_completed_shared_page_and_fresh_handover_guards(self):
-        self.journal.auto_file = True
         game = Town('召回', '召回')
         report = self.daily(game)
         self.assertEqual(game.pages, THERE + HOMEWARD)
@@ -977,23 +977,18 @@ class HandoverTests(Fakes):
         self.assertEqual(report.overall_status, 'completed')
 
         self.play(Game('召回', '协助', start='swallowed'))
-        # 旧记录在开始前已归档，可以正常交接，仍须核对新画面。
-        original = self.own.path.read_bytes()
+        # 新启动创建独立内存，不会把上一轮的未确认操作视为成功。
         self.assertTrue(self.own.has_pending())
+        next_round(self.own)
         game = Town('召回', '召回')
         report = self.daily(game)
         self.assertEqual(game.pages, THERE + HOMEWARD)
         self.assertIs(report.modules[1].status, ModuleStatus.SKIPPED_NO_WORK)
         self.assertEqual(self.options['estate_assist'], {'start_page': ESTATE})
-        self.assertFalse(self.own.path.exists())
-        folder = self.own.path.parent / ARCHIVE_DIR_NAME
-        result, = folder.glob('*.result.json')
-        archived = json.loads(result.read_text(encoding='utf8'))
-        self.assertEqual(archived['status'], '已归档，结果未核对')
-        self.assertEqual((folder / archived['archived_file']).read_bytes(), original)
+        self.assertFalse(self.own.has_pending())
+        self.assertFalse(list(self.own.path.parent.glob('daily-pending*')))
 
     def test_autofile_current_uncertain_income_never_hands_over_or_repeats(self):
-        self.journal.auto_file = True
         game = Town('召回', '召回')
         sent = []
         original = game.press

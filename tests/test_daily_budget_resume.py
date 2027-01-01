@@ -195,7 +195,7 @@ class BudgetThreeStateAndProtectionTests(unittest.TestCase):
         # C. 实时账本写入待核记录（即使未再次调用 check_records）-> 立即锁定、不清空已用且不改原账本
         training_journal = self.journal.for_module('training')
         training_journal.begin(ActionPlan('training', 'training_reward', 'single', 'training_confirm', '到账', mutating=True))
-        raw_pending = training_journal.path.read_bytes()
+        raw_pending = training_journal.current
 
         sb_live = _SharedBudgetView(
             cfg_res,
@@ -214,7 +214,7 @@ class BudgetThreeStateAndProtectionTests(unittest.TestCase):
         self.assertFalse(cp_lock.budget.confirmed)
         self.assertEqual(cp_lock.budget.energy_used, 30)
         self.assertIsNone(cp_lock.budget.energy_remaining)
-        self.assertEqual(training_journal.path.read_bytes(), raw_pending)
+        self.assertEqual(training_journal.current, raw_pending)
 
     def test_restart_never_resets_used_quota_or_opens_new_round_and_handles_exhausted_preview(self):
         """重启后传入 None 或新建空白账本均不得清零已用额度，额度耗尽精准拦截且不误开新一轮。"""

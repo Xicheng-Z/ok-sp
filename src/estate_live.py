@@ -27,7 +27,6 @@ from src.daily_flow.player_input import stopped_by_f10
 from src.daily_flow.training_aim import (
     aim_sweep_geometry, check_aim_sweep, training_aim_cycle)
 from src.daily_flow.window_retry import INTERRUPTIONS, WAIT_RELEASE, blocked, hard_stop
-from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
 from src.resolution import client_point, supported_size, unsupported_reason
 
 
@@ -606,8 +605,6 @@ class LiveInput(PynputInteraction):
     def __init__(self, capture, *, refresh=False, no_steal_focus=False, background=False, sync_cursor=False, window_pos=False):
         if _selected is None and not refresh:
             raise RuntimeError('游戏尚未绑定，未发送输入。请打开游戏窗口后重新运行任务，助手会自动识别并绑定。')
-        if LOCK.exists():
-            raise RuntimeError('上次领取结果未核实，已阻止重复操作。请先人工核账，见 README。')
         if not isinstance(capture, WindowsGraphicsCaptureMethod):
             from src.wgc_compat import too_old_reason
             if reason := too_old_reason():

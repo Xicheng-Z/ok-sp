@@ -154,8 +154,7 @@ class LockTests(Fixture):
                 report = DailyOrchestrator(task, [mail, gift], ActionGateway(task, self.journal), config=saved,
                                            lease_manager=WindowLeaseManager()).run()
                 self.assertEqual(len(report.modules), 2)
-                for record in self.journal.scoped_records().values():
-                    self.archive(record)
+                self.journal = type(self.journal)(self.journal.path)
 
 
 class ProgressTests(unittest.TestCase):

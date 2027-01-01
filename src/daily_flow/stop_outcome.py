@@ -12,9 +12,9 @@ from src.daily_flow import color_check
 from src.daily_flow.failure import (GLOBAL_PENDING_ACTION, HOTEL_AGAIN, HOTEL_MORE, NO_RECORD_DAILY, PENDING_ACTION, QUIET_KINDS, SETTINGS,
                                     Cause, Failure, Kind, _chain, activity_view, error_cause, first_cause,
                                     known_cause, redact, safe_note, stop_cause, with_claims)
-from src.daily_flow.journal import (ActionJournal, PendingOperationError, blocks_all_inputs, classify_block, is_pending_block,
+from src.daily_flow.journal import (ActionJournal, PendingOperationError, blocks_all_inputs, classify_block,
                                     list_pending_records)
-from src.daily_flow.journal_parse import DAILY, LEGACY_ESTATE, VINE_SHOP
+from src.daily_flow.journal_parse import DAILY, VINE_SHOP
 from src.daily_flow.window_retry import INTERRUPTIONS
 
 SHOP = '局内商店'
@@ -26,9 +26,6 @@ _VINE_WORDS = {'启动后未认出活动画面': ('启动后未认出活动画�
                '未找到活动交互提示，已停止前进': ('未找到活动交互提示，已停止前进', '走到接待员前出现交互提示后再启动'),
                '停在结算页，未确认是本次完成的营业': ('停在结算页，未确认是本次完成的牌局', '在游戏内处理完结算页，回到关卡选择页后再启动'),
                '活动导航模板不完整': ('活动导航模板不完整', '从红藤的关卡选择页启动，或完整解压、修复安装后重启助手')}
-_HISTORY = 'vine-shop-history'  # 确认新局后，红藤流程把旧局商店记录移到这里（#147）
-
-
 def _records(journal):
     """当前待核验记录，只读。替身记录或读不出时为空：之后有疑问写「提交结果不明」。"""
     if not isinstance(journal, ActionJournal):
@@ -39,18 +36,8 @@ def _records(journal):
         return ()
 
 
-def _archived(journal):
-    """已留档的旧局商店记录文件名，只读。"""
-    if not isinstance(journal, ActionJournal):
-        return frozenset()
-    try:
-        return frozenset(path.name for path in (journal.path.parent / _HISTORY).iterdir())
-    except OSError:
-        return frozenset()
-
-
 def _identity(record):
-    return record.digest or record.file_name  # 旧记录换文件名时内容不变，不当作本轮新出现
+    return record.token
 
 
 @dataclass(frozen=True)
@@ -59,13 +46,12 @@ class Run:
     journal: object = None
     start: tuple = ()
     begun: bool = False
-    history: frozenset = frozenset()
     ended: str | None = None  # 收尾前定下的停手原因，空字符串是没有停手
 
     @classmethod
     def begin(cls, journal):
         INTERRUPTIONS.clear()  # 只用于区分本轮是否手动停止；租约内没有其他任务
-        return cls(journal, _records(journal), True, _archived(journal))
+        return cls(journal, _records(journal), True)
 
     def fresh(self):
         old = {_identity(record) for record in self.start}
@@ -74,8 +60,8 @@ class Run:
     def blocked_at_start(self, name):
         """报错写明的那份记录在启动时就有（含随后只换了文件名的旧记录）。"""
         old = {_identity(record) for record in self.start}
-        return bool(name) and (any(record.file_name == name for record in self.start)
-                               or any(record.file_name == name and _identity(record) in old
+        return bool(name) and (any(record.kind == name for record in self.start)
+                               or any(record.kind == name and _identity(record) in old
                                       for record in _records(self.journal)))
 
     def settled(self):
@@ -112,12 +98,12 @@ def _doubt(task, claim, record, first, *, action='', gone=NO_RECORD_DAILY, retri
         action = _record_action(record)
     return Failure(task, claim.step, Kind.SUBMITTED if claim.sent else Kind.UNCLEAR, reason,
                    (action if record else gone), '；'.join(filter(None, (first.retries if first else '', retries))),
-                   f'{first.kind.value}：{first.reason}' if first else '', record.file_name if record else None, True)
+                   f'{first.kind.value}：{first.reason}' if first else '', record.kind if record else None, True)
 
 
 def _owner(record):
     """记录自己的名称，用于点名其他任务留下的那一笔。"""
-    return f'{record.title}（{record.operation}）' if record.operation and record.kind != LEGACY_ESTATE else record.title
+    return f'{record.title}（{record.operation}）' if record.operation else record.title
 
 
 def _sorted_records(run, own):
@@ -138,13 +124,13 @@ def _record_action(record):
         return GLOBAL_PENDING_ACTION
     if record.kind == VINE_SHOP:
         return SHOP_ACTION
-    return GLOBAL_PENDING_ACTION if record.cost != 0 else PENDING_ACTION
+    return PENDING_ACTION
 
 
 def _with_foreign(found, foreign):
     return with_claims(found, [Failure(found.task, _owner(record), Kind.UNCLEAR, '',
                                        _record_action(record),
-                                       record=record.file_name, pending=True) for record in foreign], False)
+                                       record=record.kind, pending=True) for record in foreign], False)
 
 
 def _settle(task, outcome, run, step, *, own='', claim=None, wrapper=(), words=None, retries=''):
@@ -162,9 +148,9 @@ def _settle(task, outcome, run, step, *, own='', claim=None, wrapper=(), words=N
                        gone=SHOP_NO_RECORD if in_shop else NO_RECORD_DAILY, retries=retries)
     elif main is not None:
         found = _doubt(task, Claim(step, what='操作'), main, first, retries=retries)
-    elif error is not None and (named := next((record for record in foreign if record.file_name == block.file_name), None)):
+    elif error is not None and (named := next((record for record in foreign if record.kind == block.file_name), None)):
         found = Failure(task, step, Kind.STOPPED, f'被运行期间出现的「{_owner(named)}」拦下，没有继续操作', _record_action(named),
-                        retries, record=named.file_name, pending=True)
+                        retries, record=named.kind, pending=True)
         foreign.remove(named)
     elif error is not None and (block.kind or isinstance(error, PendingOperationError)):
         if run.blocked_at_start(block.file_name):
@@ -177,9 +163,9 @@ def _settle(task, outcome, run, step, *, own='', claim=None, wrapper=(), words=N
     else:
         found = _plain(task, outcome, run, step, words, retries)
     if shop is not None and found.step != SHOP:  # 商店结果不明后牌局会继续，不能被后来的结果盖住
-        found = with_claims(found, [Failure(task, SHOP, Kind.UNCLEAR, '', SHOP_ACTION, record=shop.file_name,
+        found = with_claims(found, [Failure(task, SHOP, Kind.UNCLEAR, '', SHOP_ACTION, record=shop.kind,
                                             pending=True)], False)
-    if found.pending and found.record and any(r.file_name == found.record and blocks_all_inputs(r)
+    if found.pending and found.record and any(r.kind == found.record and blocks_all_inputs(r)
                                                for r in _records(run.journal)):
         found = replace(found, action=GLOBAL_PENDING_ACTION)
     return _with_foreign(found, foreign)
@@ -222,8 +208,7 @@ def hotel_result(task, outcome, info, run):
     cut = bool(lap) and not lap.endswith('/1') and not str(outcome).startswith('已完成')  # 要刷多轮，停在半路
     refresh = next((record for record in run.fresh() if record.kind == 'hotel_refresh'), None)
     if refresh:
-        sent = str(info.get('旅馆刷新待核') or '').startswith('已点击') or (
-            isinstance(outcome, str) and '已保留待核验记录，停止本轮自动输入' in outcome)
+        sent = str(info.get('旅馆刷新待核') or '').startswith('已点击') or '付费刷新' in str(info.get('旅馆刷新待核') or '')
         claim = Claim('旅馆三选一刷新', sent=sent, what='付费刷新')
     result = _settle(task, outcome, run, _after(info, '旅馆操作'), own='hotel_refresh' if refresh else 'hotel', claim=claim,
                      retries=f'停在第 {lap} 轮' if cut else '')
@@ -433,9 +418,6 @@ def vine_result(task, outcome, info, run):
         claim = Claim(SHOP, what='购买或出售')
     found = _settle(task, outcome, run, _after(info, '当前操作', '活动导航'), own='vine', claim=claim, words=_VINE_WORDS,
                     wrapper=('RewardUncertain', 'VineShopUncertain'))
-    archived = len(_archived(run.journal) - run.history)
-    if archived:  # 开新局后旧局已不能核对：不当作待处理，但要说明结果仍不明
-        found = replace(found, notice=f'旧局商店有 {archived} 笔买卖结果不明，记录已留档（configs/{_HISTORY}），不影响新局')
     return found
 
 
@@ -482,11 +464,8 @@ class StopReport:
     evidence = ()  # (信息栏键, 详情里的名称)，写入详情前脱敏
 
     def note_start(self, journal, lease=None):
-        if lease is not None and self.within is None and isinstance(journal, ActionJournal):
-            INTERRUPTIONS.clear()
-            filed = journal.file_previous(lease)
-            if filed:
-                self.info_set('上轮记录', ' '.join(record.restart_note for record in filed))
+        if lease is not None and self.within is not None and isinstance(journal, ActionJournal):
+            journal.join_round(getattr(self.within, 'checkpoint_journal', None))
         self._stop_run = Run.begin(journal)
 
     def describe(self, outcome, info, run):
@@ -521,9 +500,7 @@ class StopReport:
             if result.quiet or disabled and not result.pending or self.within is not None:
                 return
             from ok import og
-            # 待核验记录引起的报错会弹出 #143 的提示，详情交给那个窗口。
-            prompted = isinstance(outcome, BaseException) and not disabled and is_pending_block(str(outcome))
-            og.my_app.ready.emit(None, activity_view(result, info, prompted=prompted,
+            og.my_app.ready.emit(None, activity_view(result, info,
                                                      extra=self.extra_lines(outcome, info, self._stop_run)))
         except Exception as error:
             self._log('log_warning', f'结果窗口未显示：{type(error).__name__}', screenshot=False)

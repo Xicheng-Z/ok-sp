@@ -478,8 +478,8 @@ class DailyUnifiedEstateTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp, True)
         (tmp / 'estate.txt').write_text('live pending', encoding='utf8')
         journal = ActionJournal(tmp / 'daily.json', tmp / 'estate.txt')
-        with self.assertRaises(RuntimeError):
-            journal.assert_clear()
+        journal.assert_clear()
+        self.assertEqual((tmp / 'estate.txt').read_bytes(), b'live pending')
         task = SimpleNamespace(info_set=Mock(), log_info=Mock(), sleep=Mock())
         driver = FakeDriver()
         lease = WindowLeaseManager().acquire()
@@ -610,7 +610,6 @@ class DailyUnifiedEstateTests(unittest.TestCase):
                 self.assertIn('点击前页面或目标变化', cycle_bad.error)
 
     def test_live_income_without_stage_completes_and_still_rejects_stage_conflict(self):
-        from src.daily_flow.modules.estate import income_effect
         no_stage = View('城市地产', (33, 0), (1, 0), (90, 40), True, None, (None, None), None, False, False)
         paid = replace(no_stage, amount=(0, 0), balance=(123, 40), available=False, cooldown=299)
         seq = [
@@ -650,16 +649,6 @@ class DailyUnifiedEstateTests(unittest.TestCase):
         )
         self.assertEqual(driver2.sent, [ESC, CITY, '地产'])
         self.assertIn('点击前地产状态已变化', cycle2.error)
-
-        # income_effect 在 view.stage=None 时不崩溃、输出可读中文，且不会被 can_review 误自动归档
-        tmp = Path(self.enterContext(TemporaryDirectory()))
-        journal = ActionJournal(tmp / 'daily.json', tmp / 'estate.txt')
-        with patch('src.daily_flow.free_claim.account', return_value='0' * 24):
-            effect = income_effect(SimpleNamespace(), journal, object(), no_stage)
-        self.assertIn('地产阶段 未知，收益 33/0', effect)
-        scope = journal.for_module('estate')
-        scope.begin(ActionPlan('estate', 'income', '城市地产', INCOME, effect))
-        self.assertFalse(EstateModule().can_review(journal, journal.orchestration_locks()['estate']))
 
     def test_pre_click_stage_backfills_baseline_and_rejects_post_click_conflict(self):
         no_stage = View('城市地产', (33, 0), (1, 0), (90, 40), True, None, (None, None), None, False, False)

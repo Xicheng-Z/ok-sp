@@ -13,7 +13,6 @@ from src.daily_flow.actions import ActionGateway, acquire_window_lease
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow import reconnect, reward_budget
 from src.daily_flow.journal import ActionJournal, NoPendingJournal
-from src.daily_flow.journal_parse import record_kind
 from src.daily_flow.orchestrator import DailyOrchestrator
 from src.daily_flow.report import DailyReport
 from src.daily_flow.window_retry import INTERRUPTIONS
@@ -1601,7 +1600,7 @@ class WeeklyClaimTests(_FakeGameCase):
         self.assertEqual(self.game.state, 'panel')
         self.assertIn('仍未消失', result.note)
         self.assertTrue(self.gateway.journal.has_pending())
-        self.assertIn('仍未消失', self.gateway.journal._read()['uncertain'])
+        self.assertIn('仍未消失', self.gateway.journal.current.uncertain)
         self.assertEqual(len(self._confirm_clicks()), 1)
         self.assertEqual(self.native.calls[-1][:2], ('click', 'weekly_claim_confirm'))
 
@@ -1726,7 +1725,7 @@ class WeeklySharedBudgetTests(_FakeGameCase):
         self.assertEqual(self.shared.spent, 60)
         self.assertIsNotNone(self.shared.pending)
         self.assertTrue(self.journal.has_pending())
-        self.assertEqual(record_kind(self.journal._read()), 'weekly_review')
+        self.assertEqual(self.journal.current.kind, 'weekly_review')
         self.assertTrue(self.journal.for_module('weekly_review').has_pending())
 
         # 后续训练检查账本时看到周本待核，不能把剩余额度当可消费，也不能补药加场。
@@ -1866,7 +1865,7 @@ class WeeklySharedBudgetTests(_FakeGameCase):
         self.assertIn('未读到符合本次消耗', result.note)
         self.assertEqual(self.game.claim_clicks, 1)
         self.assertTrue(self.journal.has_pending())
-        self.assertEqual(record_kind(self.journal._read()), 'weekly_review')
+        self.assertEqual(self.journal.current.kind, 'weekly_review')
         self.assertIsNotNone(self.shared.pending)
         self.assertEqual(self.shared.spent, 0)
         self.assertIsNone(self.shared.balance)
@@ -2051,7 +2050,6 @@ class _RealFrameGlowCase(TestCase):
 
     def test_real_glow_line_cannot_override_missing_orb_candidate(self):
         """白发帧的_raw竖线检测仍有输出；没有通过几何门槛的候选时必须早退None。"""
-        import cv2
         frame = self._frame('14')
         self.assertIsNotNone(runner._glow_line(frame))
         self.assertIsNone(runner._glow_point(frame))

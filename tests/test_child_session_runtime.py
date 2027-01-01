@@ -608,47 +608,43 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.assertNotIn('move', client.names())
         self.assertNotIn('move_relative', client.names())
 
-    def test_estate_lock_written_before_click_and_pending_confirmation(self):
+    def test_estate_marks_before_click_and_requires_confirmation(self):
         adapter, client, window = make_adapter()
         driver = adapter.estate_input()
         btn = SimpleNamespace(name=BONUS, center=lambda: (110, 400))
         with tempfile.TemporaryDirectory() as tmp:
             lock = Path(tmp) / "pending.txt"
-            with patch.object(rt, "LOCK", lock):
+            with patch.object(Path, 'open', side_effect=AssertionError('不应操作文件')):
                 seen = []
                 def click(cmd, kw):
-                    seen.append(lock.exists() and driver.pending == BONUS)
+                    seen.append(driver.pending == BONUS)
                 client.on_click = click
                 driver.send(BONUS, (btn,))
                 self.assertEqual(seen, [True])
-                self.assertTrue(lock.exists())
+                self.assertIsNotNone(driver.pending)
                 self.assertEqual(driver.pending, BONUS)
                 with self.assertRaises(RuntimeError):
                     driver.send(INCOME, (SimpleNamespace(name=INCOME, center=lambda: (330, 110)),))
                 with self.assertRaises(RuntimeError):
                     driver.confirmed(INCOME)
-                self.assertTrue(lock.exists())
+                self.assertEqual(driver.pending, BONUS)
                 driver.confirmed(BONUS)
-                self.assertFalse(lock.exists())
+                self.assertIsNone(driver.pending)
                 self.assertIsNone(driver.pending)
                 client.on_click = None
                 client.fail_cmd = "click"
                 with self.assertRaises(RuntimeError):
                     driver.send(BONUS, (btn,))
-                self.assertTrue(lock.exists())
+                self.assertIsNotNone(driver.pending)
                 self.assertEqual(driver.pending, BONUS)
                 with self.assertRaisesRegex(RuntimeError, "尚未核验|不再发送输入"):
                     driver.send(BONUS, (btn,))
 
-    def test_existing_lock_blocks_driver_creation(self):
+    def test_existing_files_do_not_block_driver_creation(self):
         adapter, client, window = make_adapter()
-        with tempfile.TemporaryDirectory() as tmp:
-            lock = Path(tmp) / "pending.txt"
-            lock.write_text("pending", encoding="utf8")
-            with patch.object(rt, "LOCK", lock):
-                with self.assertRaisesRegex(RuntimeError, "未核实"):
-                    adapter.estate_input()
-        self.assertFalse(any(cmd in ("move", "key_down", "mouse_down", "click") for cmd in client.names()))
+        with patch.object(Path, 'exists', side_effect=AssertionError('不应检查旧文件')):
+            self.assertIsNone(adapter.estate_input().pending)
+        self.assertFalse(any(cmd in ('move', 'key_down', 'mouse_down', 'click') for cmd in client.names()))
 
     def test_send_reward_esc_and_receipt_guard(self):
         adapter, client, window = make_adapter()
@@ -2182,10 +2178,10 @@ class ChildInputPointerTests(unittest.TestCase):
         btn = Box(100, 390, 20, 20, name=BONUS)  # button() 用真实 Box 的 center()
         with tempfile.TemporaryDirectory() as tmp:
             lock = Path(tmp) / "pending.txt"
-            with patch.object(rt, "LOCK", lock):
+            with patch.object(Path, 'open', side_effect=AssertionError('不应操作文件')):
                 driver.send(BONUS, (btn,))
                 self.assertIsNone(driver.point)
-                self.assertTrue(lock.exists())
+                self.assertEqual(driver.pending, BONUS)
                 client.state["cursor_at_point"] = False
                 self.assertTrue(driver.check())
                 client.state["cursor_at_point"] = True

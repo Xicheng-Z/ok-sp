@@ -1124,7 +1124,7 @@ def with_claims(top, claims, record_left) -> 'Failure':
 COFFEE_KEPT = '咖啡工坊领奖结果不明，保留待核验记录，不重试'
 # claim_once 点击领奖并看完全部新画面后才写这一句，是「已发出」的唯一证据。
 COFFEE_WAITED = '未确认连续两帧一致的到账画面'
-COFFEE_RECORD = 'daily-pending-coffee.json'
+COFFEE_RECORD = 'coffee'
 COFFEE_NEXT = '想接着打下一关，打开「通关后进入下一关」，从营业列表启动'
 _RECORD_BROKEN = Cause(Kind.STOPPED, '待核验记录在领奖期间被改动或无法读取')
 

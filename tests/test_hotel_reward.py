@@ -1,4 +1,5 @@
 """旅馆住宿激励的单次领奖和按局计数。只替换画面文字和输入，不连接游戏。"""
+from tests.test_pending_records import snapshot, next_round
 from itertools import cycle
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -105,7 +106,7 @@ class ClaimOnceTests(TestCase):
                 self.assertEqual(self.frames, len(after))
                 self.assertEqual(len(self.pressed), 1)
                 self.assertFalse(self.journal.has_pending())
-            self.journal.path.unlink(missing_ok=True)
+            next_round(self.journal)
 
     def test_slow_reader_catches_the_receipt_before_timeout(self):
         self.assertEqual(self.claim(*[offer()]*4, *[{}]*37, GOT, GOT, seconds=.25), (60, ''))
@@ -220,11 +221,11 @@ class ClaimOnceTests(TestCase):
                     self.claim(*ready, *after, last=last)
                 self.assertEqual(str(error.exception.__cause__), cause)
                 self.assertEqual(self.frames, frames)
-                self.assertIn('住宿激励领奖未核验', self.journal._read()['uncertain'])
+                self.assertIn('住宿激励领奖未核验', snapshot(self.journal)['uncertain'])
                 with self.assertRaises(PendingOperationError):
                     self.claim(*ready, energy(119), last=GOT)
                 self.assertEqual(len(self.pressed), 1)
-            self.journal.path.unlink(missing_ok=True)
+            next_round(self.journal)
 
     def test_setting_changed_before_the_click_sends_nothing(self):
         def click(label, point, guard):

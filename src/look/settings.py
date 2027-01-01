@@ -39,12 +39,12 @@ class Mark:
 class Side(Drawn, QWidget):
     """「设置」左边那一列：大标题下面一行一页，点一下就换。亮块像最左边的导航那样滑过去，颜色比它浅一档。"""
     WIDE, SLIM, HIGH, STEP, TOP, LOW = 168, 118, 48, 54, 80, 58     # 一行多宽、窗口窄时多宽、多高、隔多远、第一行多低、右边让多少
-    ORDER = '设置', '高级设置', '系统', '通知', '日志', *DEEP, '待核验', '关于'
-    ICON = dict(zip(ORDER, ('gear', 'bars', 'grid', 'mail', 'log', 'search', 'bang', 'info')))
+    ORDER = '设置', '高级设置', '系统', '通知', '日志', *DEEP, '关于'
+    ICON = dict(zip(ORDER, ('gear', 'bars', 'grid', 'mail', 'log', 'search', 'info')))
 
     def __init__(self, win):
         super().__init__(win)
-        self.win, self.names, self.now, self.count = win, [], None, 0
+        self.win, self.names, self.now = win, [], None
         self.under = self.held = None
         self.seen, self.lit = Spring(0, PAGE, .004, [self.fade]), Mark(self.update)
         self.y = {name: Spring(0, PAGE, .05, [self.update]) for name in self.ORDER}
@@ -72,16 +72,13 @@ class Side(Drawn, QWidget):
         return next((n for n, key in self.win.dock.pages.items() if self.win._pages.get(key) is at), None)
 
     def follow(self, *_):
-        from src import overview
         now, pages = self.page(), self.win.dock.pages
         here = now in GROUP + DEEP
         self.seen.aim(here) if self.win.isVisible() else self.seen.jump(here)      # 先记下去不去，让位时会用到
         self.win.stack.setContentsMargins(GAP + self.wide() + 24 - PAD if here else 0, self.LOW if here else 0, 0, 0)
         if not here:
             return
-        self.count = len(overview._status(None)[0])
-        names = [n for n in self.ORDER if n in pages and (n not in DEEP or now in DEEP)
-                 and (n != '待核验' or now == n or self.count)]
+        names = [n for n in self.ORDER if n in pages and (n not in DEEP or now in DEEP)]
         still = not self.isVisible() or self.seen.x < .05
         for i, name in enumerate(names):
             top, fresh = self.TOP + i * self.STEP, still or name not in self.names
@@ -219,15 +216,7 @@ class Side(Drawn, QWidget):
             p.restore()
         p.setOpacity(whole)
         at = QPointF(box.right() - 20, box.center().y())
-        if name == '待核验' and self.count:
-            text = str(min(self.count, 99))
-            r = QRectF(0, 0, max(20, 10 + 7.5 * len(text)), 20)
-            r.moveCenter(at)
-            solid(p, r, 10, tone('live_soft'))
-            p.setFont(font(12, 600))
-            p.setPen(tone('live'))
-            p.drawText(r, CENTER, text)
-        elif self.win.dock.pages.get(name) in self.win.dock.marked:
+        if self.win.dock.pages.get(name) in self.win.dock.marked:
             solid(p, QRectF(at.x() - 3.5, at.y() - 3.5, 7, 7), 3.5, tone('live'))
         p.setOpacity(self.shade)
 

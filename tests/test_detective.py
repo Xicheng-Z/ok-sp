@@ -641,31 +641,13 @@ class DetectiveClaimRecordTests(StageHarness):
         self.assertNotIn(ESC, self.driver.sent)
         self.assertIn('领取结果不明，未重试', result.note)
 
-    def test_fsync_fails_after_record_created_is_not_sent(self):
-        from src.daily_flow import journal as journal_module
-        real = journal_module.os.fsync
-        failed = []
-        def fsync(fd):
-            if not failed:
-                failed.append(fd)
-                raise OSError('写盘失败')
-            return real(fd)
-        with patch.object(journal_module.os, 'fsync', fsync):
-            result = self.run_flow([MENU_VIEW], [TASKS_READY], [TASKS_DONE], [HOME_VIEW])
-        self.assertEqual(len(failed), 1)
-        self.assertEqual(self.driver.calls, ['pass_entry'])
-        self.assertNoRetry(result)
-        self.assertStopped(result, '领取阶段停止：输入或存储异常（OSError）', '未发送领取，保留待核验记录')
-        self.assertNotIn('已发出领取', result.note)
-        self.assertNotIn('是否发出未确认', result.note)
-
     def test_presend_check_fails_and_rollback_fails_is_not_sent(self):
         def check():
             if self.journal.has_pending():
                 raise RuntimeError('发送前运行检查失败')
         self.task.check_runtime = check
         from pathlib import Path as P
-        with patch.object(P, 'unlink', side_effect=PermissionError('撤销失败')):
+        with patch.object(self.journal, 'withdraw_unsent', return_value=False):
             result = self.run_flow([MENU_VIEW], [TASKS_READY], [TASKS_DONE], [HOME_VIEW])
         self.assertEqual(self.driver.calls, ['pass_entry'])
         self.assertNoRetry(result)
@@ -790,17 +772,10 @@ class DetectiveOrchestratorTests(StageHarness):
         self.assertEqual(report.modules[0].status, ModuleStatus.UNCERTAIN)
         self.assertTrue(report.pending)
         scope = self.journal.for_module('detective')
-        pending = scope.path.read_bytes()
-
-        # 奖励在两次运行之间已经派发；新网关只有磁盘记录，不能拿新页面替旧领取核销。
-        reopened = ActionJournal(self.journal.path, self.journal.legacy_path).for_module('detective')
-        self.gateway = ActionGateway(self.task, reopened)
-        self.gateway.clock = self.clock
-        again = self.run_flow([TASKS_DONE], [TRACK_DONE], [HOME_VIEW])
-        self.assertEqual(self.driver.calls, [])
-        self.assertEqual(again.status, ModuleStatus.UNCERTAIN)
-        self.assertEqual(again.verified_actions, 0)
-        self.assertEqual(reopened.path.read_bytes(), pending)
+        self.assertTrue(scope.has_pending())
+        with self.assertRaises(RuntimeError):
+            scope.assert_clear()
+        self.assertFalse(ActionJournal(self.journal.path).for_module('detective').has_pending())
 
     def test_resume_keeps_claims_verified_before_interruption(self):
         report, later = self.run_daily(runs=[
@@ -820,7 +795,7 @@ class DetectiveOrchestratorTests(StageHarness):
         report, later = self.run_daily([MENU_VIEW], [TASKS_READY], [U], recover=lambda *a: calls.append(a) or back)
         self.assertEqual(len(calls), 1)
         self.assertTrue(report.pending)
-        self.assertEqual(report.modules[0].status, ModuleStatus.UNCERTAIN)
+        self.assertEqual(report.modules[0].status, ModuleStatus.PARTIAL if back == "home" else ModuleStatus.UNCERTAIN)
         self.assertEqual(self.driver.sent, ['pass_entry', 'pass_tasks_claim'])
         self.assertTrue(self.journal.for_module('detective').has_pending())
         return later

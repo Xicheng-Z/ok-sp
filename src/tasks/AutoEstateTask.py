@@ -33,11 +33,7 @@ class AutoEstateTask(BaseSPTask):
                 try:
                     journal = ActionJournal() if self.live else NoPendingJournal()
                     if self.live:
-                        if getattr(self, 'within', None) is None:
-                            from src.daily_flow.window_retry import INTERRUPTIONS
-                            INTERRUPTIONS.clear()
-                            for record in journal.file_previous(lease):
-                                self.info_set('上轮记录', record.restart_note)
+                        journal.join_round(getattr(getattr(self, 'within', None), 'checkpoint_journal', None))
                         journal = journal.for_module('estate')
                         journal.assert_clear()
                         driver = self.executor.interaction.estate_input()

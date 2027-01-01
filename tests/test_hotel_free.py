@@ -11,7 +11,7 @@ import numpy as np
 from src.daily_flow import failure, stop_outcome
 from src.daily_flow.actions import ActionGateway, WindowLeaseManager
 from src.daily_flow.contracts import ModuleStatus
-from src.daily_flow.journal import ActionJournal, archive_pending_record, list_pending_records
+from src.daily_flow.journal import ActionJournal, list_pending_records
 from src.daily_flow.modules import hotel_entry, hotel_free as free
 from src.daily_flow.modules.hotel_free import POINTS, WEEKLY
 from src.daily_flow.orchestrator import DailyOrchestrator
@@ -116,7 +116,7 @@ class LobbyTests(unittest.TestCase):
                 self.here = 'lobby' if self.mode == 'direct' else self.kind
         else:
             self.assertEqual(point, CELLS[self.kind])
-            self.assertTrue(self.journal.for_module(self.kind).path.exists())
+            self.assertTrue(self.journal.for_module(self.kind).has_pending())
             if self.mode == 'no receipt':
                 self.dots.remove(self.kind)
             elif self.mode != 'lost':
@@ -287,9 +287,8 @@ class LobbyTests(unittest.TestCase):
         self.assertEqual(self.actions.count(free.ENTRIES[WEEKLY]), 1)
         record, = list_pending_records(self.journal)
         self.assertEqual(record.kind, WEEKLY)
-        self.assertIn('每周报酬', record.check_hint())
-        archive_pending_record(record, confirmed=True, journal=self.journal, lease_manager=WindowLeaseManager())
-        self.assertFalse(list_pending_records(self.journal))
+        self.assertIn('每周报酬', record.title)
+        self.assertFalse(list_pending_records(ActionJournal(self.journal.path)))
 
     def test_daily_does_not_treat_free_rewards_as_blocking(self):
         self.mode, self.dots = 'lost', {POINTS}
@@ -299,17 +298,11 @@ class LobbyTests(unittest.TestCase):
             report = DailyOrchestrator(self.task, [mail], ActionGateway(self.task, self.journal),
                                        config={'自动执行授权': auth}, lease_manager=WindowLeaseManager()).run()
             self.assertEqual(mail.calls, calls)
-            self.assertIn('旅馆积分兑换', '，'.join(report.notes))
+            if auth:
+                self.assertIn('旅馆积分兑换', '，'.join(report.notes))
         self.assertIs(report.modules[0].status, ModuleStatus.COMPLETED)
         self.assertEqual(report.lock_note, '已锁定旅馆积分兑换，其他项目已继续执行')
         self.assertTrue(self.journal.for_module(POINTS).has_pending())
-
-    def test_wrong_reward_in_file_cannot_be_archived(self):
-        self.mode, self.dots = 'lost', {POINTS}
-        self.collect()
-        self.journal.for_module(POINTS).path.rename(self.journal.for_module(WEEKLY).path)
-        record, = list_pending_records(self.journal)
-        self.assertFalse(record.archivable)
 
     def test_tick_alone_or_popup_alone_is_not_enough(self):
         for self.mode, kind in (('no receipt', WEEKLY), ('still', POINTS)):

@@ -40,10 +40,6 @@ def unfolding(parts, inside=lambda owner: owner):
 
             def refresh():
                 original(owner, *args, **kwargs)
-                if parts is records:
-                    for row in owner.records.rows:
-                        row.show()
-
             # 只添行时原来的内容都还在，省去整屏重画。
             removing = parts is not rows or any(
                 not row.isHidden() and not owner._ConfigContentMixin__is_config_visible(key, set())
@@ -139,16 +135,6 @@ def update(card, place):
     notes = [] if card.notes_edit.isHidden() else [(card.notes_edit.text(), *place(card.notes_edit))]
     edge = top + line.bottom() + 1
     return [('头', top, top), (said, top + line.top(), edge), ('说明', edge, edge), *notes, ('末行', end, end)]
-
-
-# ---- 待核验 ----
-
-def records(page, place):
-    top, edge = place(page.state)
-    end = place(page.records)[1] if page.records.isVisible() else edge
-    lines = [((row.title_label.text(), row.description_label.text()), *place(row)) for row in page.records.rows]
-    said = page.state.tone, page.summary.text(), page.hint.text(), page.open_button.isHidden()
-    return [('头', top, top), (said, top, edge), ('记录', edge, edge), *lines, ('末行', end, end)]
 
 
 # ---- 打轴 ----
@@ -355,7 +341,6 @@ def patches():
     from src import axis_share, workshop_page
     from src.look import axis_preview
     from src.look.workshop import Gallery
-    from src.overview import PendingPage
     view, viewer = lambda page: [page.view], lambda page: [page.view.parentWidget()]
     change = [
         (axis_share, 'preview', lambda original: axis_preview.share),
@@ -366,7 +351,7 @@ def patches():
         (LogPage, 'scroll_to_tail', to_tail), (LogPage, '_sync_tail_button', tail),
         (DiagnosisPage, '_show_selection', melting(viewer)), (DiagnosisPage, '_on_image_loaded', melting(view)),
         (PluginTab, 'refresh', melting(lambda page: [page.plugins.parentWidget().parentWidget()])),
-        (PendingPage, 'refresh', unfolding(records, lambda page: page.state))]
+    ]
     change += [(UpdateCard, name, unfolding(update)) for name in
                ('check_for_updates', '_apply_versions', '_selection_changed', '_apply_update_result')]
     return change, [(DiagnosisPage, '__init__', shots), (MainWindow, 'add_page', added), (LazyPage, 'page', built)]

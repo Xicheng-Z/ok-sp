@@ -2,6 +2,7 @@
 
 仅合成测试。画面序列按卡面记录重放：领取前足迹 0、可领 3 项、礼盒 0；领取后两次未识别，
 随后连续可识别的漫游页。任务名与奖励数值均为虚构。"""
+from tests.test_pending_records import snapshot, next_round
 from itertools import chain, cycle
 import json
 import unittest
@@ -96,8 +97,8 @@ class RoamReceiptTests(StageHarness):
         self.assertFalse(result.returned_home)
         self.assertEqual(result.verified_actions, 0)
         files = sorted(p.name for p in self.journal.path.parent.iterdir())
-        self.assertEqual(files, ['action.json'])
-        record = json.loads(self.journal.path.read_text(encoding='utf8'))
+        self.assertEqual(files, [])
+        record = snapshot(self.journal)
         self.assertEqual((record['module_id'], record['target_key'], record['uncertain']),
                          ('roam', 'roam_claim', ''))
         for part in (*parts, '领取结果不明，未重试'):
@@ -105,7 +106,7 @@ class RoamReceiptTests(StageHarness):
         self.assertNotIn('未取得连续一致的页面证据', result.note)
         for name, _ in ROWS:
             self.assertNotIn(name, result.note)
-        # 待核验记录仍在时，下一轮不发任何输入。
+        # 同一轮再次调用不发任何输入。
         again = self.run_roam(BEFORE)
         self.assertEqual(again.status, ModuleStatus.UNCERTAIN)
         self.assertEqual(self.driver.sent, [])
@@ -459,7 +460,7 @@ class RoamReceiptTests(StageHarness):
         from src.daily_flow.modules.mail import MailModule
         self.screens = SlowScreens(self.clock, ([HOME_VIEW],))
         self.driver = Driver(self.screens, self.task)
-        self.journal.path.unlink()
+        next_round(self.journal)
         with WindowLeaseManager().acquire() as lease:
             other = MailModule(Profile(execution_scope=PC)).execute(
                 self.task, lease, self.gateway, self.driver, self.screens)

@@ -1,4 +1,5 @@
 """隔离的原生活动循环。只提供内存画面和模拟点击。"""
+from tests.test_pending_records import next_round
 from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock, patch
@@ -147,17 +148,17 @@ class CampaignTests(unittest.TestCase):
             self.assertEqual(expected, 'old-record')
             active[0] = False
             return True
-        local = NS(has_pending=lambda:active[0],vine_shop_record_id=lambda:'old-record',archive_problem='',
-                   archive_vine_shop_after_new_game=Mock(side_effect=archive))
+        local = NS(has_pending=lambda:active[0],vine_shop_record=lambda:'old-record',archive_problem='',
+                   new_vine_game=Mock(side_effect=archive))
         self.journal.vine_shop = lambda:local
         self.settings['使用秘密线索升级牌型'] = True
         with patch('src.daily_flow.modules.vine_shop.handle_shop', return_value={}) as handle:
             self.simulate([shop]*5)
             handle.assert_not_called()
-            local.archive_vine_shop_after_new_game.assert_not_called()
+            local.new_vine_game.assert_not_called()
             self.assertIn(('activity_shop',(1209,968)),self.inputs)
             self.simulate([stage]*3+[hand]*2+[shop]*5)
-            local.archive_vine_shop_after_new_game.assert_called_once()
+            local.new_vine_game.assert_called_once()
             handle.assert_called_once()
 
     def test_hover_rereads_only_incomplete_card_without_reclick_or_submit(self):
@@ -366,7 +367,7 @@ class RewardReasonCampaignTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     self.run_reads(won, [before]*4)
                 self.assertNotIn('vine_claim', [k for k, _ in self.inputs])
-                self.journal.for_module('vine').path.unlink()
+                next_round(self.journal.for_module('vine'))
 
     def test_free_route_with_zero_claims_never_reads_reward(self):
         from src.daily_flow.modules import vine_reward

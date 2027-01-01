@@ -118,7 +118,7 @@ class PerkTests(RunCase):
         check()
         self.native.point = point
         if point == perks.ACTIVATE:
-            self.assertTrue(self.journal.for_module(perks.KIND).path.exists())
+            self.assertTrue(self.journal.for_module(perks.KIND).has_pending())
             if self.mode in ('手动接管', 'F10'):
                 self.stop = self.mode
             if self.mode == '变价':
@@ -249,8 +249,8 @@ class PerkTests(RunCase):
         self.mode = '无反应'
         self.play(2)
         record, = list_pending_records(self.journal)
-        self.assertTrue(record.archivable)
-        self.assertIn('印章', record.check_hint())
+        self.assertTrue(bool(record.token))
+        self.assertIn('印章', record.plan.expected_effect)
         self.journal.for_module('hotel').assert_clear()
         self.assertEqual(self.actions.count(perks.ACTIVATE), 1)
         self.assertEqual(self.actions.count(perks.CLOSE), 1)

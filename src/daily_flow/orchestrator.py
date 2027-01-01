@@ -1,5 +1,4 @@
 """一键日常总调度。只编排已有能力，不实现第二套截图、OCR、输入或任务队列。"""
-from dataclasses import replace
 from math import isfinite
 from typing import Any, Iterable
 
@@ -19,8 +18,8 @@ from src.daily_flow.contracts import (
     ModuleStatus,
 )
 from src.daily_flow import daily_order, extras
-from src.daily_flow.journal import ActionJournal, PendingOperationError, classify_block, list_pending_records, lock_for
-from src.daily_flow.journal_parse import BLOCKER, DAILY, LEGACY_ESTATE
+from src.daily_flow.journal import ActionJournal, lock_for
+from src.daily_flow.journal_parse import DAILY
 from src.daily_flow.report import DailyReport
 from src.daily_flow.window_retry import INTERRUPTIONS, MAX_RESUMES, UNCLEAR_INPUT
 
@@ -50,7 +49,7 @@ class DailyOrchestrator:
     def __init__(self, task: Any, modules: Iterable[DailyModule], actions: ActionGateway, *,
                  config: dict | None = None, lease_manager: WindowLeaseManager | None = None,
                  clock=monotonic, propagate_exceptions: tuple[type[BaseException], ...] = (),
-                 on_progress=None, new_round=None, extra_schedule: extras.Schedule | None = None):
+                 on_progress=None, extra_schedule: extras.Schedule | None = None):
         self.task = task
         self.modules = sorted(modules, key=lambda module: module.order)
         self.actions = actions
@@ -59,7 +58,6 @@ class DailyOrchestrator:
         self.clock = clock
         self.propagate_exceptions = propagate_exceptions
         self.on_progress = on_progress
-        self.new_round = new_round
         self.extra_schedule = extra_schedule
 
     def _kind(self, key) -> str | None:
@@ -80,34 +78,6 @@ class DailyOrchestrator:
             default = defaults.get(key) if isinstance(defaults, dict) else None
             return 'multi_selection' if isinstance(default, list) else 'drop_down'
         return None
-
-    def _refuse_pending(self, report: DailyReport) -> None:
-        """配置无效而整轮拒绝时，已有待核验记录照常提示，不被配置错误掩盖。
-
-        只读判断旧记录的影响范围，不迁移文件。
-        """
-        journal = self.actions.journal
-        if not isinstance(journal, ActionJournal) or journal.kind != DAILY:
-            # 回放或替身记录不做迁移，沿用其自身判断。
-            if journal.has_pending():
-                report.pending = True
-                report.notes.append(journal.pending_message())
-            return
-        blocking, scoped = [], []
-        moves = journal.legacy_kind()
-        for record in list_pending_records(journal):
-            if record.kind == DAILY and moves:
-                scoped.append(replace(record, kind=moves))  # 正常运行时会先迁移到该作用域。
-            elif record.kind not in (DAILY, LEGACY_ESTATE, BLOCKER) and record.archivable:
-                scoped.append(record)
-            else:
-                blocking.append(record)
-        if blocking:
-            report.pending = True
-            report.notes.append('存在未核验的待核验记录，禁止新的自动输入；请先人工核对：' + '；'.join(
-                f'{record.title}（{record.file_name}，{record.status}）' for record in blocking))
-        for record in scoped:
-            report.notes.append(f'另有{record.title}（{record.file_name}）。{record.scope}')
 
     def _enabled(self, module: DailyModule) -> bool | None:
         """模块是否启用：True / False；配置格式无效时返回 None（#116）。
@@ -216,7 +186,6 @@ class DailyOrchestrator:
                 return result, True
             if (not INTERRUPTIONS.resumable() or result.status in _DONE
                     or result.status is ModuleStatus.UNCERTAIN or not callable(wait)
-                    or getattr(self.actions.journal, "filed", False) is True
                     or self.actions.journal.has_pending() or self.actions.expired()):
                 return result, False
             if resumes >= MAX_RESUMES:
@@ -251,7 +220,6 @@ class DailyOrchestrator:
         if authorized is not True and authorized is not False:
             note = f'自动执行授权设置无效（{type(authorized).__name__}），未发送任何输入。'
             report.notes.append(f'{note}请在设置中重新确认授权开关。')
-            self._refuse_pending(report)
             for module, on in switches:
                 if on is not False:
                     report.modules.append(self._result(module, ModuleStatus.NOT_AUTHORIZED, note))
@@ -268,7 +236,6 @@ class DailyOrchestrator:
         if invalid:
             names = '、'.join(f'「{getattr(module, "title", module.module_id)}」' for module in invalid)
             report.notes.append(f'{names}开关设置无效（应为开或关），整轮未执行；请在设置中重新切换该项。')
-            self._refuse_pending(report)
             for module, on in switches:
                 if on is not False:
                     report.modules.append(self._result(
@@ -276,7 +243,6 @@ class DailyOrchestrator:
                         '开关设置无效，未发送任何输入。' if on is None else '其他开关设置无效，未执行。'))
             return report.finish('not_authorized')
 
-        # 在查待核验记录之前校验：has_pending 会迁移旧咖啡或红藤记录，拒绝路径须只读。
         # 没有启用模块时沿用原路径（查待核验记录或 no_work），与 main 一致。
         timeout = self._timeout()
         if timeout is None and enabled:
@@ -286,23 +252,15 @@ class DailyOrchestrator:
                      or (type(value) is int and abs(value) < 10 ** 9))
             shown = repr(value) if short else type(value).__name__
             report.notes.append(f'{_TIMEOUT}设置无效（{shown}），未取输入租约、未执行任何模块；请重新填写秒数。')
-            self._refuse_pending(report)
             for module in enabled:
                 report.modules.append(self._result(module, ModuleStatus.PENDING, '总超时设置无效，未执行。'))
             return report.finish('failed')
 
         root = self.actions.journal
         real = isinstance(root, ActionJournal) and root.kind == DAILY
-        restart = real and (root.auto_file is True if self.new_round is None else self.new_round)
-        # 迁移前固定候选；即使旧版总记录可迁移，也不能在这次启动时自动归档它。
-        candidates = root.scoped_records() if restart and not root.path.exists() else {}
         if root.has_pending():
             message = root.pending_message()
-            blocked_file = classify_block(message).file_name
             for module in enabled:
-                hint = getattr(module, 'pending_hint', '')
-                if hint and isinstance(root, ActionJournal) and root.for_module(module.module_id).path.name == blocked_file:
-                    report.pending_hint = hint
                 report.modules.append(self._result(module, ModuleStatus.UNCERTAIN, message))
             report.pending = True
             report.notes.append(message)
@@ -312,15 +270,10 @@ class DailyOrchestrator:
             return root.orchestration_locks() if isinstance(root, ActionJournal) else {}
 
         locks = records()
-        previous = locks.copy()
         report.initial_locks = locks.copy() if isinstance(root, ActionJournal) else None
 
         def locked(module):
-            return lock_for(locks, module.module_id)
-
-        def can_review(module, record):
-            check = getattr(module, 'can_review', None)
-            return callable(check) and bool(check(root, record))
+            return lock_for(locks, module.module_id) is not None or (real and root.skipped(module.module_id))
 
         try:
             lease = self.lease_manager.acquire()
@@ -332,27 +285,9 @@ class DailyOrchestrator:
             if callable(self.on_progress):
                 self.on_progress(report, stage, exc)
 
-        def put_away(items):
-            shared = getattr(self.task, 'shared_budget', None)
-            for record in root.file_previous(lease, items, shared_budget=shared):
-                held = shared.set_aside(record) if shared is not None else ''
-                report.notes.append(record.restart_note + held)
-                locks.pop(record.kind, None)
-
         try:
-            if restart:
-                INTERRUPTIONS.clear()
-                reviewers = {m.module_id for m in enabled if callable(getattr(m, 'check_pending', None))}
-                immediate = {k: r for k, r in candidates.items() if k not in reviewers}
-                if (shared := getattr(self.task, 'shared_budget', None)) is not None:
-                    report.notes.extend(shared.carry(root))     # 先算以前收起来的，再收这次的，不会重复扣
-                put_away(immediate)
-                if root.has_pending() or records() != locks:
-                    report.pending = True
-                    report.notes.append(root.pending_message() or '待核验记录与本次回执不匹配，保留原记录。')
-                    return report.finish('uncertain')
-                previous = {k: r for k, r in locks.items() if k in reviewers}
-                report.initial_locks = locks.copy()
+            if real:
+                root.hold_for_daily()
             if not enabled:
                 INTERRUPTIONS.clear()
                 report.notes.append('没有启用任何模块，未执行。')
@@ -370,7 +305,6 @@ class DailyOrchestrator:
             deadline = self.clock() + timeout if timeout > 0 else None
             self.actions.deadline = deadline
             self.actions.clock = self.clock
-            auto_file = isinstance(root, ActionJournal) and root.auto_file is True
             stopped = timed_out = False
             continued = False
             handed = ''  # 上一项留下的共用页面，只交给紧接着的这一项
@@ -419,33 +353,6 @@ class DailyOrchestrator:
                             module, ModuleStatus.FAILED, INTERRUPTIONS.hard_stop, returned_home=False))
                         stopped = True
                         continue
-                record = previous.get(module.module_id)
-                check = getattr(module, 'check_pending', None)
-                unchecked = False
-                # 只允许本项核对开跑前已有的记录。归档后仍要核对其余记录，不能接纳被换过的文件。
-                if (record and record == locks.get(module.module_id) and callable(check)
-                        and self._evidence(module) in AUTO_EVIDENCE and not self.actions.expired()
-                        and not root.has_pending() and records() == locks):
-                    INTERRUPTIONS.clear()
-                    try:
-                        reviewing = can_review(module, record)
-                        decision = check(self.task, lease, self.actions, record, report.notes.append)
-                        unchecked = decision is False
-                        if decision is True:
-                            del locks[record.kind]
-                            report.rechecked |= reviewing
-                    except Exception as error:
-                        if self.propagate_exceptions and isinstance(error, self.propagate_exceptions):
-                            raise
-                        stopped = True
-                # 只收走本轮开始时交给专门核对的原件。核对异常或中途换件一律停手。
-                if (restart and unchecked and record == candidates.get(record.kind)
-                        and not stopped and self._evidence(module) in AUTO_EVIDENCE and not self.actions.expired()
-                        and not root.has_pending() and records() == locks):
-                    put_away({record.kind: record})
-                if record and record.kind not in locks and report.initial_locks is not None:
-                    report.initial_locks.pop(record.kind, None)
-                    previous.pop(record.kind, None)
                 if root.has_pending() or records() != locks:
                     message = root.pending_message() or '待核验记录与本次回执不匹配，保留原记录。'
                     report.pending = True
@@ -454,13 +361,8 @@ class DailyOrchestrator:
                         module, ModuleStatus.UNCERTAIN, message))
                     report.notes.append(message)
                     continue
-                if record := locked(module):
-                    hint = getattr(module, 'pending_hint', '')
-                    if hint:
-                        report.notes.append(record.check_hint())
-                        if len(locks) == 1:
-                            report.pending_hint = hint
-                    note = hint or f'{record.title}待核验（{record.file_name}）。{record.scope}'
+                if locked(module):
+                    note = f'{module.title}本轮已有未确认操作，跳过。'
                     report.modules.append(self._result(
                         module, ModuleStatus.SKIPPED_PENDING, note))
                     continue
@@ -509,43 +411,31 @@ class DailyOrchestrator:
                 # 仅进入识别逻辑不能证明继续执行。只读完成与真正派发的动作都算进展。
                 if locks and (result.status in _DONE or result.actions > 0 or result.verified_actions > 0):
                     continued = True
-                # 只接受本项刚写的那一笔。文件被换、消失或另有新记录时，不推断归属。
-                if (auto_file and scope is not root and scope._written and not stop_round
-                        and (result.returned_home is True or result.returned_menu is True)
-                        and INTERRUPTIONS.hard_stop is None and INTERRUPTIONS.blocked is None
-                        and not self.actions.expired()):
-                    scope.file_unverified(lease)
+                # 同一轮的返回只允许交接，不得放开原项目或同资源的消费。
                 current = records()
-                if (auto_file and current == locks and not root.has_pending()
-                        and not scope._written and scope.filed):
-                    result.status = ModuleStatus.PARTIAL
-                    result.note = result.note.replace('已保留待核记录', '本轮不重试').replace('已保留待核验记录', '本轮不重试')
-                    result.note += '；结果未确认，已自动留档'
-                    report.mark_unconfirmed(module.module_id)
-                    report.notes.append(f'{module.title} 结果未确认，跳过本项，不计为成功。'
-                                        f'留档结果：{scope.filed_result.result_name}。')
                 own = current.get(module.module_id)
-                if current != locks or (scope is not root and scope._written):
+                if current != locks:
                     result.status = ModuleStatus.UNCERTAIN
-                    result.returned_home = result.returned_menu = False
-                    try:
-                        matches = own and own.archivable and scope._read() == scope._written
-                    except PendingOperationError:
-                        matches = False
-                    if not matches or current != {**locks, own.kind: own}:
+                    if not own or own != scope.current or current != {**locks, own.kind: own}:
                         stop_round = True
                     else:
-                        result.note += f'；已锁定本项（{own.file_name}）'
                         locks = current
+                uncertain = real and result.status is ModuleStatus.UNCERTAIN
+                if uncertain:
+                    root.skip(module.module_id)
+                    result.note = f'{module.title}没看清结果，本轮跳过。'
+                    report.mark_unconfirmed(module.module_id)
+                # 仅导航时仍接受原有的安全返回复核。带有未确认操作时失焦不再发输入。
+                if INTERRUPTIONS.hard_stop or (INTERRUPTIONS.blocked and (own or uncertain)):
+                    stop_round = True
 
                 # 模块已经用新画面确认停在主菜单时，不因为“本项部分完成”就把
-                # 交接降级成回大世界。失败仍按既有恢复流程处理；结果不明由下面的
-                # UNCERTAIN 分支硬停，有待核记录、失焦、超时在上方先行拦截。
+                # 交接降级成回大世界。结果不明只允许交给能从该菜单启动的无关项目。
                 # 仅导航且未提交时，操作未确认与已经复核主菜单可以同时成立。
                 menu_verified = (result.status is ModuleStatus.UNCONFIRMED and result.navigation_only
                                  and not result.actions and not result.verified_actions)
                 if result.returned_menu and not (keep_menu and (menu_verified or result.status in (
-                        ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_NO_WORK, ModuleStatus.PARTIAL))):
+                        ModuleStatus.COMPLETED, ModuleStatus.SKIPPED_NO_WORK, ModuleStatus.PARTIAL) or uncertain)):
                     result.returned_menu = False
                     result.returned_home = False
                 # 共用页面只在顺利做完时交接，其余情况按没有回到大世界处理。
@@ -562,9 +452,16 @@ class DailyOrchestrator:
                                               ModuleStatus.UNCONFIRMED, ModuleStatus.NOT_RETURNED,
                                               ModuleStatus.UNCERTAIN, ModuleStatus.NOT_IMPLEMENTED,
                                               ModuleStatus.NOT_AUTHORIZED))
+                if uncertain and own and halt and not scope._returning:
+                    # 明确要求停手的模块不能靠通用返回继续。
+                    stop_round = True
+                if uncertain and own and not scope._returning and not halt and callable(recover):
+                    # 普通模块的异常退出不代替交接前的安全画面复核。
+                    result.returned_home = result.returned_menu = False
                 navigation_only = not own and result.navigation_only and not result.verified_actions
-                if ((can_follow is not None or navigation_only) and callable(recover) and not stop_round and not halt
-                        and (own or result.status in (ModuleStatus.FAILED, ModuleStatus.PARTIAL,
+                if ((can_follow is not None or navigation_only or uncertain) and callable(recover) and not stop_round
+                        and not halt
+                        and (own or uncertain or result.status in (ModuleStatus.FAILED, ModuleStatus.PARTIAL,
                                               ModuleStatus.UNCONFIRMED, ModuleStatus.NOT_RETURNED,
                                               ModuleStatus.NOT_AUTHORIZED, ModuleStatus.NOT_IMPLEMENTED))
                         and result.returned_home is not True and not result.returned_menu
@@ -572,7 +469,7 @@ class DailyOrchestrator:
                     try:
                         exit_page = getattr(module, 'pending_exit_page', None) if own else None
                         options = dict(exit_page=exit_page, pending=own) if exit_page else {}
-                        if navigation_only:
+                        if navigation_only or (uncertain and (not own or len(locks) > 1)):
                             # 原有的分项锁仍只挡相关项目。返回途中记录有任何变化就停手。
                             options['can_return'] = lambda: records() == locks
                         resume = recover(can_follow, lease, self.actions, **options)
@@ -583,6 +480,7 @@ class DailyOrchestrator:
                     menu_ok = can_follow is None or getattr(can_follow, 'supports_menu', False)
                     if (not self.actions.journal.has_pending() and not self.actions.expired()
                             and INTERRUPTIONS.hard_stop is None and records() == locks
+                            and not (INTERRUPTIONS.blocked and (own or uncertain))
                             and (resume == 'home' or (resume == 'menu' and menu_ok))):
                         result.returned_home = resume == 'home'
                         result.returned_menu = resume == 'menu'
@@ -596,7 +494,9 @@ class DailyOrchestrator:
                 report.verified_count += result.verified_actions
                 if result.status is ModuleStatus.UNCERTAIN:
                     report.pending = True
-                    if own and not stop_round and (result.returned_home or result.returned_menu):
+                    if (own or uncertain) and not stop_round and (result.returned_home or result.returned_menu):
+                        if uncertain:
+                            result.status = ModuleStatus.PARTIAL
                         _notify('module_done')
                         continue
                     stopped = True
@@ -621,9 +521,7 @@ class DailyOrchestrator:
                 report.pending = True
             elif locks and records() == locks:
                 report.locked(locks.values(), continued)
-                waiting = {m.module_id for m in enabled if m.module_id in locks and can_review(m, locks[m.module_id])}
-                if waiting == locks.keys():
-                    report.review_later()
+                report.initial_locks = locks.copy()
 
             if report.pending:
                 status = 'uncertain'

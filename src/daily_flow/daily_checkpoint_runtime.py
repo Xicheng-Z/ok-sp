@@ -27,11 +27,7 @@ from src.daily_flow.daily_resume import (
     compute_config_digest,
     from_daily_report,
 )
-from src.daily_flow.journal import (
-    ActionJournal,
-    DEFAULT_PENDING_PATH,
-    LEGACY_ESTATE_PENDING_PATH,
-)
+from src.daily_flow.journal import ActionJournal
 from src.daily_flow import roam_topup
 from src.daily_flow.report import DailyReport
 from src.daily_flow.resume_budget import (
@@ -335,11 +331,6 @@ def _snapshot_report(report: DailyReport, extra_modules: Iterable[ModuleResult] 
         elif status is ModuleStatus.COMPLETED and mod.actions > 0 and mod.verified_actions <= 0:
             status = ModuleStatus.UNCONFIRMED
         sanitized.append(replace(mod, status=status, note=''))
-    safe_locks = {}
-    for name in (report.locks or {}):
-        base = Path(str(name)).name
-        if base and base not in ('.', '..'):
-            safe_locks[base] = ''
     return DailyReport(
         run_id=report.run_id,
         started_at=report.started_at,
@@ -353,7 +344,6 @@ def _snapshot_report(report: DailyReport, extra_modules: Iterable[ModuleResult] 
         pending=report.pending,
         initial_locks=report.initial_locks,
         notes=[],
-        locks=safe_locks,
     )
 
 
@@ -378,7 +368,6 @@ def _checkpoint_signature(cp: DailyCheckpoint) -> tuple:
         cp.order,
         items,
         budget,
-        cp.pending_lock_files,
         cp.stop_reason,
     )
 
@@ -591,14 +580,7 @@ def create_recorder_for_task(
     def _resolve_journal() -> ActionJournal | None:
         if journal is not None:
             return journal
-        attached = getattr(task, 'checkpoint_journal', None)
-        if attached is not None:
-            return attached
-        folder = active_store.path.parent
-        return ActionJournal(
-            folder / DEFAULT_PENDING_PATH.name,
-            legacy_path=folder / LEGACY_ESTATE_PENDING_PATH.name,
-        )
+        return getattr(task, 'checkpoint_journal', None)
 
     def _extra_modules():
         yield from getattr(task, '_build_skips', ())

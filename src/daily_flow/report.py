@@ -481,8 +481,8 @@ class DailyReport:
     def locked(self, records, continued=False):
         self.pending = True
         records = tuple(records)
-        self.locks = {r.file_name: r.title for r in records}
-        self.lock_action = GLOBAL_PENDING_ACTION if any(r.cost != 0 for r in records) else PENDING_ACTION
+        self.locks = {r.kind: r.title for r in records}
+        self.lock_action = PENDING_ACTION
         if len(self.locks) > 1:
             self.pending_hint = ''
         self.lock_note = self.pending_hint or '已锁定' + '、'.join(name.removesuffix('记录') for name in self.locks.values())

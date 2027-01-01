@@ -1,4 +1,5 @@
 """咖啡 20 行程待核账严格隔离、遮挡重试与红藤开关/新角色首关回归测试。"""
+from tests.test_pending_records import snapshot
 import importlib.util
 import json
 from pathlib import Path
@@ -42,56 +43,27 @@ class CoffeePendingIsolationTests(unittest.TestCase):
         self.root_path = Path(self.tmp.name) / 'daily-pending.json'
         self.legacy_estate = Path(self.tmp.name) / 'estate-pending.txt'
 
-    def test_legacy_coffee_pending_is_isolated_to_coffee_scope_and_not_auto_cleared(self):
-        original = _write_legacy_coffee_pending(self.root_path)
-        journal = ActionJournal(self.root_path, self.legacy_estate)
-
-        # 1) 主待核账（红藤、旅馆、日常等无关任务）不被旧咖啡记录卡死
-        self.assertFalse(journal.has_pending())
-        journal.assert_clear()
-
-        # 2) 旧记录被原样迁入咖啡独立待核文件，未被删除或归档
-        coffee_scope = journal.coffee_reward()
-        self.assertTrue(coffee_scope.has_pending())
-        self.assertTrue(coffee_scope.path.is_file())
-        self.assertEqual(json.loads(coffee_scope.path.read_text(encoding='utf8')), original)
-
-        # 3) 待核消息写清操作、状态、预期与文件路径（明确区别于日志）
-        msg = coffee_scope.pending_message()
-        self.assertIn('coffee:coffee_reward', msg)
-        self.assertIn('咖啡工坊领奖', msg)
-        self.assertIn('免费刷关', msg)
-        self.assertIn('清空日志无效', msg)
-        self.assertIn(str(coffee_scope.path), msg)
-
-    def test_corruption_blocks_all_but_vine_reward_only_blocks_paid_claims(self):
-        self.root_path.write_text('{broken json', encoding='utf8')
-        journal = ActionJournal(self.root_path, self.legacy_estate)
-        self.assertTrue(journal.has_pending())
-        with self.assertRaises(PendingOperationError):
+    def test_legacy_and_corrupt_files_are_ignored(self):
+        _write_legacy_coffee_pending(self.root_path)
+        for raw in (self.root_path.read_bytes(), b'{broken'):
+            self.root_path.write_bytes(raw)
+            journal = ActionJournal(self.root_path)
             journal.assert_clear()
+            journal.coffee_reward().assert_clear()
+            self.assertEqual(self.root_path.read_bytes(), raw)
 
-        # 红藤和咖啡共用空闲行程。两者的记录分开，不能互相核销。
-        vine_record = {
-            'token': 'vine:vine_reward:1766000000001',
-            'module_id': 'vine',
-            'action_id': 'vine_reward',
-            'target_key': 'vine_claim',
-            'expected_page': 'result',
-            'expected_effect': '空闲行程 100 → 95',
-            'created_at': '2026-12-19T20:00:00+08:00',
-            'uncertain': '红藤领奖未核验',
-        }
-        self.root_path.write_text(json.dumps(vine_record, ensure_ascii=False), encoding='utf8')
-        self.assertFalse(journal.has_pending())
+    def test_vine_only_blocks_this_round_paid_trips(self):
+        journal = ActionJournal(self.root_path)
+        journal.for_module('vine').begin(ActionPlan('vine', 'vine_reward', 'result', 'vine_claim', '领奖'))
         self.assertTrue(journal.coffee_reward().has_pending())
-        self.assertIn('daily-pending-vine.json', journal.coffee_reward().pending_message())
-        self.assertFalse(journal.coffee_reward().path.exists())
+        self.assertFalse(journal.for_module('training').has_pending())
+        self.assertFalse(ActionJournal(self.root_path).coffee_reward().has_pending())
 
-    def test_holding_old_coffee_pending_allows_free_campaign_but_still_locks_paid_claim(self):
-        """持有旧 20 行程待核记录时：免费刷关与自动连关可继续；付费领奖即使见到入口/列表/新局也依然锁定。"""
-        original = _write_legacy_coffee_pending(self.root_path)
-        journal = ActionJournal(self.root_path, self.legacy_estate)
+    def test_current_coffee_result_allows_free_campaign_but_still_locks_paid_claim(self):
+        journal = ActionJournal(self.root_path)
+        coffee_scope = journal.coffee_reward()
+        coffee_scope.begin(ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim', '本轮未确认'))
+        original = snapshot(coffee_scope)
         win = NS(hwnd=7)
         native = NS(hwnd_window=win, target=7, size=(1920, 1080),
                     check=Mock(), click_client=Mock())
@@ -174,7 +146,7 @@ class CoffeePendingIsolationTests(unittest.TestCase):
         # 并且看到入口、关卡列表并跑完新局之后，旧 20 行程记录仍然原封不动存在！
         coffee_scope = journal.coffee_reward()
         self.assertTrue(coffee_scope.has_pending())
-        self.assertEqual(json.loads(coffee_scope.path.read_text(encoding='utf8')), original)
+        self.assertEqual(snapshot(coffee_scope), original)
 
         # --- 第二部分：切回付费领奖（领取次数=1），仍被严格锁定，不能自动归档放开扣费 ---
         paid_native = NS(hwnd_window=win, target=7, size=(1920, 1080),

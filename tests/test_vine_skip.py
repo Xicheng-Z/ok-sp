@@ -389,8 +389,8 @@ class ThreeButtonRepeatTests(unittest.TestCase):
     def campaign(self):
         from tests.test_vine_reward_shares import Settlement
 
-        journal = SimpleNamespace(assert_clear=Mock(), has_pending=lambda: False, vine_shop_record_id=lambda: 'old',
-                                  archive_vine_shop_after_new_game=Mock(return_value=True))
+        journal = SimpleNamespace(assert_clear=Mock(), has_pending=lambda: False, vine_shop_record=lambda: 'old',
+                                  new_vine_game=Mock(return_value=True))
         script = ['hand', 'win_summary', self.page, 'blank', 'round', 'hand', 'win_summary', self.page]
         return Settlement(journal, script, **{**self.task.config, '末关额外次数': 1})
 
@@ -401,7 +401,7 @@ class ThreeButtonRepeatTests(unittest.TestCase):
         (x, y), = [point for key, point in game.points if key == 'activity_result']
         self.assertTrue(900 <= x <= 1020 and 955 <= y <= 1020)
         self.assertEqual([v for k, v in game.infos if k == '剩余重复次数'], [0])
-        game.journal.archive_vine_shop_after_new_game.assert_called_once_with('old')
+        game.journal.new_vine_game.assert_called_once_with('old')
         self.assertEqual(game.claims, [])
         self.assertIn('未领取', game.result)
 
@@ -426,7 +426,7 @@ class ThreeButtonRepeatTests(unittest.TestCase):
                 self.assertIn(reason, game.result)
                 self.assertNotIn('result', game.keys)
                 self.assertEqual(game.claims, [])
-                game.journal.archive_vine_shop_after_new_game.assert_not_called()
+                game.journal.new_vine_game.assert_not_called()
 
 
 class VineSkipTest(unittest.TestCase):

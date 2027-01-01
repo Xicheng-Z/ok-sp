@@ -699,7 +699,7 @@ class MailEscRetryTests(unittest.TestCase):
                     self.assertIn('窗口失焦或用户接管，未补按 Esc 返回，本项已停止', result.note)
                 if hook is pending:
                     self.assertEqual(result.status, ModuleStatus.UNCERTAIN)
-                    self.journal.path.unlink()
+                    self.journal.join_round(ActionJournal(self.journal.path))
 
     def test_repeated_capture_is_not_independent_evidence(self):
         result = self.run_phases((self.menu,), (self.done,), (self.home,), frozen_after=2)

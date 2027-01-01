@@ -273,8 +273,8 @@ class DailyCheckpointTests(unittest.TestCase):
             current_config_digest=digest,
             current_order=full_order,
         )
-        self.assertFalse(pv_missing.can_resume)
-        self.assertEqual(pv_missing.reason_code, 'pending_unverified')
+        self.assertTrue(pv_missing.can_resume)
+        self.assertEqual(pv_missing.reason_code, 'ok')
 
         for mode in ('resume', 'new_round'):
             plan_no_src = decide_resume(
@@ -286,8 +286,8 @@ class DailyCheckpointTests(unittest.TestCase):
                 current_order=full_order,
                 current_budget=BudgetSnapshot.disabled(),
             )
-            self.assertFalse(plan_no_src.allowed, mode)
-            self.assertEqual(plan_no_src.reason_code, 'pending_unverified', mode)
+            self.assertTrue(plan_no_src.allowed, mode)
+            self.assertEqual(plan_no_src.reason_code, 'ok', mode)
 
         # 2. new_round 传入 current_budget=None（或 enabled=True 且 confirmed=False）：全部 6 个消费项（含狼人、周本）均被阻断
         all_spending = {'training', 'weekly', 'extra_coffee', 'extra_vine', 'extra_idle', 'extra_street'}

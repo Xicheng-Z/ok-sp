@@ -315,7 +315,6 @@ class BackgroundLiveInputTests(unittest.TestCase):
         capture.capture_hwnd = target_hwnd
         post = MagicMock()
         with patch.object(estate_live, '_selected', identity), \
-                patch.object(estate_live, 'LOCK') as lock_path, \
                 patch.object(estate_live.Window, 'identify', return_value=identity), \
                 patch.object(estate_live, 'integrity', return_value=0x2000), \
                 patch.object(estate_live, 'host_input_ready', return_value=True), \
@@ -323,7 +322,6 @@ class BackgroundLiveInputTests(unittest.TestCase):
                 patch.object(estate_live.win32api, 'GetAsyncKeyState', return_value=0), \
                 patch.object(estate_live.PynputInteraction, '__init__', lambda self, *a, **kw: setattr(self, 'hwnd_window', capture.hwnd_window) or setattr(self, 'capture', capture)), \
                 patch.object(estate_live, 'PostMessageInteraction', return_value=post):
-            lock_path.exists.return_value = False
             native = estate_live.LiveInput(capture, background=background, sync_cursor=sync_cursor, window_pos=window_pos)
             capture.hwnd_window.visible_monitors.append(native)
             if not sync_cursor and not window_pos:

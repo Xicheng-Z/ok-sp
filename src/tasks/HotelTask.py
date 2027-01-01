@@ -160,9 +160,8 @@ class HotelTask(CombatTask):
 
     def task_journal(self, journal):
         selected = journal.for_module('hotel') if self.will_claim else journal
-        # 已有宝箱或全局保护优先；再检查独立刷新待核记录，哪怕此次关闭了刷新也不绕过。
+        # 刷新券记录只限制本局刷新，由旅馆确认新登记和首房后收起。
         selected.assert_clear()
-        journal.for_module('hotel_refresh').assert_clear()
         return selected
 
     def shared_short(self):

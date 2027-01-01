@@ -478,18 +478,18 @@ class DailyHandoffTests(unittest.TestCase):
         cafe.lost_receipt = True
         report, ran, claimed = self.play(IDLE, cafe, limit=20)
         self.assertEqual((self.mine.status, ran, claimed, report.pending), (ModuleStatus.UNCERTAIN, False, False, True))
-        self.assertTrue(self.journal().for_module('coffee').has_pending())
+        self.assertTrue(self.shared.idle_trip.pending)
+        self.assertFalse(self.journal().for_module('coffee').has_pending())
         self.assertEqual(cafe.clicks.count('coffee_claim'), 1)
 
-    def test_an_earlier_pending_record_does_not_continue(self):
-        self.journal().for_module('coffee').begin(ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim',
-                                                             '空闲行程 220 → 200，获得道具 20000', mutating=True))
-        for limit in (0, 300):
-            with self.subTest(limit=limit):
-                cafe = Cafe()
-                _, ran, claimed = self.play(IDLE, cafe, limit=limit)
-                self.assertEqual((self.mine.status, ran, claimed), (ModuleStatus.UNCERTAIN, False, False), self.mine.note)
-                self.assertEqual((cafe.rounds, cafe.clicks, cafe.balance), (0, [], 200))
+    def test_a_previous_round_does_not_reduce_the_new_budget(self):
+        old = self.journal()
+        old.for_module('coffee').begin(ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim',
+                                                 '空闲行程 220 → 200', mutating=True))
+        cafe = Cafe()
+        self.play(IDLE, cafe, limit=20)
+        self.assertEqual((cafe.rounds, cafe.clicks.count('coffee_claim'), cafe.balance), (1, 1, 180))
+        self.assertTrue(old.coffee_reward().has_pending())
 
     def test_changed_settings_stay_a_stop(self):
         cafe = Cafe()
@@ -646,7 +646,7 @@ class VineHandoffTests(SharesCase):
         self.journal.for_module('vine').begin(ActionPlan('vine', 'vine_reward', 'result', 'vine_claim', '空闲行程 240 → 235', mutating=True))
         game = self.play(preview('1/15', '消耗:5'), self.FREE, within=owner(0), begin=False)
         self.assertEqual((game.keys, game.task.vine_free), ([], ''))
-        self.assertIn('待核验', game.result)
+        self.assertIn('没看清结果', game.result)
 
     def test_the_reason_is_added_to_whatever_ended_the_free_run(self):
         ended = vine_result('红藤秘弈', '当前挑战已全部通关。未重复进入已通关挑战，请切换到下一位已解锁角色。', {}, Run())

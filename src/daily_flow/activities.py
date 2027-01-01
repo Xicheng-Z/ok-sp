@@ -314,7 +314,6 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
     vine_new_game_started = False
     vine_new_hand_reads = 0
     vine_old_record = None
-    vine_archive_failed = False
     vine_shop_hold = VINE_SAME_GAME
     settlement_sent = False
     losses = 0
@@ -626,8 +625,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
         if mode == 'vine' and (state.get('resuming') or (page, state.get('label')) == ('stage', '继续游戏')):
             # 看到旧局续局入口，不论由谁点进去，都作废之前的开局点击（#147）。误读一帧只会让本局不购物。
             vine_new_game_started = False
-            if not vine_archive_failed:
-                vine_shop_hold = VINE_SAME_GAME
+            vine_shop_hold = VINE_SAME_GAME
         if repeat_skipped:
             if page not in ('result', 'transition', 'unknown', 'stuck') or (page == 'result' and not state.get('won')):
                 return '未确认通关后的下一步，已停止切关'
@@ -969,12 +967,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
             vine_new_hand_reads = vine_new_hand_reads+1 if page == 'hand' else 0
             if vine_new_hand_reads >= 2:
                 vine_shop_hold = VINE_THIS_GAME
-                if vine_shop_journal.archive_vine_shop_after_new_game(vine_old_record):
-                    task.info_set('红藤商店', '已确认新局，旧局待核记录留档，新局可正常购物')
-                elif vine_shop_journal.archive_problem:
-                    vine_archive_failed = True
-                    vine_shop_hold = f'已确认新局，但旧记录未能留档：{vine_shop_journal.archive_problem}'
-                    task.info_set('红藤商店', f'{vine_shop_hold}。保留记录，本局不自动购物')
+                if vine_shop_journal.new_vine_game(vine_old_record):
+                    task.info_set('红藤商店', '确认新局，本局可正常购物')
                 vine_new_game_started = False
         if mode == 'vine' and page == 'hand':
             shop_checked = False
@@ -1260,7 +1254,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                     progressed()
 
                 shop_checked = True
-                if vine_archive_failed or vine_shop_journal.has_pending():
+                if vine_shop_journal.has_pending():
                     task.info_set('红藤商店', f'有旧局内购买未核清，本局不自动补买，继续牌局（{vine_shop_hold}）')
                     updated = {}
                 else:
@@ -1279,10 +1273,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                     except VineShopUncertain as error:
                         if isinstance(error.__cause__, reconnect.NetworkTimeout):
                             raise error.__cause__
-                        if (INTERRUPTIONS.hard_stop is not None
+                        if (INTERRUPTIONS.hard_stop is not None or INTERRUPTIONS.blocked is not None
                                 or not vine_shop_journal.has_pending() or journal.has_pending()):
                             raise
-                        task.info_set('红藤商店', '本笔购买结果未确认，跳过购物，不影响其他任务')
+                        task.info_set('红藤商店', '本笔交易结果未确认，本局不再购物，重新识别牌局')
                         updated = {}
                 if updated:
                     task.info_set('本局升级', str(updated))
@@ -1539,12 +1533,11 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                 # 之后看到续局入口就作废第 1 项，见循环开头。
                 # 玩家手动开局后接手没有第 1 项，按同一局保护。
                 if (page, label) in VINE_NEW_GAME_CLICKS:
-                    # 此刻的记录必属更早的牌局；留档时只认这一份内容。没有旧记录就没有要留档的。
-                    read_id = getattr(vine_shop_journal, 'vine_shop_record_id', None)
+                    # 此刻的记录必属更早的牌局；只解除开始新局前的同一笔。
+                    read_id = getattr(vine_shop_journal, 'vine_shop_record', None)
                     vine_old_record = read_id() if callable(read_id) else None
                     vine_new_game_started = vine_old_record is not None
                     vine_new_hand_reads = 0
-                    vine_archive_failed = False
                     vine_shop_hold = '新局尚未确认' if vine_new_game_started else VINE_THIS_GAME
                 if hasattr(player, 'after_click'):
                     player.after_click(state)

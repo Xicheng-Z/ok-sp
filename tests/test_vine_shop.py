@@ -1694,7 +1694,7 @@ class VineShopPendingScopeTest(unittest.TestCase):
             t=a.begin(ActionPlan('training','training_reward','double','training_confirm','精力',mutating=True))
             self.assertTrue(a.has_pending())
             a.confirm(t,'settled')
-            self.assertTrue(shop.archive_vine_shop_after_new_game(shop.vine_shop_record_id()))
+            self.assertTrue(shop.new_vine_game(shop.vine_shop_record()))
             self.assertFalse(shop.has_pending())
             archived=list((root/'vine-shop-history').glob('*.json'))
             self.assertEqual(len(archived),1)

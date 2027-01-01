@@ -2,6 +2,7 @@
 
 都从真实任务的 run() 进入，只替换画面识别、时钟和输入驱动；不连接游戏。
 """
+from tests.test_pending_records import next_round
 import importlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -146,8 +147,8 @@ class PendingStartTests(RunCase):
                     self.assertTrue(self.shown[-1].prompted)
                     self.assertEqual(self.shown[-1].record, expected.name)
                     self.assertIn(expected.name, self.shown[-1].detail)
-                self.journal.path.unlink()
-                journal.path.unlink()
+                next_round(self.journal)
+                next_round(journal)
 
     def test_hotel_refresh_pending_blocks_even_if_disabled(self):
         refresh = self.journal.for_module('hotel_refresh')
@@ -391,7 +392,7 @@ class CombatTests(RunCase):
         self.assertIn('｜另需先核对：「日常操作记录（mail:mail_all）」提交结果不明｜建议：先核对「日常操作记录', line)
         self.assertNotIn('无需操作', line)
         self.assertEqual(self.shown[-1].record, 'daily-pending.json')
-        self.journal.path.unlink()
+        next_round(self.journal)
         self.journal.legacy_path.write_text('2026-12-23 10:00:00 当前可领取', encoding='utf8')
         task.run_flow = lambda *a: '已识别目标完成，已停止单场任务'
         self.journal.legacy_path.unlink()
@@ -860,7 +861,7 @@ class TrainingSingleTests(Training):
     def test_claim_stays_doubtful_when_its_record_vanishes(self):
         def hook(game, name):
             if name == 'training_confirm':
-                self.journal.for_module('training').path.unlink()
+                next_round(self.journal.for_module('training'))
                 raise blocked('点击位置被遮挡，未点击。')
         line = self.enter(self.play(hook=hook), PendingOperationError)
         self.assertIn('｜提交结果不明：', line)
@@ -1213,11 +1214,11 @@ class VineTests(RunCase):
         line = self.claim([before]*4, vine_reward.RewardUncertain)
         self.assertIn('｜提交结果不明：', line)
         self.assertIn('首次原因：窗口失焦：点击位置被遮挡', self.shown[-1].detail)
-        self.journal.for_module('vine').path.unlink()
+        next_round(self.journal.for_module('vine'))
 
         def vanish(key, point, guard):
             if key == 'vine_claim':
-                self.journal.for_module('vine').path.unlink()
+                next_round(self.journal.for_module('vine'))
             campaigns.CampaignTests.click(self, key, point, guard)
         self.native.click_client = vanish
         line = self.claim([before]*4 + [None]*30, PendingOperationError)

@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 from src.daily_flow.checkpoint_fields import (
     CheckpointError, check_forbidden, clean_text, non_neg_int, optional_non_neg_int,
 )
-from src.daily_flow.journal import ActionJournal, affects, blocks_all_inputs, list_pending_records
+from src.daily_flow.journal import ActionJournal, affects, list_pending_records
 
 
 SHARED_BUDGET_ENABLED_KEY = '跨任务共享预算'
@@ -121,30 +121,9 @@ def _journal_resource_locks(
     journal: ActionJournal | None = None,
     live_pending_records=None,
 ) -> tuple[bool, bool]:
-    """只读检查实时待核记录对精力与空闲行程的锁定状态，不迁移或修改账本文件。"""
-    records = None
-    if live_pending_records is not None:
-        records = tuple(live_pending_records)
-    elif journal is not None:
-        try:
-            records = tuple(list_pending_records(journal))
-        except (OSError, ValueError):
-            return True, True
-    if not records:
-        return False, False
-    energy_locked = False
-    trip_locked = False
-    for rec in records:
-        if blocks_all_inputs(rec):
-            return True, True
-        kind = getattr(rec, 'kind', rec)
-        if not isinstance(kind, str):
-            return True, True
-        if affects(kind, 'training') or affects(kind, 'hotel'):
-            energy_locked = True
-        if affects(kind, 'coffee') or affects(kind, 'vine') or affects(kind, 'street'):
-            trip_locked = True
-    return energy_locked, trip_locked
+    records = tuple(live_pending_records) if live_pending_records is not None else list_pending_records(journal)
+    kinds = [getattr(record, 'kind', record) for record in records]
+    return any(affects(k, 'training') for k in kinds), any(affects(k, 'coffee') for k in kinds)
 
 
 def _is_resource_account(obj) -> bool:

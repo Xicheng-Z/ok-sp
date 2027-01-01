@@ -325,8 +325,9 @@ class DailyCheckpointRuntimeLogicTests(unittest.TestCase):
             rec_pend.close()
         cp_pend = self.store.load()
         self.assertEqual(cp_pend.stop_reason, 'pending_locked')
-        self.assertEqual({i.module_id: i.state for i in cp_pend.items}, {'estate': 'done', 'mail': 'pending', 'roam': 'not_started'})
-        self.assertTrue((self.tmp / 'daily-pending-mail.json').is_file())  # 绝不自动清除待核记录
+        self.assertEqual({i.module_id: i.state for i in cp_pend.items}, {'estate': 'done', 'mail': 'failed', 'roam': 'not_started'})
+        self.assertTrue(self.journal.for_module('mail').has_pending())
+        self.assertFalse((self.tmp / 'daily-pending-mail.json').exists())
 
         # E. 开跑前已有全局待核记录时再次开跑（未取得租约直接返回 uncertain）-> 不覆盖上轮断点（estate=done 保持完好）
         self.journal.begin(ActionPlan('daily', 'claim', 'HOME', 'claim', '全局待核', mutating=True))
@@ -854,12 +855,13 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
         self.assertEqual([m.module_id for m in report.modules], ['extra_idle', 'mail', 'extra_hotel', 'estate'])
         self.assertEqual(report.overall_status, 'completed')
 
-    def test_unconfirmed_middle_extra_stops_next_module_and_keeps_order_in_checkpoint(self):
+    def test_unconfirmed_middle_extra_allows_safe_next_module_and_keeps_order_in_checkpoint(self):
         from tests.test_daily_extras import IDLE, HOTEL, ending
         calls, report = self._mixed_daily(ending(Kind.FINISHED), ending(Kind.UNCLEAR, pending=True))
-        self.assertEqual(calls, [IDLE, '邮件', HOTEL])
-        self.assertTrue(report.round_stopped)
-        self.assertEqual(report.modules[-1].status, ModuleStatus.PENDING)
+        self.assertEqual(calls, [IDLE, '邮件', HOTEL, '城市地产'])
+        self.assertFalse(report.round_stopped)
+        self.assertEqual(report.modules[-2].status, ModuleStatus.PARTIAL)
+        self.assertEqual(report.modules[-1].status, ModuleStatus.COMPLETED)
         saved = CheckpointStore(self.tmp / 'daily-resume.json').load()
         self.assertEqual(saved.order, ('extra_idle', 'mail', 'extra_hotel', 'estate'))
 
@@ -875,24 +877,24 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
         self.assertTrue(report.round_stopped)
         self.assertEqual([m.status for m in report.modules[1:]], [ModuleStatus.PENDING] * 3)
 
-    def test_unknown_coffee_cost_skips_only_idle_in_mixed_order(self):
+    def test_old_coffee_file_cannot_skip_idle_in_mixed_order(self):
         from tests.test_daily_extras import HOTEL, ending
         from tests.test_pending_records import coffee_record
         coffee = self._journal().coffee_reward()
         coffee.path.write_text(json.dumps(dict(coffee_record(), expected_effect='行程')), encoding='utf8')
         calls, report = self._mixed_daily(ending(Kind.FINISHED), ending(Kind.FINISHED))
-        self.assertEqual(calls, [('start_daily', {'coffee'}, True), '邮件', HOTEL, '城市地产'])
-        self.assertTrue(report.pending)
-        self.assertFalse(report.round_stopped)
-        self.assertEqual(report.modules[0].status, ModuleStatus.SKIPPED_PENDING)
+        from tests.test_daily_extras import IDLE
+        self.assertEqual(calls, [IDLE, '邮件', HOTEL, '城市地产'])
+        self.assertFalse(report.pending or report.round_stopped)
+        self.assertTrue(coffee.path.is_file())
 
-    def test_previous_cost_stays_reserved_through_mixed_order_and_single_run(self):
+    def test_new_mixed_order_and_single_runs_start_with_full_budget(self):
         from src.daily_flow.daily_plans import Plans
         from tests.test_daily_extras import HOTEL, IDLE, ending
         task = self._checkpoint_task()
         coffee = self._journal().coffee_reward()
         coffee.begin(ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim', '空闲行程 260 → 240', mutating=True))
-        original = coffee.path.read_bytes()
+        original = coffee.current
         balances = []
 
         def check_budget():
@@ -902,10 +904,10 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
 
         calls, report = self._mixed_daily(check_budget, check_budget, task=task)
         self.assertEqual(calls, [IDLE, '邮件', HOTEL, '城市地产'])
-        self.assertEqual(balances, [(0, 20), (0, 20)])
+        self.assertEqual(balances, [(0, 40), (0, 40)])
         self.assertFalse(report.pending)
         self.assertFalse(coffee.path.exists())
-        self.assertIn(original, [p.read_bytes() for p in (self.tmp / 'pending-archive').glob('*.json')])
+        self.assertEqual(coffee.current, original)
 
         checkpoint = self.tmp / 'daily-resume.json'
         saved = checkpoint.read_bytes()
@@ -916,7 +918,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
         finally:
             restore()
         self.assertEqual(calls, [('start_daily', set(), True), '邮件'])
-        self.assertEqual(task.shared_budget.idle_trip.remaining, 20)
+        self.assertEqual(task.shared_budget.idle_trip.remaining, 40)
         self.assertEqual(checkpoint.read_bytes(), saved)
         self.assertEqual([k for k in daily_order.arranged(task.config) if task.config[k]], [IDLE, '邮件', HOTEL, '城市地产'])
 
@@ -967,7 +969,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
         task.config.update({'城市地产': False, '邮件': True, IDLE: True, HOTEL: True})
         estate = self._journal().for_module('estate')
         estate.begin_estate('当前可领取')
-        raw = estate.path.read_bytes()
+        raw = estate.current
         calls = []
         task.executor.onetime_tasks = [Extra(key, calls, ending(Kind.FINISHED)) for key in (IDLE, HOTEL)]
         mail = _ScriptModule('mail', '邮件', '邮件', 30, lambda *_: _ok_result('mail', '邮件'))
@@ -976,7 +978,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
         self.assertEqual(calls, [IDLE, HOTEL])
         self.assertIn('完成', task.info['任务结果'])
         self.assertFalse(estate.path.exists())
-        self.assertIn(raw, [p.read_bytes() for p in (self.tmp / 'pending-archive').glob('*.json')])
+        self.assertIs(estate.current, raw)
 
     def test_first_extra_covers_task_disabled_f10_pending_and_preexisting_pending_protection(self):
         """仅勾选追加任务全场景补齐：开跑前待核保旧断点、TaskDisabledException、F10、待核落盘与待核+中断及 #484 重启防清零。"""
@@ -1016,7 +1018,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
         coffee_plan = ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim', '空闲行程 100 → 90，咖啡领奖待核', mutating=True)
         pre_journal = self._journal().for_module('coffee')
         pre_journal.begin(coffee_plan)
-        pre_pending_bytes = pre_journal.path.read_bytes()
+        pre_pending = pre_journal.current
         with patch.object(ActivityTask, 'run_activity', return_value='到达结算页，未领奖') as play:
             task.run()
             play.assert_called_once()
@@ -1024,7 +1026,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
         vine_ran[0] = 0
         self.assertFalse(task.shared_budget.locked)
         self.assertFalse(pre_journal.path.exists())
-        self.assertIn(pre_pending_bytes, [p.read_bytes() for p in (self.tmp / 'pending-archive').glob('*.json')])
+        self.assertIs(pre_journal.current, pre_pending)
 
         # 2. 取得租约并核验消费 10/40 后抛 TaskDisabledException -> 落盘已用 10/剩 30、stop_reason=task_disabled、不为 done
         def spend_then_disable(*args):
@@ -1041,7 +1043,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
         self.assertEqual(vine_ran[0], 0)
         cp_dis = CheckpointStore(path).load()
         # 上限 40，第 1 步收起的那笔可能花了 10 点，这一天都替它留着
-        self.assertEqual((cp_dis.budget.idle_trip_used, cp_dis.budget.idle_trip_remaining), (10, 20))
+        self.assertEqual((cp_dis.budget.idle_trip_used, cp_dis.budget.idle_trip_remaining), (10, 30))
         self.assertEqual(cp_dis.stop_reason, 'task_disabled')
         self.assertEqual({i.module_id: i.state for i in cp_dis.items}['extra_coffee'], 'not_started')
 
@@ -1075,7 +1077,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
             claim_mock.assert_not_called()
         self.assertEqual(vine_ran[0], 0)
         cp_f10 = CheckpointStore(path).load()
-        self.assertEqual((cp_f10.budget.idle_trip_used, cp_f10.budget.idle_trip_remaining), (10, 20))
+        self.assertEqual((cp_f10.budget.idle_trip_used, cp_f10.budget.idle_trip_remaining), (10, 30))
         self.assertEqual(cp_f10.stop_reason, 'f10')
         self.assertNotEqual({i.module_id: i.state for i in cp_f10.items}['extra_coffee'], 'done')
 
@@ -1093,14 +1095,14 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
             claim_mock.assert_not_called()
         self.assertEqual(vine_ran[0], 0)
         pending_file = self.tmp / 'daily-pending-coffee.json'
-        self.assertTrue(pending_file.is_file())
+        self.assertFalse(pending_file.is_file())
         cp_pend = CheckpointStore(path).load()
         self.assertTrue(cp_pend.budget.locked)
         self.assertFalse(cp_pend.budget.confirmed)
         self.assertEqual(cp_pend.budget.idle_trip_used, 10)
         self.assertIsNone(cp_pend.budget.idle_trip_remaining)
         self.assertEqual(cp_pend.stop_reason, 'pending_locked')
-        self.assertEqual({i.module_id: i.state for i in cp_pend.items}['extra_coffee'], 'pending')
+        self.assertEqual({i.module_id: i.state for i in cp_pend.items}['extra_coffee'], 'partial')
 
         model_pend = rdialog.inspect_resume(
             CheckpointStore(path),
@@ -1109,8 +1111,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
             current_budget=reward_budget.SharedBudget.start(task.config), journal=self._journal(),
         )
         self.assertFalse(model_pend.can_execute_spending)
-        self.assertIn('咖啡工坊', model_pend.pending_titles)
-        pending_file.unlink()
+        self.assertFalse(model_pend.pending_titles)
 
         # 5. 取得租约并核验消费 10/40 后写入真实待核记录并紧接抛 FinishedException / TaskDisabledException -> 保留已用、锁预算、保留待核文件
         for exc_cls, expected_reason in ((FinishedException, 'exiting'), (TaskDisabledException, 'task_disabled')):
@@ -1125,14 +1126,13 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
                 with patch.object(ActivityTask, 'run_activity', side_effect=spend_pending_then_raise):
                     with self.assertRaises(exc_cls):
                         task.run()
-                self.assertTrue(pending_file.is_file())
+                self.assertFalse(pending_file.exists())
                 cp_pr = CheckpointStore(path).load()
                 self.assertTrue(cp_pr.budget.locked)
                 self.assertFalse(cp_pr.budget.confirmed)
                 self.assertEqual(cp_pr.budget.idle_trip_used, 10)
                 self.assertIsNone(cp_pr.budget.idle_trip_remaining)
                 self.assertEqual(cp_pr.stop_reason, expected_reason)
-                pending_file.unlink()
 
     def test_combat_extra_hotel_notifies_started_only_after_lease_and_saves_charge_on_interrupt(self):
         """CombatTask 子类（HotelTask）仅在取得窗口租约并通过待核检查后激活；消费后中断落盘，单独运行无副作用。"""
@@ -1258,12 +1258,12 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
 
             root_journal = journal_factory()
             root_journal.begin(ActionPlan('estate', 'estate-1', 'city_estate', 'collect_income', '地产待核锁', mutating=True))
-            pending_bytes = root_journal.path.read_bytes()
+            original = root_journal.current
             with patch.object(task, 'build_modules', return_value=mods_pos):
                 task.run()
-            self.assertEqual(cp_path.read_text(encoding='utf-8'), saved_before)
-            self.assertEqual(root_journal.path.read_bytes(), pending_bytes)
-            root_journal.path.unlink()
+            self.assertIs(root_journal.current, original)
+            self.assertFalse(root_journal.path.exists())
+            saved_before = cp_path.read_text(encoding='utf-8')
 
             holder = create_recorder_for_task(task, task.config)
             self.assertTrue(holder.try_begin())
@@ -1347,11 +1347,10 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
                 task.run()
             self.assertEqual(coffee_ran[0], 0)
             claim_mock.assert_not_called()
-            self.assertTrue((self.tmp / 'daily-pending-mail.json').is_file())
+            self.assertFalse((self.tmp / 'daily-pending-mail.json').is_file())
             cp_pend = CheckpointStore(cp_path).load()
             self.assertEqual(cp_pend.stop_reason, 'pending_locked')
-            self.assertEqual({i.module_id: i.state for i in cp_pend.items}['mail'], 'pending')
-            (self.tmp / 'daily-pending-mail.json').unlink()
+            self.assertEqual({i.module_id: i.state for i in cp_pend.items}['mail'], 'failed')
 
             # 窗口未恢复（not_returned）禁止追加与补领
             with patch.object(task, 'build_modules', return_value=[
@@ -1742,13 +1741,13 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
             )
             self.assertFalse(locked_model.can_execute_spending)
             self.assertIn('邮件', locked_model.pending_titles)
-            self.assertIn('daily-pending-mail.json', locked_model.live_pending_files)
+            self.assertFalse((self.tmp / 'daily-pending-mail.json').exists())
             rdialog.clear_checkpoint_only(restarted_store)
             self.assertFalse(restarted_store.exists())
-            self.assertTrue((self.tmp / 'daily-pending-mail.json').is_file())
+            self.assertTrue(journal.for_module('mail').has_pending())
 
             # 5. 旧断点可读且禁止静默沿用旧授权（使用旧版 include_spending_keys=False 摘要模拟旧断点）
-            (self.tmp / 'daily-pending-mail.json').unlink()
+            journal = self._journal()
             legacy_order, legacy_digest = plan_order_and_digest(daily2.config, daily=daily2, include_spending_keys=False)
             self.assertNotEqual(legacy_digest, d2)
             legacy_cp = from_daily_report(

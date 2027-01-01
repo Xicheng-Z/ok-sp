@@ -322,22 +322,6 @@ class DailyReturnTests(Fixture):
                 self.assertEqual(self.sent, [(start, 'home_back', (1845, 61), 4), ('大厅', 'home_back', (1845, 61), 9)])
                 self.assertEqual((self.here, self.task.executor.next_frame.call_count, calls), ('世界', 11, 1))
 
-    def test_old_record_of_another_item_does_not_keep_the_hotel_page(self):
-        plans = {'estate': ('income', '城市地产', '当前可领取', '核对'), 'mail': ('mail-2', MAIL, 'mail_all', '领取'),
-                 'hotel': ('hotel_reward', 'result', '双倍领取', '核对精力'),
-                 'hotel_perks': ('activate', '会员特权', '激活', '点亮'),
-                 'training': ('training_reward', 'single', 'training_confirm', '到账')}
-        for old, plan in plans.items():
-            left = old in ('estate', 'mail')
-            with self.subTest(old=old):
-                journal = self.journal.for_module(old)
-                token = journal.begin(ActionPlan(old, *plan))
-                calls = self.hotel_start(['登记']*6 + ['大厅']*3 + ['世界']*2)
-                self.assertEqual([page for page, *_ in self.sent], ['登记', '大厅'] if left else [])
-                self.assertEqual(calls, 1)
-                self.assertTrue(journal.has_pending())  # 退页不算核对，记录原样留着
-                journal.confirm(token, '测试')
-
     def test_start_leaves_lobby_and_waits_for_change(self):
         self.assertEqual(self.hotel_start(['大厅']*4 + ['世界']*2), 1)
         self.assertEqual(self.sent, [('大厅', 'home_back', (1845, 61), 4)])
@@ -418,15 +402,6 @@ class DailyReturnTests(Fixture):
             self.daily(self.later)
         self.assertEqual(self.later.calls, 2)
 
-    def test_start_from_previous_page_and_keep_old_turn_until_checked(self):
-        self.start_on('履迹')
-        journal = self.journal.for_module('reputation')
-        journal.begin(ActionPlan('reputation', 'reputation-2', MENU, 'rep_entry', '等待界面回执'))
-        old = journal.path.read_bytes()
-        self.daily(self.later)
-        self.assertEqual((self.sent, self.later.calls), (['Esc'], 1))
-        self.assertEqual(journal.path.read_bytes(), old)
-
     def test_next_item_needs_world_and_menu_escape_is_not_repeated(self):
         self.later.supports_menu = False
         self.leads['Esc'] = '菜单'
@@ -488,27 +463,6 @@ class DailyReturnTests(Fixture):
             self.here = '城中动向'
             self.assertIsNone(self.task.daily_start_page(frame))
             self.assertEqual(reads, ['城中动向'])
-
-    def test_start_leaves_pages_that_can_be_opened_again(self):
-        from src.daily_flow.modules import hotel_free
-        from src.daily_flow.modules.estate import EstateModule
-        plans = {'estate': ('income', '城市地产', '当前可领取', '核对'),
-                 'detective': ('detective-1', 'pass_tasks', 'pass_tasks_claim', '领取')}
-        estate = lambda *_: self.here if self.here in ('城市地产', '城中动向') else ''
-        with patch.object(EstateModule, 'pending_exit_page', estate), patch.object(hotel_free, '_text', estate):
-            for old, plan in plans.items():
-                journal = self.journal.for_module(old)
-                token = journal.begin(ActionPlan(old, *plan))
-                original = journal.path.read_bytes()
-                for screen in ('城市地产', '城中动向', '侦探行令', '邮件'):  # 自己的页面也能退：退回去以后随时能再打开核对
-                    with self.subTest(old=old, screen=screen):
-                        self.sent, self.later.calls = [], 0
-                        self.start_on(screen)
-                        self.daily(self.later)
-                        self.assertEqual((self.sent, self.later.calls), (['Esc'], 1))
-                        self.assertEqual(journal.path.read_bytes(), original)
-                self.assertTrue(journal.has_pending())
-                journal.confirm(token, '测试')
 
     def test_start_does_not_exit_over_an_unclear_claim(self):
         self.start_on('邮件')

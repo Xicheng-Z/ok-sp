@@ -181,14 +181,9 @@ class CoffeeFreeCampaignFixTests(unittest.TestCase):
         self.assertEqual(end['page'], 'stuck')
         self.assertIn('理论与实践', end['label'])
 
-        # 旧 20 行程待核账仍保留且锁定新的付费领奖
-        self.assertFalse(journal.has_pending())
-        self.assertTrue(journal.coffee_reward().has_pending())
-        paid_task = NS(config={'领取次数': 1}, sleep=Mock())
-        ready = coffee_reward.Reward('ready', 120, 300, 20, (1298, 988), 0)
-        with self.assertRaises(PendingOperationError):
-            coffee_reward.claim_once(paid_task, Mock(), NS(assert_valid=Mock()),
-                                     journal, lambda: ready, Mock(), 20)
+        # 上次留下的文件不影响新一轮，旧件仍在。
+        self.assertFalse(journal.has_pending() or journal.coffee_reward().has_pending())
+        self.assertTrue(self.root_path.is_file())
 
 
 if __name__ == '__main__':

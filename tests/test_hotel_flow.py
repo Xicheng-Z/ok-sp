@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from tests.test_pending_records import snapshot
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
@@ -2552,7 +2553,7 @@ class HotelFlowTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, message):
                     hotel.run_hotel(task, native, SimpleNamespace(assert_valid=lambda: None), journal)
                 self.assertEqual(INTERRUPTIONS.hard_stop, message)
-        pending = json.loads(refresh_journal.path.read_text(encoding='utf-8')) if refresh_journal.path.exists() else None
+        pending = snapshot(refresh_journal) if refresh_journal.has_pending() else None
         info = {call.args[0]: call.args[1] for call in task.info_set.call_args_list}
         report = stop_outcome.hotel_result('旅馆', message, info, run)
         # 只锁旅馆局内刷新，不扩展到历练精力或其他日常操作。
@@ -2663,14 +2664,15 @@ class HotelFlowTests(unittest.TestCase):
                         return old_names, (20, 3, 3), 200, 'refresh'
                     return new_names, after, tickets, 'refresh'
                 task, clicks, pending, report, _ = self._run_refresh_case(state, stop_at=8.)
-                self.assertEqual(clicks, ['hotel_刷新催化剂'])
+                self.assertEqual(clicks.count('hotel_刷新催化剂'), 1)
+                self.assertTrue(all(c in ('hotel_刷新催化剂', 'key:1') for c in clicks))
                 self.assertTrue(task._hotel_refresh_page_blocked)
                 self.assertEqual(pending['module_id'], 'hotel_refresh')
                 self.assertIn('200 → 180', pending['expected_effect'])
                 self.assertIn('3 → 2', pending['expected_effect'])
                 self.assertTrue(pending['uncertain'])
                 self.assertTrue(report.pending)
-                self.assertIn('hotel-refresh', report.record)
+                self.assertEqual('hotel_refresh', report.record)
 
     def test_pending_paid_refresh_cannot_follow_a_different_choice_page(self):
         old_names = ('斜长晶', '寒水方', '振钴华')

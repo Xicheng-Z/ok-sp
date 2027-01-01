@@ -168,11 +168,12 @@ class ExtraTests(unittest.TestCase):
         from tests.test_pending_records import vine_record
         journal = self.journal_in_folder()
         shop = journal.vine_shop()
-        shop.path.write_text(json.dumps(vine_record(), ensure_ascii=False), encoding='utf8')
+        from src.daily_flow.contracts import ActionPlan
+        shop.begin(ActionPlan('vine', 'shop_upgrade', 'shop', 'vine_upgrade', '升级', mutating=True))
 
         def new_game(task):
             journal.assert_clear()
-            self.assertTrue(shop.archive_vine_shop_after_new_game(shop.vine_shop_record_id()))
+            self.assertTrue(shop.new_vine_game(shop.vine_shop_record()))
             task.outcome = ending(Kind.FINISHED)
 
         daily = self.daily(**{VINE: new_game})
@@ -180,7 +181,7 @@ class ExtraTests(unittest.TestCase):
         self.assertTrue(extras.run(daily, self.report, [VINE]))
         self.assertEqual(self.log, ['回大世界', VINE, '回大世界'])
         self.assertEqual((self.report.overall_status, self.report.pending, self.report.notes), ('completed', False, []))
-        self.assertFalse(shop.path.exists())
+        self.assertFalse(shop.has_pending())
 
     def start(self, daily, *modules):
         daily.checkpoint_journal = self.journal
@@ -196,7 +197,7 @@ class ExtraTests(unittest.TestCase):
         from tests.test_daily_flow import FakeModule
         estate = self.journal_in_folder().for_module('estate')
         estate.begin_estate('当前可领取')
-        raw = estate.path.read_bytes()
+        raw = estate.current
         daily = self.daily()
         locked, mail = FakeModule('estate', '城市地产'), FakeModule('mail', '邮件')
         self.start(daily, locked, mail)
@@ -208,11 +209,11 @@ class ExtraTests(unittest.TestCase):
         self.assertEqual((self.report.pending, self.report.overall_status), (True, 'uncertain'))
         view = self.report.to_observation()
         self.assertTrue(view.pending)
-        self.assertEqual(view.locked_files, (estate.path.name,))
+        self.assertEqual(view.locked_files, (estate.kind,))
         self.assertIn('城市地产', view.headline)
         self.assertIn('分项待核记录 1 笔', view.note)
         self.assertIn('结果待核验', self.report.summary())
-        self.assertEqual(estate.path.read_bytes(), raw)
+        self.assertEqual(estate.current, raw)
 
     @unittest.skipUnless(HAS_OK, '需要 OK 和 numpy')
     def test_real_tasks_decide_whether_to_claim_beside_a_coffee_record(self):
@@ -222,9 +223,10 @@ class ExtraTests(unittest.TestCase):
         from tests.test_pending_records import coffee_record
 
         coffee = self.journal_in_folder().coffee_reward()
-        coffee.path.write_text(json.dumps(coffee_record()), encoding='utf8')
+        from src.daily_flow.contracts import ActionPlan
+        coffee.begin(ActionPlan('coffee','coffee_reward','result','coffee_claim','领奖',mutating=True))
         keys = [STREET, HOTEL, VINE, IDLE]
-        for count, chests, expected in ((0, False, keys[:3]), (1, True, []), (0, True, [STREET, VINE]),
+        for count, chests, expected in ((0, False, keys[:3]), (1, True, [HOTEL]), (0, True, keys[:3]),
                                         (1, False, [HOTEL]), (-1, '否', keys[:3])):
             with self.subTest(count=count, chests=chests):
                 self.log.clear()
@@ -250,7 +252,8 @@ class ExtraTests(unittest.TestCase):
     def test_coffee_blocks_idle_and_paid_hunt_but_not_free_hunt(self):
         from tests.test_pending_records import coffee_record
         coffee = self.journal_in_folder().coffee_reward()
-        coffee.path.write_text(json.dumps(coffee_record()), encoding='utf8')
+        from src.daily_flow.contracts import ActionPlan
+        coffee.begin(ActionPlan('coffee','coffee_reward','result','coffee_claim','领奖',mutating=True))
         for claims in (0, 1):
             with self.subTest(claims=claims):
                 self.log.clear()
@@ -259,9 +262,9 @@ class ExtraTests(unittest.TestCase):
                 self.start(daily)
                 self.assertEqual(extras.run(daily, self.report, [IDLE, STREET]), claims == 0)
                 self.assertEqual(self.log, [] if claims else ['回大世界', STREET, '回大世界'])
-                self.assertEqual(self.rows()[IDLE], '没开始：咖啡工坊领奖有一笔没核清')
+                self.assertIn('已跳过', self.rows()[IDLE])
                 self.assertIs(known_cause(self.report.modules[0].note).kind, Kind.NOT_RUN)
-                self.assertEqual(self.report.modules[0].status, ModuleStatus.PENDING)
+                self.assertEqual(self.report.modules[0].status, ModuleStatus.SKIPPED_PENDING)
                 if claims:
                     self.assertIn('咖啡工坊', self.rows()[STREET])
                 self.assertTrue(coffee.has_pending())
@@ -269,7 +272,8 @@ class ExtraTests(unittest.TestCase):
     def test_free_vine_can_run_after_paid_coffee_was_held(self):
         from tests.test_pending_records import coffee_record
         coffee = self.journal_in_folder().coffee_reward()
-        coffee.path.write_text(json.dumps(coffee_record()), encoding='utf8')
+        from src.daily_flow.contracts import ActionPlan
+        coffee.begin(ActionPlan('coffee','coffee_reward','result','coffee_claim','领奖',mutating=True))
         daily = self.daily()
         self.tasks[COFFEE].will_claim = True
         self.tasks[VINE].will_claim = False
@@ -278,14 +282,15 @@ class ExtraTests(unittest.TestCase):
         self.assertEqual(self.log, ['回大世界', VINE, '回大世界'])
         self.assertNotIn('没有启用任何模块，未执行。', self.report.notes)
         self.assertNotIn('initial_locks', self.report.saved_dict())
-        self.assertNotIn(self.journal.scoped_records()['coffee'].digest, str(self.report.saved_dict()))
+        self.assertNotIn(self.journal.scoped_records()['coffee'].token, str(self.report.saved_dict()))
 
     def test_two_locks_skip_own_task_and_shared_energy_without_moving_for_them(self):
         from tests.test_daily_scopes import DOUBLE
         from tests.test_pending_records import coffee_record
         journal = self.journal_in_folder()
         journal.for_module('training').begin(DOUBLE)
-        journal.coffee_reward().path.write_text(json.dumps(coffee_record()), encoding='utf8')
+        from src.daily_flow.contracts import ActionPlan
+        journal.coffee_reward().begin(ActionPlan('coffee','coffee_reward','result','coffee_claim','领奖',mutating=True))
         before = journal.orchestration_locks()
         daily = self.daily()
         self.tasks[COFFEE].will_claim = True
@@ -305,19 +310,16 @@ class ExtraTests(unittest.TestCase):
         self.assertIn('咖啡工坊领奖', self.rows()[COFFEE])
         self.assertEqual(journal.orchestration_locks(), before)
 
-    def test_old_lock_does_not_hide_a_new_uncertain_claim_or_a_damaged_record(self):
+    def test_a_new_uncertain_claim_is_kept_beside_an_earlier_operation(self):
         from tests.test_daily_scopes import Doubt, MAIL
         journal = self.journal_in_folder()
         journal.for_module('estate').begin_estate('当前可领取')
         daily = self.daily()
         self.start(daily, Doubt(MAIL, '邮件'))
-        self.assertFalse(extras.run(daily, self.report, [HOTEL]))
-        self.assertEqual(self.log, [])
-        journal.for_module('mail').path.write_bytes(b'{')
-        self.start(daily)
-        self.assertFalse(extras.run(daily, self.report, [HOTEL]))
-        self.assertEqual(self.log, [])
-        self.assertEqual(journal.for_module('mail').path.read_bytes(), b'{')
+        self.assertTrue(journal.for_module('mail').has_pending())
+        self.assertTrue(journal.for_module('estate').has_pending())
+        self.assertTrue(self.report.pending)
+        self.assertNotEqual(self.report.overall_status, 'completed')
 
     def test_changed_record_between_extras_stops_before_return(self):
         journal = self.journal_in_folder().for_module('estate')

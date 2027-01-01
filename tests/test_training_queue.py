@@ -193,7 +193,7 @@ class FakeGame:
             self.state = Scene('battle')
         elif name == 'training_confirm':
             journal = self.case.journal
-            self.case.assertTrue(journal.path.is_file() or journal.for_module('training').path.is_file())
+            self.case.assertTrue(journal.has_pending() or journal.for_module('training').has_pending())
             self.claims[self.target] = self.claims.get(self.target, 0)+1
             self.energy -= 30
             if self.unclear == (self.target, self.claims[self.target]):

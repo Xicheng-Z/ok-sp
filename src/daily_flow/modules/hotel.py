@@ -9,6 +9,7 @@ from src.daily_flow import battle_mode, camera_turn, player_input, turn_rate
 
 from src.daily_flow.char_recog import CharacterRecognizer
 from src.daily_flow.contracts import ActionPlan
+from src.daily_flow.journal import ActionJournal
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.loading import Loading, loading_percent
 from src.daily_flow.frame_gate import FrameGate, read_frame
@@ -307,7 +308,12 @@ def run_hotel(task, native, lease, journal, receipt=None):
     task._hotel_last_choice = None
     task._hotel_refresh_used = 0
     task._hotel_refresh_blocked = set()
-    task._hotel_refresh_page_blocked = False
+    held_refresh = journal.refresh_record() if isinstance(journal, ActionJournal) else None
+    new_registration = False
+    def refresh_locked():
+        return bool(held_refresh)
+
+    task._hotel_refresh_page_blocked = refresh_locked()
     refresh_waiting = None  # (kind, before_names, before_left, before_cost, before_tickets, sent_at)
     refresh_token = None
     refresh_journal = None
@@ -508,7 +514,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
         refresh_journal.mark_uncertain(refresh_token, detail)
         task._hotel_refresh_page_blocked = True
         task.info_set('旅馆刷新待核', detail)
-        return detail + '已保留待核验记录，停止本轮自动输入，不再刷新或继续选牌，请人工核对。'
+        return detail + '本局不再刷新，重新识别后直接选牌。'
 
     def free_choice(frame, reason):
         nonlocal refresh_waiting
@@ -1147,7 +1153,11 @@ def run_hotel(task, native, lease, journal, receipt=None):
             if refresh_waiting is not None and refresh_waiting[3] > 0:
                 # 必须在任何页面、战斗、寻路或选牌动作之前处理悬而未决的付费刷新。
                 if problem := paid_refresh_receipt(frame):
-                    return stop(problem)
+                    # 本局继续使用免费选牌；不再刷新，也不复用扣款前的候选。
+                    held_refresh = journal.refresh_record()
+                    refresh_waiting = refresh_token = previous = None
+                    task.info_set('旅馆选卡策略', problem)
+                    continue
                 if refresh_waiting is not None:
                     task.sleep(.12)
                     continue
@@ -1184,6 +1194,10 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 dialogue_state = None
                 dialogue_same = dialogue_streak = 0
                 room = run.room
+                if held_refresh and new_registration and registered and not before and room[0] == 1:
+                    if journal.new_hotel_run(held_refresh, lease):
+                        held_refresh = None
+                        task._hotel_refresh_page_blocked = False
                 walked_in = bool(before)
                 card_teleporting = card_left_todo = False
                 wagon_entering = wagon_left_prompt = False
@@ -1503,6 +1517,11 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 same_dialogue_advance = cur_key is not None and cur_key == dialogue_state
                 if (same_dialogue_advance and dialogue_same >= 6) or dialogue_streak >= 25:
                     return stop('事件对白推进后画面未变化，可能选项未识别，请手动处理')
+            if refresh_action and refresh_locked():
+                task._hotel_refresh_page_blocked = True
+                previous = None
+                task.sleep(.12)
+                continue
             if refresh_action:
                 # 同一组牌由 _hotel_refresh_blocked 去重，换了新牌后允许在 max_refreshes 内再次刷新。
                 track_once = False
@@ -1891,7 +1910,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     if refresh_token is not None:
                         # 仅点击前画面复核失败才能撤回本次记录，还没有发出。
                         if not refresh_journal.withdraw_unsent(refresh_token):
-                            raise RuntimeError('付费刷新未点击，但待核验记录无法撤回，请人工核对') from None
+                            raise RuntimeError('付费刷新未点击，但待核验记录无法撤回，本局不再刷新') from None
                         refresh_token = None
                     if register_retry and click_point == REGISTER_FALLBACK_POINT:
                         register_fallback_blocked = True
@@ -1951,7 +1970,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                             task.info_set('旅馆已持牌', hotel_strategy.owned_summary(owned))
                         task._hotel_refresh_used = 0
                         task._hotel_refresh_blocked.clear()
-                        task._hotel_refresh_page_blocked = False
+                        task._hotel_refresh_page_blocked = refresh_locked()
                         if refresh_token is None:
                             refresh_waiting = None
                         run.pending_card = run.pending_names = run.pending_choice = None
@@ -1981,6 +2000,10 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     team.read_tier(current)
                 if registering or roster_submitting:
                     team.fresh = True
+                if registering or arranging:
+                    new_registration = True
+                if renewing:
+                    new_registration = False
                 if registering or renewing or roster_submitting:
                     check_in = label
                 if arranging:

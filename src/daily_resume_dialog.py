@@ -13,11 +13,7 @@ from pathlib import Path
 from typing import Iterable
 
 from src.daily_flow import daily_checkpoint_runtime as checkpoint_runtime, daily_resume as resume
-from src.daily_flow.journal import (
-    ActionJournal,
-    DEFAULT_PENDING_PATH,
-    LEGACY_ESTATE_PENDING_PATH,
-)
+from src.daily_flow.journal import ActionJournal
 
 
 def checkpoint_path_for(task=None, *, config_folder: Path | str | None = None) -> Path:
@@ -28,12 +24,7 @@ def checkpoint_path_for(task=None, *, config_folder: Path | str | None = None) -
 
 
 def journal_for(checkpoint_path: Path) -> ActionJournal:
-    """返回与断点文件同配置目录的实时待核验记录源（同步隔离旧地产待核路径）。"""
-    folder = Path(checkpoint_path).parent
-    return ActionJournal(
-        folder / DEFAULT_PENDING_PATH.name,
-        legacy_path=folder / LEGACY_ESTATE_PENDING_PATH.name,
-    )
+    return ActionJournal(checkpoint_path)
 
 
 def current_order_and_digest(
@@ -68,7 +59,6 @@ class ResumeOverviewModel:
     budget_blocked_titles: tuple[str, ...] = ()
     recheck_titles: tuple[str, ...] = ()
     missing_evidences: tuple[str, ...] = ()
-    live_pending_files: tuple[str, ...] = ()
     stop_reason: str = ''
     saved_at: str = ''
     requires_explicit_confirm: bool = True
@@ -101,12 +91,7 @@ def inspect_resume(
     except resume.CheckpointError as exc:
         load_error = exc
 
-    pending_verified, records = resume.resolve_pending_records(journal, live_pending_records)
-    resolved_records = records if pending_verified else None
-    pending_read_error = ''
-    if not pending_verified:
-        pending_read_error = ('缺少实时待核验记录来源' if journal is None and live_pending_records is None
-                              else '待核验记录无法读取，已停止沿用旧进度')
+    resolved_records = resume.resolve_pending_records(journal, live_pending_records)
 
     if load_error is not None:
         return ResumeOverviewModel(
@@ -115,7 +100,6 @@ def inspect_resume(
             can_execute_spending=False,
             reason_code='corrupt',
             headline=f'断点进度文件无法读取（{load_error}），已停止沿用旧进度，不会自动开跑。',
-            missing_evidences=(pending_read_error,) if pending_read_error else (),
         )
 
     if checkpoint is None:
@@ -125,7 +109,6 @@ def inspect_resume(
             can_execute_spending=False,
             reason_code='missing',
             headline='当前没有上轮中断进度。',
-            missing_evidences=(pending_read_error,) if pending_read_error else (),
         )
 
     missing_evidences = []
@@ -133,8 +116,6 @@ def inspect_resume(
         missing_evidences.append('缺少当前刷新周期依据（无法核对是否跨日/跨周）')
     if not current_account_digest:
         missing_evidences.append('缺少当前账号依据（无法核对是否切换账号）')
-    if not pending_verified:
-        missing_evidences.append(pending_read_error or '缺少实时待核验记录依据（不能按无锁处理）')
 
     # 结果页可能只有磁盘记录。不能拿旧方案与自己比较来证明当前授权仍然有效。
     order_to_check = tuple(current_order) if current_order is not None else ()
@@ -211,14 +192,10 @@ def inspect_resume(
         can_execute_spending = (
             not budget_missing_for_spend
             and not pending_titles
-            and pending_verified
             and bool(current_cycle_key)
             and bool(current_account_digest)
             and (runnable_spend_count > 0 or not has_any_spend_pending)
         )
-    elif preview.reason_code == 'global_pending':
-        # 整轮禁止时不能再列出免费候选。没有具体归属的保护记录单独说明。
-        pending_titles = pending_titles or ('全局待核验记录',)
     else:
         # 即使因缺少周期/账号/待核验依据或方案变化而不能直接沿用旧进度，仍只读展示可继续候选与拦截项（绝不自动开跑）
         for item in (*preview.not_started, *preview.partial, *preview.failed):
@@ -227,13 +204,11 @@ def inspect_resume(
                 recheck_titles.append(item.title)
             elif is_spend:
                 budget_blocked_titles.append(item.title)
-            elif pending_verified:
+            else:
                 if item.state == 'partial' and item.remaining_units is not None:
                     runnable_titles.append(f'{item.title}（剩余 {item.remaining_units} 次/步）')
                 else:
                     runnable_titles.append(item.title)
-            else:
-                recheck_titles.append(item.title)
 
     return ResumeOverviewModel(
         has_checkpoint=True,
@@ -247,7 +222,6 @@ def inspect_resume(
         budget_blocked_titles=tuple(dict.fromkeys(budget_blocked_titles)),
         recheck_titles=tuple(dict.fromkeys(recheck_titles)),
         missing_evidences=tuple(dict.fromkeys(missing_evidences)),
-        live_pending_files=preview.live_pending_files,
         stop_reason=checkpoint.stop_reason,
         saved_at=checkpoint.saved_at,
         requires_explicit_confirm=True,
