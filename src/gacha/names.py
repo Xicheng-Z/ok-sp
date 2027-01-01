@@ -10,15 +10,61 @@ OTHER = tuple(name+'之谜' for name in (  # 四星和三星的武器，星级�
     '糊涂', '醇厚', '铅弹', '馥郁', '功勋', '守护', '宝匣', '螯肢', '重金', '秘教', '炮声', '狂速', '硬币', '刃风',
     '婉歌', '异类', '尖啸'))
 STARS = {**dict.fromkeys(OTHER, 0), **dict.fromkeys(FOUR, 4), **dict.fromkeys(FIVE, 5)}
+_NOISE = re.compile(r'[»«><·•・‧∙.,，。:：;；!！?？~`\'"()（）\[\]【】《》|\\/_—–-]+')
 
 
-def closest(text):
+def strip_noise(text: str) -> str:
+    """去掉空白与常见 OCR 杂符、标点、尾标。"""
+    return _NOISE.sub('', re.sub(r'\s', '', normalize('NFKC', text)))
+
+
+def matches_star(name: str, star: int | None) -> bool:
+    """已知名字是否与画面颜色读出的星级相符；未给星级或未收录名字不按词表拦。"""
+    if star is None or name not in STARS:
+        return True
+    expected = STARS[name]
+    return star in (3, 4) if expected == 0 else expected == star
+
+
+def _is_one_edit_apart(short: str, long: str) -> bool:
+    """len(long) == len(short) + 1 时，判断是否只差插入/删除 1 个字。"""
+    i = 0
+    while i < len(short) and short[i] == long[i]:
+        i += 1
+    return short[i:] == long[i+1:]
+
+
+def _allow_fuzzy(name: str, text: str) -> bool:
+    """二字名和新出名字分不开，不改；二字词干的「…之谜」仅在词干完整时允许纠错。"""
+    own = name.removesuffix('之谜')
+    return len(own) > 2 or (name.endswith('之谜') and text.startswith(own))
+
+
+def closest(text: str, *, star: int | None = None, strict: bool = False) -> str:
     """认出来的字 → 名单里的名字；名单里没有就原样返回，不猜。
 
-    只差一个字、而且名单里只有一个这么像的才改。两个字的名字差一个字，和新出的名字分不开，也不改。"""
-    text = re.sub(r'\s', '', normalize('NFKC', text))
-    near = [name for name in STARS if len(name) == len(text) and sum(a != b for a, b in zip(name, text)) == 1]
-    if text in STARS or len(near) != 1:
-        return text
-    own = near[0].removesuffix('之谜')
-    return near[0] if len(own) > 2 or text.startswith(own) else text
+    先清洗空白与常见 OCR 杂符/标点/尾标；未命中名单时保留原串（仅 NFKC 与去空白）。
+    等长只差一字且唯一匹配时改正；strict=False 时还允许长度 >= 3 的唯一前缀截断或编辑距离 1 唯一匹配。
+    """
+    raw = re.sub(r'\s', '', normalize('NFKC', text))
+    compact = _NOISE.sub('', raw)
+    if not compact:
+        return raw
+    if compact in STARS:
+        return compact
+    candidates = [name for name in STARS if matches_star(name, star)]
+    near = [name for name in candidates
+            if len(name) == len(compact) and sum(a != b for a, b in zip(name, compact)) == 1]
+    if len(near) == 1 and _allow_fuzzy(near[0], compact):
+        return near[0]
+    if strict or len(compact) < 3:
+        return raw
+    prefixed = [name for name in candidates if name.startswith(compact)]
+    if len(prefixed) == 1:
+        return prefixed[0]
+    ed1 = [name for name in candidates
+           if (len(name) == len(compact)+1 and _is_one_edit_apart(compact, name))
+           or (len(name) == len(compact)-1 and _is_one_edit_apart(name, compact))]
+    if len(ed1) == 1 and _allow_fuzzy(ed1[0], compact):
+        return ed1[0]
+    return raw
