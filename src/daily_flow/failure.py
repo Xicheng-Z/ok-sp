@@ -337,7 +337,7 @@ _KNOWN_PATTERNS = (
     (r'回执与当前操作不匹配', Kind.UNCLEAR, None, PENDING_ACTION),
     # 提交前复核
     (r'动作前页面或目标变化，本次未发送|返回前页面变化，本次未发送|点击前地产状态已变化，本次未点击'
-     r'|点击前页面或目标变化，本次未点击|咖啡结算或结束提示已变化，停止点击|咖啡订单或选中状态变化，未点击'
+     r'|点击前页面或目标变化，本次未点击|咖啡结算或结束提示已变化，停止点击'
      r'|提交前复读与已确认页面不一致，未发送|候选导航路径与当前页面不一致|预期页面状态变化，与提交前确认不一致'
      r'|行令切页后等级或经验不一致，未提交行录领取|漫游页面前后不一致或上一步没看清结果，已停止'
      r'|足迹礼盒档位与目标不一致，未点击|漫游计划与当前可见目标不一致，未点击|缺少唯一目标', _C, None, ''),
@@ -1187,7 +1187,7 @@ def coffee_result(outcome, info=None, *, hard_stop=None, kept=False, start=()) -
 
 
 def _coffee(found, step, kept):
-    if found.step:
+    if found.step and found.reason != '发送前复核未通过，没有再点击':
         step = f'「{found.step}」' if found.kind is Kind.TIMEOUT else f'「{found.step}」之后'
     if found.reason == MISSED_REWARD:
         return Failure('咖啡工坊', '结算领奖', Kind.UNCLEAR, MISSED_REWARD, PENDING_ACTION,

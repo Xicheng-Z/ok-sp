@@ -248,9 +248,9 @@ class CoffeeRunTests(unittest.TestCase):
 
     def test_conflict_before_a_click_never_claims_it_was_clicked(self):
         changed = {**self.BEANS, 'label': '牛奶'}
-        line = self.go(self.task([self.BEANS, self.BEANS, changed]), RuntimeError)
+        line = self.go(self.task([self.BEANS, self.BEANS, changed] * 6))
         self.assertEqual(self.clicks, [])
-        self.assertIn('· 启动阶段｜识别冲突：咖啡订单或选中状态变化，未点击', line)
+        self.assertIn('· 启动阶段｜识别冲突：发送前复核未通过，没有再点击（发送前复核 5 次）', line)
         self.assertNotIn('冰块', line + self.shown[0].detail)
 
     def test_one_unreadable_look_before_a_click_only_looks_again(self):
@@ -264,7 +264,7 @@ class CoffeeRunTests(unittest.TestCase):
                 self.assertIn('· 「冰块」之后｜页面未识别：', line)
 
     def test_looks_that_stay_unreadable_stop_without_a_click(self):
-        line = self.go(self.task([self.BEANS, self.BEANS, {'page': 'unknown'}] * 4))
+        line = self.go(self.task([self.BEANS, self.BEANS, {'page': 'unknown'}] * 6))
         self.assertEqual(self.clicks, [])
         self.assertIn('识别冲突：发送前复核未通过，没有再点击', line)
 
@@ -824,7 +824,7 @@ SITES = [
     ('activities.py', '旧版其他营业模式的领奖设置未迁移；请先把领取次数设为 0', None, 'NOT_SUBMITTED'),
     ('activities.py', '领取次数已变更，停止本轮', None, 'STOPPED'),
     ('activities.py', '缺少活动识别模板，请完整解压或修复安装后重启助手。', None, 'STOPPED'),
-    ('activities.py', '咖啡结算或结束提示已变化，停止点击', None, 'CONFLICT'),
+    ('activities.py', '结算或结束提示已变化', '「不领奖并返回列表」结算或结束提示已变化（发送前复核 5 次未通过），未点击，停止操作', 'CONFLICT'),
     ('activities.py', '需要受支持的16:9尺寸，窗口重连后请重启任务。',
      '活动截图 1600×900，客户区 (1, 2)。需要受支持的16:9尺寸，窗口重连后请重启任务。', 'STOPPED'),
     ('modules/activity_nav.py', '后未确认下一步，已停止导航', '城中动向后未确认下一步，已停止导航', 'TIMEOUT'),
