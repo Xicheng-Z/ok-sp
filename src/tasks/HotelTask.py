@@ -83,7 +83,7 @@ class HotelTask(CombatTask):
                 hotel_roster.CFG_AUTO_ROSTER: '按主 C 自动配队，跟随队伍时保留已有队伍。',
                 hotel_policy.MODE: '伤害先输出与联动，平衡成型后补辅助保命，保守优先防御保命。',
                 CFG_PERKS: '打完攒的会员印章自动加点，不花别的货币',
-                CFG_FREE: '最后一轮退房后领每周报酬和积分兑换。不开宝箱时，周报酬已满且有红点会尝试领取一次，关闭此项则直接停刷。',
+                CFG_FREE: '退房后领每周报酬和积分兑换；不开宝箱时满额停刷，有红点先领一次。',
                 CFG_RUN_COUNT: '连续刷取次数（1~99），1 只刷一轮；中途停机则终止。',
                 hotel_special.CFG_CLAIM_REWARD: '开启后按领奖倍率领取 5/12、12/12 宝箱（消耗精力）。',
                 hotel_special.CFG_REWARD_MULT: '自动领奖倍率：单倍 60 精力，双倍 120 精力。',
