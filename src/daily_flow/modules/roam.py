@@ -19,11 +19,8 @@ class RoamModule(RewardModule):
     @staticmethod
     def pending_exit_page(frame, task):
         """领取结果不明时，只允许从重新认出的漫游整页退回。"""
-        from src.daily_flow.modules.go_home import obstructed
-        from src.daily_flow.modules.pc_ui import read_pc
-        view = read_pc(frame, task, task.executor.feature_set, 'roam')
-        if view.page == ROAM and not obstructed(frame, task):
-            return ROAM
+        from src.daily_flow.modules.go_home import reward_exit_page
+        return reward_exit_page(frame, task, 'roam', ROAM)
 
     @staticmethod
     def verified(before, after):

@@ -186,6 +186,7 @@ class DailyOrchestrator:
                 return result, True, resumes
             if (not INTERRUPTIONS.resumable() or result.status in _DONE
                     or result.status is ModuleStatus.UNCERTAIN or not callable(wait)
+                    or (isinstance(self.actions.journal, ActionJournal) and self.actions.journal.skipped(module.module_id))
                     or self.actions.journal.has_pending() or self.actions.expired()):
                 return result, False, resumes
             if resumes >= MAX_RESUMES:
@@ -199,7 +200,10 @@ class DailyOrchestrator:
                 ready = wait(lease, self.actions)
             finally:
                 daily_order.waiting(self.task)
-            if (not ready or self.actions.journal.has_pending() or self.actions.expired()):
+            if INTERRUPTIONS.hard_stop:
+                report.notes.append(f'「{module.title}」：{INTERRUPTIONS.hard_stop}，停止整轮自动输入。')
+                return result, True, resumes
+            if not ready or self.actions.journal.has_pending() or self.actions.expired():
                 result.note = (result.note + '；' if result.note else '') + '窗口持续遮挡或失焦，未继续输入'
                 report.notes.append(f'「{module.title}」被打断后窗口未恢复，停止后续自动输入。')
                 return result, True, resumes
@@ -455,7 +459,8 @@ class DailyOrchestrator:
                     report.mark_unconfirmed(module.module_id)
                 if INTERRUPTIONS.hard_stop:
                     stop_round = True
-                if uncertain and INTERRUPTIONS.blocked:
+                return_only = real and root.skipped(module.module_id)
+                if return_only and INTERRUPTIONS.blocked:
                     # 失焦前的页面不能用于交接。只允许等原窗口恢复、重新认路，绝不重进领奖模块。
                     result.returned_home = result.returned_menu = False
 
@@ -489,7 +494,7 @@ class DailyOrchestrator:
                     # 普通模块的异常退出不代替交接前的安全画面复核。
                     result.returned_home = result.returned_menu = False
                 navigation_only = not own and result.navigation_only and not result.verified_actions
-                if ((can_follow is not None or navigation_only or uncertain) and callable(recover) and not stop_round
+                if ((can_follow is not None or navigation_only or return_only) and callable(recover) and not stop_round
                         and not halt
                         and (own or uncertain or result.status in (ModuleStatus.FAILED, ModuleStatus.PARTIAL,
                                               ModuleStatus.UNCONFIRMED, ModuleStatus.NOT_RETURNED,
@@ -503,7 +508,7 @@ class DailyOrchestrator:
                         if navigation_only or (uncertain and (not own or len(locks) > 1)):
                             # 原有的分项锁仍只挡相关项目。返回途中记录有任何变化就停手。
                             options['can_return'] = lambda: records() == locks
-                        if uncertain:
+                        if return_only:
                             resume = self._return_after_skip(module, lease, options, report, resumes, own,
                                                              lambda: records() == locks, recover, can_follow)
                         else:
@@ -511,14 +516,14 @@ class DailyOrchestrator:
                     except Exception as error:
                         if self.propagate_exceptions and isinstance(error, self.propagate_exceptions):
                             raise
-                    if uncertain and (INTERRUPTIONS.blocked or INTERRUPTIONS.hard_stop):
+                    if return_only and (INTERRUPTIONS.blocked or INTERRUPTIONS.hard_stop):
                         stop_round = True
                         why = INTERRUPTIONS.hard_stop or '窗口未能恢复'
                         report.notes.append(f'「{module.title}」{why}，停止后续自动输入。')
                     menu_ok = can_follow is None or getattr(can_follow, 'supports_menu', False)
                     if (not self.actions.journal.has_pending() and not self.actions.expired()
                             and INTERRUPTIONS.hard_stop is None and records() == locks
-                            and not (INTERRUPTIONS.blocked and (own or uncertain))
+                            and not (INTERRUPTIONS.blocked and (own or return_only))
                             and (resume == 'home' or (resume == 'menu' and menu_ok))):
                         result.returned_home = resume == 'home'
                         result.returned_menu = resume == 'menu'

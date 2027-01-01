@@ -10,7 +10,7 @@ from src.daily_flow import click_policy
 from src.daily_flow.modules import menu_rewards
 from src.daily_flow.modules.menu_rewards import (ACHIEVEMENT, REPUTATION, SECOND, TURNS)
 from src.daily_flow.modules.reward_types import CLOSE, ESC, HOME, MENU, OVERLAY
-from src.daily_flow.window_retry import INTERRUPTIONS
+from src.daily_flow.window_retry import INTERRUPTIONS, hard_stop
 from tests import test_roam_pending as base
 from tests.test_pending_records import Fixture
 
@@ -137,6 +137,72 @@ class Cases:
 @unittest.skipIf(base.np is None, '需要 NumPy')
 class MenuPendingTests(Cases, Fixture):
     """加上只看记录和归档的用例，与用哪种驱动无关，只跑一遍。"""
+
+    def test_focus_loss_after_verified_claim_does_not_reopen_the_module(self):
+        for mode, back in ((ACH, HOME), (REP, MENU), (REP, OVERLAY)):
+            with self.subTest(mode=mode, back=back):
+                game = Game()
+                game.page, game.recovers = MENU, True
+                game.bulk, game.ready = mode == ACH, {38}
+                game.unseen.clear()
+                after = []
+
+                def interrupt(number):
+                    if game.sent and game.sent[-1] == CLOSE:
+                        after.append(number)
+                        if len(after) == 3:  # 两帧已核验，准备返回时切窗
+                            game.page = back
+                            raise lost_focus()
+
+                game.on_shot = interrupt
+                if mode == ACH:
+                    report = self.play(game, ACH)
+                    expected = ['menu_arrow', 'achievement_entry', 'achievement_claim', CLOSE]
+                else:
+                    report = self.play(game, REP, ACH)
+                    expected = ['rep_entry', 'rep_claim', CLOSE]
+                    if back == MENU:
+                        expected += ['menu_arrow', 'achievement_entry', ESC, 'menu_back']
+                self.assertEqual(game.sent, expected)
+                self.assertTrue(game.journal.skipped(mode))
+                self.assertEqual(report.verified_count, 1)
+                self.assertEqual(report.round_stopped, back == OVERLAY)
+                self.assertFalse(report.pending)
+
+    def test_missing_text_recovers_once_at_the_pre_press_intercept(self):
+        for mode, missing in ((ACH, '达成总数'), (ACH, '全部领取'), (REP, '领取')):
+            with self.subTest(mode=mode, missing=missing):
+                game = Game()
+                game.page, game.ready, game.bulk = MENU, {38}, True
+                game.unseen.clear()
+                game.native = base.Native(game)
+                shots, intercepted = [], []
+                words, send = game.words, game.native.send_reward_point
+
+                def count(number):
+                    if game.page in (ACHIEVEMENT, REPUTATION):
+                        shots.append(number)
+
+                def read(frame, **kwargs):
+                    boxes = words(frame, **kwargs)
+                    return [b for b in boxes if b.name != missing] if len(shots) == 3 else boxes
+
+                def intercept(key, point, guard):
+                    if key.endswith('_claim'):
+                        guard()
+                        record = game.journal.for_module(mode).current
+                        intercepted.append((key, point, len(shots), record.target))
+                        raise hard_stop('测试拦截，未按下')
+                    send(key, point, guard)
+
+                game.on_shot, game.words, game.native.send_reward_point = count, read, intercept
+                report = self.play(game, mode)
+                key = 'achievement_claim' if mode == ACH else 'rep_claim'
+                self.assertEqual(intercepted, [(key, (1540, 990), 6, key)])
+                self.assertNotIn(key, game.sent)
+                self.assertEqual(report.verified_count, 0)
+                self.assertTrue(report.round_stopped)
+                self.assertTrue(game.journal.for_module(mode).has_pending())
 
     def test_page_turn_targets_are_not_on_the_claim_button_of_the_same_page(self):
         areas = click_policy._REWARD_AREAS

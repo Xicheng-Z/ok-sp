@@ -93,15 +93,16 @@ class HistoryTests(unittest.TestCase):
         from src.daily_flow import window_retry
         from tests.test_daily_resume import load_live
 
-        for case in ('恢复', '切回时按键', '超时', 'F10', '换进程', '记录变化', '无法返回', '返回时再次失焦'):
+        for case in ('恢复', '切回时按键', '超时', 'F10', '换进程', '记录变化', '无法返回', '返回时再次失焦',
+                     '人工接管', '整轮超时', '返回时超时', '恢复次数用完'):
             with self.subTest(case=case):
                 INTERRUPTIONS.clear()
                 task, _ = load_task()
-                task.config = {'自动执行授权': True}
+                limit = {'整轮超时': 4, '返回时超时': 6}.get(case, 0)
+                task.config = {'自动执行授权': True, '总超时（秒）': limit}
                 root = self.journal()
                 gateway = ActionGateway(task, root)
                 now = [0.]
-                gateway.clock = lambda: now[0]
                 state = dict(foreground=99, keys={18}, cursor=(110, 60), under=42, minimized=False,
                              size=(1920, 1080), pid=7, path=r'C:\Game\SilverPalaceClient-Win64-Shipping.exe')
                 live = load_live(state)
@@ -127,6 +128,8 @@ class HistoryTests(unittest.TestCase):
                     if now[0] == 1:
                         if case == 'F10':
                             state['keys'] = {0x79}
+                        if case == '人工接管':
+                            hard_stop('人工接管')
                         if case == '换进程':
                             state['pid'] += 1
                         if case == '记录变化':
@@ -136,7 +139,7 @@ class HistoryTests(unittest.TestCase):
 
                 def recover(*args, **kwargs):
                     returns.append(now[0])
-                    if case == '返回时再次失焦' and len(returns) == 1:
+                    if case == '恢复次数用完' or (case in ('返回时再次失焦', '返回时超时') and len(returns) == 1):
                         raise blocked('遮挡', probe=live.window_ready)
                     return None if case == '无法返回' else 'home'
 
@@ -144,15 +147,41 @@ class HistoryTests(unittest.TestCase):
                 with patch.dict(sys.modules, {'src.estate_live': live}), \
                         patch.object(window_retry, 'monotonic', lambda: now[0]), \
                         patch('src.daily_flow.player_input.last_input_tick', return_value=0):
-                    report = DailyOrchestrator(task, [one, related, other], gateway, lease_manager=self.leases).run()
+                    report = DailyOrchestrator(task, [one, related, other], gateway, lease_manager=self.leases,
+                                               clock=lambda: now[0]).run()
                 self.assertEqual((len(calls), related.calls, report.action_count), (1, 0, 1))
                 self.assertEqual(root.for_module('training').current.token, calls[0])
                 ok = case in ('恢复', '切回时按键', '返回时再次失焦')
                 self.assertEqual((other.calls, report.round_stopped), (int(ok), not ok))
-                self.assertEqual(returns, [5., 7.] if case == '返回时再次失焦' else [6.5] if case == '切回时按键'
-                                 else [5.] if ok or case == '无法返回' else [])
-                if case in ('F10', '换进程', '记录变化', '超时'):
+                expected = {'恢复': [5.], '切回时按键': [6.5], '无法返回': [5.], '返回时超时': [5.],
+                            '返回时再次失焦': [5., 7.], '恢复次数用完': [5., 7.]}
+                self.assertEqual(returns, expected.get(case, []))
+                if limit:
+                    self.assertEqual(now[0], limit)
+                if case in ('F10', '人工接管', '换进程', '记录变化', '超时'):
                     self.assertEqual(now[0], 120 if case == '超时' else 1.)
+
+    def test_hard_stop_at_the_end_of_wait_prevents_reentry(self):
+        task, _ = load_task()
+        task.config = {'自动执行授权': True}
+        first, following = FakeModule('roam', '足迹'), FakeModule('mail', '邮件')
+        run = first.run
+
+        def interrupt(*args):
+            if not first.calls:
+                first.calls += 1
+                raise blocked('失焦')
+            return run(*args)
+
+        def wait(*_):
+            hard_stop('人工接管')
+            return True
+
+        first.run, task.wait_window_ready = interrupt, wait
+        report = DailyOrchestrator(task, [first, following], ActionGateway(task, self.journal()),
+                                   lease_manager=self.leases).run()
+        self.assertEqual((first.calls, following.calls), (1, 0))
+        self.assertTrue(report.round_stopped)
 
     def test_skip_roam_returns_only_from_the_confirmed_full_page(self):
         from src.daily_flow.modules.reward_types import OVERLAY, ROAM, UNKNOWN, Snapshot

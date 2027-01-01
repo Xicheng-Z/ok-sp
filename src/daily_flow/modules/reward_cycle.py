@@ -68,7 +68,7 @@ class RewardModule:
     supports_menu = False
     turns = ()
     resume_pages = frozenset()
-    page_reader = collect = empty_gap = None
+    page_reader = collect = empty_gap = claim_gap = None
     # 分阶段报告与提交前有限复核，只由声明 staged 的模块启用（#80，侦探行令）。
     staged = False
     jitter_retries = 0
@@ -170,12 +170,15 @@ class RewardModule:
 
         def stable(predicate, budget=12, same=None, equal=matches):
             previous = None
+            previous_at = None
             progress.rechecks, progress.budget = 0, budget
             matched = other = on_same = 0
             for attempt in range(budget):
                 before = recoveries()
                 view = sample()
-                if before != recoveries():
+                # 允许跨漏字帧的判断也只在一次动作的时限内有效，漏字不续期。
+                now = gateway.clock() if self.empty_gap and not progress.claims else None
+                if before != recoveries() or (previous_at is not None and now - previous_at >= ActionPlan.timeout):
                     previous = None
                 progress.rechecks += 1
                 if pc:
@@ -196,6 +199,7 @@ class RewardModule:
                         progress.entered |= view.page not in (HOME, MENU, OVERLAY)
                         return view
                     previous = view
+                    previous_at = now
                 else:
                     other += view.page != UNKNOWN
                     on_same += same is not None and view.page == same
@@ -227,19 +231,40 @@ class RewardModule:
             def unchanged(view):
                 return matches(before, view) and view.target(key) is not None
 
+            def read_claim():
+                # 在网关记账和按下之前复核，所有读数共用这一次动作的时限。
+                online = recoveries()
+
+                def same_target(view):
+                    if online != recoveries() or INTERRUPTIONS.blocked or INTERRUPTIONS.hard_stop:
+                        raise FlowError(PRESEND_REJECTED)
+                    if unchanged(view):
+                        return True
+                    if not self.claim_gap(before, view):
+                        raise FlowError(PRESEND_REJECTED)
+                    return False
+
+                for attempt in range(self.jitter_retries + 1):
+                    current = sample()
+                    if same_target(current):
+                        return current
+                    if attempt == self.jitter_retries:
+                        raise FlowError(PRESEND_REJECTED)
+                    # 漏字后先重新取得连续两帧，再用独立新帧交给网关。
+                    stable(same_target, same=before.page)
+
             kwargs = {'continuation_token': continuation} if continuation else {}
-            # 声望、成就仅在真正的领取动作前漏读时复核，不重试翻页或弹层。
-            retry_claim = pc and claim and (before.page, key) not in self.turns and self.jitter_retries
-            retries = self.jitter_retries if staged or retry_claim else 0
+            recheck_claim = pc and claim and (before.page, key) not in self.turns and self.claim_gap
+            retries = self.jitter_retries if staged else 0
             effect = (self.claim_effect(before, key, task, gateway.journal, getattr(read, 'frame', None))
                       if claim else '等待界面回执')
             for attempt in range(retries + 1):
                 counts.sequence += 1
                 plan = ActionPlan(self.module_id, f'{self.module_id}-{counts.sequence}',
-                                  before.page, key, effect, timeout=5.0, mutating=claim, closes=closes)
+                                  before.page, key, effect, mutating=claim, closes=closes)
                 seen = []
                 def fresh():
-                    current = sample()
+                    current = read_claim() if recheck_claim else sample()
                     if key == ESC and self.empty_gap and not progress.claims:
                         for _ in range(2):
                             if not self.empty_gap(before, current):
@@ -268,8 +293,7 @@ class RewardModule:
                         progress.claim_record = 'unsent'
                     # 只重试网关自身的提交前拒绝：原文精确一致、复读帧确与已确认页面不同、
                     # 没有待核验记录、本次未发生失焦或用户接管。其余异常原样抛出。
-                    unsent = (rejected and len(seen) == 1
-                              and (staged or (retry_claim and seen[0].page == UNREAD))
+                    unsent = (staged and rejected and len(seen) == 1
                               and not unchanged(seen[0])
                               and INTERRUPTIONS.blocked is None and INTERRUPTIONS.hard_stop is None
                               and not gateway.journal.has_pending())
@@ -370,7 +394,12 @@ class RewardModule:
             status = (ModuleStatus.UNCERTAIN if pending else
                       ModuleStatus.PARTIAL if counts.verified else ModuleStatus.FAILED)
             reason = str(error) if isinstance(error, FlowError) else type(error).__name__
-            interrupted = staged and (INTERRUPTIONS.blocked is not None or INTERRUPTIONS.hard_stop is not None)
+            interrupted = pc and (INTERRUPTIONS.blocked is not None or INTERRUPTIONS.hard_stop is not None)
+            if (interrupted and counts.verified and not staged and not pending
+                    and getattr(gateway.journal, 'daily_active', False) is True):
+                # 已核验的领取没有在途回执。失焦时仍要阻止从入口重跑，只交还返回流程。
+                gateway.journal.skip(self.module_id)
+                status = ModuleStatus.NOT_RETURNED
             if staged:
                 # 先固定停止时的阶段，返回过程不覆盖。
                 reason = self.stage_note(progress, error, pending, counts.verified)

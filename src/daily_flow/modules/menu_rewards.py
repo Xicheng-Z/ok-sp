@@ -40,13 +40,14 @@ class MenuReader:
                 return Snapshot(UNREAD, payload=('履迹',)) if result.page == UNKNOWN else result
             result = read_achievement(frame, task, hit)
             if result.page == UNKNOWN:
-                return Snapshot(UNREAD, payload=('成就',))
+                # 已定位过按钮时，锚点消失、价格或确认文字等冲突不能当作漏字重试。
+                return Snapshot() if self.achievement_point else Snapshot(UNREAD, payload=('成就',))
             if target := result.target('achievement_claim'):
                 self.achievement_point = target.point
-            elif result.page == ACHIEVEMENT and self.achievement_point:
-                # 字没读到但原位仍亮着，不能当作按钮消失。
+            elif self.achievement_point and result.payload in (('gone',), ('grey',), ('成就', '漏字')):
+                # 原位仍亮只允许重新读字，不能给出点击目标，也不能当作按钮消失。
                 if button_state(frame, *self.achievement_point) == 'ready':
-                    return Snapshot()
+                    return Snapshot() if result.payload == ('grey',) else Snapshot(UNREAD, payload=('成就',))
             return result
         if menu and not home:
             return read_menu(frame, task, hit, self.mode, bool(label))
@@ -135,8 +136,12 @@ def read_reputation(frame, task, hit, wanted=None):
         # 列表里夹着危情等级升级的徽章，刚升过级时打开就停在它上面，没有大号数字和「已领取」。当前等级在它下面一行。
         return page(REPUTATION, (Target('rep_level', (1798, 698)),), ('badge', level, None, level))
     words = _words(frame[960:1020, 1380:1700], task)
-    if level and selected and not words and button_state(frame, 1540, 990) == 'grey':
-        return Snapshot(UNREAD, payload=('履迹', '漏字', level, selected))
+    if level and selected and not words:
+        state = button_state(frame, 1540, 990)
+        if state == 'grey':
+            return Snapshot(UNREAD, payload=('履迹', '漏字', level, selected))
+        if state == 'ready':
+            return Snapshot(UNREAD, payload=('履迹', '按钮漏字', level, selected))
     if not level or not selected or len(words) != 1:
         return Snapshot()
     word = words[0]
@@ -201,13 +206,13 @@ def read_achievement(frame, task, hit):
     if any(any(key in w.text for key in ('商城', '破幕', '购买', '消耗', '确认', '取消')) for w in words):
         return Snapshot()
     buttons = [w for w in words if '领取' in w.text]
-    if not any(w.text == '达成总数' and w.x < .15 and w.y > .8 for w in words):
+    has_total = any(w.text == '达成总数' and w.x < .15 and w.y > .8 for w in words)
+    if not has_total:
         # 整页 OCR 漏字时单独核对左下角。不能仅凭标题和图标交付领取目标。
         from src.daily_flow.ocr import region_is
-        if not region_is(frame, task, (116, 928, 228, 981), '达成总数'):
-            return Snapshot() if buttons else Snapshot(UNREAD, payload=('成就', '漏字'))
+        has_total = region_is(frame, task, (116, 928, 228, 981), '达成总数')
     if not buttons:
-        return page(ACHIEVEMENT, payload=('gone',))
+        return page(ACHIEVEMENT, payload=('gone',)) if has_total else Snapshot(UNREAD, payload=('成就', '漏字'))
     if len(buttons) != 1 or buttons[0].text not in CLAIM_ALL:
         return Snapshot()
     button = buttons[0]
@@ -215,13 +220,15 @@ def read_achievement(frame, task, hit):
     if any(w is not button and abs(w.x*1920-x) < 170 and abs(w.y*1080-y) < 40 for w in words):
         return Snapshot()
     state = button_state(frame, x, y)
-    if state == 'grey':
+    if state == 'grey' and has_total:
         return page(ACHIEVEMENT, payload=('grey',))
     if state == 'ready':
         # 再单独看按钮，防止总览缩小识别时漏读旁边的小字或价格。
         local = _words(frame[max(0, y-30):y+30, max(0, x-160):x+160], task)
-        if len(local) != 1 or local[0].text != button.text:
+        if local and (len(local) != 1 or local[0].text != button.text):
             return Snapshot()
+        if not has_total or not local:
+            return Snapshot(UNREAD, payload=('成就', '按钮漏字', (x, y)))
         return page(ACHIEVEMENT, (Target('achievement_claim', (x, y)),), ('ready',))
     return Snapshot()
 
@@ -233,12 +240,23 @@ class MenuReward(RewardModule):
 
     @staticmethod
     def empty_gap(previous, view):
-        if view.page != UNREAD or any(t.key != ESC for t in previous.targets):
+        if view.page != UNREAD or view.targets or any(t.key != ESC for t in previous.targets):
             return False
         if previous.page == ACHIEVEMENT and previous.payload in (('gone',), ('grey',)):
             return view.payload == ('成就', '漏字')
-        return (previous.page == REPUTATION and previous.payload[:1] == ('done',)
+        return (previous.page == REPUTATION and previous.payload[:1] in (('done',), ('locked',))
                 and view.payload == ('履迹', '漏字', *previous.payload[1:3]))
+
+    @staticmethod
+    def claim_gap(previous: Snapshot, view: Snapshot) -> bool:
+        """只在原页锚点和亮底仍在、没有交付目标时允许重新识别。"""
+        if view.page != UNREAD or view.targets:
+            return False
+        if previous.page == ACHIEVEMENT:
+            target = previous.target('achievement_claim')
+            return target is not None and view.payload in (('成就',), ('成就', '按钮漏字', target.point))
+        return (previous.page == REPUTATION and previous.target('rep_claim') is not None
+                and view.payload == ('履迹', '按钮漏字', *previous.payload[1:3]))
 
     @property
     def turns(self):
