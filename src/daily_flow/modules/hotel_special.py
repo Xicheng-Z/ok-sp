@@ -352,7 +352,10 @@ EVENT_OPTIONS_AREA = (1000, 360, 1840, 880)
 EVENT_DIALOGUE_SPEAKER = (565, 816, 840, 868)
 EVENT_DIALOGUE_LINE = (570, 864, 1390, 990)
 EVENT_DIALOGUE_ADVANCE = (960, 1004)
-_EVENT_DANGER_LINE_WORDS = ('消耗', '支付', '扣除', '花费', '兑换', '充值', '精力')
+_EVENT_DANGER_LINE_WORDS = (
+    '消耗', '支付', '扣除', '扣费', '花费', '兑换', '充值', '精力', '硬币', '金币',
+    '购买确认', '确认购买', '立即购买',
+)
 _EVENT_DANGER_OPTION_WORDS = ('购买确认', '确认购买', '立即购买', '支付', '扣除', '消耗精力', '兑换')
 _EVENT_REJECT_SPEAKERS = ('补给商店', '商店', '住宿激励', '客房寻珍', '纪念品选择', '礼宾卡选择', '催化剂选择')
 _EVENT_PRICE_ONLY_RE = None
@@ -431,8 +434,9 @@ def _safe_dialogue_line(speaker: str, line: str) -> bool:
     if not speaker or not line:
         return False
     # 盲盒事件的「礼品商店服务员」含有「商店」，仍需拦截 OCR 混入的其他界面标题。
-    title_text = speaker.replace('礼品商店', '')
-    if any(bad in title_text for bad in _EVENT_REJECT_SPEAKERS):
+    if speaker != '礼品商店服务员' and any(bad in speaker for bad in _EVENT_REJECT_SPEAKERS):
+        return False
+    if line in _EVENT_REJECT_SPEAKERS or line == '礼品商店':
         return False
     if any(w in line for w in _EVENT_DANGER_LINE_WORDS):
         return False
@@ -485,7 +489,7 @@ def _phone_context(frame, task, room):
     if modal_text in MODALS or _MODAL_WORDS.search(modal_text):
         return None, '弹窗标题区有其他文字'
     room_title = ''.join(_read(frame, task, *ROOM_TITLE))
-    if room_title in ('商店', '补给商店'):
+    if '商店' in room_title:
         return None, '画面中有商店标题'
     speaker = ''.join(_read(frame, task, *EVENT_DIALOGUE_SPEAKER))
     line = ''.join(_read(frame, task, *EVENT_DIALOGUE_LINE))

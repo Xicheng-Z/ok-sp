@@ -34,16 +34,42 @@ class HotelSpecialTests(TestCase):
         self.assertTrue(special._safe_dialogue_line(speaker, line))
 
     def test_event_gift_shop_purchase_dialogue(self):
-        for speaker in ('礼品商店服务员', '礼品商店'):
-            for line in ('您想购买哪一种？', '您想购买盲盒吗？'):
-                with self.subTest(speaker=speaker, line=line):
-                    self.assertTrue(special._safe_dialogue_line(speaker, line))
-        self.assertFalse(special._safe_dialogue_line('礼品商店服务员', '购买盲盒需要支付硬币'))
+        for line in ('您想购买哪一种？', '您想购买盲盒吗？'):
+            with self.subTest(line=line):
+                self.assertTrue(special._safe_dialogue_line('礼品商店服务员', line))
+
+    def test_gift_shop_speaker_does_not_override_shop_or_fee_text(self):
+        for line in ('商店', '礼品商店', '补给商店', '购买确认', '确认购买盲盒', '立即购买',
+                     '购买盲盒需要支付硬币', '支付10', '盲盒10硬币', '扣费确认'):
+            with self.subTest(line=line):
+                self.assertFalse(special._safe_dialogue_line('礼品商店服务员', line))
+
+    @patch.object(special, '_read_event_options', return_value=[])
+    def test_gift_shop_dialogue_requires_matching_room_and_no_shop_or_popup(self, _options):
+        crops = {
+            (36, 88, 213, 185): ('3/12', '进度'),
+            special.EVENT_DIALOGUE_SPEAKER: ('礼品商店服务员',),
+            special.EVENT_DIALOGUE_LINE: ('您想购买盲盒吗？',),
+        }
+        with patch.object(special, '_read', side_effect=lambda _f, _t, *r: crops.get(r, ())):
+            self.assertEqual(special.phone_dialogue(self.frame, self.task, (3, 12)),
+                             ('事件对白·推进(礼品商店服务员)', special.EVENT_DIALOGUE_ADVANCE))
+            self.assertIsNone(special.phone_dialogue(self.frame, self.task, (2, 12)))
+            for region, text in (
+                (special.EVENT_DIALOGUE_SPEAKER, '礼品商店'),
+                (special.ROOM_TITLE, '商店'),
+                (special.ROOM_TITLE, '补给商店'),
+                (special.ROOM_TITLE, '礼品商店'),
+                (special.MODAL_TITLE, '购买确认'),
+                (special.MODAL_TITLE, '扣费确认'),
+            ):
+                with self.subTest(text=text, region=region), patch.dict(crops, {region: (text,)}):
+                    self.assertIsNone(special.phone_dialogue(self.frame, self.task, (3, 12), begun=True))
 
     def test_event_dialogue_rejects_ui_titles(self):
         for title in (
             '商店', '补给商店', '住宿激励', '客房寻珍', '纪念品选择', '礼宾卡选择', '催化剂选择',
-            '其他商店', '补给商店礼品商店服务员', '礼品商店服务员住宿激励',
+            '礼品商店', '礼品商店服务员甲', '其他商店', '补给商店礼品商店服务员', '礼品商店服务员住宿激励',
         ):
             with self.subTest(title=title):
                 self.assertFalse(special._safe_dialogue_line(title, '您想购买盲盒吗？'))
