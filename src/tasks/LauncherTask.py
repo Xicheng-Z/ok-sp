@@ -64,13 +64,14 @@ class LauncherTask(BaseSPTask):
         return bool(callable(check_cancelled) and check_cancelled())
 
     def run(self):
+        controller = self._app.start_controller
         try:
-            controller = self._app.start_controller
             if not _start_game_device(controller, task=self):
                 raise TaskDisabledException('游戏启动已取消或超时')
             result = self._enter()
             if not isinstance(result, UpdateRestart):
                 return
+            controller._oksp_update_restart = True
             self.info_set('登录检查', '更新完成，等待游戏退出后重启')
             wait_for_game_exit(
                 result.identity,
@@ -98,3 +99,5 @@ class LauncherTask(BaseSPTask):
                 if task is not self and task.enabled:
                     task.disable()
             raise
+        finally:
+            controller._oksp_update_restart = False

@@ -63,7 +63,7 @@ def title_screen(frame, task):
         return 'unreadable', ()
     import numpy as np
     # A black/loading/cutscene frame has no title UI; never click it.
-    if int(pixels.max()) < 8 or float(np.std(pixels)) < 8.0 or float(np.mean(pixels)) < 8.0:
+    if float(np.std(pixels)) < 8.0 or float(np.mean(pixels)) < 8.0:
         return 'unreadable', ()
     status, boxes = _read_ocr_boxes(pixels, task)
     if status != 'ok':
@@ -222,7 +222,7 @@ def update_restart_prompt(frame, task, *, screen=None) -> tuple[int, int] | None
         import numpy as np
         left, top, right, bottom = UPDATE_DIALOG_AREA
         region = pixels[top:bottom, left:right]
-        if int(region.max()) < 8 or float(np.std(region)) < 8.0 or float(np.mean(region)) < 8.0:
+        if float(np.std(region)) < 8.0 or float(np.mean(region)) < 8.0:
             return None
         status, boxes = _read_ocr_boxes(pixels, task)
         if status == 'ok':

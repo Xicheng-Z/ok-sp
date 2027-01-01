@@ -1146,10 +1146,11 @@ class UpdateRestartLauncherTests(unittest.TestCase):
         now = [0.0]
         task.sleep = lambda s: now.__setitem__(0, now[0] + s)
 
-        starts = []
+        starts, marks = [], []
 
         def fake_start(ctrl, *, task):
             starts.append((ctrl._oksp_last_launch, ctrl._oksp_last_play))
+            marks.append(getattr(ctrl, '_oksp_update_restart', False))
             task.already_running = len(starts) == 1
             return True
 
@@ -1170,6 +1171,8 @@ class UpdateRestartLauncherTests(unittest.TestCase):
             task.run()
 
         self.assertEqual(starts, [(10.0, 12.0), (-999.0, -999.0)])
+        self.assertEqual(marks, [False, True])  # 只在更新重启期间不关启动器
+        self.assertFalse(controller._oksp_update_restart)
         self.assertEqual(enter_calls, [
             {"already_running": True},
             {"already_running": False, "allow_update_restart": False},
