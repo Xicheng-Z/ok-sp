@@ -785,6 +785,7 @@ class ReconnectTests(unittest.TestCase):
             for page in ('路上', '到了', '未知'):
                 with self.subTest(key=key, page=page):
                     g = self.game_at(10)
+                    g.gateway.deadline += 10
                     run = street_hunt.HuntRun(g, g.native, g.lease, None, NS(claims=0), person=NS(acting=lambda: False))
                     run.walkable = lambda frame: page != '未知'
                     run.alarmed = lambda frame: page == '到了'

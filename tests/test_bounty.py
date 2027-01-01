@@ -448,7 +448,7 @@ class Game:
         assert picture() is self
         self.rated += 1
 
-    def walk(self, native, see, guard, *, arrived, jump):
+    def walk(self, native, see, guard, walker, arrived, *, jump):
         guard()
         assert self.rated == 1, '每次走之前核对一次转角'
         self.rated = 0
@@ -1415,6 +1415,176 @@ class ExitPolicyTests(unittest.TestCase):
             task.check_exit_policy = Mock(side_effect=RuntimeError('改了完成后退出'))
             with self.assertRaisesRegex(RuntimeError, '完成后退出'):
                 run.guard()
+
+
+@unittest.skipIf(bounty is None, '需要 NumPy 与 OpenCV')
+class JumpRecoveryTests(unittest.TestCase):
+    def _make_run(self, *, recover):
+        clock = [0.]
+        held = [None]
+        events = []
+        frame_index = [0]
+        glitch_seen = [False]
+        window = NS(hwnd=5)
+
+        def sleep(seconds):
+            self.assertIsNone(held[0], '按住 W 时不能等待恢复')
+            events.append(('sleep', round(clock[0], 2)))
+            clock[0] += seconds
+
+        def activity_keys(keys, seconds, guard, release_when=None):
+            guard()
+            if keys == ('space',):
+                events.append(('space', round(clock[0], 2)))
+                return
+            self.assertEqual(keys, ('w',))
+            held[0] = 'w'
+            events.append(('w_down', round(clock[0], 2)))
+            end = clock[0] + seconds
+            try:
+                while clock[0] < end:
+                    guard()
+                    clock[0] += .4
+                    if release_when and release_when():
+                        break
+            finally:
+                held[0] = None
+                events.append(('w_up', round(clock[0], 2)))
+
+        native = NS(
+            check=lambda: None,
+            size=(1920, 1080),
+            hwnd_window=window,
+            target=5,
+            activity_keys=activity_keys,
+            hotel_turn_step=lambda step, guard: guard(),
+            hotel_steer=lambda step, guard: guard(),
+            view_turn=lambda units, guard: events.append(('turn', units)),
+        )
+        executor = NS(method=NS(hwnd_window=window), _last_frame_time=0.)
+
+        def next_frame():
+            frame_index[0] += 1
+            executor._last_frame_time = float(frame_index[0])
+            t = clock[0]
+            # 1.6 秒时按住 W 原地停滞满 1.2 秒，Walker 在该帧决定试跳；本帧制造单帧（或持续）不可走。
+            if t >= 1.6 and not glitch_seen[0]:
+                glitch_seen[0] = True
+                return NS(shape=(1080, 1920, 3), world=False, watch=None, metres=20, still=True, arrived=False)
+            if glitch_seen[0] and not recover:
+                return NS(shape=(1080, 1920, 3), world=False, watch=None, metres=20, still=True, arrived=False)
+            if glitch_seen[0] and recover:
+                return NS(shape=(1080, 1920, 3), world=True, watch=None, metres=3, still=False, arrived=True)
+            return NS(shape=(1080, 1920, 3), world=True, watch=None, metres=20, still=True, arrived=False)
+
+        task = NS(
+            executor=executor,
+            info_set=lambda *_: None,
+            log_info=lambda *_: None,
+            sleep=sleep,
+            next_frame=next_frame,
+            in_world=lambda frame, *_: frame.world,
+        )
+        run = bounty.BountyRun(task, native, NS(assert_valid=lambda: None), NS(), bounty.settings({}))
+        return run, clock, held, events
+
+    def test_bounty_walkable_requires_world_and_not_watching(self):
+        run, _, _, _ = self._make_run(recover=True)
+        with patch.object(bounty.street_vision, 'watching', lambda frame: frame.watch):
+            self.assertTrue(run.walkable(NS(world=True, watch=None)))
+            self.assertFalse(run.walkable(NS(world=False, watch=None)))
+            self.assertFalse(run.walkable(NS(world=True, watch='aim')))
+
+    def test_jumps_are_not_refilled_when_the_walk_restarts(self):
+        """同一障碍前每隔一次试跳漏认一次大世界：重来多少次，真正按下的空格最多两次。"""
+        from src.daily_flow.modules import marker_walk
+
+        run, clock, held, events = self._make_run(recover=True)
+        asked = [0]
+
+        def jump(frame, angle):
+            asked[0] += 1
+            if asked[0] % 2 == 0:
+                raise bounty._UnwalkableJump(bounty.UNWALKABLE)
+            events.append(('space', round(clock[0], 2)))
+
+        count = [0]
+
+        def see():
+            count[0] += 1
+            clock[0] += .1
+            return marker_walk.Sight(clock[0], count[0], 0., 20, True)
+
+        run.wait_walkable = lambda seconds: None
+        with patch.object(bounty, 'monotonic', lambda: clock[0]):
+            end = run.walk_retry(lambda remaining, walker: marker_walk.walk_to(
+                run.native, see, lambda: None, walker(marker_walk.Limits(total=remaining)), jump=jump), 60.)
+        self.assertEqual(end.action, marker_walk.STOP)
+        self.assertGreater(asked[0], 2)
+        self.assertEqual([kind for kind, _ in events].count('space'), 2)
+        self.assertIsNone(held[0])
+
+    def test_jump_count_clears_after_leaving_the_obstacle(self):
+        from src.daily_flow.modules.marker_walk import Sight, Walker
+
+        old, fresh = Walker(), Walker()
+        old.jumps, old.jump_at = 2, 20
+        fresh.resume(old)
+        fresh.decide(Sight(0., 1, 0., 20), False)
+        self.assertEqual(fresh.jumps, 2)
+        fresh.decide(Sight(2., 2, 0., 14), False)
+        self.assertEqual((fresh.jumps, fresh.jump_at), (0, None))
+
+    def test_approach_jump_unwalkable_releases_w_waits_and_replans_without_jumping(self):
+        from src.daily_flow.modules import marker_walk
+
+        class FakeEyes:
+            def __init__(self, capture, task, kind):
+                self.capture, self.count = capture, 0
+
+            def __call__(self):
+                frame = self.capture()
+                self.count += 1
+                return marker_walk.Sight(clock[0], self.count, 0., frame.metres, frame.still, picture=frame)
+
+        # 1) 试跳前单帧不可走：先松 W、原地等恢复，恢复后重新判断直接到达，不按空格
+        run, clock, held, events = self._make_run(recover=True)
+        panel = ui.Panel('狼来了', True, True)
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(page_run, 'check_key_runtime'))
+            stack.enter_context(patch.object(page_run, 'loading_percent', lambda *_: None))
+            stack.enter_context(patch.object(page_run, 'monotonic', lambda: clock[0]))
+            stack.enter_context(patch.object(bounty, 'monotonic', lambda: clock[0]))
+            stack.enter_context(patch.object(bounty.turn_rate, 'ready', lambda *_: True))
+            stack.enter_context(patch.object(bounty, 'Eyes', FakeEyes))
+            stack.enter_context(patch.object(bounty.street_vision, 'watching', lambda frame: frame.watch))
+            stack.enter_context(patch.object(ui, 'challenge', lambda frame, task: frame.arrived))
+            stack.enter_context(patch.object(ui, 'remaining', lambda frame, task: None))
+            end = run.approach(panel)
+        self.assertEqual(end.action, ARRIVED)
+        self.assertIsNone(held[0])
+        self.assertNotIn('space', [kind for kind, _ in events])
+        w_up = next(i for i, (kind, _) in enumerate(events) if kind == 'w_up')
+        first_sleep = next(i for i, (kind, _) in enumerate(events) if kind == 'sleep')
+        self.assertLess(w_up, first_sleep)
+
+        # 2) 试跳前持续不可走：松 W 后等满 2 秒超时才停，且不按空格
+        run, clock, held, events = self._make_run(recover=False)
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(page_run, 'check_key_runtime'))
+            stack.enter_context(patch.object(page_run, 'loading_percent', lambda *_: None))
+            stack.enter_context(patch.object(page_run, 'monotonic', lambda: clock[0]))
+            stack.enter_context(patch.object(bounty, 'monotonic', lambda: clock[0]))
+            stack.enter_context(patch.object(bounty.turn_rate, 'ready', lambda *_: True))
+            stack.enter_context(patch.object(bounty, 'Eyes', FakeEyes))
+            stack.enter_context(patch.object(bounty.street_vision, 'watching', lambda frame: frame.watch))
+            stack.enter_context(patch.object(ui, 'challenge', lambda frame, task: False))
+            stack.enter_context(patch.object(ui, 'remaining', lambda frame, task: None))
+            with self.assertRaisesRegex(RuntimeError, '没有确认能自由走动的大世界画面，已停下'):
+                run.approach(panel)
+        self.assertIsNone(held[0])
+        self.assertNotIn('space', [kind for kind, _ in events])
+        self.assertGreaterEqual(clock[0], 3.2)
 
 
 if __name__ == '__main__':
