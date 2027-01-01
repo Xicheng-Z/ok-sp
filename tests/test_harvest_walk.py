@@ -1,4 +1,5 @@
 """合成平面和虚拟时钟。所有按键发给模拟驱动。"""
+from contextlib import nullcontext
 from math import cos, dist, radians, sin
 from types import SimpleNamespace
 from unittest import TestCase
@@ -139,7 +140,7 @@ class WalkTest(TestCase):
         self.assertEqual(len(w.keys),1)
 
     def test_stops_while_holding(self):
-        for reason in ('失焦', 'F10', '定位丢失', '定位跳变', '手动操作', '窗口或尺寸变化', '取位过慢'):
+        for reason in ('失焦', 'F10', '定位丢失', '定位跳变', '手动操作', '窗口或尺寸变化'):
             with self.subTest(reason=reason):
                 w = City()
                 if reason in ('F10','失焦'):
@@ -152,13 +153,56 @@ class WalkTest(TestCase):
                         return (60., 0., 0.)
                     if w.keys and reason == '窗口或尺寸变化':
                         w.size = 2560, 1440
-                    if w.keys and reason == '取位过慢':
-                        w.now += 1
                     return w.sample()
                 with self.assertRaisesRegex(RuntimeError, reason):
                     w.route(sample=sample, manual=reason=='手动操作')
                 self.assertFalse(w.held)
                 self.assertEqual(w.keys, [('w',)])
+
+    def glitch(self, *at, slow=0., jump=None, held=None, target=(0., 21.)):
+        """第 at 次取位出错（不给就按 held 判断）。返回 (世界, 结果, 每次取位时是否按着键)。"""
+        w, seen = City(), []
+
+        def sample():
+            seen.append(w.held)
+            if len(seen) in at if at else held(w):
+                # 取位期间键还没松，人会继续往前。
+                if w.held:
+                    w.point = w.point[0], w.point[1]+w.speed*slow
+                w.now += slow
+                if jump:
+                    return w.point[0]+jump, w.point[1], 0.
+            return w.sample()
+        try:
+            result = w.route(target, sample=sample)
+        except RuntimeError as error:
+            result = str(error)
+        self.assertFalse(w.held)
+        return w, result, seen
+
+    def test_one_bad_fix_releases_and_looks_again(self):
+        for name, fault in (('跳变', dict(jump=60.)), ('慢帧', dict(slow=.7)), ('卡了一秒', dict(slow=1.))):
+            with self.subTest(name):
+                w, result, seen = self.glitch(4, **fault)
+                self.assertIs(result, True)
+                # 出错后马上松键，松着键连看两张才接着走。
+                self.assertEqual(seen[2:7], [True, True, False, False, True])
+                self.assertLessEqual(dist(w.point, (0., 21.)), 1.1)
+
+    def test_bad_fixes_that_do_not_recover(self):
+        # 每次起步都出错，松键后又正常：试满三次就不再按。
+        w, result, _ = self.glitch(jump=60., held=lambda w: w.held)
+        self.assertEqual((result, len(w.keys)), ('采集定位跳变，已停下', 3))
+        w, result, _ = self.glitch(slow=1., held=lambda w: w.held, target=(0., 90.))
+        self.assertEqual((result, len(w.keys)), (False, 3))
+        self.assertIn('取位一直过慢', w.messages[-1])
+        # 松键后仍然很慢，只跳过这一处，不停掉整轮。
+        w, result, _ = self.glitch(slow=1., held=lambda w: bool(w.keys))
+        self.assertEqual((result, len(w.keys)), (False, 1))
+        # 位置真的变了三米，不能等久了就当成正常。
+        w, result, _ = self.glitch(jump=3., held=lambda w: bool(w.keys))
+        self.assertEqual((result, len(w.keys)), ('采集定位跳变，已停下', 1))
+        self.assertAlmostEqual(w.now, 2.2, delta=.15)
 
     def test_lose_single_frame(self):
         w = City()
@@ -333,21 +377,22 @@ class SharedDetourTest(TestCase):
                 def sample():
                     if detour and reason == '小地图定位丢失':
                         return None
+                    if detour and len(city.keys) > detour[0]:
+                        if reason == '定位跳变':
+                            return 60., 0., 0.
+                        if reason == '取位过慢':
+                            city.now += 1
                     if detour and city.held:
                         if reason in ('F10', '失焦'):
                             city.interrupt = reason
-                        elif reason == '定位跳变':
-                            return 60., 0., 0.
-                        elif reason == '取位过慢':
-                            city.now += 1
                         elif reason == '窗口或尺寸变化':
                             city.size = 2560, 1440
                         elif reason == '移动到采集点超时':
                             city.now += 240
                     return city.sample()
-                with self.assertRaisesRegex(RuntimeError, reason):
-                    self.walk(city, sample=sample, on_plan=on_plan,
-                              acting=lambda: reason == '手动操作' and bool(detour) and city.held)
+                with self.assertRaisesRegex(RuntimeError, reason) if reason != '取位过慢' else nullcontext():
+                    self.assertFalse(self.walk(city, sample=sample, on_plan=on_plan,
+                                               acting=lambda: reason == '手动操作' and bool(detour) and city.held))
                 self.assertFalse(city.held)
                 # 停下后没有再按键。
                 self.assertEqual(len(city.keys), detour[0]+1)

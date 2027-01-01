@@ -101,6 +101,26 @@ class TestGatherWalk(unittest.TestCase):
                 self.assertFalse(w.held)
                 self.assertEqual(w.keys, [('w',)])
 
+    def test_one_jump_releases_and_looks_again(self):
+        w, held = World(), []
+
+        def sample():
+            held.append(w.held)
+            return (20, 1, 0) if len(held) == 3 else w.sample()
+
+        w.follow([(0, y) for y in range(0, 13, 2)], sample)
+        # 松着键连看两张都回到原处，才接着走。
+        self.assertEqual(held[:6], [False, True, True, False, False, True])
+        self.assertFalse(w.held)
+        self.assertLess(dist(w.point, (0, 12)), 1)
+
+    def test_jump_every_time_it_moves_is_tried_three_times(self):
+        w = World()
+        with self.assertRaisesRegex(RuntimeError, '跳变'):
+            w.follow([(0, 0), (0, 5)], lambda: (20, 1, 0) if w.held else w.sample())
+        self.assertFalse(w.held)
+        self.assertEqual(len(w.keys), 3)
+
     def test_temporary_loss_releases_before_retry(self):
         w = World()
         held = []

@@ -1,6 +1,7 @@
 """本地资源离线联调。仅操作模拟地图，不连接游戏，也不发出键鼠。"""
 import csv
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, patch
@@ -20,6 +21,95 @@ def stamp(frame, center, name, size):
     patch_ = frame[y:y+size, x:x+size]
     alpha = resized[:, :, 3:]/255
     patch_[:] = patch_*(1-alpha)+resized[:, :, :3]*alpha
+
+
+class RecheckTests(unittest.TestCase):
+    """不需要地图资源。没认清时接着看，认出变了才停。"""
+    ITEM = dict(id='1', kind='pin', name='思维图钉', area='教堂北区', title='思维图钉 教堂北区')
+    HERE = 1., 0., 0.
+
+    def setUp(self):
+        self.now = 0.
+        self.task, self.native, self.matcher = MagicMock(), MagicMock(), MagicMock()
+        self.task.sleep.side_effect = self.sleep
+        self.atlas = travel.Atlas(self.task, self.native, MagicMock(), self.task.note, self.matcher)
+        self.page = self.atlas.page = MagicMock()
+        self.page.ready.return_value = True
+        for module in (travel, travel.gather_travel):
+            self.enterContext(patch.object(module, 'monotonic', lambda: self.now))
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def test_icon_tells_unclear_from_moved(self):
+        with patch.object(travel, 'status', return_value=(icons.OPEN, (900, 500))):
+            _, _, check = self.atlas.icon(self.ITEM, (self.HERE, None, None))
+        for where, found, expected in (
+                (self.HERE, (icons.OPEN, (902, 500)), True), (self.HERE, (icons.OPEN, (906, 500)), False),
+                (self.HERE, (icons.CLOSED, (900, 500)), False), (self.HERE, (icons.UNKNOWN, None), None),
+                (None, None, None), ((1., 9., 0.), None, False)):
+            with self.subTest(where=where, found=found):
+                self.matcher.locate.return_value = where
+                with patch.object(icons, 'recognize', return_value=found):
+                    self.assertIs(check(None), expected)
+
+    def direct(self, titles):
+        """已确认能直接传送，到点「快速移动」之前依次读到 titles。"""
+        reads = iter(titles)
+        last = [None]
+
+        def detail(*_):
+            last[0] = next(reads, last[0])
+            return last[0] and (last[0], (1620, 988))
+        with (patch.object(icons, 'has_template', return_value=True), patch.object(self.atlas, 'view'),
+              patch.object(self.atlas, 'seek'), patch.object(self.atlas, 'icon', return_value=(icons.OPEN, (9, 9), None)),
+              patch.object(self.atlas, 'inspect_detail', return_value=('可直接快速移动', 'mark')),
+              patch.object(travel.map_travel, 'confirm_button', return_value=None),
+              patch.object(travel.map_travel, 'title_mark', return_value='mark'),
+              patch.object(travel.map_travel, 'same_title', side_effect=lambda a, b: a == b),
+              patch.object(travel.db, 'load_points', return_value=[self.ITEM]),
+              patch.object(travel.gather_travel, '_detail', side_effect=detail),
+              patch.object(travel.gather_travel, 'depart') as depart):
+            try:
+                self.atlas.try_direct(self.ITEM)
+            finally:
+                self.departs = depart.call_count
+
+    def test_misread_between_detail_and_travel(self):
+        for titles in ([None, '思维图钉'], ['思维', '思维图钉']):
+            with self.subTest(titles=titles):
+                self.direct(titles)
+                self.assertEqual(self.departs, 1)
+        for titles in ([None], ['咖啡工坊']):
+            with self.subTest(titles=titles), self.assertRaisesRegex(RuntimeError, '传送前地点或按钮发生变化'):
+                self.direct(titles)
+            self.assertEqual(self.departs, 0)
+
+    def test_misread_before_drag_and_before_closing_detail(self):
+        drags = []
+
+        def drag(task, native, lease, delta, guard):
+            guard()
+            drags.append(delta)
+        far = dict(self.ITEM, u=2000, v=540)
+        for looks, count in (([None, self.HERE], 1), ([(1., 90., 0.), self.HERE], 1), ([None], 0), ([(1., 90., 0.)], 0)):
+            drags.clear()
+            seen = iter(looks)
+            self.matcher.locate.side_effect = lambda _, seen=seen, last=looks[-1]: next(seen, last)
+            with (self.subTest(looks=looks), patch.object(atlas_drag, 'drag', side_effect=drag),
+                  patch.object(self.atlas, 'view', return_value=((1., -1000., 0.), None, None)),
+                  self.assertRaisesRegex(RuntimeError, '拖动前地图发生变化') if not count else nullcontext()):
+                self.atlas.seek(far, (self.HERE, None, None))
+            self.assertEqual(len(drags), count)
+
+        sent = []
+        self.native.send_reward_esc.side_effect = lambda guard: (guard(), sent.append(1))
+        with (patch.object(travel.map_travel, 'confirm_button', return_value=None),
+              patch.object(travel.map_travel, 'title_mark', return_value='mark'),
+              patch.object(travel.map_travel, 'same_title', return_value=True),
+              patch.object(travel.map_travel, 'panel_open', side_effect=[False, True, True])):
+            self.atlas.close_detail('mark')
+        self.assertEqual(sent, [1])
 
 
 @unittest.skipUnless(db.ROOT.is_dir(), '没有本地地图资源')

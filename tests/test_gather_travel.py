@@ -7,11 +7,14 @@ from unittest.mock import MagicMock, patch
 try:
     import cv2
     import numpy as np
+    from src.daily_flow import reconnect
     from src.daily_flow.modules import gather_travel as travel
 except ModuleNotFoundError as error:
     if error.name not in ('numpy', 'cv2'):
         raise
     np = None
+
+GOOD = '测试图钉', (1620, 988)
 
 
 @unittest.skipIf(np is None, '需要 NumPy 和 OpenCV')
@@ -72,8 +75,11 @@ class GatherTravelTests(unittest.TestCase):
     def test_no_travel_on_wrong_title_or_late_change(self):
         task, native = MagicMock(), MagicMock()
         win = SimpleNamespace(GetAsyncKeyState=lambda _: 0)
+        ticks = iter(range(99))
         with patch.dict(sys.modules, win32api=win), patch.object(travel, '_Map') as page, \
+                patch.object(travel, 'monotonic', lambda: next(ticks)), \
                 patch.object(travel, '_Finder') as finder, patch.object(travel, '_detail', return_value=None):
+            page.return_value.frame.return_value = self.map
             finder.return_value.find.return_value = self.point
             page.return_value.open.return_value = ('错误图钉', self.point)
             with self.assertRaisesRegex(RuntimeError, '不一致'):
@@ -105,6 +111,89 @@ class GatherTravelTests(unittest.TestCase):
             events = [call.args[:2] for call in native.click_client.call_args_list]
             self.assertEqual(events, [('gather_pin', self.point)]*2 + [('gather_travel', (1620, 988))])
             self.assertEqual(world.call_count, 4)
+
+    def press(self, looks, *, pin=False, ready=True):
+        """走一次点击前复核。looks 依次是每张画面读到什么，最后一项会一直重复。返回 (是否按下, 看了几张, 用了几秒)。"""
+        now, seen, pressed = [0.], [], []
+        task, native = MagicMock(), MagicMock()
+        task.sleep.side_effect = lambda seconds: now.__setitem__(0, now[0]+seconds)
+        page = travel._Map(task, native, None)
+        page.guard, page.ready = MagicMock(), lambda frame: ready
+
+        def frame():
+            look = looks[min(len(seen), len(looks)-1)]
+            seen.append(look)
+            if isinstance(look, Exception):
+                raise look
+            if look == '断线':
+                reconnect.recovered()
+                seen[-1] = look = GOOD
+            elif look == '卡住':
+                now[0] += 3
+                seen[-1] = look = GOOD
+            return self.map
+
+        def click(action, point, guard):
+            guard()
+            pressed.append(point)
+        page.frame, native.click_client.side_effect = frame, click
+        try:
+            with (patch.object(travel, 'monotonic', lambda: now[0]),
+                  patch.object(travel, '_detail', side_effect=lambda *_: seen[-1]),
+                  patch.object(travel.map_travel, 'confirm_button', side_effect=lambda _: seen[-1] == '确认框'),
+                  patch.object(travel.map_travel, 'panel_open', side_effect=lambda _: seen[-1] == '详情'),
+                  patch.object(travel.street_vision, 'read_ring', return_value=True)):
+                if pin:
+                    page.select(self.point, lambda _: seen[-1])
+                else:
+                    travel.depart(page, task, native, *GOOD, task.note)
+        except RuntimeError as error:
+            self.assertRegex(str(error), '停止点击|已取消传送|F10')
+        # 传送后还要看三张大世界，不计入复核。
+        return pressed, len(seen) - (3 if pressed and not pin else 0), now[0]
+
+    def test_misread_before_travel_is_looked_at_again(self):
+        target = GOOD[1]
+        for name, looks, count in (
+                ('照常', [GOOD], 1),
+                ('按钮偏一像素', [('测试图钉', (1621, 988))], 1),
+                ('名字漏读一张', [('测试图', target), GOOD], 3),
+                ('按钮没认出一张', [None, GOOD], 3),
+                ('按钮位置读错一张', [('测试图钉', (1650, 988)), GOOD], 3),
+                ('对上一张后又没认清', [None, GOOD, None, GOOD], 5),
+                ('断线恢复后的第一张不算', ['断线', GOOD], 3),
+                ('看到一半断线', [None, GOOD, '断线', GOOD], 5)):
+            with self.subTest(name):
+                pressed, seen, _ = self.press(looks)
+                self.assertEqual((pressed, seen), ([target], count))
+
+    def test_real_change_before_travel_still_stops(self):
+        for name, looks, most in (
+                ('按钮真的挪了', [('测试图钉', (1650, 988))], .2),
+                ('换了地点', [('另一处', GOOD[1])], 2.7),
+                ('一直没认清', [None], 2.7),
+                ('弹出确认框', ['确认框', GOOD], 0.),
+                ('重看时弹出确认框', [None, '确认框', GOOD], .2),
+                ('重看时按了 F10', [None, RuntimeError('F10'), GOOD], .2)):
+            with self.subTest(name):
+                pressed, _, seconds = self.press(looks)
+                self.assertEqual(pressed, [])
+                self.assertLessEqual(seconds, most)
+        # 过了时限才取到的画面，就算对得上也不点。
+        self.assertEqual(self.press([None, GOOD, '卡住', GOOD])[0], [])
+
+    def test_pin_is_pressed_only_after_the_map_is_recognized_again(self):
+        for name, looks, count in (('照常', [True], 1), ('没认清一张', [None, True], 3), ('位置读错一张', [False, True], 3)):
+            with self.subTest(name):
+                pressed, seen, _ = self.press(looks, pin=True)
+                self.assertEqual((pressed, seen), ([self.point], count))
+        for name, looks, ready, most in (
+                ('地图真的挪了', [False], True, .2), ('详情已经打开', ['详情', True], True, 0.),
+                ('一直没认清', [None], True, 2.7), ('一直不是地图页', [True], False, 2.7)):
+            with self.subTest(name):
+                pressed, _, seconds = self.press(looks, pin=True, ready=ready)
+                self.assertEqual(pressed, [])
+                self.assertLessEqual(seconds, most)
 
     def test_never_open_panel_with_competing_assist(self):
         task, native, lease = MagicMock(), MagicMock(), MagicMock(spec=['assert_valid'])
