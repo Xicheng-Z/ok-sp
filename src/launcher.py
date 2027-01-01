@@ -17,7 +17,7 @@ class UpdateRestart:
     identity: object
 
 
-def enter_game(interaction, task, *, already_running, background=False, allow_update_restart=True):
+def enter_game(interaction, task, *, already_running, background=False, allow_update_restart=True, probe=None):
     from src.title_readonly import (
         TITLE_ENTRY_CENTER,
         TITLE_LOAD_TIMEOUT,
@@ -90,6 +90,32 @@ def enter_game(interaction, task, *, already_running, background=False, allow_up
         card = MonthlyCard(task)
 
         gate = FrameGate()
+
+        if probe is not None:
+            from src.daily_flow.key_runtime import check_key_runtime
+            from src.daily_flow.mode_prompt import dialog_buttons
+            from src.daily_flow.reconnect import is_reconnecting
+            from src.daily_flow.modules.reward_types import HOME, MENU
+            from src.startup_resize import resize_page
+
+            check_key_runtime(task)
+            driver.check()
+            if not probe.matches(identity) or task.executor.method is not probe.capture:
+                return False
+            raw = probe.frame()
+            if raw is None:
+                return False
+            frame = gate.accept(raw, client_size=identity.size)
+            # 单个 HUD 图标也可能留在弹窗背后。要求主页面完整，且没有加载或弹窗证据。
+            confirmed = (
+                resize_page(frame, None) == 'other' and not dialog_buttons(frame)
+                and not is_reconnecting(frame, task) and read_screen(frame)[0] == 'game'
+                and not card.target(frame) and not update_target(frame)
+                and _task_start_page(frame, task) in (HOME, MENU)
+            )
+            check_key_runtime(task)
+            driver.check()
+            return confirmed and probe.matches(identity) and task.executor.method is probe.capture
 
         def next_frame():
             nonlocal previous, update_previous
