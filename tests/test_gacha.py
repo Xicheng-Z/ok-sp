@@ -254,6 +254,35 @@ class PageTests(unittest.TestCase):
         rows = (Row('红蔷薇', self.times[0], 5, True), Row('蓝舌', self.times[1], 4, False), Row('铅弹之谜', self.times[2], 3, False))
         self.assertEqual(self.page(), ui.Page(2, 2, '限时剧目', rows))
 
+    def test_split_purple_strokes_are_checked_as_one_glyph(self):
+        self.second = '小聪明之谜'
+        self.lines[0] = (self.second, self.PURPLE, False)
+        frame = self.picture()
+        name = ui._cell(frame, 0, ui.NAME)
+        name[:] = 217
+        # 压缩后其余字的紫色也变淡，只有部分笔画像素仍有明显色差。
+        for x in range(20, 100, 20):
+            name[6:24, x:x+17] = (184, 155, 161)
+            name[6:24, x:x+2] = (190, 146, 158)
+        # 「小」的右点单看色差不到 40，高度也不足一个字。左点可能与竖钩相连，也可能分开。
+        for split_left in (False, True):
+            with self.subTest(split_left=split_left):
+                name[:, :20] = 217
+                name[8:26, 8:10] = (190, 136, 150)
+                name[25, 6 if split_left else 4:10] = (190, 136, 150)
+                name[13:22, :5] = (190, 136, 150)
+                name[13:18, 14:16] = name[18:22, 16:18] = (174, 152, 155)
+                page = ui.page(frame, self.task)
+                self.assertEqual(page and page.rows[0], Row('小聪明之谜', self.times[0], 4, False))
+
+        for color in (self.BLACK, self.GOLD):
+            with self.subTest(mixed_stroke=color):
+                name[13:22, 14:19] = color
+                self.assertIsNone(ui.page(frame, self.task))
+        name[:, 14:19] = 217
+        name[:9, 14:19] = self.PURPLE
+        self.assertIsNone(ui.page(frame, self.task))
+
     def test_a_name_that_is_not_listed_must_read_the_same_twice(self):
         self.lines[0] = ('新来的人', self.GOLD, False)
         for second, name in (('新来的人', '新来的人'), ('新来旳入', None), (None, None)):
@@ -525,6 +554,7 @@ class PageTests(unittest.TestCase):
                 ('金色11x1横线伪UP', [(40, 57, 6, 24, self.PURPLE), (60, 77, 6, 24, self.PURPLE),
                                   (87, 99, 14, 15, self.GOLD)]),
                 ('首字前独立噪点', [(30, 31, 14, 15, self.GOLD), (40, 57, 6, 24, self.GOLD)]),
+                ('完整紫字紧邻短噪点', [(40, 57, 6, 24, self.PURPLE), (58, 60, 10, 19, self.PURPLE)]),
                 ('非UP名字末尾独立噪点', [(40, 57, 6, 24, self.GOLD), (60, 77, 6, 24, self.GOLD),
                                     (87, 90, 14, 17, self.GOLD)]),
                 ('末尾悬挂点号残段', [(40, 57, 6, 24, self.PURPLE), (67, 71, 13, 17, self.PURPLE)])):

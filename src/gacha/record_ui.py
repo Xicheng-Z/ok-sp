@@ -217,17 +217,38 @@ def _ink(cell):
 
 
 def _sub_spans(columns, ink, cell):
-    """把有效列按 >1px 空白切成连续子块：[(x0, x1, y0, y1, pixels, star), ...]。"""
+    """按空列切块，合回同一字内的短笔画：[(x0, x1, y0, y1, pixels, star), ...]。"""
     import numpy as np
-    sub_breaks = np.flatnonzero(np.diff(columns) > 1)
-    bounds = [0, *(int(b)+1 for b in sub_breaks), len(columns)]
-    spans = []
-    for a, b in zip(bounds, bounds[1:]):
-        x0, x1 = int(columns[a]), int(columns[b-1])
+
+    def measure(x0, x1):
         seg = ink[:, x0:x1+1]
         rows = np.flatnonzero(seg.any(1))
-        spans.append((x0, x1, int(rows[0]), int(rows[-1]), int(seg.sum()), _star(cell[:, x0:x1+1][seg])))
+        return x0, x1, int(rows[0]), int(rows[-1]), int(seg.sum()), _star(cell[:, x0:x1+1][seg])
+
+    spans = []
+    for block in np.split(columns, np.flatnonzero(np.diff(columns) > 1)+1):
+        span = measure(int(block[0]), int(block[-1]))
+        if spans and _same_purple_glyph(spans[-1], span, ink, cell):
+            span = measure(spans.pop()[0], span[1])
+        spans.append(span)
     return spans
+
+
+def _same_purple_glyph(left, right, ink, cell):
+    # 1080p 每字占 20 列。「小」的左右点须落在竖钩高度内，不能跨空隙吞掉 UP 或点号。
+    if right[0]-left[1] > GAP or right[1]-left[0] >= 20:
+        return False
+    stroke, body = sorted((left, right), key=lambda s: s[3]-s[2])
+    # 只给高而窄的偏旁补笔画，已够一个完整字宽的紫字旁边仍按独立噪点检查。
+    bx0, bx1, top, bottom, _, star = body
+    if star != 4 or not bx1-bx0 < 12 <= bottom-top:
+        return False
+    x0, x1, y0, y1, pixels, _ = stroke
+    if not top <= y0 < y1 <= bottom or not 6 <= y1-y0 < 12 or x0 == x1 or pixels < 12:
+        return False
+    # 淡紫短笔画仍须有过半像素呈紫色，不能让整字的中位数掩盖黑、金笔画。
+    points = cell[:, x0:x1+1][ink[:, x0:x1+1]]
+    return _purple_pixels(points, 21)*2 > pixels
 
 
 def _is_dot_span(span, cell_h, expected_star):
@@ -300,11 +321,19 @@ def _name(cell):
     return (cell, star, up) if star == base_star else None
 
 
+def _purple_pixels(ink, contrast):
+    blue, green, red = ink.T
+    return int(((blue > red) & (red > green) & (blue.astype(float)-green >= contrast)).sum())
+
+
 def _star(ink):
     """按字的颜色分星级，说不清为 0。实录：黑字的红绿蓝最多差 20，紫字 56 到 79，金字 97 到 120。"""
     import numpy as np
     blue, green, red = np.median(ink, 0)
     if max(blue, green, red)-min(blue, green, red) < 40:
+        # 压缩后紫字中位色差可降到 26；须超过黑字上限，且至少一成像素仍达到原紫色门槛。
+        if blue > red > green and blue-green > 20 and _purple_pixels(ink, 40)*10 >= len(ink):
+            return 4
         return 3
     return 4 if blue > red > green else 5 if red > green > blue else 0
 
