@@ -32,7 +32,7 @@ def create_app(config, close=None):
     from src.log_export import install as install_log_export
     install_log_export()
     config['global_configs'] = [look.option(), ConfigOption(
-        '高级', default={'日志小窗': False,
+        '高级', default={'体力不足时使用体力瓶': False, '每轮体力瓶上限': 1, '日志小窗': False,
                        '分辨率不对时自动改': True, 'F10 快捷开关常驻战斗': False, '失焦自动抢回焦点': False,
                        '后台点击时短暂保护鼠标': False,
                        'WindowPos 鼠标增量跟随': False,
@@ -40,6 +40,8 @@ def create_app(config, close=None):
                        '游戏关闭后关闭启动器': False,
                        '启动助手后自动运行一键日常': False, '一键日常完成后关闭游戏和助手': False},
         config_description={
+            '体力不足时使用体力瓶': '历练、重案回顾和旅馆共用。只用第一格紫色稳定剂，每瓶补 60 精力。旅馆双倍可能需要两瓶。',
+            '每轮体力瓶上限': '新开关每轮合计上限。原有历练体力药上限大于零时取较小值。',
             'WindowPos 鼠标增量跟随': '测试中 · 仅 WindowPos。点击时暂存移动最多 0.2 秒，松开后合并重放，可能短暂停顿或损失位移。按键和滚轮放行。',
             '后台点击时短暂保护鼠标': '仅后台 PostMessage 生效。每次最多拦截鼠标 0.2 秒，期间点击可能丢失。',
             '前台点击使用 PostMessage（实验）': '默认关闭。普通桌面任务仍移动真实光标并检查前台和遮挡，仅用窗口消息点击目标。请在任务开始前设置，不影响后台战斗和子会话。',
@@ -51,7 +53,7 @@ def create_app(config, close=None):
             '一键日常完成后关闭游戏和助手': '包括手动开始的一键日常。完整完成后退出，停止、超时、其他任务排队或结果待核验时保留现场。开启“游戏关闭后关闭启动器”可一并关闭启动器。',
         },
         description='游戏中按 F8 开关日志小窗，按 F10 停止任务。',
-        config_type={},
+        config_type={'每轮体力瓶上限': {'min': 1, 'max': 10}},
     )]
     if not Path(cfg.path).exists():
         cfg.set_language(Language.CHINESE_SIMPLIFIED)

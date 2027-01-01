@@ -289,7 +289,8 @@ def run_queue(task, native, lease, journal, plan, report, *, prepare):
             report.stop = f'本轮预算剩余 {left}，不足一场 {base.cost}，第 {index+1} 项起未开始'
             break
         # 预计值只用来停止；继续时仍以下一场入场前的实际读数为准。
-        if balance is not None and not current.keeps_reserve(balance):
+        if (balance is not None and not current.keeps_reserve(balance)
+                and not training_run.energy_refill.can_cover(task, lease, balance, base.cost, base.reserve)):
             report.stop = (f'预计剩余精力 {balance}（未核实）扣除下一场 {base.cost} 后'
                            + (f'低于预留 {base.reserve}' if base.reserve else '不足') + f'，第 {index+1} 项起未开始')
             break

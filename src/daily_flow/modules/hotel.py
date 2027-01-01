@@ -1695,7 +1695,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
             elif reward_move:
                 if target == 'reward_claim':
                     spent, problem = hotel_reward.claim_once(
-                        task, native, journal, lambda: sample(window_guard)[0], window_guard)
+                        task, native, journal, lambda: sample(window_guard)[0], window_guard, lease=lease)
                     if spent is None and hotel_reward.decline(task, native, lambda: sample(window_guard)[0], window_guard):
                         reward_done, receipt.short = True, problem
                         changed = step_time()

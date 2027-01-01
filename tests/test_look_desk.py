@@ -2175,10 +2175,12 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(titles, [
             '自动战斗 · 不影响打轴',
             '一键日常 · 全局运行',
+            '日常 · 历练、重案回顾和旅馆（仅紫色稳定剂）',
             '小地图 · 仅勾选的任务可以改为锁定玩家视角',
         ])
         page = Advanced(self.win)
         self.addCleanup(page.deleteLater)
+        self.assertEqual(groups[2][2], ['体力不足时使用体力瓶', '每轮体力瓶上限'])
         self.assertIsNone(page.tabs)
         page.open()
         self.assertNotIn(self.hotel, [t for _, t, _ in groups])

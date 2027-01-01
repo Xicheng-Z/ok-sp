@@ -10,7 +10,7 @@ from src.daily_flow.reconnect import monotonic, recoveries
 from src.daily_flow import reward_budget
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.idle_balance import parse_balance
-from src.daily_flow.modules import hotel_special as special
+from src.daily_flow.modules import energy_refill, hotel_special as special
 from src.daily_flow.ocr import read_region_words as _read
 
 CLAIM = ('核对住宿激励', 'reward_claim')
@@ -86,7 +86,7 @@ def decline(task, native, read, guard):
     return False
 
 
-def claim_once(task, native, journal, read, guard):
+def claim_once(task, native, journal, read, guard, *, lease=None):
     """返回 (扣掉的精力, '')；没有提交时返回 (0, 原因)，精力不够时返回 (None, 原因)。点击后核验不全则保留记录并抛错，不重发。"""
     multiple = task.config.get(special.CFG_REWARD_MULT, special.REWARD_MULT_SINGLE)
 
@@ -121,11 +121,38 @@ def claim_once(task, native, journal, read, guard):
                 and read_offer(read(), task, multiple) not in (offer, replace(offer, energy=offer.energy+1))):
             raise _Changed
 
+    def refill_offer(current):
+        # 双倍最多需要两瓶。先确认本轮额度、精力上限和共享预算足以付完整一箱。
+        while lease is not None and current.energy < current.cost:
+            need = (current.cost - current.energy + energy_refill.GAIN - 1) // energy_refill.GAIN
+            after = current.energy + need * energy_refill.GAIN
+            if (need > energy_refill.remaining(task, lease) or after > current.cap
+                    or shared is not None and shared.blocked(current.cost, balance=after, authorized=current.cost)):
+                break
+
+            def balance(frame):
+                seen = read_offer(frame, task, multiple)
+                if seen and replace(seen, energy=current.energy) == current:
+                    return energy_refill.Balance(seen.energy, seen.cap)
+
+            check()
+            updated = energy_refill.replenish(
+                task, native, lease, journal.for_module('training'), check,
+                energy_refill.Balance(current.energy, current.cap), current.point,
+                price=current.cost, offer_balance=balance)
+            fresh = quote()
+            if (not fresh or not energy_refill.GAIN <= updated-current.energy <= energy_refill.GAIN+1
+                    or fresh != replace(current, energy=updated)):
+                raise RuntimeError('用药后未确认原住宿激励、费用和精力，停止领取')
+            current = fresh
+        return current
+
     journal.assert_clear()
     for _ in range(TRIES):
         offer = quote()
         if offer is None:
             return 0, '住宿激励的倍率、费用或精力没有核对上，未领取，请手动处理'
+        offer = refill_offer(offer)
         left = offer.energy-offer.cost
         if left < 0:
             return None, f'精力 {offer.energy} 不够{multiple}的 {offer.cost}，未领取住宿激励'

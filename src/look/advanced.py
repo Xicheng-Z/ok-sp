@@ -43,6 +43,7 @@ def sections(category, tasks):
                                          config_type={}, config_description=task_settings.COMBAT_HELP)
         yield '自动战斗 · 不影响打轴', shared, [prefs.ATTACK, prefs.LOCK_ONCE, prefs.SINGLE, prefs.RESTORE]
         yield '一键日常 · 全局运行', tasks.get('DailyUnifiedTask'), [TIME, '保存执行报告', reward_budget.ENABLED]
+        yield '日常 · 历练、重案回顾和旅馆（仅紫色稳定剂）', global_settings('高级'), ['体力不足时使用体力瓶', '每轮体力瓶上限']
         yield '小地图 · 仅勾选的任务可以改为锁定玩家视角', global_settings(task_settings.MAP_SECTION), [MAP_ACCESS]
     elif category == '系统':
         general = global_settings('高级')

@@ -548,6 +548,7 @@ class DailyUnifiedTask(BaseSPTask):
         return preview_identity(self, path, cancelled)
 
     def run(self):
+        self._sp_bottles = 0  # 追加任务可能释放并重新取得窗口，整轮共用计数。
         if getattr(self, '_plan_error', None):
             self.log_error(self._plan_error, screenshot=False)
             return
