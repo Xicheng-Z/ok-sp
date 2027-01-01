@@ -1796,7 +1796,7 @@ class FlowTests(Records):
         self.assertIn('自动刷狼人领奖', self.journal.for_module('street').pending_message())
         self.assertTrue(self.journal.coffee_reward().has_pending())
         self.assertFalse(self.journal.has_pending())
-        with self.assertRaisesRegex(RuntimeError, 'daily-pending-street'):
+        with self.assertRaisesRegex(RuntimeError, '自动刷狼人领奖没看清结果，本轮跳过'):
             self.play(street, **{hunt.CLAIMS: 1})
         self.assertEqual(street.log.count('claim'), 1)
 

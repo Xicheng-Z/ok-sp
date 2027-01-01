@@ -387,7 +387,7 @@ class ResumePreviewOffscreenUITests(unittest.TestCase):
         self.assertIn('断点恢复预览（只读 · 不自动开跑）', text)
         self.assertIn('已完成（跳过不重做）：城市地产', text)
         self.assertIn('消费项已拦截（缺预算/依据）：自动历练', text)
-        self.assertIn('不会自动开跑', text)
+        self.assertIn('仅预览，不会自动开始任务', text)
 
         # 无断点文件时不展示恢复预览块
         empty_store = CheckpointStore(self.tmp / 'missing-resume.json')
@@ -478,7 +478,7 @@ class ResumePreviewOffscreenUITests(unittest.TestCase):
         self.assertIn('断点恢复预览（只读 · 不自动开跑）', unk_text)
         self.assertIn('足迹缺口建议（只读）', unk_text)
         self.assertIn('无法确认当前足迹，不推测进度', unk_text)
-        self.assertIn('不会自动开跑', unk_text)
+        self.assertIn('仅预览，不会自动开始任务', unk_text)
         self.assertNotIn('查看与归档', unk_text)
 
         # 4. 有待核验记录：恢复预览 -> 锁定记录直达链接 -> 足迹待核停止提示 -> 唯一待核入口，且外层不重复加按钮

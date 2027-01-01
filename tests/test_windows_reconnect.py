@@ -44,7 +44,6 @@ class ReconnectTests(unittest.TestCase):
         self.enterContext(patch.object(live, 'WindowsGraphicsCaptureMethod', SimpleNamespace))
         self.enterContext(patch.object(live.PynputInteraction, '__init__', initialize))
         self.enterContext(patch.object(live, 'integrity', return_value=0))
-        self.enterContext(patch.object(live, 'LOCK', SimpleNamespace(exists=lambda: False)))
         self.enterContext(patch.object(live, 'time', SimpleNamespace(monotonic=lambda: self.now, sleep=wait)))
         self.enterContext(patch.object(live.win32gui, 'GetForegroundWindow', side_effect=foreground))
         self.activate = self.enterContext(patch.object(live.win32gui, 'SetForegroundWindow'))

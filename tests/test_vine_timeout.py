@@ -555,7 +555,6 @@ class RealShopTests(shops.NewGameCase):
                 self.assertEqual(len(calls), expected)
                 upgrades = [value for key, value in game.infos if key == '本局升级']
                 self.assertEqual(upgrades, [str({'同族': (65, 9)})] if expected else [])
-                self.path.unlink(missing_ok=True)
 
     def test_refused_purchase_is_not_verified_and_a_sale_with_its_replacement_is(self):
         calls = []
@@ -603,7 +602,6 @@ class RealShopTests(shops.NewGameCase):
                 sent.append(probe.now)
         probe.native.click_client = click
         probe.run()
-        self.path.unlink()
 
         limit = int(sent[0]) + 1                    # 点击之后、等待回执期间到时
         game = self.game(['round', 'hand', 'round_win', 'shop'], shops=['unknown'], **{TIMEOUT: limit})
@@ -612,8 +610,7 @@ class RealShopTests(shops.NewGameCase):
         self.assertLess(game.now, sent[0]+3)
         self.assertEqual(game.sales, ['unknown'])   # 只买过一次
         self.assertEqual(game.inputs[-1], ('shop', 'vine_upgrade'))
-        self.assertTrue(self.path.exists())
-        self.assertTrue(self.open().vine_shop().has_pending())
+        self.assertTrue(game.journal.vine_shop().has_pending())
 
 
 class LimitReportTests(StateCase):

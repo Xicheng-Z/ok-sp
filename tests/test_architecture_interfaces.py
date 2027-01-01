@@ -1,8 +1,6 @@
-from pathlib import Path
 import sys
-import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 from types import SimpleNamespace
 
 from src.daily_flow import template_match
@@ -38,29 +36,24 @@ class ArchitectureInterfacesTest(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == 'win32',
                          '需要 Windows：src.estate_input 导入时依赖 win32gui、psutil 和 OK 运行库')
-    def test_estate_only_driver_keeps_lock_before_click(self):
+    def test_estate_only_driver_marks_pending_before_click(self):
         self.assertFalse(hasattr(LiveInput, 'send'))
         self.assertFalse(hasattr(LiveInput, 'confirmed'))
-        with tempfile.TemporaryDirectory() as tmp:
-            lock = Path(tmp) / 'pending.txt'
-            driver = Mock(spec=EstateInput)
-            driver.journal = None
-            driver.point = None
-            driver.pending = None
-            driver.size = (1920, 1080)
-            driver.target = 1
-            driver.capture = Mock()
-            driver.capture.get_abs_cords.return_value = (110, 400)
-            btn = SimpleNamespace(name=BONUS, center=lambda: (110, 400))
-            driver.click.side_effect = lambda **kw: self.assertTrue(lock.exists())
-            with patch('src.estate_input.LOCK', lock), \
-                 patch('src.estate_input.win32gui.ClientToScreen', return_value=(110, 400)), \
-                 patch('src.estate_input.win32gui.WindowFromPoint', return_value=1):
-                EstateInput.send(driver, ESC, ())
-                driver.send_key.assert_called_once_with('esc', down_time=.06)
-                self.assertFalse(lock.exists())
-                EstateInput.send(driver, BONUS, (btn,))
-                driver.click.assert_called_once_with(name=BONUS, down_time=.06)
-                self.assertEqual(driver.pending, BONUS)
-                EstateInput.confirmed(driver, BONUS)
-                self.assertFalse(lock.exists())
+        driver = Mock(spec=EstateInput)
+        driver.journal = None
+        driver.point = None
+        driver.pending = None
+        driver.size = (1920, 1080)
+        driver.target = 1
+        driver.capture = Mock()
+        driver.capture.get_abs_cords.return_value = (110, 400)
+        btn = SimpleNamespace(name=BONUS, center=lambda: (110, 400))
+        driver.click.side_effect = lambda **kw: self.assertEqual(driver.pending, BONUS)
+        EstateInput.send(driver, ESC, ())
+        driver.send_key.assert_called_once_with('esc', down_time=.06)
+        self.assertIsNone(driver.pending)
+        EstateInput.send(driver, BONUS, (btn,))
+        driver.click.assert_called_once_with(name=BONUS, down_time=.06)
+        self.assertEqual(driver.pending, BONUS)
+        EstateInput.confirmed(driver, BONUS)
+        self.assertIsNone(driver.pending)

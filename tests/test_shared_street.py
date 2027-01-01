@@ -33,7 +33,6 @@ class SharedStreetTests(sim.Records):
         self.run_hunt.claim(price, self.street.button)
 
     def test_receipts_charge_each_price_and_stop_before_an_extra_record(self):
-        self.enterContext(patch("src.daily_flow.journal.time.time_ns", return_value=1766275200123456789))
         self.claim(10)
         self.claim()
         self.assertEqual(self.budget.spent, 30)
@@ -102,14 +101,14 @@ class SharedStreetTests(sim.Records):
             self.street.cap = 300
 
         self.street.on_claim = change
-        with self.assertRaisesRegex(RuntimeError, '不重试'):
+        with self.assertRaisesRegex(RuntimeError, '本轮不再尝试'):
             self.claim()
         self.assertEqual((self.street.trips, self.budget.spent), (97, 0))
         self.assertTrue(self.pending.has_pending())
         self.assertTrue(self.budget.pending)
 
     def test_refused_charge_confirmation_keeps_both_records(self):
-        with patch.object(self.budget, 'confirm_charge', return_value=False), self.assertRaisesRegex(RuntimeError, '不重试'):
+        with patch.object(self.budget, 'confirm_charge', return_value=False), self.assertRaisesRegex(RuntimeError, '本轮不再尝试'):
             self.claim()
         self.assertTrue(self.pending.has_pending())
         self.assertTrue(self.budget.pending)
@@ -117,7 +116,7 @@ class SharedStreetTests(sim.Records):
 
     def test_one_point_difference_stays_pending_and_cannot_repeat(self):
         self.simulate_recovery()
-        with self.assertRaisesRegex(RuntimeError, '不重试'):
+        with self.assertRaisesRegex(RuntimeError, '本轮不再尝试'):
             self.claim()
         self.assertTrue(self.pending.has_pending())
         self.assertTrue(self.budget.pending)

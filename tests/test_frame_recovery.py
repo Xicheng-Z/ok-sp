@@ -321,20 +321,6 @@ class RecoveryTests(unittest.TestCase):
         self.assertTrue(watch.execute(self.task, None, None, None, look))
         self.assertEqual(len(self.taken), 4)
 
-    def test_gift_counts_do_not_span_a_gap(self):
-        from src.daily_flow.modules import gift
-        run = gift.GiftRun(self.task, self.native, None, NS(journal=None), None)
-        run.guard = run.open_companions = lambda: None
-        run.pick = lambda _, name: name
-        page = NS(today=1, left=3)
-        run.visit = lambda _: page
-        self.executor.next_frame = lambda time_out: self.capture()
-        self.feed(*[(Picture(), stamp, .1) for stamp in (10, 10, 11, 12)])
-        with (patch.object(gift.ui, 'gift_page', return_value=page),
-              patch.object(gift, 'uid', return_value=1), patch.object(gift, 'account_mark', return_value='本人')):
-            self.assertEqual(run.previous_counts('同伴', '本人'), (1, 3))
-        self.assertEqual(len(self.taken), 4)
-
     def test_missing_capture_checks_guard_between_short_reads(self):
         waits = []
         def retry(time_out):

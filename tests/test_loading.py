@@ -328,7 +328,7 @@ class LoadingTests(unittest.TestCase):
         self.native.clickable = lambda: True
         self.native.send_reward_esc = lambda guard: self.sent.append('Esc')
         pending = NS(kind='mail')
-        self.journal.scoped_records = lambda: {'mail': pending}
+        self.journal.scoped_records = self.journal.orchestration_locks = lambda: {'mail': pending}
         gateway = NS(journal=self.journal, expired=lambda: False)
         self.scene = lambda: '加载' if self.sent and self.now < 60 else '邮件'
         with patch.object(pc_ui, 'read_pc', new=lambda *a, **kw: Snapshot(pc_ui.PENDING_EXIT)):

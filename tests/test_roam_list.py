@@ -531,7 +531,7 @@ class DefaultOffTests(RoamListCase):
         for order in ((roam, failed), (failed, roam)):
             self.assertIn('侦探行令｜页面未识别：持续未识别页面', self.headline(*order))
         doubtful = other(ModuleStatus.UNCERTAIN, '领取结果不明，未重试')
-        self.assertIn('侦探行令｜提交结果不明', self.headline(roam, failed, doubtful))
+        self.assertIn('侦探行令没看清结果，本轮跳过', self.headline(roam, failed, doubtful))
         self.assertIn('城中漫游/足迹｜部分完成', self.headline(roam, other(ModuleStatus.COMPLETED, '')))
         report = DailyReport.create()                    # 真正停下整轮的项仍排第一
         report.modules += [failed, roam]

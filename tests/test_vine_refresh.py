@@ -858,7 +858,7 @@ class RefreshTests(ShopCase):
         except RuntimeError as error:
             result = stop_outcome.vine_result('红藤秘弈', error, {}, run)
             self.assertEqual(result.step, '局内商店')
-            self.assertIn('更换商品', result.headline())
+            self.assertIn('局内商店没看清结果', result.headline())
         else:
             self.fail('货架未变，不能确认')
         self.assertTrue(self.journal.has_pending())
