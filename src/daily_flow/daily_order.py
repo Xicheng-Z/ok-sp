@@ -12,6 +12,7 @@ from src.daily_flow.contracts import ModuleStatus
 from src.daily_flow.daily_catalog import DAILY, DEFAULT, EXTRAS, KEYS, MODULES
 
 KEY = '_执行顺序'
+_LEGACY = tuple(KEYS.values())  # 已保存的部分排序仍按旧位置补缺，避免改变老方案
 shown = False  # 新界面的任务页接上时才为真。原版界面没有地方看和改先后，一律按默认的做，存下的留着不动
 
 # 正在做的那一项显示的话。历练导航里多是诊断句子，只挑看得懂的两句。
@@ -35,14 +36,14 @@ def stored_order(config):
             order.append(key)
     if not order:
         return list(DEFAULT)
-    for index, key in enumerate(DEFAULT):
+    for index, key in enumerate(_LEGACY):
         if key in order:
             continue
         if index == len(DAILY):
             # 旧方案可能把行令排在最前。缺少的单独任务仍默认接在全部日常后面。
             at = max(order.index(item) for item in DAILY) + 1
         else:
-            at = order.index(DEFAULT[index - 1]) + 1 if index else 0
+            at = order.index(_LEGACY[index - 1]) + 1 if index else 0
         order.insert(at, key)
     return order
 
@@ -55,13 +56,15 @@ def save(config, order):
 
 
 def place(key, config, default):
-    """这一项的序号；没有自己排过时用模块原来的。"""
+    """有插队的单独任务时，报告和模块统一按清单位置编号。"""
     order = arranged(config)
-    return default if tuple(order) == DEFAULT or key not in order else (order.index(key) + 1) * 10
+    if key not in order or (tuple(order) == DEFAULT and not any((config or {}).get(k) is True for k in EXTRAS.values())):
+        return default
+    return (order.index(key) + 1) * 10
 
 
 def apply(modules, config):
-    """把先后写到模块实例上。默认顺序时什么都不改。"""
+    """把先后写到模块实例上。"""
     for module in modules:
         module.order = place(MODULES.get(module.module_id), config, module.order)
     return modules

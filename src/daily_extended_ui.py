@@ -51,8 +51,8 @@ def sheet_field_keys(task, keys):
     """新界面 Sheet 要显示的键：普通字段走原生 Field，内嵌清单编辑器由 Sheet 自己放进卡片。"""
     result = list(keys)
     if type(task).__name__ == 'HotelTask':
-        if not task.config.get('自动领取宝箱奖励'):
-            result = [key for key in result if key != '领奖倍率']
+        if task.config.get('自动领取宝箱奖励') is not True:
+            result = [key for key in result if key not in ('领奖倍率', '刷取次数')]
     if not _daily(task):
         return result
     mode = task.config.get(cp.TRAIN_MODE_KEY)

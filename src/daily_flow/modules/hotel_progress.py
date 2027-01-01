@@ -15,6 +15,14 @@ class HotelRound:
     collect_free: bool = False
     between_rounds: bool = False
     perks_failed: bool = False  # 加点没认准，本次启动的后几轮也跳过
+    until_empty: bool = False
+    next_short: str = ''  # 本箱已核验，按报价和扣费判断下一箱付不起。只用于停手，不作扣后余额凭证。
+
+    @property
+    def stop_after_checkout(self):
+        if not self.until_empty:
+            return ''
+        return self.next_short or ('' if self.claimed else '本轮没有领到宝箱')
 
     @property
     def complete(self):

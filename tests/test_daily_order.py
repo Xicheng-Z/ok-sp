@@ -65,6 +65,19 @@ def tearDownModule():
 
 
 class OrderTests(unittest.TestCase):
+    def test_energy_order_only_changes_for_default_plans(self):
+        from src.daily_flow import extras
+        for saved in ({}, {order.KEY: []}):
+            config = {**saved, WEEK: True, HOTEL: True, TRAIN: True}
+            self.assertEqual([k for k in order.arranged(config) if config.get(k)], [WEEK, HOTEL, TRAIN])
+            schedule = extras.Schedule(extras.chosen(config))
+            self.assertEqual(schedule.split(steps([]), config), {'training': [HOTEL]})
+            self.assertFalse(schedule.tail)
+        for custom in ([TRAIN, HOTEL, WEEK], [*order.DAILY, *MORE]):
+            config = {order.KEY: custom.copy()}
+            self.assertEqual([k for k in order.arranged(config) if k in custom], custom)
+            self.assertEqual(config[order.KEY], custom)
+
     def test_original_interface_always_runs_in_the_original_order(self):
         with patch.object(order, 'shown', False):
             saved = {order.KEY: [BADGE, ROAM, LETTER]}
@@ -99,7 +112,7 @@ class OrderTests(unittest.TestCase):
         wanted = [LETTER, *[key for key in order.DAILY if key != LETTER], *MORE]
         self.assertEqual(order.save(saved, wanted), wanted)
         self.assertEqual(order.arranged(saved), wanted)
-        order.save(saved, order.DAILY)
+        order.save(saved, order.DEFAULT)
         self.assertEqual(saved[order.KEY], [])
 
     def test_extras_can_lead_and_split_the_daily_order(self):
@@ -266,6 +279,29 @@ class DailyTaskTests(unittest.TestCase):
         from tests.test_task_settings import make
         self.task = make('DailyUnifiedTask')
         self.task.config = dict(self.task.default_config)
+
+    def test_hotel_preview_respects_chest_cost_and_shared_limit_for_zero_runs(self):
+        from src.daily_flow import reward_budget
+        from src.tasks.DailyUnifiedTask import preview
+        from tests.test_task_settings import make
+        hotel = make('HotelTask')
+        self.task.executor.onetime_tasks = [hotel]
+        config = {HOTEL: True, reward_budget.ENABLED: True, reward_budget.ENERGY_LIMIT: 350}
+        shared = reward_budget.SharedBudget.start(config)
+        for claim, expected in ((False, 0), (True, 240)):
+            hotel.config = {'自动领取宝箱奖励': claim, '领奖倍率': '双倍领取', '刷取次数': 0}
+            line = next(preview(self.task, config, shared, SimpleNamespace(cost=0, max_energy=0)))
+            self.assertTrue(line.endswith(f'预计最多消耗 {expected}'), line)
+
+    def test_skipped_training_stays_after_the_hotel_in_the_default_report(self):
+        from src.tasks import DailyUnifiedTask as entry
+        config = {WEEK: True, HOTEL: True, TRAIN: True}
+        report = DailyReport.create()
+        report.modules.append(ModuleResult('extra_hotel', ModuleStatus.COMPLETED, HOTEL))
+        skipped = [ModuleResult('training', ModuleStatus.NOT_AUTHORIZED, TRAIN),
+                   ModuleResult('weekly_review', ModuleStatus.NOT_AUTHORIZED, WEEK)]
+        entry._insert_build_skips(report, skipped, config, {})
+        self.assertEqual([m.module_id for m in report.modules], ['weekly_review', 'extra_hotel', 'training'])
 
     def test_default_matches_the_real_modules(self):
         from src.tasks import DailyUnifiedTask as entry

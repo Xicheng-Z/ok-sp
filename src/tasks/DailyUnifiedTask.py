@@ -135,9 +135,9 @@ def preview(daily, config, shared, estimate):
         if key == '希尔伯特旅馆' and settings.get(hotel_special.CFG_CLAIM_REWARD) is True:
             runs = settings.get('刷取次数', 1)
             multiple = settings.get(hotel_special.CFG_REWARD_MULT, hotel_special.REWARD_MULT_SINGLE)
-            if type(runs) is int and 1 <= runs <= 99 and multiple in hotel_reward.BUTTONS:
+            if type(runs) is int and 0 <= runs <= 99 and multiple in hotel_reward.BUTTONS:
                 fee = hotel_reward.BUTTONS[multiple][0]
-                maximum = min(energy.limit, maximum + min(2 * runs, energy.limit // fee) * fee)
+                maximum = min(energy.limit, maximum + min(2 * (runs or 99), energy.limit // fee) * fee)
         elif key == '速清空闲行程':
             total += reward_budget.idle_limit(settings) * coffee_reward.COST
         elif key == '自动刷狼人':

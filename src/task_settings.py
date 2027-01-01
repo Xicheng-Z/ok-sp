@@ -259,7 +259,17 @@ def install():
                 return inline
         except Exception:
             pass  # 其他设置项仍保持原生行为
-        widget = original(form, key, value)
+        spec = (form.config_type or {}).get(key)
+        if isinstance(spec, dict) and (labels := spec.get('choice_labels')):
+            # 原生下拉框默认用同一串文字显示和写盘。只替换显示文字，仍按原值读写和展开子项。
+            from ok.ui.qt.tasks.config_editors import DropDownEditor
+            widget = DropDownEditor(form.config_description, labels.values(), form.config, key)
+            widget.options = list(labels)
+            widget.update_value()
+            if title := spec.get('title'):
+                widget.title_label.setText(title)
+        else:
+            widget = original(form, key, value)
         try:
             decorate(widget, getattr(form, 'task', None), key)
         except Exception:

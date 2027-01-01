@@ -10,7 +10,6 @@ import re
 
 from src.daily_flow import consumption_plan as cp, daily_order, roam_topup
 from src.daily_flow.contracts import ModuleResult, ModuleStatus
-from src.daily_flow.journal import _SCOPES
 from src.daily_flow.modules.gift_plan import NAMES
 from src.daily_flow.report import DailyReport
 
@@ -87,6 +86,15 @@ def missing(task, key):
 
 
 def summary(task, key):
+    if key == daily_order.EXTRAS['extra_hotel']:
+        config = task.config
+        runs = config.get('刷取次数', 1)
+        if config.get('自动领取宝箱奖励') is not True:
+            return '只打每周报酬 · 不领宝箱' + (f' · 刷 {runs} 次' if type(runs) is int and runs > 1 else '')
+        multiple = config.get('领奖倍率', '单倍领取')
+        rate = {'单倍领取': '单倍', '双倍领取': '双倍'}.get(multiple, '请检查倍率')
+        count = '刷到精力用完' if runs == 0 else f'刷 {runs} 次'
+        return f'刷宝箱领奖 · {rate} · {count}'
     need, text = _choice(task.config, key)
     return f'还差一步：{need}' if need else text
 

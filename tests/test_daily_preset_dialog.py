@@ -128,6 +128,8 @@ class ApplyTests(unittest.TestCase):
         data = plans.capture(dict(self.config, 希尔伯特旅馆=True))
         shown = dialog.review(self.task, data)
         self.assertIn('3 轮', str(shown.warnings))
+        self.other.config.update(刷取次数=0)
+        self.assertIn('刷到精力用完', str(dialog.review(self.task, data).warnings))
         self.other.config.update(刷取次数=99)
         self.assertRaises(ValueError, dialog.apply, self.task, data, shown, True)
         self.unchanged()

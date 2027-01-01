@@ -42,9 +42,11 @@ def _spending(config, others):
         if name == '速清空闲行程':
             mode = '全部可用行程' if settings.get('消耗模式') == '全部' else f"最多 {settings.get('部分领取次数')} 次"
             warnings.append(f'速清空闲行程 · {mode}，每次消耗 20 点。')
-        elif name == '希尔伯特旅馆' and settings.get('自动领取宝箱奖励'):
+        elif name == '希尔伯特旅馆' and settings.get('自动领取宝箱奖励') is True:
             mode = '四层速刷' if settings.get('四层速刷') else '完整挑战'
-            warnings.append(f"旅馆 · {mode} {settings.get('刷取次数', 1)} 轮，自动领取宝箱"
+            runs = settings.get('刷取次数', 1)
+            count = '刷到精力用完' if runs == 0 else f'{runs} 轮'
+            warnings.append(f"旅馆 · {mode} {count}，自动领取宝箱"
                             f"（{settings.get('领奖倍率')}），消耗精力。")
         elif settings.get('领取次数'):
             warnings.append(f"{name}按本机设置领取 {settings['领取次数']} 次，消耗空闲行程。")

@@ -36,8 +36,8 @@ from src.daily_flow.modules import (
 from src.daily_flow.modules.hotel_progress import HotelProgress, HotelRound
 from src.daily_flow.modules.hotel_sight import EVENT, START, DoorEyes, checkout_in_corner
 from src.daily_flow.modules.hotel_wait import (
-    DoorWait, HAND_SECONDS, HANDS_OFF, LOAD_SECONDS, MAX_PASSES, NEXT_DOOR, PAUSE_SECONDS, PauseWait,
-    TAKEN_OVER,
+    DoorWait, HAND_SECONDS, HANDS_OFF as HANDS_OFF, LOAD_SECONDS, MAX_PASSES as MAX_PASSES,
+    NEXT_DOOR, PAUSE_SECONDS, PauseWait, TAKEN_OVER as TAKEN_OVER,
 )
 from src.daily_flow.modules.hotel_walk import ARRIVED, GATE, GONE, ChestSearch, DoorWalker, walk_through, walk_to
 from src.daily_flow.ocr import keep, read_region_words as _read
@@ -290,7 +290,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
     reward_misses = 0
     reward_done = False
     reward_seen = reward_scanned = False
-    claim_on = bool(task.config.get(hotel_special.CFG_CLAIM_REWARD, False))
+    claim_on = task.config.get(hotel_special.CFG_CLAIM_REWARD) is True
     cleared_frames = 0
     leaving = None  # 已点结算页的退出，等待确认离开；值是确认后返回的说明
     leave_deadline = leave_clicked = 0.
@@ -706,8 +706,11 @@ def run_hotel(task, native, lease, journal, receipt=None):
 
     def supply():
         """补给房：先去餐桌回血（免费），再用入住招待券买东西。哪一步不成都直接去找门。"""
-        say = lambda text: task.info_set('旅馆补给', text)
-        is_open = lambda frame: hotel_shop.is_open(frame, task)
+        def say(text):
+            task.info_set('旅馆补给', text)
+
+        def is_open(frame):
+            return hotel_shop.is_open(frame, task)
 
         def use(kind, word, done, seconds):
             """走过去按 F，直到 done(画面)。滑过头没按上就再走一次。"""
@@ -768,7 +771,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
 
     def win(room):
         receipt.won.add(room)
-        if not claim_on:
+        if not claim_on and room not in receipt.claimed:
             receipt.skipped.add(room)
 
     def claim_pending():
@@ -1256,7 +1259,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 outside_frames = (outside_frames+1 if raw is None and hotel_entry.outside_run(frame, task, hit) else 0)
                 if outside_frames >= 2:
                     receipt.left = True
-                    if receipt.complete and receipt.collect_free:
+                    collect = receipt.collect_free or (receipt.stop_after_checkout and task.config.get(hotel_free.CFG_FREE, True) is True)
+                    if receipt.complete and collect:
                         note = hotel_free.collect(task, native, journal, lambda: sample()[0], guard)
                         chest = f'住宿激励已领取 {len(receipt.claimed)} 次。' if receipt.claimed else ''
                         return f'旅馆已完成，{note}。{chest}'
@@ -1715,7 +1719,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
             elif reward_move:
                 if target == 'reward_claim':
                     spent, problem = hotel_reward.claim_once(
-                        task, native, journal, lambda: sample(window_guard)[0], window_guard)
+                        task, native, journal, lambda: sample(window_guard)[0], window_guard, receipt=receipt)
                     if spent is None and hotel_reward.decline(task, native, lambda: sample(window_guard)[0], window_guard):
                         reward_done, receipt.short = True, problem
                         changed = step_time()
@@ -1725,6 +1729,9 @@ def run_hotel(task, native, lease, journal, receipt=None):
                         return stop(problem)
                     reward_done = True
                     receipt.claimed[run.room] = spent
+                    if receipt.next_short:
+                        # 5/12 已用完可花的精力时，按原路线退房，不再找末房宝箱。
+                        claim_on = False
                     changed = step_time()
                     task.info_set('旅馆奖励', f'{run.room[0]}/{run.room[1]} 住宿激励已领取，费用为 {spent} 精力')
                     continue

@@ -79,7 +79,7 @@ def first_screen():
         'TrainingTask': [tr.TARGET, GOAL, tr.ALLOW, tr.RATE, tr.energy_refill.LIMIT],
         'CoffeeTask': ['领取次数', '通关后进入下一关'],
         'VineTask': ['领取次数', '两倍速出牌'],
-        'HotelTask': [hotel.LEVEL, hotel.MODE, '旅馆自动选人', '主 C', '旅馆选牌策略'],
+        'HotelTask': ['自动领取宝箱奖励', hotel.LEVEL, hotel.MODE, '旅馆自动选人', '主 C', '旅馆选牌策略'],
         'GatherTask': ['操作方式'],
         'HerdTask': ['刷哪种材料', '打几处就停', '录一条去聚集区的路', '总超时（秒）'],
         'BountyTask': [bounty.LIMIT, bounty.WAIT, bounty.SKIP],
@@ -1127,6 +1127,24 @@ class OffscreenFormTests(unittest.TestCase):
                 form.update_config()
                 self.assertEqual(self.visible(form), shown)
                 self.assertTrue(row.title_label.text().endswith('▸'))
+
+    def test_hotel_modes_keep_saved_values_and_write_booleans(self):
+        key = '自动领取宝箱奖励'
+        for claim in (False, True):
+            saved = {key: claim, '刷取次数': 4, '领奖倍率': '双倍领取'}
+            task, form = self.form('HotelTask', saved)
+            field = form.config_widget_by_key[key]
+            self.assertEqual(field.title_label.text(), '旅馆模式')
+            self.assertEqual(field.combo_box.currentIndex(), int(claim))
+            self.assertIs(task.will_claim, claim)
+            self.assertEqual('领奖倍率' in self.visible(form), claim)
+            field.combo_box.setCurrentIndex(int(not claim))
+            self.assertEqual('刷取次数' in self.visible(form), not claim)
+            self.assertIs(task.config[key], not claim)
+            field.combo_box.setCurrentIndex(int(claim))
+            stored = json.loads(Path(self.folder, 'HotelTask.json').read_text(encoding='utf-8'))
+            self.assertIs(stored[key], claim)
+            self.assertEqual({k: stored[k] for k in saved}, saved)
 
     def test_hotel_lead_on_first_screen(self):
         task, form = self.form('HotelTask', {'旅馆自动选人': False})

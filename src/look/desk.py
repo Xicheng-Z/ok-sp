@@ -184,7 +184,6 @@ class Sheet(QWidget):
         self.raise_()
 
     def build(self):
-        from src import daily_extended_ui as extended
         from src.daily_flow import consumption_plan as cp
         if self.plan is not None:
             self.plan.hide()
@@ -1799,6 +1798,8 @@ class Desk(QWidget):
         """小窗和整页改的是同一份设置，改完把另一处也刷新。"""
         self.stage.stop()
         self.save_plan()
+        if not self.board and not self.trigger:
+            self.sub.put(summary(self.task))
         if self.sheet and self.sheet.once:
             self.prepare_once(self.sheet.once, self.sheet.tile)
         elif isinstance(self.came, Today.make):
@@ -1934,7 +1935,7 @@ class Desk(QWidget):
             return
         self.close_sheet(True)
         self.release_header()
-        d, top = self.devicePixelRatioF(), QPointF(cards.x(), cards.y() - cards.verticalScrollBar().value())
+        top = QPointF(cards.x(), cards.y() - cards.verticalScrollBar().value())
         live = seen(self.right)
         parts = []
         if live:
@@ -2302,7 +2303,7 @@ def attach(page):
     layout.addWidget(desk, 1)
     page.desk = desk
     base.communicate.task_list_updated.connect(desk.rebuild)
-    desk.watcher = watcher = Watcher(desk)
+    desk.watcher = Watcher(desk)
     QTimer.singleShot(0, desk, desk.settle)
     return True
 
