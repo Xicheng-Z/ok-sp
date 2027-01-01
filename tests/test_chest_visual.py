@@ -47,7 +47,9 @@ class VisualTests(opens.Scene):
 
     def test_not_wired(self):
         self.assertEqual(opens.NotWiredTests.mentions('chest_visual'), set())
-        self.assertEqual(opens.NotWiredTests.mentions('chest_shape'), {'chest_visual.py'})
+        self.assertEqual(opens.NotWiredTests.mentions('chest_shape'), {'chest_visual.py', 'chest_silver.py'})
+        self.assertEqual(opens.NotWiredTests.mentions('chest_silver'), {'chest_site.py'})
+        self.assertEqual(opens.NotWiredTests.mentions('chest_site'), set())
 
     def test_bad_frame_cannot_start_or_resume(self):
         frame = self.scene()[:975]
