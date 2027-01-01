@@ -545,7 +545,7 @@ class SmallWindowTest(StartHarness):
         with patch('src.start_queue.install_full_start') as install:
             self.windows.install_game_start(app)
             self.windows.install_game_start(app)
-            install.assert_called_once_with(self.ctrl)
+            install.assert_called_once_with(self.ctrl, connected_start=self.windows._connected_start)
 
     def test_waits_for_a_fighting_helper_before_resizing(self):
         """实时辅助正在操作游戏时不调整窗口；让开后照常调整，一直不让开就不运行任务。"""
@@ -868,7 +868,9 @@ class ResizeGuardTest(StartHarness):
         for moment in ('resize', 'frame'):
             with self.subTest(moment=moment):
                 desktop = self.build(SMALL, resize=FULL_HD)
-                press = lambda: setattr(self.f10, 'return_value', True)
+                def press():
+                    self.f10.return_value = True
+
                 if moment == 'resize':
                     desktop.after_resize = press
                 else:
@@ -1106,7 +1108,7 @@ class ConsecutiveFrameTest(StartHarness):
     def test_missing_frame_between_two_good_ones_restarts_the_count(self):
         for resize in self.MODES:
             with self.subTest(resize=resize):
-                desktop = self.scripted(SMALL, resize, lambda n: False if n == 2 else None)
+                self.scripted(SMALL, resize, lambda n: False if n == 2 else None)
                 self.start()
                 self.assert_two_frames_of(self.A)
                 self.assertEqual(len(self.frames), 4)

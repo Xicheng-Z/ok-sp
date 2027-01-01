@@ -1,5 +1,7 @@
 """#190 合成定位、帧和原生持键生命周期。没有游戏画面、外部地图或系统输入。"""
 from dataclasses import replace
+from math import cos, radians, sin
+from random import Random
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -10,7 +12,7 @@ from src.daily_flow.modules.exploration.route import MapResourceRef, Route, Rout
 from src.daily_flow.modules.exploration.route_recorder import SyntheticFix
 
 
-MAP = MapResourceRef('synthetic', region_id='test')
+MAP = MapResourceRef('synthetic', region_id='test', units_per_px=39.0625)
 START = (100., 100., 0.)
 
 
@@ -340,6 +342,181 @@ class StepTest(TestCase):
         with self.assertRaisesRegex(RuntimeError, '终点位置未稳定'):
             self.follow_frames(START, START, a, a, b, b, (105.9, 100, 0), (106, 100, 0))
         self.assertEqual(self.events, ['+d', '-d'] * 3)
+
+    def drive(self, path, *, yaw=0., speed=11., slide=2., noise=0., at=None, wall=lambda x, y: False, **limits):
+        """按键真的会走动：每次走 speed×秒数 再滑 slide 像素，撞墙就停。返回（结果或异常文字，松键后的各处位置）。"""
+        luck, here, spots, spans = Random(3), list(at or path.start.xy), [], []
+
+        def run(keys, duration, guard, release_when):
+            self.run_keys(keys, duration, guard, release_when)
+            spans.append(duration)
+            angle, far = radians(yaw + walk.DIRECTIONS[''.join(keys)]), speed*duration + slide
+            for _ in range(20):
+                x, y = here[0] + far/20*sin(angle), here[1] - far/20*cos(angle)
+                if wall(x, y):
+                    break
+                here[:] = x, y
+            spots.append(tuple(here))
+
+        def frame(time_out):
+            self.scene = [scene((*(n + luck.uniform(-noise, noise) for n in here), yaw))]
+            return self.capture(time_out)
+
+        self.task.executor.next_frame, self.native.run = frame, run
+        self.spans = spans
+        try:
+            return walk.walk_segment(self.task, self.native, self.lease, path, 'leg', self.tracker,
+                                     lambda f: f.view, ready=lambda: True, **limits), spots
+        except RuntimeError as error:
+            return str(error), spots
+        finally:
+            self.assertFalse(self.held)
+            self.assertLessEqual(set(spans), {.07, .12})
+
+    def test_straight_road_is_kept_at_every_camera_heading_in_both_modes(self):
+        # 路朝镜头斜后方时没有对应的键，改按后退和侧移交替走，也不能离路超过上限。
+        path = route((100, 100), (100, 80), (100, 60))
+        for foreground in (False, True):
+            if foreground:
+                self.foreground()
+            for yaw in range(0, 360, 15):
+                with self.subTest(yaw=yaw, foreground=foreground):
+                    result, spots = self.drive(path, yaw=yaw, slide=1., foreground=foreground)
+                    self.assertIsInstance(result, walk.Arrival, result)
+                    self.assertLess(max(abs(x-100) for x, _ in spots), walk.MAX_DRIFT)
+
+    def test_square_corner_is_not_cut(self):
+        path = route((100, 100), (100, 84), (116, 84))
+        for yaw in range(0, 360, 45):
+            with self.subTest(yaw=yaw):
+                result, spots = self.drive(path, yaw=yaw, slide=1., noise=.1)
+                self.assertIsInstance(result, walk.Arrival, result)
+                self.assertLess(max(min(walk._deviation((100, 100), (100, 84), p),
+                                        walk._deviation((100, 84), (116, 84), p)) for p in spots), walk.MAX_DRIFT)
+
+    def test_passing_a_waypoint_by_a_little_goes_on_along_the_next_leg(self):
+        """走过路标不到 4 像素、又在下一段 2 像素以内，接着走下一段。原来会往回走，以「往返」或「偏离」停下。"""
+        straight = route((100, 100), (108, 100), (120, 100))
+        poses = [(x, 100, 0) for x in (100, 105.5, 110.5, 114, 118.5)]
+        self.assertEqual(self.follow(*poses, path=straight).steps, 4)
+        corner = route((100, 100), (100, 88), (112, 88))
+        self.assertEqual(self.follow((100, 100, 20), (100, 94, 20), (102.5, 87.5, 20), (107, 88, 20), (111, 88, 20),
+                                     path=corner).steps, 4)
+        self.setUp()
+        with self.assertRaisesRegex(RuntimeError, '偏离'):    # 离已核实的路超过 3 像素仍停
+            self.follow((100, 100, 0), (100, 94, 0), (100, 90.5, 0), (100, 84.8, 0), path=corner)
+        self.assertFalse(self.held)
+
+    def test_start_anywhere_inside_the_radius_is_accepted(self):
+        for x, y in ((98.1, 100), (101.9, 100), (100, 101.9), (100, 98.1)):
+            with self.subTest(at=(x, y)):
+                result, _ = self.drive(route((100, 100), (100, 84)), at=(x, y), slide=1.)
+                self.assertIsInstance(result, walk.Arrival, result)
+
+    def test_loop_back_to_the_start_is_walked_in_order(self):
+        path = route((100, 100), (100, 88), (112, 88), (112, 100), (101, 100))
+        result, spots = self.drive(path, slide=1.)
+        self.assertIsInstance(result, walk.Arrival, result)
+        self.assertTrue(any(x > 109 and y < 91 for x, y in spots))
+
+    def test_road_centre_and_not_the_far_waypoint_chooses_the_key(self):
+        # 离路 2 像素。直接瞄远处路标仍会按 W，导航先往路中间靠。
+        self.follow_frames(START, START, *[(102, 94, 0)]*2, *[(100, 88, 0)]*2, *[(100, 82, 0)]*2, (100, 80, 0),
+                           (100, 80, 0), path=route((100, 100), (100, 80)))
+        self.assertEqual(self.events[:4], ['+w', '-w', '+w', '+a'])
+
+    def test_wall_stops_after_two_steps(self):
+        for middle in ((), ((100, 90),)):
+            with self.subTest(middle=middle):
+                result, spots = self.drive(route((100, 100), *middle, (100, 80)), wall=lambda x, y: y < 99.9)
+                self.assertRegex(result, '连续两步未接近路标')
+                self.assertEqual(len(spots), 2)
+
+    def test_small_steps_are_counted_again_after_a_waypoint(self):
+        result = self.follow(START, (105.7, 100, 0), (106.1, 100, 0), (106.5, 100, 0), (111, 100, 0), (116, 100, 0),
+                             path=route((100, 100), (108, 100), (116, 100)))
+        self.assertEqual(result.steps, 5)
+
+    def test_slow_second_frame_does_not_spoil_the_starting_pair(self):
+        # 起步两张隔了 0.35 秒，认第二张又花 0.2 秒。第二张仍有效，照常出发。
+        capture, observe = self.task.executor.next_frame, self.tracker.observe
+
+        def slow_capture(time_out):
+            self.now += .3 if len(self.scene) == 3 else 0
+            return capture(time_out)
+
+        def slow_observe(*args, **kwargs):
+            fix = observe(*args, **kwargs)
+            self.now += .2 if len(self.scene) == 2 else 0
+            return fix
+
+        self.task.executor.next_frame, self.tracker.observe = slow_capture, slow_observe
+        self.assertEqual(self.follow(START, (108, 100, 0)).steps, 1)
+
+    def test_sliding_along_a_wall_is_blocked_even_when_the_goal_gets_nearer(self):
+        # 按右前，只沿墙往右滑 0.6 像素。离路标近了 0.5 以上，原来的判据不算受阻。
+        poses = [(100 + .6*i, 100, 0) for i in range(6)]
+        with self.assertRaisesRegex(RuntimeError, '路段受阻'):
+            self.follow(*poses, path=route((100, 100), (112, 94.8)))
+        self.assertEqual(self.events, ['+w', '+d', '-d', '-w']*2)
+
+    def test_long_press_only_when_far_and_in_the_middle(self):
+        self.drive(route((100, 100), (100, 80)))
+        self.assertEqual((self.spans[0], self.spans[-1]), (.12, .07))
+        self.drive(route((100, 100), (100, 95)))
+        self.assertEqual(set(self.spans), {.07})
+        # 偏在一侧时导航给的步子短，离路标再远也只短按。
+        self.drive(route((100, 100), (100, 80)), at=(101.9, 100))
+        self.assertEqual(self.spans[0], .07)
+
+    def test_reversed_motion_stops_after_one_step(self):
+        result, spots = self.drive(route((100, 100), (100, 80)), speed=-11., slide=-1.)
+        self.assertRegex(result, '位移与按键方向不符')
+        self.assertEqual(len(spots), 1)
+
+    def test_takeover_and_f10_during_a_decision_never_press(self):
+        decide = walk.Nav.decide
+        for reason, stop in (('焦点', lambda: setattr(self, 'front', self.native.target)),
+                             ('F10', lambda: setattr(self.task, '_f10_run', self.task.start_time))):
+            with self.subTest(reason=reason):
+                self.front, self.task.start_time = 222, object()
+
+                def during(nav, *args, _stop=stop, **kwargs):
+                    said = decide(nav, *args, **kwargs)
+                    _stop()
+                    return said
+
+                with patch.object(walk.Nav, 'decide', during), self.assertRaisesRegex(RuntimeError, reason):
+                    self.follow(START)
+                self.assertEqual(self.events, [])
+
+    def test_slow_decision_cannot_use_an_expired_fix(self):
+        decide = walk.Nav.decide
+
+        def slow(nav, *args, **kwargs):
+            said = decide(nav, *args, **kwargs)
+            self.now += .3
+            return said
+
+        with patch.object(walk.Nav, 'decide', slow), self.assertRaisesRegex(RuntimeError, '定位'):
+            self.follow(START)
+        self.assertEqual(self.events, [])
+
+    def test_navigation_result_or_unconfirmed_position_stops_with_a_reason(self):
+        path = route((100, 100), (108, 100), (116, 100))
+        for said, reason in ((walk.Result(walk.BLOCKED, '走不通', (), None), '路段受阻，已停止探索：走不通'),
+                             (walk.Result('lost', '定位跳变', (), None), '导航中止，已停止探索：定位跳变'),
+                             (walk.LOOK, '导航未能确认位置')):
+            with self.subTest(said=said), patch.object(walk.Nav, 'decide', return_value=said):
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    self.follow(START, path=path)
+        self.assertEqual(self.events, [])
+
+    def test_route_without_scale_is_refused_before_any_frame(self):
+        plain = replace(route((100, 100), (108, 100)), resource=replace(MAP, units_per_px=None))
+        with self.assertRaisesRegex(ValueError, '比例'):
+            self.follow(START, path=plain)
+        self.assertEqual((self.events, len(self.scene)), ([], 2))
 
     def test_loss_waits_for_relock_without_moving_on_candidate(self):
         result = self.follow(START, None, (104, 100, 0), (108, 100, 0))

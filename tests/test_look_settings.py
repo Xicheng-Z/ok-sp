@@ -75,6 +75,55 @@ class SettingsCase(unittest.TestCase):
 
 
 class SettingsLookTests(SettingsCase):
+    def test_advanced_groups_share_original_settings_and_show_limits(self):
+        from types import SimpleNamespace
+        from ok import ConfigOption, og
+        from ok.ui.qt.kit import Label
+        from ok.util.GlobalConfig import GlobalConfig
+        from src import combat_preferences as prefs, task_settings
+        from src.daily_flow import reward_budget as budget
+        from src.look.advanced import Advanced, Group
+        from src.look.desk_meta import TIME
+        from src.task_registry import MAP_ACCESS
+
+        store = GlobalConfig([
+            ConfigOption(task_settings.COMBAT_SECTION, prefs.DEFAULTS.copy(), config_type={}),
+            ConfigOption(task_settings.MAP_SECTION, {MAP_ACCESS: []}, config_type={
+                MAP_ACCESS: {'type': 'multi_selection', 'options': ['自动悬赏']}}),
+        ])
+        daily = type('DailyUnifiedTask', (), {})()
+        daily.default_config = {**budget.DEFAULTS, TIME: 900, '保存执行报告': True}
+        daily.config, daily.config_type = daily.default_config.copy(), budget.CONFIG_TYPE
+        og.executor.global_config = store
+        og.executor.get_all_tasks.return_value = [daily]
+        page = Advanced(SimpleNamespace(dock=SimpleNamespace(desk=lambda: None)))
+        self.addCleanup(page.deleteLater)
+        page.resize(740, 720)
+        page.show()
+        self.app.processEvents()
+        self.assertIsNone(page.tabs)
+        body = page.scroll.widget()
+        self.assertEqual([label.text() for label in body.findChildren(Label) if label.property('role') == 'section'],
+                         ['玩法与资源', '运行与控制'])
+        play, run = body.findChildren(Group)
+        self.assertLess(play.geometry().bottom(), run.y())
+        self.assertEqual([f.key for f in play.fields], [prefs.ATTACK, prefs.LOCK_ONCE, prefs.SINGLE, prefs.RESTORE,
+                                                      '跨任务共享预算'])
+        self.assertEqual([f.name for f in run.fields], ['一键日常最长运行时间', '一键日常保存执行报告', '允许自动锁定小地图视角'])
+        self.assertEqual(run.fields[-1].key, '允许自动修改小地图锁定')
+        switch = play.fields[-1]
+        self.assertEqual(switch.name, '日常合算总精力')
+        self.assertIn('所有玩法合起来最多花这么多；具体哪项花精力，仍在各自卡片里开', switch.text)
+        self.assertIn('0', switch.text)
+        switch.control.click()
+        self.app.processEvents()
+        self.assertIs(daily.config['跨任务共享预算'], True)
+        self.assertNotIn('日常合算总精力', daily.config)
+        play, run = page.scroll.widget().findChildren(Group)
+        self.assertEqual([f.key for f in play.fields[-4:]], list(budget.MAXIMUM))
+        run.fields[-1].control.changed.emit(['自动悬赏'])
+        self.assertEqual(store.get_config(task_settings.MAP_SECTION)[MAP_ACCESS], ['自动悬赏'])
+
     def go(self, n):
         """从别处跳到第 n 组设置。"""
         self.page.scroll_to(self.page.anchors[n].target)

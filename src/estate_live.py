@@ -650,6 +650,9 @@ class LiveInput(PynputInteraction):
             if not self.is_background and refresh and not self._no_steal_focus:
                 self._wait_initial_foreground()
             self.check()
+            # Pynput 不会自动登记。检查通过后，取帧时才能找到当前任务的输入驱动。
+            if self not in window.visible_monitors:
+                window.visible_monitors.append(self)
         except BaseException:
             # 构造未成功时，调用方拿不到实例来撤销注册。
             monitors = getattr(window, 'visible_monitors', ())
@@ -778,6 +781,9 @@ class LiveInput(PynputInteraction):
             logging.getLogger('ok').warning('WindowPos 结束时未能归位：%s', error)
         finally:
             self._remove_monitors()
+
+    def on_visible(self, visible: bool) -> None:
+        """接收 OK 的窗口可见性通知。前台状态在输入前实时核对，PostMessage 单独接收通知。"""
 
     def on_destroy(self):
         if getattr(self, '_center_on_destroy', False) is True:

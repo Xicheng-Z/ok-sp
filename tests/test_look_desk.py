@@ -2319,17 +2319,83 @@ class DeskTests(unittest.TestCase):
         self.daily.executor.get_all_tasks = lambda: list(tasks.values())
         groups = list(sections('通用', tasks))
         titles = [title for title, _, _ in groups]
-        self.assertEqual(titles, [
-            '自动战斗 · 不影响打轴',
-            '一键日常 · 全局运行',
-            '小地图 · 仅勾选的任务可以改为锁定玩家视角',
-        ])
+        self.assertEqual(list(dict.fromkeys(titles)), ['玩法与资源', '运行与控制'])
         page = Advanced(self.win)
         self.addCleanup(page.deleteLater)
         self.assertIsNone(page.tabs)
         page.open()
         self.assertNotIn(self.hotel, [t for _, t, _ in groups])
         self.assertTrue(task_advanced_keys(self.hotel))
+
+    def test_folded_rules_shorten_and_refresh_after_edits(self):
+        from src.look.controls import wide
+
+        self.hotel.config.update({'旅馆智能选卡': True, '自动刷新三选一': True,
+                                  '四层速刷': True, '自动点会员特权': True})
+        self.pick(self.hotel)
+        clock.settle()
+        body = self.desk.cards.body
+        toggle = body.advanced_toggle
+        self.assertEqual(toggle.summary_parts(500), [('自动刷牌（花 20 招待券）', True), ('四层速刷', False)])
+        self.assertEqual(toggle.summary_parts(wide('自动刷牌 · 四层速刷', 12.5)), [('自动刷牌', True), ('四层速刷', False)])
+        self.assertEqual(toggle.summary_parts(wide('自动刷牌', 12.5)), [('自动刷牌', True)])
+        toggle.click()
+        for key in ('旅馆智能选卡', '自动点会员特权', '四层速刷'):
+            next(f for f in body.advanced_fields if f.key == key).control.click()
+        toggle.click()
+        clock.settle()
+        self.assertTrue(self.hotel.config['自动刷新三选一'])
+        self.assertEqual(toggle.summary_parts(500), [('共 14 项', False)])
+
+    def test_daily_card_cues_follow_hover_and_keyboard_focus(self):
+        from PySide6.QtCore import Qt
+        b = self.desk.board
+        mail = next(t for t in b.tiles if t.key == '邮件')
+        train = next(t for t in b.tiles if t.key == '自动历练')
+        b.hover(None)
+        self.assertEqual(mail.open_hint(), '')
+        b.hover(mail.rect().center())
+        self.assertEqual(mail.open_hint(), '小窗')
+        b.hover(train.rect().center())
+        self.assertEqual(train.open_hint(), '整页')
+        b.hover(None)
+        b.setFocus(Qt.TabFocusReason)
+        self.key(b, Qt.Key_Right)
+        self.assertTrue(b.hasFocus())
+        self.assertEqual(b.focus.open_hint(), '整页' if b.focus.full_page() else '小窗')
+        b.clearFocus()
+        self.assertEqual(b.focus.open_hint(), '')
+        self.desk.clear_plan()
+        clock.settle()
+        # 清空后还会显示单跑按钮，点箭头旁的提示不能启动任务。
+        point = mail.rect().center()
+        point.setX(mail.rect().right() - 46)
+        b.hover(point)
+        self.assertEqual(mail.open_hint(), '小窗')
+        self.assertEqual(b.zone(mail, point), 'set')
+        self.click(b, point)
+        clock.settle()
+        self.assertIs(self.desk.sheet.tile, mail)
+
+    def test_more_scrolls_only_when_advanced_header_is_out_of_view(self):
+        b = self.full_board()
+        tile = next(t for t in b.tiles if t.key == '红藤秘弈')
+        for height, scroll in ((720, False), (255, True)):
+            with self.subTest(height=height):
+                self.size_window(1060, height)
+                b.open(tile)
+                clock.settle()
+                self.desk.sheet.all.clicked.emit()
+                clock.settle()
+                cards = self.desk.cards
+                header = cards.body.advanced_toggle
+                self.assertTrue(cards.body.advanced_open)
+                self.assertGreater(cards.bar.maximum(), 0)
+                self.assertEqual(cards.offset > 0, scroll)
+                self.assertGreaterEqual(header.y(), cards.offset)
+                self.assertLessEqual(header.y() + header.height(), cards.offset + cards.viewport().height())
+                self.desk.fold()
+                clock.settle()
 
     def test_task_page_advanced_section_collapsed_by_default_and_dynamic(self):
         from src.tasks.ActivityTask import CoffeeTask
