@@ -694,7 +694,7 @@ def header(win):
     line.setSpacing(9)
     pill, live, launch = bar.connection_pill, bar.cancel_task_button, bar.executor_button
     pill.shown, pill.pending, pill.changed = ('正在连接', ''), None, monotonic()
-    bar.popover.connection_pill = pill
+    install_connection_edit(bar)
     bar.connection_error = None
 
     def notice(message, title=None, error=False, *_):
@@ -858,10 +858,55 @@ def show_connection(pill, result, now):
     return pill.pending != pill.shown or name == '正在连接'
 
 
+def install_connection_edit(bar):
+    """没有实时辅助时顶栏会隐藏暂停按钮，连接面板仍需提供修改入口。"""
+    from ok import og
+    from ok.ui.qt.kit.buttons import Button
+
+    panel = bar.popover
+    panel.run_bar = bar
+    button = panel.pause_edit = Button('暂停并修改', 'pause', size='small')
+    button.setToolTip('暂停助手后可修改游戏窗口、截图方式和交互方式')
+    row = panel.layout().itemAt(0).layout()
+    row.insertWidget(row.count() - 1, button)
+
+    def pause():
+        # 面板打开后可能有定时任务入队。只暂停，不触发启动或取消。
+        if not og.executor.paused and not connection_busy(bar):
+            og.executor.pause()
+        panel_status(panel)
+
+    def opened(_, event):
+        if event.type() == QEvent.Show:
+            # 窗口租约释放没有界面事件，打开期间沿用运行条的定时刷新。
+            bar.timer.start()
+
+    button.clicked.connect(pause)
+    watch(panel, opened)
+
+
+def connection_busy(bar):
+    from ok import og
+    from src.start_queue import busy
+    controller = getattr(og.app, 'start_controller', None)
+    return (bar._starting or getattr(controller, 'starting', False)
+            or og.executor.exclusive_owner is not None or busy(og.executor))
+
+
 def panel_status(panel):
-    if pill := getattr(panel, 'connection_pill', None):
-        panel.status_pill.setText(pill.shown[0])
-        panel.status_pill.set_tone('success' if pill.connected else 'neutral')
+    from ok import og
+    if not (bar := getattr(panel, 'run_bar', None)):
+        return
+    pill = bar.connection_pill
+    panel.status_pill.setText(pill.shown[0])
+    panel.status_pill.set_tone('success' if pill.connected else 'neutral')
+    busy = connection_busy(bar)
+    paused = og.executor.paused
+    panel.pause_edit.setVisible(busy or not paused)
+    panel.pause_edit.setEnabled(not busy)
+    panel.pause_edit.setText('空闲后可修改' if busy else '暂停并修改')
+    for widget in (panel.window_combo, panel.capture_group, panel.interaction_group):
+        widget.setEnabled(paused and not busy)
 
 
 def status(bar):
@@ -888,12 +933,13 @@ def status(bar):
     button.set_variant('secondary')
     button.set_icon(None)
     button.set_hint('')
-    if state.button == 'start' and og.config.get('game_name'):
+    assisting = live_on(og.executor)
+    if state.button == 'start' and og.config.get('game_name') and not (assisting and og.executor.connected()):
         button.setText('启动' + og.config['gui_title' if pill.connected else 'game_name'])
     else:
         button.setText(state.button_text.replace('启动 ', '启动'))
     # 连上了游戏、又没有开着的实时辅助，点它什么也不会发生，先收起来。
-    idle = state.button in ('start', 'pause') and pill.connected and not live_on(og.executor)
+    idle = state.button in ('start', 'pause') and pill.connected and not assisting
     button.setVisible(task is None and not idle)
     bar.message_label.setToolTip(state.message)
     if result[0] == '正在连接':
@@ -910,7 +956,7 @@ def status(bar):
     # 框架刷新时先显示图标和标签，整排立刻被撑宽；上面藏掉以后要等下一轮才收回。这里一次排好，不让它闪一下。
     for box in (pill, button, bar):
         box.layout().activate()
-    if (task or pending) and bar.isVisible() and not bar.window().isMinimized():
+    if (task or pending or bar.popover.isVisible()) and bar.isVisible() and not bar.window().isMinimized():
         if not bar.timer.isActive():
             bar.timer.start()
     else:
