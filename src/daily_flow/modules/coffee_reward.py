@@ -300,7 +300,7 @@ def claim_once(task, native, lease, journal, read, guard, budget, *, retry=None)
         previous = None
         detail = ''
         epoch = recoveries()
-        for after in receipt_frames(task, observe, monotonic, .15):
+        for after in receipt_frames(task, observe, monotonic, .15, retry=retry):
             if retry.count or epoch != recoveries():
                 previous, epoch = None, recoveries()
             if verified(before, after):

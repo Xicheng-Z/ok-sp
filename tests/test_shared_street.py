@@ -75,6 +75,29 @@ class SharedStreetTests(sim.Records):
         self.assertEqual(self.budget.spent, 20)
         self.assertFalse(self.pending.has_pending())
 
+    def test_reconnect_between_city_balances_requires_a_new_pair(self):
+        from src.daily_flow import reconnect
+        self.addCleanup(reconnect._recoveries.reset, reconnect._recoveries.set(0))
+        self.street.silent = True
+        balance = sim.street_ui.balance
+        readings = 0
+
+        def read(frame, task, area=None):
+            nonlocal readings
+            if frame.page == 'city' and area is None:
+                readings += 1
+                if readings == 2:
+                    self.street.sleep(40)
+                    reconnect.recovered()
+            return balance(frame, task, area)
+
+        with patch.object(sim.street_ui, 'balance', read):
+            self.claim()
+        self.assertEqual(readings, 3)
+        self.assertEqual(self.street.log.count('claim'), 1)
+        self.assertEqual((self.run_hunt.claimed, self.budget.spent), ([20], 20))
+        self.assertFalse(self.pending.has_pending() or self.budget.pending)
+
     def simulate_recovery(self):
         self.street.silent = True
         original = self.street.on_claim

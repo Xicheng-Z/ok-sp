@@ -366,8 +366,8 @@ class ReserveRunTests(unittest.TestCase):
         # 「历练有效场数」与独立入口「本轮核对场数」都按 receipt.verified 计，应为 1，不重复计数。
         cases = (
             ('verified_not_exited', lambda r: r.verified and not r.exited, 1, 1, False),
-            # 点击前失效：未点击；点击后、核验前失效：回执不明。两者都保留待核记录，计 0。
-            ('submitted_not_clicked', lambda r: r.submitted and not r.verified, 0, 0, True),
+            # 确认未按下时撤回记录，已点击但未核验时保留待核记录。两者都计 0 场。
+            ('submitted_not_clicked', lambda r: r.submitted and not r.verified, 0, 0, False),
             ('clicked_not_verified', lambda r: 'training_confirm' in self.moves and not r.verified, 0, 1, True),
             ('after_exit', lambda r: r.exited, 1, 1, False),
         )

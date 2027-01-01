@@ -254,6 +254,27 @@ class CoffeeClaimTest(unittest.TestCase):
         self.assertIn('扣减不符', str(self.task.info_set.call_args_list))
         self.assertFalse(self.journal.has_pending())
 
+    def test_window_wait_during_receipt_needs_two_new_paid_frames(self):
+        from src.daily_flow.modules import coffee_reward
+        from src.daily_flow.window_retry import INTERRUPTIONS, WindowRetry, WindowTemporarilyBlocked
+        self.addCleanup(INTERRUPTIONS.clear)
+        now = 0.
+
+        def advance(seconds):
+            nonlocal now
+            now += seconds
+
+        self.task.sleep = advance
+        retry = WindowRetry(self.task, clock=lambda: now)
+        blocked = WindowTemporarilyBlocked('窗口失焦')
+        blocked.probe = lambda: '失焦' if now < 40 else None
+        read = Mock(side_effect=[self.ready]*3 + [self.paid, blocked, self.paid, self.paid])
+        with patch.object(coffee_reward, 'monotonic', lambda: now):
+            cost = self.claim(self.task, self.native, self.lease, self.journal, read, self.guard, 20, retry=retry)
+        self.assertEqual((cost, read.call_count), (20, 7))
+        self.native.click_client.assert_called_once()
+        self.assertFalse(self.journal.has_pending())
+
     def test_multiple_claims_need_a_new_ready_screen_and_budget(self):
         self.task.config = {'领取次数': 2, '自动领取咖啡奖励': False, '本轮空闲行程上限': 0}
         self.assertEqual(self.run_claim(*([self.ready]*3), self.paid, self.paid, budget=40), 20)

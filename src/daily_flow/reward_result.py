@@ -1,6 +1,8 @@
 """领奖阶段与已核验的消耗点数。是否提交、如何确认到账由各玩法判断。"""
 from contextlib import contextmanager
 
+from src.daily_flow.reconnect import recoveries
+
 NOT_SUBMITTED, PENDING, VERIFIED = '未提交', '已提交未确认', '已核验'
 
 
@@ -16,19 +18,30 @@ class ReceiptTimeout(RuntimeError):
         self.shares = shares
 
 
-def receipt_frames(task, read, clock, interval, *, deadline=None):
-    """只读复核同一笔，取帧时间也计入上限。异常时钟或 sleep 提早返回另有次数兜底。"""
+def receipt_frames(task, read, clock, interval, *, deadline=None, retry=None):
+    """只读复核同一笔。正常取帧计时，恢复后用 None 隔开中断前后的读数。"""
     if deadline is None:
         deadline = clock() + RECEIPT_SECONDS
-    for _ in range(int(RECEIPT_SECONDS / interval) + 1):
+    # 即使最后一次读帧才恢复，也给两次新读数留出次数；时钟异常时仍有上限。
+    for _ in range(int(RECEIPT_SECONDS / interval) + 3):
         remaining = deadline - clock()
         if remaining <= 0:
             return
         task.sleep(min(interval, remaining))
-        if clock() >= deadline:
+        started = clock()
+        if started >= deadline:
             return
+        epoch = recoveries()
+        waited = retry.waited if retry is not None else 0.
         after = read()
-        if clock() > deadline:
+        finished = clock()
+        if recoveries() > epoch or retry is not None and (retry.count or retry.waited > waited):
+            # 只补当前时钟实际走过的时间，避免重复补回已扣除的断线时间。
+            # 中断帧可能无效，至少留两次轮询和取帧的时间，不重开整个复核窗口。
+            deadline = max(deadline + finished - started, finished + 3 * interval)
+            if after is not None:
+                yield None
+        if finished > deadline:
             return
         yield after
 

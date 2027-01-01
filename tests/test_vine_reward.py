@@ -137,6 +137,36 @@ class VineRewardTest(unittest.TestCase):
             self.assertGreater(now[0], 2.5)
             self.native.click_client.assert_called_once()
 
+    def test_reconnect_near_deadline_allows_two_new_receipt_frames(self):
+        from src.daily_flow import reconnect
+        from src.daily_flow.modules import vine_reward as vine
+        self.addCleanup(reconnect._recoveries.reset, reconnect._recoveries.set(0))
+        now, receipts = 0., 0
+
+        def advance(seconds):
+            nonlocal now
+            now += seconds
+
+        def read(**_):
+            nonlocal receipts
+            if not self.native.click_client.called:
+                return self.before
+            receipts += 1
+            if receipts == 1:
+                advance(9.75)
+            if receipts == 2:
+                advance(40)
+                reconnect.recovered()
+                return None
+            return self.after
+
+        self.task.sleep = advance
+        with patch.object(vine, 'monotonic', lambda: now):
+            self.assertEqual(claim_once(self.task, self.native, self.lease, self.journal, read, self.guard, 5), 5)
+        self.assertEqual(receipts, 4)
+        self.native.click_client.assert_called_once()
+        self.assertFalse(self.journal.has_pending())
+
     def test_slow_recognition_cannot_confirm_a_frame_after_the_deadline(self):
         from src.daily_flow.modules import vine_reward as vine
         now, reads = [0.], []

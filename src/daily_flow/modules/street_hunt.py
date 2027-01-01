@@ -1042,7 +1042,7 @@ class HuntRun(BountyRun):
                         return balance
 
                 previous = None
-                for after in receipt_frames(task, matching, monotonic, .1, deadline=deadline):
+                for after in receipt_frames(task, matching, monotonic, .1, deadline=deadline, retry=self.reading):
                     if after and after == previous and not self.reading.count and not self.gate.resumed:
                         break
                     previous = after

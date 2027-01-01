@@ -197,7 +197,6 @@ def _next_nearby_ok(boxes, label):
 
 
 def run_activity(task, native, lease, journal, mode, player_cls, templates):
-    task.missed_reward = ''
     try:
         result = _play(task, native, lease, journal, mode, player_cls, templates)
         return f'{task.missed_reward}。{result}' if task.missed_reward else result
@@ -225,6 +224,7 @@ def run_activity(task, native, lease, journal, mode, player_cls, templates):
 
 def _play(task, native, lease, journal, mode, player_cls, templates):
     activity = ACTIVITIES[mode]
+    task.missed_reward = ''
     idle_clear = mode == 'coffee' and getattr(task, 'idle_clear', False) is True
     started = monotonic()
     time_limit = int(task.config['总超时（秒）'])
