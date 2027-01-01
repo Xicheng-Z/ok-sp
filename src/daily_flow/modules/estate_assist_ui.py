@@ -2,6 +2,7 @@
 
 坐标为 1920×1080，取自 4K 实录（未入库）。"""
 from dataclasses import dataclass, field
+from itertools import permutations
 import re
 from typing import Any
 from unicodedata import normalize
@@ -170,7 +171,10 @@ def overview(frame, task):
     names, buttons, rows = _read(frame, task, NAMES_AREA), _read(frame, task, BUTTONS_AREA), []
     for i in range(ROWS):
         down = round(ROW_STEP*i)
-        at = lambda texts, y: _join_x(item for item in texts if abs(item[1][1] - y - down) < 20)
+
+        def at(texts, y):
+            return _join_x(item for item in texts if abs(item[1][1] - y - down) < 20)
+
         if name := at(names, NAME_Y):
             faces = tuple(patch for x, y in ROW_FACES if _textured(patch := _cut(frame, x, y + down)))
             rows.append(Row(name, at(buttons, BUTTON_Y).strip(_BUTTON_BARS),
@@ -180,9 +184,47 @@ def overview(frame, task):
 
 
 def running(view, done):
-    """协助报告里的这些人是不是又在同一处地产计时。同一个地名在两页上可能读得不一样，用第一件奖励认地产。"""
-    return any(row.state == RUNNING and alike(row.reward, done.reward) and same_team(row.faces, done.faces)
-               for row in view.rows)
+    """核对单处协助。多处同时完成时必须整份报告一起核对。"""
+    return match_running(view, (done,))[0]
+
+
+def match_running(view: Overview, reports: tuple[Done, ...]) -> tuple[bool, str]:
+    """逐处核对原队伍是否在计时，返回能否一一对应和本帧的核对详情。"""
+    active = [i for i, row in enumerate(view.rows) if row.state == RUNNING]
+    names = [row.name for row in view.rows]
+    reported = [item.name for item in reports]
+    choices, problems = [], []
+    by_reward = by_name = 0
+    for number, item in enumerate(reports, 1):
+        rewards = [i for i in active if item.reward is not None and view.rows[i].reward is not None
+                   and alike(view.rows[i].reward, item.reward)]
+        matches = [i for i in rewards if same_team(view.rows[i].faces, item.faces)]
+        if matches:
+            by_reward += 1
+            choices.append(matches)
+            continue
+
+        # 两页可能把同一地名读成不同的字。只在两边全表都唯一且完全同名时补核。
+        reason = '奖励吻合、头像不符' if rewards else '奖励不符、地名未能唯一对应'
+        if item.name and item.name.strip() and names.count(item.name) == reported.count(item.name) == 1:
+            index = names.index(item.name)
+            if index not in active:
+                reason = '同名行未确认计时'
+            elif index not in rewards and same_team(view.rows[index].faces, item.faces):
+                by_name += 1
+                choices.append([index])
+                continue
+            elif not rewards:
+                reason = '奖励不符、同名行头像不符'
+        problems.append(f'报告第{number}处{reason}')
+
+    # 总览最多四行，试完所有排法也只有 24 种，避免先匹配的报告占掉别处唯一能用的行。
+    if not problems:
+        orders = permutations(active, len(reports))
+        if not any(all(i in options for i, options in zip(order, choices)) for order in orders):
+            problems.append('报告与计时行无法一一对应')
+    detail = f'奖励和头像均吻合 {by_reward} 处，地名和头像补核 {by_name} 处'
+    return bool(reports) and not problems, '；'.join([detail, *problems])
 
 
 def report(frame, task):
