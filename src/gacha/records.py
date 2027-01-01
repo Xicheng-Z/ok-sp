@@ -50,13 +50,19 @@ class Store:
         path = self._path(uid)
         self.folder.mkdir(parents=True, exist_ok=True)
         try:
-            with path.open('x', encoding='utf-8') as stream:
-                json.dump({'uid': path.stem, 'savedAt': 0, 'pulls': []}, stream, separators=(',', ':'))
-                stream.flush()
-                os.fsync(stream.fileno())
+            stream = path.open('x', encoding='utf-8')
         except FileExistsError:
             if not path.is_file():
                 raise
+            return path.stem
+        try:
+            with stream:
+                json.dump({'uid': path.stem, 'savedAt': 0, 'pulls': []}, stream, separators=(',', ':'))
+                stream.flush()
+                os.fsync(stream.fileno())
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
         return path.stem
 
     @unnamed('damaged')
