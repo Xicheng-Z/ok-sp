@@ -3,7 +3,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from src.daily_flow.journal import ActionJournal
 
@@ -111,7 +111,8 @@ class CoffeeExtraTest(unittest.TestCase):
         self.assertIsNone(read(('240/300',),('获得道具',),('2000',)))
         after=read(('240/300',),('获得道具',),('20000',))
         self.assertTrue(self.reward.verified(before,after))
-        self.assertFalse(self.reward.verified(before,replace(after,energy=241)))
+        for delta in (0, 1, 2, -1):
+            self.assertEqual(self.reward.verified(before, replace(after, energy=240+delta)), delta in (0, 1))
         self.assertFalse(self.reward.verified(before,replace(after,amount=0)))
         self.assertFalse(self.reward.verified(after,after))
 
@@ -231,9 +232,48 @@ class CoffeeClaimTest(unittest.TestCase):
         self.native.click_client.assert_not_called()
         self.assertEqual(self.run_claim(before, before, before, after, after), 20)
         self.assertEqual(str(self.task._coffee_last_energy), '385/350')
+        wrong = replace(after, cap=300)
+        self.assertEqual(self.run_claim(before, before, before, wrong, after, after), 20)
+        self.assertFalse(self.journal.has_pending())
+        self.native.click_client.reset_mock()
         with self.assertRaisesRegex(RuntimeError, '结果不明'):
-            self.run_claim(before, before, before, replace(after, cap=300), after, after)
+            self.run_claim(before, before, before, after, wrong, after)
         self.assertTrue(self.journal.has_pending())
+        self.assertIn('上限', self.journal.current.uncertain)
+        self.native.click_client.assert_called_once()
+
+    def test_delayed_payment_logs_last_mismatch_and_needs_a_matching_pair(self):
+        from src.daily_flow.modules import coffee_reward
+        now = [0.]
+        self.task.sleep = lambda seconds: now.__setitem__(0, now[0]+seconds)
+        with patch.object(coffee_reward, 'monotonic', lambda: now[0]):
+            self.assertEqual(self.run_claim(*[self.ready]*3, *[replace(self.paid, amount=4000)]*26,
+                                            self.paid, replace(self.paid, energy=242), self.paid, self.paid), 20)
+        self.assertAlmostEqual(now[0], .12 + 30*.15)
+        self.native.click_client.assert_called_once()
+        self.assertIn('扣减不符', str(self.task.info_set.call_args_list))
+        self.assertFalse(self.journal.has_pending())
+
+    def test_window_wait_during_receipt_needs_two_new_paid_frames(self):
+        from src.daily_flow.modules import coffee_reward
+        from src.daily_flow.window_retry import INTERRUPTIONS, WindowRetry, WindowTemporarilyBlocked
+        self.addCleanup(INTERRUPTIONS.clear)
+        now = 0.
+
+        def advance(seconds):
+            nonlocal now
+            now += seconds
+
+        self.task.sleep = advance
+        retry = WindowRetry(self.task, clock=lambda: now)
+        blocked = WindowTemporarilyBlocked('窗口失焦')
+        blocked.probe = lambda: '失焦' if now < 40 else None
+        read = Mock(side_effect=[self.ready]*3 + [self.paid, blocked, self.paid, self.paid])
+        with patch.object(coffee_reward, 'monotonic', lambda: now):
+            cost = self.claim(self.task, self.native, self.lease, self.journal, read, self.guard, 20, retry=retry)
+        self.assertEqual((cost, read.call_count), (20, 7))
+        self.native.click_client.assert_called_once()
+        self.assertFalse(self.journal.has_pending())
 
     def test_multiple_claims_need_a_new_ready_screen_and_budget(self):
         self.task.config = {'领取次数': 2, '自动领取咖啡奖励': False, '本轮空闲行程上限': 0}
@@ -245,6 +285,23 @@ class CoffeeClaimTest(unittest.TestCase):
         self.assertEqual(self.run_claim(before, budget=0), 0)
         self.assertEqual(self.native.click_client.call_count, 2)
         self.assertFalse(self.journal.has_pending())
+
+    def test_price_or_cap_changed_under_pointer_withdraws_before_press(self):
+        pressed = []
+
+        def click(name, point, guard):
+            self.native.point = None
+            guard()
+            self.native.point = point
+            guard()
+            pressed.append(name)
+
+        self.native.click_client.side_effect = click
+        for changed in (replace(self.ready, cap=350), replace(self.ready, cost=15), None):
+            with self.assertRaisesRegex(RuntimeError, '停止点击'):
+                self.run_claim(*[self.ready]*3, changed)
+            self.assertFalse(self.journal.has_pending())
+            self.assertFalse(pressed)
 
     def test_reserved_before_single_click_and_contiguous_receipts(self):
         def click(key, point, guard):

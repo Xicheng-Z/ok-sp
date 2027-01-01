@@ -486,7 +486,7 @@ class ResumePreviewOffscreenUITests(unittest.TestCase):
         obs = gap_report.to_observation()
         rv = ResultView(
             '一键日常', obs.items, obs.source, obs.note,
-            headline='一键日常已停止：存在操作回执',
+            headline='有一项没看清结果，本轮不再操作',
             detail='已有操作尚未核验。',
             record='daily-pending.json',
             locked_files=('daily-pending.json',),

@@ -460,7 +460,7 @@ class DailyTrainingAll(_Training):
                 if shared is not original_shared or training_run.RunPolicy._reserve(task) != original_reserve:
                     raise RuntimeError('历练共享预算或预留变化，未追加历练')
                 if shared is not None and (shared.pending or shared.journal_locked):
-                    raise RuntimeError('共享精力存在操作回执，未追加历练')
+                    raise RuntimeError('上次消耗精力的结果没看清，本轮不再追加历练')
                 if shared is not None and shared.remaining < 30:
                     task.info_set('历练停止', '共享剩余额度不足 30，未追加历练')
                     continue

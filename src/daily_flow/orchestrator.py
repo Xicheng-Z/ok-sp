@@ -184,6 +184,9 @@ class DailyOrchestrator:
                 if INTERRUPTIONS.hard_stop == UNCLEAR_INPUT and result.status in _DONE:
                     result.status = ModuleStatus.UNCONFIRMED  # 有操作结果不明，不能算完成
                 return result, True, resumes
+            if (result.status is ModuleStatus.NOT_RETURNED and result.verified_actions
+                    and getattr(module, 'halt_on_failure', False) is True):
+                return result, True, resumes
             if (not INTERRUPTIONS.resumable() or result.status in _DONE
                     or result.status is ModuleStatus.UNCERTAIN or not callable(wait)
                     or (isinstance(self.actions.journal, ActionJournal) and self.actions.journal.skipped(module.module_id))

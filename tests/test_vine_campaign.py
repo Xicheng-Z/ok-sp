@@ -346,28 +346,34 @@ class RewardReasonCampaignTests(unittest.TestCase):
                     self.assertFalse(self.journal.has_pending())
 
     def test_missing_receipt_keeps_record_and_does_not_report_zero_cost(self):
+        from src.daily_flow.journal import PendingOperationError
+        from src.daily_flow.modules import vine_reward, vine_skip
+        self.enterContext(patch.object(vine_reward, 'monotonic', lambda: len(self.frames)))
         for won in (True, False):
             with self.subTest(won=won):
                 self.inputs.clear()
                 before, _ = self.ready(won)
-                with self.assertRaises(RuntimeError) as raised:
-                    self.run_reads(won, [before]*4 + [None]*30)
-                from src.daily_flow.modules.vine_reward import PENDING, RewardUncertain
-                self.assertIsInstance(raised.exception, RewardUncertain)
-                self.assertEqual(raised.exception.stage, PENDING)
-                text = str(raised.exception)
-                for part in ('结果不明', '已提交未确认', '提交后回执不明', '不重发',
-                             '本笔行程消耗未确认', '已核验领取 0/1', '不含本笔'):
+                # 胜利预览需跳过一份，失败结算页已有退出和重新挑战按钮。
+                actions = ['skip']*3 + ['exit']*2 if won else [None]*2
+                with patch.object(vine_skip, 'result_action', side_effect=actions), \
+                        patch('src.daily_flow.activities.unique_hit', return_value=(600, 980)):
+                    text, _ = self.run_reads(won, [before]*4 + [None]*30)
+                for part in ('有 1 次领奖没看清结果', '结果不明', '提交后回执不明', '已核验领取 0/1',
+                             '已核验消耗 0 点空闲行程，不含本笔', '已停在可以退出的结算页'):
                     self.assertIn(part, text)
+                self.assertNotIn('本轮核验消耗 0 点', text)
                 self.assertNotIn('奖励或行程未确认', text)
-                self.assertEqual([k for k, _ in self.inputs], ['activity_round', 'vine_claim'])
-                self.assertTrue(self.journal.for_module('vine').has_pending())
+                expected = ['activity_round', 'vine_claim'] + (['activity_skip_reward'] if won else [])
+                self.assertEqual([k for k, _ in self.inputs], expected)
+                pending = self.journal.for_module('vine')
+                self.assertTrue(pending.has_pending())
+                self.assertIn('提交后回执不明', pending.current.uncertain)
                 # 恢复后再次运行：待核记录阻止领奖，不重发。
                 self.inputs.clear()
-                with self.assertRaises(RuntimeError):
+                with self.assertRaises(PendingOperationError):
                     self.run_reads(won, [before]*4)
                 self.assertNotIn('vine_claim', [k for k, _ in self.inputs])
-                next_round(self.journal.for_module('vine'))
+                next_round(pending)
 
     def test_free_route_with_zero_claims_never_reads_reward(self):
         from src.daily_flow.modules import vine_reward

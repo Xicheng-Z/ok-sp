@@ -104,12 +104,13 @@ class SharedTrainingTests(unittest.TestCase):
                 self.assertNotIn('training_retry', self.moves)
                 self.assertFalse(self.journal.has_pending())
 
-    def test_rejected_binding_keeps_journal_without_click(self):
+    def test_rejected_binding_withdraws_journal_without_click(self):
         shared = reward_budget.ResourceBudget(180, 0)
         with patch.object(shared, 'begin', return_value=False), self.assertRaises(RuntimeError):
             self.daily(shared)
         self.assertNotIn('training_confirm', self.moves)
-        self.assertTrue(self.journal.has_pending())
+        self.assertFalse(self.journal.has_pending())
+        self.assertFalse(shared.pending or self.receipt.submitted)
 
     def test_interruption_keeps_both_locks_without_retry(self):
         shared = reward_budget.ResourceBudget(180, 0)
@@ -177,7 +178,11 @@ class SharedTrainingTests(unittest.TestCase):
                     self.play(tr.Scene('list', (872, 458), 240), None, receipt=self.receipt,
                               policy=tr.RunPolicy.read(self.task, daily=True))
                 self.assertNotIn('training_confirm', self.moves)
-                self.assertTrue(self.journal.has_pending())
+                self.assertFalse(self.journal.has_pending())
+                self.assertFalse(self.receipt.submitted)
+                self.assertIsNone(self.receipt.charged)
+                self.assertEqual(shared.pending, 'someone else' if change == 'claim' else None)
+                self.assertIsNone(other.pending)
 
     def test_revoked_after_binding_never_presses_reward(self):
         self.task.config.update({reward_budget.ENABLED: True, reward_budget.ENERGY_LIMIT: 60})
@@ -191,8 +196,10 @@ class SharedTrainingTests(unittest.TestCase):
             self.play(tr.Scene('list', (872, 458), 240), guard=guard,
                       policy=tr.RunPolicy.read(self.task, daily=True))
         self.assertNotIn('training_confirm', self.moves)
-        self.assertTrue(self.journal.has_pending())
-        self.assertTrue(shared.locked)
+        self.assertFalse(self.journal.has_pending())
+        self.assertFalse(shared.locked)
+        self.assertEqual((shared.energy.spent, shared.energy.remaining), (0, 60))
+        self.journal.for_module('weekly_review').assert_clear()
 
     def test_weekly_pending_locks_energy_and_caps_training_refills(self):
         """周本领奖待核让下一轮历练把补药场数收为 0；待核清算后才按共享额度补药。"""

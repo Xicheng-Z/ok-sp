@@ -95,6 +95,8 @@ class LobbyTests(unittest.TestCase):
             self.here = 'other'
         if self.mode == 'flash':
             self.flash = 2
+        if self.mode == 'long fade' and point in CELLS.values():
+            self.flash = 13
         check()
         self.actions.append(point)
         if point == free.CORNER:
@@ -322,12 +324,12 @@ class LobbyTests(unittest.TestCase):
         self.assertIn('没认出可领', self.collect())
         self.assertEqual(self.actions, [free.ENTRIES[WEEKLY], free.CORNER])
 
-    def test_focus_loss_stops_before_click_and_preserves_record(self):
+    def test_focus_loss_stops_before_click_and_withdraws_unsent(self):
         self.mode, self.dots = 'focus', {POINTS}
         with self.assertRaisesRegex(RuntimeError, '窗口失焦'):
             self.collect()
         self.assertEqual(self.actions, [free.ENTRIES[POINTS]])
-        self.assertTrue(self.journal.for_module(POINTS).has_pending())
+        self.assertFalse(self.journal.for_module(POINTS).has_pending())
 
     def test_button_lighting_up_under_the_cursor_is_read_again(self):
         """12-25 实机：光标落到「辉煌岁月层级」上，按钮变亮的那一瞬间没认出大厅，奖励领完了却报「领奖画面变了」。"""
@@ -336,8 +338,18 @@ class LobbyTests(unittest.TestCase):
         self.assertEqual(self.here, 'level')
         self.assertFalse(self.journal.for_module(POINTS).has_pending())
 
+    def test_reward_hover_waits_through_two_seconds_of_unreadable_frames(self):
+        clock = [0.]
+        self.mode, self.dots = 'long fade', {WEEKLY}
+        self.task.sleep = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+        with patch.object(free, 'monotonic', lambda: clock[0]):
+            self.assertIn('已领取', self.collect())
+        self.assertEqual(self.actions.count(CELLS[WEEKLY]), 1)
+        self.assertFalse(self.journal.for_module(WEEKLY).has_pending())
+
     def test_changed_page_after_hover_stops_input(self):
         self.mode, self.dots = 'changed', {WEEKLY}
         self.assertIn('已停手', self.collect())
         self.assertEqual(self.actions, [free.ENTRIES[WEEKLY]])
-        self.assertTrue(self.journal.for_module(WEEKLY).has_pending())
+        self.assertFalse(self.journal.for_module(WEEKLY).has_pending())
+        self.journal.for_module(POINTS).assert_clear()

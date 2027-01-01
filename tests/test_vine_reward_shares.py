@@ -330,14 +330,14 @@ class ReplayWinTests(SharesCase):
                 self.assertFalse(self.journal.has_pending())
 
     def test_shares_changed_during_a_pause_are_not_claimed_on_the_old_reading(self):
-        """光标已经落在领取上时停顿，恢复后选中的份数变了：不提交，留下记录等人核对。"""
+        """光标已经落在领取上时停顿，恢复后选中的份数变了：不提交，撤回这次未发出的记录。"""
         def more(dial):
             dial.selected = 2
         game, dial = self.stalled(lambda game, dial: dial.presses == 3 and (game.native.point or (0, 0))[1] > 900, more)
         self.assertNotIn('vine_claim', game.keys)
         self.assertEqual(dial.presses, 3)
-        self.assertIn('点击前复核画面变化', str(game.result))
-        self.assertTrue(self.journal.has_pending())
+        self.assertIn('点击前变化，未提交', str(game.result))
+        self.assertFalse(self.journal.has_pending())
 
     def test_wrong_fee_or_whole_page_conflict(self):
         page = replay_win(fee=40)
@@ -857,8 +857,8 @@ class ClaimTests(SharesCase):
                 game.advance = lambda: (step(), setattr(game, 'hover', preview(*later) if game.at == 4 else None))
                 game.play()
                 self.assertNotIn('vine_claim', [k for _, k in game.inputs])
-                self.assertTrue(self.journal.has_pending())     # 已写记录，按结果不明保留，不重发
-                self.assertIn('点击前复核画面变化', game.result)
+                self.assertFalse(self.journal.has_pending())  # 落位复核拒绝，未派发。
+                self.assertIn('点击前变化，未提交', game.result)
 
     def test_other_page_evidence_is_required_for_several_shares(self):
         for change in (dict(light=False), dict(title='竞秘失败'), dict(left='退出'), dict(right='重新挑战'), dict(heading='')):
@@ -1049,18 +1049,19 @@ class ClaimTests(SharesCase):
                 ('先矛盾后读不到', [wrong]*2+[blank]*60, True, '结果不明'), ('先读不到后矛盾', [blank]*4+[wrong]*60, True, '结果不明'),
                 ('只读清一帧', [right]+[blank]*3+[wrong]*60, True, '结果不明'),
                 ('行程数字稍后才更新', [received(240, '40000')]*3+[right]*60, False, '末笔道具 40000'),
-                ('出现过不符的行程', [received(165, '40000')]+[right]*60, True, '行程扣减'),
+                ('行程冲突后完整恢复', [received(165, '40000')]+[right]*60, False, '末笔道具 40000'),
+                ('行程冲突后只对一帧', [received(165, '40000'), right]+[blank]*60, True, '行程扣减'),
                 ('没读到数量且行程来回变', [blank, received(201, '')]*30, True, '结果不明'),
                 ('行程更新前数量已不符，之后读不到', [received(240, '30')]*3+[blank]*60, True, '道具数量与份数不符'),
                 ('恢复 1 点、更新前数量已不符', [received(241, '30')]*3+[blank]*60, True, '道具数量与份数不符'),
                 ('更新前数量不符，之后读清', [received(240, '30')]*3+[right]*60, False, '末笔道具 40000'),
-                ('更新前没读到，之后仍没读到', [received(240, '')]*3+[blank]*60, False, '1 笔道具数量未读清'),
+                ('行程不符后一直没读到数量', [received(240, '')]*3+[blank]*60, True, '行程扣减'),
                 ('只有 7 帧没读到', [blank]*7+[gone]*60, True, '结果不明'),
                 ('8 帧没读到', [blank]*8+[gone]*60, False, '1 笔道具数量未读清'),
                 ('画面消失后重新计帧', [blank]*7+[gone]+[blank]*7+[gone]*60, True, '结果不明'),
                 ('画面消失后重新两帧核对', [right, gone]*30, True, '结果不明'),
                 # 已知限制：到账画面出现太晚，或读数一帧有一帧无，都保留待核。
-                ('第 13 帧起才没读到', [gone]*13+[blank]*60, True, '结果不明'),
+                ('第 13 帧起才没读到', [gone]*13+[blank]*60, False, '1 笔道具数量未读清'),
                 ('读清和读不到交替', [right, blank]*30, True, '结果不明')):
             with self.subTest(name):
                 self.setUp()
@@ -1069,11 +1070,16 @@ class ClaimTests(SharesCase):
                 self.assertIn(text, game.result)
                 self.assertEqual(any(k == '已核验领取' for k, _ in game.infos), not pending)
 
-    def test_single_share_receipt_never_waits_for_a_late_energy_number(self):
-        # 与原规则相同：数量已是 5000 而行程还没扣减，立即按不符保留待核。
+    def test_single_share_receipt_needs_two_matching_frames_after_late_debit(self):
         game = self.game(PAY, preview('1/15', '消耗:5'), [received(240)]+[received(235)]*60, after=['challenge'])
+        self.assertFalse(self.journal.has_pending())
+        self.assertIn('已核验领取 1/1', game.result)
+        self.assertEqual(game.keys, ['vine_claim'])
+        self.assertTrue(any(k == '领奖复核' and '行程扣减' in v for k, v in game.infos))
+        game = self.game(PAY, preview('1/15', '消耗:5'), [received(240), received(235)]*60, after=['challenge'])
         self.assertTrue(self.journal.has_pending())
         self.assertIn('行程扣减', game.result)
+        self.assertEqual(game.keys, ['vine_claim'])
 
     def test_pending_record_blocks_a_new_claim(self):
         self.game(self.claims(10), preview('8/8', '消耗:40'), received(240, '40000'), after=['challenge'])

@@ -458,6 +458,22 @@ class ChildSessionRuntimeTests(unittest.TestCase):
                     driver.click_client("activity_entry", (100, 100), lambda: None)
                 self.assertFalse(any(cmd == "click" for cmd in client.names()))
 
+    def test_claim_press_boundary_is_after_child_probe_but_before_transport(self):
+        from src.daily_flow.reward_result import ClaimClick
+        adapter, client, _ = make_adapter()
+        driver = adapter.foreground_input()
+        attempt = ClaimClick()
+        with patch.object(driver, '_probe', side_effect=RuntimeError('遮挡')):
+            with self.assertRaisesRegex(RuntimeError, '遮挡'):
+                attempt.send(driver, 'training_confirm', (600, 230), lambda: None)
+        self.assertFalse(attempt.possible)
+        self.assertNotIn('click', client.names())
+        with patch.object(driver, '_press_call', side_effect=RuntimeError('回执丢失')) as press:
+            with self.assertRaisesRegex(RuntimeError, '回执丢失'):
+                attempt.send(driver, 'training_confirm', (600, 230), lambda: None)
+        self.assertTrue(attempt.possible)
+        press.assert_called_once()
+
     def test_reward_area_whitelist_and_unknown_action_rejected(self):
         adapter, client, window = make_adapter()
         driver = adapter.foreground_input()

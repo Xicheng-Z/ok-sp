@@ -13,6 +13,7 @@ from src.daily_flow.loading import Loading, loading_percent
 from src.daily_flow.modules import vine_rules
 from src.daily_flow.modules.vine_wait import HandWait, VINE_WAIT_SECONDS
 from src.daily_flow.reconnect import Reconnected, is_reconnecting
+from src.daily_flow.reward_result import MISSED_REWARD, ReceiptTimeout, free_play
 from src.daily_flow.template_match import Feature, unique_hit
 from src.daily_flow.window_retry import INTERRUPTIONS, RetryExhausted, WindowRetry, WindowTemporarilyBlocked
 from src.resolution import normalize_frame, supported_size
@@ -197,7 +198,8 @@ def _next_nearby_ok(boxes, label):
 
 def run_activity(task, native, lease, journal, mode, player_cls, templates):
     try:
-        return _play(task, native, lease, journal, mode, player_cls, templates)
+        result = _play(task, native, lease, journal, mode, player_cls, templates)
+        return f'{task.missed_reward}。{result}' if task.missed_reward else result
     except (reconnect.NetworkTimeout, RetryExhausted) as error:
         if hasattr(task, 'vine_cut_short'):
             task.vine_cut_short = True
@@ -222,6 +224,7 @@ def run_activity(task, native, lease, journal, mode, player_cls, templates):
 
 def _play(task, native, lease, journal, mode, player_cls, templates):
     activity = ACTIVITIES[mode]
+    task.missed_reward = ''
     idle_clear = mode == 'coffee' and getattr(task, 'idle_clear', False) is True
     started = monotonic()
     time_limit = int(task.config['总超时（秒）'])
@@ -273,6 +276,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
         reward = activity.load_reward()
         task.info_set('本轮行程上限', count * reward.COST)
     reward_checked = False
+    # None 表示仍按原设置运行。没看清的这一笔占用计划份数，但不增加已领或已花。
+    free_left = None
     entered_coffee = False
     if mode == 'coffee':
         # A paid budget selected for a removed mode must not silently carry to daily.
@@ -302,7 +307,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
         journal = journal.for_module(mode)
         journal.assert_clear()
     elif mode == 'coffee' and hasattr(journal, 'coffee_reward') and journal.coffee_reward().has_pending():
-        task.info_set('咖啡操作回执', '空闲行程存在未确认操作，已锁定付费领奖，免费刷关可继续')
+        task.info_set('咖啡领奖', '上次领奖没看清结果，本轮只刷关，不再消耗空闲行程领奖')
     shared = reward_budget.shared_resource(task, 'idle_trip') if count else None
     if shared is not None:
         # 价格不明的关按最低一档核对：连最便宜的都付不起，就不为领奖开局。
@@ -586,7 +591,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
             idle, idle_tick = idle + min(tick-idle_tick, VINE_STALL_STEP), tick
             if idle >= VINE_STALL_SECONDS:
                 raise vine_stop(f'牌局停滞：累计 {idle:.0f} 秒没有新进展（停滞上限 {VINE_STALL_SECONDS} 秒）')
-            player.free_repeat = not count and marked_last and can_settle and repeats > 0
+            player.free_advance = bool(free_left and can_settle and not stay and continue_paid(task)
+                                       and getattr(player, 'chapter', None))
+            player.free_repeat = (can_settle and (not count and marked_last and repeats > 0
+                                                  or bool(free_left) and not player.free_advance))
             player.read_pass = read_pass
             player.counter_pass = pending_hand.reviews if pending_hand else 0
         try:
@@ -636,7 +644,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
             from src.daily_flow.modules.vine import continue_paid, skip_to_next
             paid = (count and page == 'exit_win' and continue_paid(task)
                     and (reward_checked and task.vine_paid_receipt or advancing in ('exited', 'select')))
-            if not advance or marked_last or not (paid or (not count and skip_to_next(task))):
+            if not advance or marked_last or not (paid or player.free_advance or (not count and skip_to_next(task))):
                 return '未启用或未核验红藤结算后的切关'
             if not advancing:
                 advancing = 'reward'
@@ -1030,7 +1038,24 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                 continue
             if mode == 'vine' and task.vine_free:
                 return unpaid_end()
-            if count and not reward_checked and not old_loss:
+            if idle_clear and free_left:
+                energy = reward.balance(frame, task)
+                if energy is not None and energy.amount < reward.COST:
+                    free_left = 0
+            if free_left == 0 and not old_loss:
+                if mode == 'vine':
+                    end = reward.leave_unpaid(task, native, journal, route_frame, matcher, guard)
+                    return end or '本轮结束，已跳过领奖'
+                if not idle_clear:
+                    return '已到最后一局结算页，本轮不再领奖'
+                if state.get('layout') in ('two', 'three'):
+                    energy = reward.balance(frame, task)
+                    if energy is None:
+                        return '未确认跳过并退出'
+                    return coffee_idle.finish(task, native, journal, route_frame, matcher, guard,
+                                              skip_energy=energy, spare=True)
+                idle_finished = True
+            if count and free_left is None and not reward_checked and not old_loss:
                 if result_before != state:
                     result_before = state
                     task.sleep(.45 if mode == 'vine' else .18)
@@ -1073,6 +1098,20 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                 except RuntimeError as error:
                     if isinstance(error.__cause__, reconnect.NetworkTimeout):
                         raise error.__cause__
+                    if isinstance(error.__cause__, ReceiptTimeout) and journal.has_pending():
+                        guard()
+                        timeout = error.__cause__
+                        journal = free_play(task, journal, timeout)
+                        free_left = count - completed - timeout.shares
+                        task.missed_reward = (f'{MISSED_REWARD}，此前已核验领取 {claimed()}，'
+                                              f'已核验消耗 {spent} 点空闲行程，不含本笔（结果不明：{timeout}）')
+                        if mode == 'vine' and not free_left:
+                            if reward.leave_unpaid(task, native, journal, route_frame, matcher, guard):
+                                raise
+                            return '本轮结束，已停在可以退出的结算页'
+                        previous = result_before = None
+                        changed = monotonic()
+                        continue
                     if not isinstance(error, uncertain):
                         raise
                     raise reward.RewardUncertain(error.detail, f'。此前已核验领取 {claimed()}，'
@@ -1156,7 +1195,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                         return '已核验红藤领奖，但未确认胜利退出按钮，未重复领奖'
                     task.sleep(.15)
                     continue
-                if mode == 'coffee' and state.get('layout') != 'paid':
+                if mode == 'coffee' and state.get('layout') != 'paid' and not (
+                        free_left and state.get('layout') == 'three'):
                     return '未确认咖啡到账后的结算页，停止续局'
                 if idle_clear and idle_finished:
                     point, label = state.get('exit'), '退出'
@@ -1169,7 +1209,10 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                 else:
                     point = state.get('again')
                     label = '重新挑战'
-                    if not point or not (1150 <= point[0] <= 1260 and 955 <= point[1] <= 1020):
+                    middle = free_left and (mode == 'vine' or state.get('layout') == 'three')
+                    right = mode == 'vine' or state.get('layout') == 'paid'
+                    if not point or not (955 <= point[1] <= 1020 and
+                                         (right and 1150 <= point[0] <= 1260 or middle and 900 <= point[0] <= 1020)):
                         if buttons:
                             wait_retry()
                             continue
@@ -1196,6 +1239,9 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
             played = True
         signature = (page, label, point, state.get('cards'), state.get('selected'),
                      state.get('plays'), state.get('discards'))
+        if mode == 'coffee' and page == 'result' and free_left is not None:
+            # 新一局已看过制作画面才会到这里。连续两局的免费重开按钮可能完全相同。
+            signature += (free_left,)
         if mode == 'vine':
             signature += (state.get('scores'), state.get('choice'), state.get('action'), state.get('won'))
         if point:
@@ -1368,7 +1414,7 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                             stop = pending_hand.late_stop(monotonic()-changed, state)
                             if stop:
                                 raise RuntimeError(stop)
-                        if state.get('repeat') or getattr(player, 'repeat_skipped', False):
+                        if free_left is None and (state.get('repeat') or getattr(player, 'repeat_skipped', False)):
                             if (task.config.get('当前关为末关') is not True
                                     or type(task.config.get('末关额外次数')) is not int
                                     or task.config.get('末关额外次数') != repeat_limit):
@@ -1548,8 +1594,11 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                         player.repeat_skipped = True
                     else:
                         advancing = 'skipped'
-                    task.info_set('红藤结算', f"{state.get('preview') or '奖励预览'}，领取次数为 0，已点跳过，未领取")
+                    why = '本轮不再领奖' if free_left is not None else '领取次数为 0'
+                    task.info_set('红藤结算', f"{state.get('preview') or '奖励预览'}，{why}，已点跳过，未领取")
                 elif page == 'exit_win':
+                    if free_left:
+                        free_left -= 1
                     advancing = 'exited'
                     # 新牌局使用新策略，但角色身份来自刚刚确认过的同一次挑战。
                     completed_chapter = getattr(player, 'chapter', None)
@@ -1595,6 +1644,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
             if page == 'result':
                 if idle_clear and idle_finished:
                     end = coffee_idle.finish(task, native, journal, route_frame, matcher, guard)
+                    if free_left is not None:
+                        return end
                     more = f'{shared_end}，不再开下一局；' if shared_end else ''
                     return (f'已核验领取 {completed}/{count}，消耗 {spent} 点空闲行程；{more}'
                             f'剩余 {idle_after_energy}，{end}')
@@ -1618,7 +1669,11 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                 entered_coffee = False
                 reward_checked = False
                 result_before = None
-                if count:
+                if free_left is not None:
+                    if not old_loss:
+                        free_left -= 1
+                    task.info_set('剩余免费局数', free_left)
+                elif count:
                     task.info_set('剩余领取次数', count-completed)
                 else:
                     task.info_set('剩余重复次数', repeats)

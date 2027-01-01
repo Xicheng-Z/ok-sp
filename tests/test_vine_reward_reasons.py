@@ -185,15 +185,15 @@ class ClaimReasonTest(unittest.TestCase):
         self.native.click_client.assert_called_once()
         self.assertTrue(self.journal.has_pending())
 
-    def test_pre_click_change_after_record_is_pending_not_unsent(self):
+    def test_pre_click_change_after_record_is_unsent(self):
         def click(name, point, guard):
             self.native.point = point
             guard()
         self.native.click_client.side_effect = click
-        with self.assertRaises(vine_reward.RewardUncertain) as raised:
+        with self.assertRaisesRegex(RuntimeError, '点击前变化，未提交'):
             self.attempt(self.before, self.before, self.before, replace(self.before, energy=235))
-        self.assertEqual(raised.exception.stage, vine_reward.PENDING)
-        self.assertTrue(self.journal.has_pending())
+        self.assertFalse(self.journal.has_pending())
+        self.journal.for_module('coffee').assert_clear()
 
     def test_mismatched_receipt_is_pending_with_reason(self):
         self.native.point = None

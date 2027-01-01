@@ -1894,7 +1894,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     refresh_token = refresh_journal.begin(ActionPlan(
                         'hotel_refresh', 'refresh', r_kind + '选择', '刷新', expected_effect, mutating=True))
                     if not refresh_token:
-                        raise RuntimeError('付费刷新操作回执缺失，未提交')
+                        raise RuntimeError('无法确认能否付费刷新，未点击')
                 try:
                     if card_action and label.startswith('选择'):
                         # 目标已连续复核三帧。用槽位快捷键，避免移鼠触发金边动画。
@@ -1910,7 +1910,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     if refresh_token is not None:
                         # 仅点击前画面复核失败才能撤回本次记录，还没有发出。
                         if not refresh_journal.withdraw_unsent(refresh_token):
-                            raise RuntimeError('付费刷新未点击，但操作回执无法撤回，本局不再刷新') from None
+                            raise RuntimeError('没有点击付费刷新，本局不再刷新') from None
                         refresh_token = None
                     if register_retry and click_point == REGISTER_FALLBACK_POINT:
                         register_fallback_blocked = True

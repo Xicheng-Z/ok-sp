@@ -4,6 +4,7 @@ import re
 import cv2
 import numpy as np
 
+from src.daily_flow.reward_result import click_recorded
 from src.daily_flow.reconnect import monotonic, recoveries
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.journal_parse import HOTEL_FREE
@@ -148,13 +149,18 @@ def collect(task, native, journal, read, guard):
                 break
             task.sleep(.18)
 
-    def click(label, point, still):
+    def click(label, point, still, *, pending=None):
         def check():
             guard()
             # 光标落上去后按钮会亮一下，那一瞬间可能认不出来，多看几张。
-            if task.config.get(CFG_FREE, True) is not True or (native.point is not None and wait(still, 1) is None):
+            if task.config.get(CFG_FREE, True) is not True:
                 raise _Changed
-        native.click_client('hotel_' + label, point, check)
+            if native.point is not None:
+                # 领取只看进度和未打勾的位置，不要求金框持续亮。复读后再核对接管和开关。
+                if wait(still, 3 if pending else 1) is None or task.config.get(CFG_FREE, True) is not True:
+                    raise _Changed
+                guard()
+        click_recorded(native, 'hotel_' + label, point, check, pending)
         task.sleep(.35)
 
     def at_lobby(frame):
@@ -215,7 +221,7 @@ def collect(task, native, journal, read, guard):
 
         plan = ActionPlan(kind, 'claim', name, 'reward', '已获得，奖励打勾或大厅红点消失', mutating=True)
         token = record.begin(plan)
-        click('领取' + name, point, lambda f: opened(f) and point in rewards(f, kind)[2])
+        click('领取' + name, point, lambda f: opened(f) and point in rewards(f, kind)[2], pending=(record, token))
 
         def claimed(frame):
             if opened(frame):
