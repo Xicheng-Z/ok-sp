@@ -83,7 +83,7 @@ class HotelTask(CombatTask):
                 hotel_roster.CFG_AUTO_ROSTER: '按主 C 自动配队，跟随队伍时保留已有队伍。',
                 hotel_policy.MODE: '伤害先输出与联动，平衡成型后补辅助保命，保守优先防御保命。',
                 CFG_PERKS: '打完攒的会员印章自动加点，不花别的货币',
-                CFG_FREE: '最后一轮退房后只领每周报酬和积分兑换，会员特权单独设置。',
+                CFG_FREE: '最后一轮退房后领每周报酬和积分兑换。不开宝箱时，周报酬满了会先领每周报酬再停。',
                 CFG_RUN_COUNT: '连续刷取次数（1~99），1 只刷一轮；中途停机则终止。',
                 hotel_special.CFG_CLAIM_REWARD: '开启后按领奖倍率领取 5/12、12/12 宝箱（消耗精力）。',
                 hotel_special.CFG_REWARD_MULT: '自动领奖倍率：单倍 60 精力，双倍 120 精力。',
@@ -131,7 +131,7 @@ class HotelTask(CombatTask):
                 hotel_policy.WISHLIST: (
                     '支持礼宾卡和催化剂名，逗号分隔；忽略中间点/括号噪音并兼容旧别名，命中时直接优先于三档评分。'
                 ),
-                CFG_RUN_COUNT: '打赢、按设置处理完宝箱并确认退出后，才算一轮并开始下一局；否则停在本局。',
+                CFG_RUN_COUNT: '打赢、按设置处理完宝箱并确认退出后才算一轮。不开宝箱时，每周报酬已满且没有红点就不再开新局。',
                 hotel_special.CFG_CLAIM_REWARD: '开启后在 5/12 与 12/12 自动靠近紫色宝箱「住宿激励」按 F 并按「领奖倍率」领取（消耗精力）；关闭时 5/12 仅借紫箱定位后跳过、12/12 直接找退房离店门。',
                 hotel_special.CFG_REWARD_MULT: '开启自动领取宝箱奖励时生效：单倍领取消耗 60 精力，双倍领取消耗 120 精力。',
                 hotel_special.CFG_FOUR_FLOOR: '开启后在第四层打完精英房（5/12）自动结束：开了领奖则领完再退，没开直接退出。',
@@ -185,6 +185,9 @@ class HotelTask(CombatTask):
                 receipt = HotelRound(collect_free=idx == total and self.config.get(CFG_FREE, True) is True,
                                      between_rounds=idx > 1, perks_failed=perks_failed)
                 last_result = run_hotel(self, native, lease, journal, receipt)
+                if receipt.weekly_full:
+                    self.info_set('旅馆轮次', f'{completed}/{total}')
+                    return f'已完成 {completed}/{total} 轮旅馆，{last_result}'
                 perks_failed = receipt.perks_failed
                 if not receipt.complete:  # 没打赢、没按设置领完或没确认退出，都停在本局，不开下一轮
                     return last_result if total == 1 else f'第 {idx}/{total} 轮中止：{last_result}'

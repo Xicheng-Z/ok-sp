@@ -15,6 +15,7 @@ class HotelRound:
     collect_free: bool = False
     between_rounds: bool = False
     perks_failed: bool = False  # 加点没认准，本次启动的后几轮也跳过
+    weekly_full: bool = False  # 开局前已确认周报酬满并回到大世界，不计为打完一轮
 
     @property
     def complete(self):

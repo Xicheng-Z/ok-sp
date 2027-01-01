@@ -36,8 +36,8 @@ from src.daily_flow.modules import (
 from src.daily_flow.modules.hotel_progress import HotelProgress, HotelRound
 from src.daily_flow.modules.hotel_sight import EVENT, START, DoorEyes, checkout_in_corner
 from src.daily_flow.modules.hotel_wait import (
-    DoorWait, HAND_SECONDS, HANDS_OFF, LOAD_SECONDS, MAX_PASSES, NEXT_DOOR, PAUSE_SECONDS, PauseWait,
-    TAKEN_OVER,
+    DoorWait, HAND_SECONDS, HANDS_OFF as HANDS_OFF, LOAD_SECONDS, MAX_PASSES as MAX_PASSES,
+    NEXT_DOOR, PAUSE_SECONDS, PauseWait, TAKEN_OVER as TAKEN_OVER,
 )
 from src.daily_flow.modules.hotel_walk import ARRIVED, GATE, GONE, ChestSearch, DoorWalker, walk_through, walk_to
 from src.daily_flow.ocr import keep, read_region_words as _read
@@ -316,6 +316,9 @@ def run_hotel(task, native, lease, journal, receipt=None):
     reward_done = False
     reward_seen = reward_scanned = False
     claim_on = bool(task.config.get(hotel_special.CFG_CLAIM_REWARD, False))
+    check_weekly_back = receipt.between_rounds and not claim_on
+    previous_weekly = None
+    weekly_attempted = False
     cleared_frames = 0
     leaving = None  # 已点结算页的退出，等待确认离开；值是确认后返回的说明
     leave_deadline = leave_clicked = 0.
@@ -761,8 +764,11 @@ def run_hotel(task, native, lease, journal, receipt=None):
 
     def supply():
         """补给房：先去餐桌回血（免费），再用入住招待券买东西。哪一步不成都直接去找门。"""
-        say = lambda text: task.info_set('旅馆补给', text)
-        is_open = lambda frame: hotel_shop.is_open(frame, task)
+        def say(text):
+            return task.info_set('旅馆补给', text)
+
+        def is_open(frame):
+            return hotel_shop.is_open(frame, task)
 
         def use(kind, word, done, seconds):
             """走过去按 F，直到 done(画面)。滑过头没按上就再走一次。"""
@@ -944,6 +950,9 @@ def run_hotel(task, native, lease, journal, receipt=None):
             register_stuck_frames = 0
             if hotel_free.can_close(frame, task, hotel_free.WEEKLY):  # 后面大厅的字仍读得到，先关掉它
                 return hotel_free.CLOSE_WEEKLY
+            # 退房后有时直达空房登记页。即使没开会员加点，也先回大厅看一次周进度，不碰续订。
+            if check_weekly_back and is_real_frame(frame) and hotel_free._difficulty(frame, task) == chosen:
+                return '返回旅馆大厅', hotel_free.CORNER
             action = entry_action(frame, hit)
             entry_rej = None
             if action is None and hotel_special.pause_save_action(frame, task):
@@ -1643,6 +1652,10 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 previous = None
                 task.sleep(.12)
                 continue
+            weekly = None
+            if (label in hotel_entry.OPEN_LEVEL and not claim_on and not kept and is_real_frame(frame)
+                    and task.config.get(hotel_special.CFG_CLAIM_REWARD, False) is False):
+                weekly = hotel_free.full_weekly_reward(frame, task)
             if not stable:
                 if seeking_exit and (checkout_move or label == '退房离店'):
                     # 只闪现了一帧，不能执行，也不能反复清空等左上角恢复的计时。
@@ -1655,10 +1668,24 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 if move:
                     diagnose('动作尚未连续两帧一致', raw, tier=tier,
                              detail=f'上一帧={previous[2] if previous else None}，本帧={action}')
-                previous = signature
+                previous, previous_weekly = signature, weekly
                 task.sleep(.09)
                 continue
             previous = None
+
+            if weekly and weekly == previous_weekly:
+                progress, target_value, dot = weekly
+                if not dot:
+                    guard()
+                    go_home.HomeRun(task, native, lease, journal, leave=False).run()
+                    receipt.weekly_full = True
+                    return f'每周报酬已满（{progress}/{target_value}），不再继续刷取。'
+                if not weekly_attempted and task.config.get(hotel_free.CFG_FREE, True) is True:
+                    weekly_attempted = True
+                    note = hotel_free.collect(task, native, journal, lambda: sample()[0], guard, weekly_only=True)
+                    task.info_set('旅馆免费奖励', note)
+                    changed = step_time()
+                    continue  # 领奖后重新认两帧大厅，不用点击或弹窗推断进度和红点
 
             # 直接用核对选门提示的两帧。刚进门时标记还在陆续显示，两帧说法不同就重看；再往后只有一帧看到，照常走门。
             if action == NEXT_DOOR:
@@ -1930,6 +1957,11 @@ def run_hotel(task, native, lease, journal, receipt=None):
 
                 def before_click():
                     guard()
+                    if label == '返回旅馆大厅' and getattr(native, 'point', None) is not None:
+                        fresh, _ = recheck()
+                        if hotel_free._difficulty(fresh, task) != chosen:
+                            raise _ChangedBeforeClick
+                        guard()
                     if action in (hotel_special.EVENT_CONTINUE, hotel_special.BONUS_CONTINUE, hotel_special.BLANK_CONTINUE) and getattr(native, 'point', None) is not None:
                         fresh, _ = recheck()
                         room_now, tier_now = hotel_door.room_evidence(fresh,task)
@@ -2106,6 +2138,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     card_teleporting = True
                     card_left_todo = False
                     wagon_entering = wagon_left_prompt = False
+                if label in hotel_entry.OPEN_LEVEL or label == '返回旅馆大厅':
+                    check_weekly_back = False
                 if label in hotel_entry.OPEN_LEVEL or registering or renewing or roster_submitting:
                     card_teleporting = card_left_todo = False
                     wagon_entering = wagon_left_prompt = False
