@@ -101,6 +101,7 @@ class CoffeeRunTests(unittest.TestCase):
         self.enterContext(patch.object(self.module, 'acquire_window_lease', WindowLeaseManager().acquire))
         self.now = 0.
         self.enterContext(patch.object(activities, 'monotonic', lambda: self.now))
+        self.enterContext(patch.object(coffee_reward, 'monotonic', lambda: self.now))
         self.enterContext(patch.object(activities, 'unique_hit', lambda *a: None))
         self.clicks, self.on_click, self.check = [], None, lambda: None
 
@@ -289,9 +290,10 @@ class CoffeeRunTests(unittest.TestCase):
         self.assertFalse(self.journal.coffee_reward().has_pending())
 
     def test_submitted_but_not_seen_arriving(self):
-        line = self.go(self.task(self.paid_states(), {'领取次数': 1}, [self.READY]), RuntimeError)
+        line = self.go(self.task(self.paid_states(), {'领取次数': 1}, [self.READY]))
         self.assertEqual(self.clicks, ['coffee_claim'])
-        self.assertIn('结算领奖没看清结果，本轮跳过', line)
+        self.assertIn('结算领奖，有 1 次领奖没看清结果', line)
+        self.assertNotIn('已核验', line)
         self.assertIn('领奖已点击，未核验到账画面', self.shown[-1].detail)
         self.assertTrue(self.journal.coffee_reward().has_pending())
         self.assertTrue(self.shown[-1].pending)
@@ -316,7 +318,7 @@ class CoffeeRunTests(unittest.TestCase):
             if key == 'coffee_claim':
                 hook(path)
         self.on_click = on_click
-        task = self.task(self.paid_states(), {'领取次数': 1}, [self.READY] * 3 + [self.PAID])
+        task = self.task(self.paid_states(), {'领取次数': 1}, [self.READY] * 4 + [self.PAID])
         with self.assertRaises(Exception) as caught:
             task.run()
         self.error = caught.exception
@@ -341,7 +343,7 @@ class CoffeeRunTests(unittest.TestCase):
         self.assertIn('首次原因：窗口失焦：点击位置被遮挡，未点击', self.shown[0].detail)
 
     def test_verified_and_free_finish_need_no_window(self):
-        line = self.go(self.task(self.paid_states(), {'领取次数': 1}, [self.READY] * 3 + [self.PAID]))
+        line = self.go(self.task(self.paid_states(), {'领取次数': 1}, [self.READY] * 4 + [self.PAID]))
         self.assertIn('· 本轮结束｜已核验：领奖到账画面已核验，共消耗 20 点空闲行程（已核验 1/1 次）｜建议：无需操作', line)
         self.now = 0.
         line = self.go(self.task(self.paid_states()))

@@ -1051,7 +1051,8 @@ class VineTests(RunCase):
         self.assertIn('｜未提交：标价与份数不符，每份 5 点', line)
         self.assertIn('已核验领取 0/1', line)
         line = self.claim([before]*4 + [None]*30, vine_reward.RewardUncertain)
-        self.assertIn('红藤秘弈 · 结算领奖没看清结果', line)
+        self.assertIn('红藤秘弈 · 结算领奖，有 1 次领奖没看清结果', line)
+        self.assertNotIn('已核验', line)
         self.assertTrue(self.shown[-1].pending)
         old = self.journal.for_module('vine').current
         line = self.claim([before]*4 + [after]*2, PendingOperationError)
@@ -1104,7 +1105,8 @@ class VineTests(RunCase):
         with patch.object(vine_shop, 'handle_shop', self.buy), patch('src.daily_flow.activities.point_allowed', lambda *a: True):
             line = self.play([self.start]*2 + [page]*3 + [dict(page='result', won=True)]*2, vine_reward.RewardUncertain,
                              [before]*4 + [None]*30, 领取次数=1, **{vine_shop.OPTION: True})
-        self.assertIn('结算领奖没看清结果', line)
+        self.assertIn('结算领奖，有 1 次领奖没看清结果', line)
+        self.assertTrue(self.shown[-1].pending)
         self.assertIn('局内商店', self.shown[-1].detail)
         self.assertIn('结算领奖', self.shown[-1].detail)
 

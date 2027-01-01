@@ -43,7 +43,7 @@ class SharedActivityTests(unittest.TestCase):
     def coffee_claim(self, price=20, after=80):
         ready = coffee.Reward('ready', 100, 300, price, (1298, 990), 0)
         paid = coffee.Reward('paid', after, 300, 0, None, price * 1000)
-        return self.claim(coffee, [ready]*3 + [paid]*26, 20)
+        return self.claim(coffee, [ready]*3 + [paid]*70, 20)
 
     def test_high_balance_is_saved_as_points_and_resumed(self):
         before = coffee.Reward('ready', 405, 350, 20, (1298, 990), 0)
@@ -114,12 +114,15 @@ class SharedActivityTests(unittest.TestCase):
             for delta in (0, 1, 2, -1):
                 with self.subTest(game=module.__name__, delta=delta):
                     self.setUp()
+                    now = [0.]
+                    self.task.sleep = lambda seconds: now.__setitem__(0, now[0]+seconds)
+                    self.enterContext(patch.object(module, 'monotonic', lambda: now[0]))
 
                     def collect():
                         if module is coffee:
                             return self.coffee_claim(after=80+delta)
                         paid = vine.Reward('paid', '竞秘胜利', 75+delta, 300)
-                        return self.claim(vine, [preview(1)]*3 + [paid]*2, 5)
+                        return self.claim(vine, [preview(1)]*3 + [paid]*105, 5)
 
                     if delta in (0, 1):
                         self.assertEqual(collect(), price)
@@ -128,8 +131,10 @@ class SharedActivityTests(unittest.TestCase):
                         self.assertIsNone(self.shared.pending)
                         self.journal.confirm.assert_called_once()
                     else:
-                        with self.assertRaises(RuntimeError):
+                        with self.assertRaisesRegex(RuntimeError, '结果不明') as caught:
                             collect()
+                        self.assertIn('扣减', str(caught.exception.__cause__))
+                        self.assertAlmostEqual(now[0], 10 + (.12 if module is coffee else .24))
                         self.assertEqual((self.shared.pending, self.shared.spent), ('first', 0))
                         self.journal.confirm.assert_not_called()
                     self.assertEqual(len(self.clicks), 1)

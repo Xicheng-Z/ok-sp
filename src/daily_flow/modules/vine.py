@@ -325,19 +325,20 @@ def _paid_retry(frame, task, hit, won, moved):
     return {'page': 'result', 'won': won, 'again': again, 'retry_buttons': seen}
 
 
-def _result(frame, task, hit, *, repeat=False, skipped=False, old_loss=False):
+def _result(frame, task, hit, *, repeat=False, skipped=False, old_loss=False, free_advance=False):
     # 领奖前后按钮位置不同。不会生成「领取奖励」坐标，也不据胜负推断末关。
     lost = hit('failed', 806, 140, 1114, 251, threshold=.85)
     if not lost and (old_loss or not _win_title_ok(frame, task)):
         return {'page': 'unknown'}
     if not lost:
         paid_exit = continue_paid(task) and getattr(task, 'vine_paid_receipt', False) is True
-        if repeat or skip_to_next(task) or paid_exit:
+        skip = skip_to_next(task) or free_advance
+        if repeat or skip or paid_exit:
             from src.daily_flow.modules.vine_skip import result_action
             why, seen = [], []
             action = result_action(frame, task, why=why, seen=seen)
             # 点左按钮内部偏右的空白，避免光标在落位复核时盖住按钮文字。
-            if action == 'skip_exit' and skip_to_next(task) and not skipped:
+            if action == 'skip_exit' and skip and not skipped:
                 return {'page': 'exit_win', 'label': '跳过并退出，前往下一关', 'click': (735, 989)}
             if action == 'skip_exit' and repeat and not skipped and not paid_exit:
                 # 三按钮预览页只认中间的「重新挑战」，右侧仍是付费领奖。
@@ -499,6 +500,7 @@ class Player:
         # 本帧给出手牌页时「弃牌」按钮的依据：template 整块模板，lettering 局部字样复核（#187）；其他情况为 None。只供诊断。
         self.discard_basis = None
         self.free_repeat = self.repeat_skipped = False
+        self.free_advance = False
         self.retry_won = None  # 本局到账后要重打时才记下胜负。开新局会换 Player。
         self.retry_moved = False
         self._multi_seen = None     # 上一帧读到的多份奖励预览，两帧相同才停手（#230）
@@ -872,7 +874,7 @@ class Player:
         if (match('items', 837, 353, 1082, 465, threshold=.84)
                 or old_loss and _text(frame, task, (883, 371, 1040, 456)) == '获得道具'):
             state = _result(frame, task, match, repeat=self.free_repeat, skipped=self.repeat_skipped,
-                            old_loss=old_loss)
+                            old_loss=old_loss, free_advance=self.free_advance)
             if state['page'] == 'stuck':
                 # 份数或标价可能有一帧读错。须两张新帧读数相同才停手；这里只是停手，不影响领取的核对。
                 seen, self._multi_seen = self._multi_seen, state

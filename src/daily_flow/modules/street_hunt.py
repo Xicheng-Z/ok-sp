@@ -9,7 +9,9 @@ from src.daily_flow.reconnect import monotonic, release_on_reconnect
 
 from src.daily_flow import reward_budget, turn_rate
 from src.daily_flow.contracts import ActionPlan
-from src.daily_flow.reward_result import MISSED_REWARD, RECEIPT_SECONDS, ReceiptTimeout, free_play
+from src.daily_flow.reward_result import (
+    MISSED_REWARD, RECEIPT_SECONDS, ClaimClick, ReceiptTimeout, free_play, log_mismatch, receipt_frames,
+)
 from src.daily_flow.key_runtime import hold_keys
 from src.daily_flow.modules import bounty_ui as ui, combat, fight_icon, people, street_map, street_ui
 from src.daily_flow.modules.bounty import AGAIN, FIGHT, FIGHT_LOST, BountyRun
@@ -987,12 +989,13 @@ class HuntRun(BountyRun):
             raise RuntimeError('领奖窗口上没读到够用的空闲行程，没有领，请手动处理')
         plan = ActionPlan('street', 'street_reward', 'result', 'street_claim', f'空闲行程减少 {price}，获得古董币 {coins}',
                           mutating=True)
-        token, looked = self.journal.begin(plan), False
+        token = self.journal.begin(plan)
+        if not token:
+            raise RuntimeError('自动刷狼人领奖记录缺失，未提交')
+        click = ClaimClick()
 
         def last_look():
             """光标落稳以后、按下之前再看一张新画面：窗口、价钱、按钮都还是记下的那个才按。看过这一眼才会按下去。"""
-            nonlocal looked
-            looked = False
             self.guard()
             if self.native.point is None:       # 光标还没到
                 return
@@ -1001,26 +1004,34 @@ class HuntRun(BountyRun):
             if (not now or now[0] != price or dist(now[1], point) > SAME
                     or street_ui.balance(frame, task, street_ui.PURSE_AREA) != purse):
                 raise RuntimeError('点「领取」前窗口变了，没有领，请手动处理')
-            if budget is not None:
-                # begin 已锁住本笔额度，按下前核对同一份预算、授权与余额。
-                if (reward_budget.shared_resource(task, 'idle_trip') is not budget or budget.pending != token
-                        or authorization() < price):
-                    raise RuntimeError('点「领取」前空闲行程预算、授权或余额变了，没有领，请手动处理')
-            looked = True
+            if (authorization() < price or reward_budget.shared_resource(task, 'idle_trip') is not budget
+                    or budget is not None and budget.pending != token):
+                raise RuntimeError('点「领取」前空闲行程预算、授权或余额变了，没有领，请手动处理')
+            self.guard()
         try:
             if budget is not None and not budget.begin(token, price, balance=before, authorized=authorized):
                 raise RuntimeError(budget.blocked(price, balance=before, authorized=authorized) or '单项授权不足')
-            self.native.click_client(f'{self.KEY}_claim', point, last_look)
+            click.send(self.native, f'{self.KEY}_claim', point, last_look)
+            deadline = monotonic() + RECEIPT_SECONDS
             if self.wait(lambda frame: street_ui.receipt(frame, task, coins), 4):
+                self.guard()
+                if monotonic() > deadline:
+                    raise ReceiptTimeout('到账提示超过复核时限')
                 verified = budget is None or budget.confirm_charge(token, price, verified=True)
             else:
                 # 没赶上到账提示，回城中动向核对。允许行程自然恢复 1 点，预算仍按标价扣减。
+                if monotonic() >= deadline:
+                    raise ReceiptTimeout('未读清到账提示')
                 self.open_city()
-                reason = '城中动向未读清行程余额'
+                reason = ''
 
-                def matching(frame):
+                def matching():
                     nonlocal reason
+                    frame = self.fresh()
+                    if self.place(frame) != street_ui.CITY:
+                        return None
                     balance = street_ui.balance(frame, task)
+                    self.guard()
                     if balance is None:
                         return None
                     if balance.cap != purse.cap:
@@ -1030,18 +1041,20 @@ class HuntRun(BountyRun):
                     else:
                         return balance
 
-                # PageRun.wait 只接受连续两帧相同的有效读数，期间不再点击。
-                after = self.wait(matching, RECEIPT_SECONDS)
-                if after is None:
-                    raise ReceiptTimeout(reason)
+                previous = None
+                for after in receipt_frames(task, matching, monotonic, .1, deadline=deadline):
+                    if after and after == previous and not self.reading.count and not self.gate.resumed:
+                        break
+                    previous = after
+                else:
+                    raise ReceiptTimeout(reason or '城中动向未读清行程余额')
+                log_mismatch(task, reason)
                 verified = reward_budget.confirm_trip(budget, token, price, before, after.amount)
             if not verified:
                 raise RuntimeError('点了「领取」没有读到到账')
             self.journal.confirm(token, plan.expected_effect)
         except Exception as error:
-            if not looked and self.journal.withdraw_unsent(token):      # 还没按就停下了，没有这一笔
-                if budget is not None:
-                    budget.withdraw_unsent(token)
+            if click.withdraw(self.journal, token, budget):
                 raise
             reason = str(error) if isinstance(error, ReceiptTimeout) else type(error).__name__
             self.journal.mark_uncertain(token, '自动刷狼人领奖未核验：' + reason)

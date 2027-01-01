@@ -12,7 +12,7 @@ from src.daily_flow.idle_balance import Balance, parse_balance
 from src.daily_flow.ocr import read_region_words as _read
 from src.daily_flow.reconnect import monotonic, recoveries
 from src.daily_flow.reward_budget import claim_allowed, idle_limit
-from src.daily_flow.reward_result import NOT_SUBMITTED, Claim, ClaimClick, ReceiptTimeout, receipt_frames
+from src.daily_flow.reward_result import NOT_SUBMITTED, Claim, ClaimClick, ReceiptTimeout, log_mismatch, receipt_frames
 from src.daily_flow.window_retry import WindowRetry, read_guarded
 
 COSTS = 4, 6, 15, 20    # 各关领奖要的空闲行程，每点换 1000 古董币
@@ -281,26 +281,31 @@ def claim_once(task, native, lease, journal, read, guard, budget, *, retry=None)
         raise RuntimeError('咖啡工坊领奖记录缺失，未提交')
     click = ClaimClick()
     try:
-        def input_guard():
+        def input_guard(hover=True):
             check()
             if not allowed():
                 raise RuntimeError('咖啡领取次数或剩余行程无效')
             if shared is not None and (reward_budget.shared_resource(task, 'idle_trip') is not shared or shared.pending != token):
                 raise RuntimeError('咖啡领奖共享预算已变化')
+            if hover and isinstance(getattr(native, 'point', None), tuple):
+                if read(why=[]) != before:
+                    raise RuntimeError('咖啡结算或结束提示已变化，停止点击')
+                check()
 
         if shared is not None and not shared.begin(token, before.cost, balance=before.energy, authorized=budget):
             reason = shared.blocked(before.cost, balance=before.energy, authorized=budget)
             raise RuntimeError(reason or '咖啡领奖记录未能绑定共享预算')
-        input_guard()
+        input_guard(hover=False)
         click.send(native, 'coffee_claim', before.point, input_guard)
         previous = None
-        detail = '未确认连续两帧一致的到账画面'
+        detail = ''
         epoch = recoveries()
         for after in receipt_frames(task, observe, monotonic, .15):
             if retry.count or epoch != recoveries():
                 previous, epoch = None, recoveries()
             if verified(before, after):
                 if after == previous:
+                    log_mismatch(task, detail)
                     if not reward_budget.confirm_trip(shared, token, before.cost, before.energy, after.energy):
                         raise RuntimeError('空闲行程扣减与共享预算不符')
                     scope.confirm(token, plan.expected_effect)
@@ -313,7 +318,7 @@ def claim_once(task, native, lease, journal, read, guard, budget, *, retry=None)
                     detail = '空闲行程上限不符'
                 elif after and after.state == 'paid':
                     detail = '到账道具数量不符' if after.amount != before.cost*1000 else '空闲行程扣减不符'
-        raise ReceiptTimeout(detail)
+        raise ReceiptTimeout(detail or '未确认连续两帧一致的到账画面')
     except Exception as error:
         if click.withdraw(scope, token, shared):
             token = None

@@ -10,7 +10,8 @@ from src.daily_flow.idle_balance import read_idle_balance as _energy
 from src.daily_flow.reconnect import Reconnected
 from src.daily_flow.reward_budget import claim_allowed
 from src.daily_flow.reward_result import (
-    NOT_SUBMITTED, PENDING, RECEIPT_SECONDS, VERIFIED, Claim, ClaimClick, ReceiptTimeout, receipt_frames,
+    NOT_SUBMITTED, PENDING, VERIFIED, Claim, ClaimClick, ReceiptTimeout, log_mismatch, receipt_frames,
+    RECEIPT_SECONDS as RECEIPT_SECONDS,
 )
 
 NEEDS = ('vine_reward_claim', 'vine_reward_preview', 'vine_reward_coin')
@@ -465,7 +466,7 @@ def leave_unpaid(task, native, journal, read_frame, matcher, guard):
             previous = now
             task.sleep(.2)
 
-    found = stable('skip', 'exit', 'leave')
+    found = stable('skip', 'exit', 'leave', 'skip_exit')
     if found != 'skip':
         return '' if found else '未确认「跳过」'
 
@@ -606,6 +607,8 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
                 mismatch = '回执与预期不符（胜负）'
             elif after.state in ('paid', 'amount') and after.shares not in (0, count):
                 mismatch = '到账道具数量与份数不符'
+            elif after.state == 'paid' and after.cap != before.cap:
+                mismatch = '空闲行程上限不符'
             elif after.state == 'paid':
                 proof = _receipt(after, expected, risen)
                 if proof == 'energy':
@@ -618,6 +621,8 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
             unread = unread+1 if proof == 'unread' else 0
             exact = proof == 'exact' and prior == after
             if exact or (count > 1 and unread >= UNREAD_FRAMES and not conflict):
+                if conflict:
+                    log_mismatch(task, detail)
                 if not reward_budget.confirm_trip(shared, token, before.cost, before.energy, after.energy):
                     detail = '空闲行程扣减与共享预算不符'
                     raise RuntimeError(detail)
@@ -630,7 +635,7 @@ def claim_once(task, native, lease, journal, read, guard, budget) -> int:
                 journal.confirm(token, text)
                 return Claim(before.cost, VERIFIED, 'amount_unread', text)
             prior = after
-        raise ReceiptTimeout(detail)
+        raise ReceiptTimeout(detail, count)
     except Exception as error:
         if click.withdraw(journal, token, shared):
             token = None  # 停止说明只把仍有记录的这笔列为结果不明。

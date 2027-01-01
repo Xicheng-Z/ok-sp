@@ -15,6 +15,7 @@ from src.daily_flow.failure import (GLOBAL_PENDING_ACTION, HOTEL_AGAIN, HOTEL_MO
 from src.daily_flow.journal import (ActionJournal, PendingOperationError, blocks_all_inputs, classify_block,
                                     list_pending_records)
 from src.daily_flow.journal_parse import DAILY, VINE_SHOP
+from src.daily_flow.reward_result import MISSED_REWARD
 from src.daily_flow.window_retry import INTERRUPTIONS
 
 SHOP = '局内商店'
@@ -233,9 +234,18 @@ def bounty_result(task, outcome, info, run):
     return found
 
 
+def _reward_result(found, outcome, info):
+    """免费续跑的结束原因不覆盖本轮仍未核实的领奖。"""
+    if ((isinstance(outcome, str) and MISSED_REWARD in outcome)
+            or (found.pending and MISSED_REWARD in str(info.get('领奖结果', '')))):
+        return replace(found, kind=Kind.UNCLEAR, reason=MISSED_REWARD, pending=True, action=PENDING_ACTION)
+    return found
+
+
 def hunt_result(task, outcome, info, run):
     from src.daily_flow.modules.street_hunt import DONE, PROGRESS
     found = _settle(task, outcome, run, str(info.get(PROGRESS) or '启动阶段'), own='street')
+    found = _reward_result(found, outcome, info)
     if found.kind == Kind.FINISHED and info.get(DONE):
         found = replace(found, kind=Kind.VERIFIED, retries=f'抓到 {info[DONE]}')
     return found
@@ -418,7 +428,7 @@ def vine_result(task, outcome, info, run):
         claim = Claim(SHOP, what='购买或出售')
     found = _settle(task, outcome, run, _after(info, '当前操作', '活动导航'), own='vine', claim=claim, words=_VINE_WORDS,
                     wrapper=('RewardUncertain', 'VineShopUncertain'))
-    return found
+    return _reward_result(found, outcome, info)
 
 
 def with_shared_end(found, why, claimed):

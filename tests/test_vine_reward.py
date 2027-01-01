@@ -61,8 +61,13 @@ class VineRewardTest(unittest.TestCase):
             self.native.click_client.reset_mock()
 
     def test_mismatched_result_retains_journal_and_blocks_retry(self):
+        wrong = replace(self.after, outcome='竞秘胜利')
+        self.assertEqual(self.attempt(*[self.before]*3, wrong, self.after, self.after), 5)
+        self.assertFalse(self.journal.has_pending())
+        self.native.click_client.assert_called_once()
+        self.native.click_client.reset_mock()
         with self.assertRaisesRegex(RuntimeError, '结果不明'):
-            self.attempt(*([self.before]*3), replace(self.after, outcome='竞秘胜利'), self.after, self.after)
+            self.attempt(*[self.before]*3, self.after, wrong, self.after)
         self.assertTrue(self.journal.has_pending())
         with self.assertRaises(RuntimeError):
             self.attempt(*([self.before]*3))
@@ -72,9 +77,15 @@ class VineRewardTest(unittest.TestCase):
         before = replace(self.before, energy=401, cap=350)
         after = replace(self.after, energy=396, cap=350)
         self.assertEqual(self.attempt(before, before, before, after, after), 5)
+        wrong = replace(after, cap=300)
+        self.assertEqual(self.attempt(before, before, before, wrong, after, after), 5)
+        self.assertFalse(self.journal.has_pending())
+        self.native.click_client.reset_mock()
         with self.assertRaisesRegex(RuntimeError, '结果不明'):
-            self.attempt(before, before, before, replace(after, cap=300), after, after)
+            self.attempt(before, before, before, wrong, wrong, after)
         self.assertTrue(self.journal.has_pending())
+        self.assertIn('上限', self.journal.current.uncertain)
+        self.native.click_client.assert_called_once()
 
     def test_wrong_balance_is_not_a_receipt(self):
         with self.assertRaisesRegex(RuntimeError, '结果不明'):

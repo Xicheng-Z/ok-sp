@@ -15,6 +15,7 @@ from src.daily_flow.loading import LOAD_TIMEOUT
 from src.daily_flow.menu import TODO_LOCKED
 from src.daily import Observation
 from src.daily_flow.journal import PendingOperationError, classify_block
+from src.daily_flow.reward_result import MISSED_REWARD
 from src.daily_flow.window_retry import UNCLEAR_INPUT
 from src.estate_run import ENTRY_UNSTABLE_NOTE
 from src.gacha import PROBLEMS as GACHA_PROBLEMS
@@ -214,6 +215,8 @@ class Failure:
         place = ' · '.join(redact(part, 30) for part in (self.task, self.step) if part)
         if self.pending and self.kind not in (Kind.TAKEOVER, Kind.FOCUS, Kind.TIMEOUT):
             subject = self.step if self.task == '一键日常' and self.step else place
+            if MISSED_REWARD in self.reason:
+                return f'{redact(subject, 70)}，{MISSED_REWARD}，本轮不再领奖。'
             return f'{redact(subject, 70)}没看清结果，本轮跳过。'
         return f'{place}｜{self.brief()}｜建议：{self.suggestion()}'
 
@@ -405,10 +408,13 @@ _KNOWN_PATTERNS = (
     (r'当前停在结算页，不重复提交', _N, '停在结算页，未确认是本次完成的营业', '在游戏内处理完结算页，回到营业列表后再启动'),
     (r'奖励或行程未确认(?P<why>(?:（[^）]{1,20}）)?)，(?P<head>已核验领取 \d+/\d+(?:，其中 \d+ 笔道具数量未读清)?)，消耗 \d+ 点空闲行程', _N,
      '领奖按钮、价格或行程未确认{why}，本笔未提交，{head}', '在结算页核对价格和空闲行程，再决定是否手动领取'),
-    (r'咖啡工坊领奖记录缺失，未提交', _N, None, ''),
+    (r'(?:咖啡工坊|自动刷狼人)领奖记录缺失，未提交', _N, None, ''),
+    (r'已到最后一局结算页，本轮不再领奖|本轮结束，已停在可以退出的结算页', Kind.UNCLEAR, MISSED_REWARD, PENDING_ACTION),
+    (r'未确认跳过并退出', _U, None, '请手动退出结算页'),
+    (r'到账提示超过复核时限|未读清到账提示', _O, None, PENDING_ACTION),
     (r'领取次数须为 0 到 \d+ 的整数|末关额外次数须为 0 到 30 的整数', _N, None, SETTINGS),
     (r'旧版其他营业模式的领奖设置未迁移；请先把领取次数设为 0', _N, '旧版营业模式的领奖设置未迁移', '把「领取次数」设为 0 后再启动'),
-    (r'共享精力预算已变化，已停止历练|共享预算设置已变更，已停止本轮|(?:红藤|咖啡)领奖共享预算已变化',
+    (r'共享精力预算已变化，已停止历练|共享预算设置已变更，已停止本轮|(?:红藤|咖啡)领奖共享预算已变化|领奖记录或共享预算已变化，停止本轮',
      _S, None, '确认共享预算设置后再启动'),
     (r'历练共享预算扣费未核验，不重试|空闲行程扣减与共享预算不符|上笔消费未确认', Kind.UNCLEAR, None, ''),
     (r'点「领取」前空闲行程预算、授权或余额变了，没有领，请手动处理|共享额度剩余 \d+，不足 \d+'
@@ -868,8 +874,8 @@ _KNOWN_PATTERNS = (
     (r'更换商品后未确认新商品和秘密线索扣款', _O, None, '在本局商店核对商品和秘密线索'),
     (r'已关闭红藤领奖或预算变化|已关闭秘密线索升级', _S, None, '确认设置后再启动'),
     (r'领奖页、价格或行程在点击前变化，未提交', _C, '领奖页、价格或行程在点击前变化', ''),
-    (r'整局结算或行程扣减不一致|升级动画与所选牌型不一致|出现额外确认提示', _C, None, ''),
-    (r'未确认连续两帧的道具与行程回执|未确认库存和退款|缺少牌型升级、空槽或秘密线索差额回执|未确认连续两帧一致的到账画面', _O,
+    (r'空闲行程上限不符|空闲行程扣减不符|到账道具数量不符|升级动画与所选牌型不一致|出现额外确认提示', _C, None, ''),
+    (r'未确认库存和退款|缺少牌型升级、空槽或秘密线索差额回执|未确认连续两帧一致的到账画面', _O,
      '没有在时限内看到结果画面', ''),
     (r'升级期间窗口画面无效', _S, None, RECONNECT),
     (r'已核验出售，(?:替换商品变更，未购买|未核验替换商品买入)', _S, '出售已核验，没有买入替换商品', '在本局商店核对库存和线索，再决定是否继续'),
@@ -985,6 +991,8 @@ def _topup_cause(text) -> Cause | None:
 def known_cause(text) -> Cause | None:
     """按已知原文判断，先整句再逐个分句，取最先出现的一条（首次原因）。认不出返回 None。"""
     text = _TAILS.sub('', str(text or '')[:_INPUT_LIMIT].strip())
+    if MISSED_REWARD in text:
+        return Cause(Kind.UNCLEAR, MISSED_REWARD)
     if not text:
         return None
     lap = _ROUND.match(text)
@@ -1176,6 +1184,9 @@ def coffee_result(outcome, info=None, *, hard_stop=None, kept=False, start=()) -
 def _coffee(found, step, kept):
     if found.step:
         step = f'「{found.step}」' if found.kind is Kind.TIMEOUT else f'「{found.step}」之后'
+    if found.reason == MISSED_REWARD:
+        return Failure('咖啡工坊', '结算领奖', Kind.UNCLEAR, MISSED_REWARD, PENDING_ACTION,
+                       first='领奖已点击，未核验到账画面', record=COFFEE_RECORD if kept else None, pending=True)
     if kept:
         return Failure('咖啡工坊', '结算领奖', Kind.UNCLEAR, '没看清结果，本轮跳过',
                        GLOBAL_PENDING_ACTION, first=f'{found.kind.value}：{found.reason}', retries=found.retries, record=COFFEE_RECORD,

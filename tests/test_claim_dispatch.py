@@ -112,3 +112,29 @@ class DispatchTests(unittest.TestCase):
         self.assertTrue(self.journal.for_module('vine').has_pending())
         self.assertTrue(self.budget.locked)
         self.assertEqual(self.driver.presses, [])
+
+    def test_stop_while_reading_never_releases_budget_or_starts_free_play(self):
+        for game, module in (('coffee', coffee), ('vine', vine)):
+            for message in ('按下 F10，停止本次前台操作', '检测到手动操作键盘或鼠标'):
+                with self.subTest(game=game, message=message):
+                    self.start(None)
+                    now = [0.]
+
+                    def send(name, point, guard):
+                        guard()
+                        self.driver.presses.append(name)
+
+                    def guard():
+                        if self.driver.presses and now[0] > 2:
+                            raise RuntimeError(message)
+
+                    self.driver.click_client = send
+                    self.task.sleep = lambda seconds: now.__setitem__(0, now[0]+seconds)
+                    with patch.object(module, 'monotonic', lambda: now[0]), self.assertRaises(RuntimeError) as caught:
+                        self.claim(game, guard)
+                    self.assertEqual(str(caught.exception.__cause__), message)
+                    self.assertLess(now[0], 2.2)
+                    self.assertTrue(self.journal.for_module('street').has_pending())
+                    self.assertTrue(self.budget.idle_trip.pending)
+                    self.assertEqual(self.budget.idle_trip.spent, 0)
+                    self.assertEqual(self.driver.presses, [game + '_claim'])

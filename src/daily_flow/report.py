@@ -14,6 +14,7 @@ from src.daily_flow.failure import (GLOBAL_PENDING_ACTION, NO_RECORD_DAILY, PEND
                                     TOTAL_TIMEOUT, UNCLEAR_ACTION, Failure, Kind, ResultView, note_cause, redact,
                                     safe_note, stop_cause, with_claims)
 from src.daily_flow.journal import classify_block
+from src.daily_flow.reward_result import MISSED_REWARD
 from src.daily_flow.window_retry import MAX_RESUMES
 
 # 原生任务页逐项展示。只换说法，不改模块状态或核验口径。
@@ -99,7 +100,9 @@ def result_rows(report: 'DailyReport') -> list[tuple[str, str]]:
             locked.append(module.display_name())
             continue
         value = f'{label}：{reason}' if reason and show_reason(module) else label
-        if module.status is ModuleStatus.UNCERTAIN or module.module_id in report.unconfirmed_modules:
+        if MISSED_REWARD in (module.note or ''):
+            value = MISSED_REWARD
+        elif module.status is ModuleStatus.UNCERTAIN or module.module_id in report.unconfirmed_modules:
             value = f'{module.display_name()}没看清结果，本轮跳过。'
         rows.append((RESULT_PREFIX + module.display_name(), value))
     if locked:
@@ -161,6 +164,8 @@ def module_failure(report: 'DailyReport', module: ModuleResult) -> Failure:
     def made(kind, reason, action='', step=title, **fields):
         return Failure(TASK, step, kind, reason, action, **{'retries': retries, 'first': first, **fields})
 
+    if MISSED_REWARD in note:
+        return made(Kind.UNCLEAR, MISSED_REWARD, PENDING_ACTION, pending=True)
     if status is ModuleStatus.COMPLETED:
         return made(Kind.VERIFIED, '本项已核验')
     if status in _FINISHED:
@@ -266,6 +271,9 @@ def report_failure(report: 'DailyReport') -> Failure:
     items = [item for item in module_failures(report) if not item.quiet]
     started = [item for item in items if item.kind is not Kind.NOT_RUN]
     halted = _record_mid_round(report) or _halted(report)
+    missed = next((item for item in started if item.reason == MISSED_REWARD), None)
+    if missed and (not halted or halted.kind is Kind.UNCLEAR):
+        return _with_claims(report, missed, started)
     if report.locks and not halted:
         return Failure(TASK, '、'.join(report.locks.values()), Kind.UNCLEAR, report.lock_note, pending=True)
     chosen = (halted or next((item for item in started if item.pending), None)
@@ -408,8 +416,9 @@ class DailyReport:
                   'no_work': '无启用项目', 'busy': '已有任务在运行', 'uncertain': '部分项目未确认',
                   'not_returned': '未确认返回', 'failed': '有模块失败', 'unconfirmed': '结果未确认',
                   'timed_out': '总超时'}.get(self.overall_status, self.overall_status)
+        missed = f' · {MISSED_REWARD}' if any(MISSED_REWARD in (m.note or '') for m in self.modules) else ''
         return (f'一键日常 · {status} · 动作 {self.action_count} / '
-                f'已核验 {self.verified_count} · 返回主界面 {home}')
+                f'已核验 {self.verified_count} · 返回主界面 {home}{missed}')
 
     def to_observation(self) -> Observation:
         view = _view(self)

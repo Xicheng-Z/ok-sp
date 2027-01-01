@@ -1788,10 +1788,12 @@ class FlowTests(Records):
                 self.assertFalse(self.journal.has_pending())
 
     def test_a_claim_without_a_receipt_keeps_its_record_and_is_not_repeated(self):
-        street = Street(wolf(SPOTS[0]))
+        street = Street(wolf(SPOTS[0]), wolf(SPOTS[1]), wolf(SPOTS[2]))
         street.silent = street.unpaid = True
-        with self.assertRaisesRegex(RuntimeError, '自动刷狼人领奖结果不明，本轮不再尝试'):
-            self.play(street, **{hunt.CLAIMS: 1})
+        result = self.play(street, **{hunt.CLAIMS: 1, hunt.LIMIT: 2})
+        self.assertIn('已抓到设定的个数', result)
+        self.assertIn('抓到 2 个，领奖 0 次，有 1 次领奖没看清结果', result)
+        self.assertEqual(street.page, 'world')
         self.assertEqual(street.log.count('claim'), 1)
         self.assertIn('自动刷狼人领奖', self.journal.for_module('street').pending_message())
         self.assertTrue(self.journal.coffee_reward().has_pending())
@@ -1815,8 +1817,10 @@ class FlowTests(Records):
                         Street.on_claim(street, point)
                         street.cap = 300
                     street.on_claim = claim
-                    with self.assertRaisesRegex(RuntimeError, '结果不明'):
-                        self.play(street, **{hunt.CLAIMS: 1})
+                    result = self.play(street, **{hunt.CLAIMS: 1})
+                    self.assertIn('领奖 0 次，有 1 次领奖没看清结果', result)
+                    self.assertEqual((street.trips, street.log.count('claim')), (97, 1))
+                    self.assertIn('上限不符', self.journal.for_module('street').current.uncertain)
                     self.assertTrue(self.journal.for_module('street').has_pending())
                 else:
                     self.play(street, **{hunt.CLAIMS: 1})

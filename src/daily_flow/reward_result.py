@@ -11,10 +11,15 @@ MISSED_REWARD = '有 1 次领奖没看清结果'
 class ReceiptTimeout(RuntimeError):
     """仅用于按下后只读核对到时。停止信号、窗口变化、预算异常不能走免费续局。"""
 
+    def __init__(self, reason: str, shares: int = 1):
+        super().__init__(reason)
+        self.shares = shares
 
-def receipt_frames(task, read, clock, interval):
+
+def receipt_frames(task, read, clock, interval, *, deadline=None):
     """只读复核同一笔，取帧时间也计入上限。异常时钟或 sleep 提早返回另有次数兜底。"""
-    deadline = clock() + RECEIPT_SECONDS
+    if deadline is None:
+        deadline = clock() + RECEIPT_SECONDS
     for _ in range(int(RECEIPT_SECONDS / interval) + 1):
         remaining = deadline - clock()
         if remaining <= 0:
@@ -28,11 +33,22 @@ def receipt_frames(task, read, clock, interval):
         yield after
 
 
+def log_mismatch(task, reason: str) -> None:
+    """一笔只报告最后一次冲突，即使后来恢复也留下原因。"""
+    if reason and callable(getattr(task, 'info_set', None)):
+        task.info_set('领奖复核', f'最后一次不符：{reason}')
+
+
 def free_play(task, journal, reason):
     """继续非消费操作，仍共享同一轮的锁和预算。"""
     from src.daily_flow.journal import ActionJournal
+    from src.daily_flow.reward_budget import shared_resource
 
     task.info_set('领奖结果', f'{MISSED_REWARD}，本轮不再领奖（{reason}）')
+    record = journal.current
+    shared = shared_resource(task, 'idle_trip')
+    if not record or not record.uncertain or shared is not None and shared.pending != record.token:
+        raise RuntimeError('领奖记录或共享预算已变化，停止本轮')
     navigation = ActionJournal(journal.path)
     navigation.join_round(journal)
     navigation.assert_clear()
