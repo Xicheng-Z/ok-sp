@@ -417,6 +417,7 @@ class DailyUnifiedTask(BaseSPTask):
 
     def recover_daily(self, next_module, lease, gateway, *, exit_page=None, pending=None, can_return=None):
         from src.daily_flow.loading import Loading, loading_percent
+        from src.daily_flow.modules.esc_retry import settled_after_retry
         from src.daily_flow.modules.go_home import obstructed
         from src.daily_flow.modules.menu_rewards import MenuReader, SECOND
         # 先只读确认下一项入口。仅导航时可按已识别的返回键，有待核记录时仍限原来的退出页。
@@ -446,6 +447,16 @@ class DailyUnifiedTask(BaseSPTask):
                     raise RuntimeError(INTERRUPTIONS.hard_stop or INTERRUPTIONS.blocked)
                 driver.guard(input_required=True)
                 native.clickable()
+
+            def read_after_retry():
+                self.sleep(.15)
+                view = read(exit_page=exit_page)
+                guard()
+                if loader.wait(loading_percent(read.frame, self)) or loader.delay or read.gate.resumed:
+                    return None
+                if view.page in (MENU, SECOND) and obstructed(read.frame, self):
+                    return None
+                return view
 
             previous, exited, presses, looks, loading = None, None, 0, 0, 0
             loader = Loading(self)
@@ -479,16 +490,26 @@ class DailyUnifiedTask(BaseSPTask):
                         continue
                     if presses >= 3 or view.page not in (PENDING_EXIT, MENU, SECOND):
                         return None
-                    if loader.spent and view.page == exited:
+                    if loader.spent and exited and view.page == exited.page:
                         return None
+                    # 城市地产和城中动向都标作 PENDING_EXIT，换了整页就不是补按。
+                    retry = (exited and view.page == exited.page
+                             and (view.page != PENDING_EXIT or view.payload == exited.payload))
                     if previous and same_snapshot(previous, view):
                         native.send_reward_esc(guard)
-                        exited = view.page
+                        exited = view
                         loader.reset()
                         presses, loading = presses+1, 40
                         previous = None
                         self.sleep(.5)
+                        if retry:
+                            previous = settled_after_retry(read_after_retry)
+                            if previous is None:
+                                return None
                         continue
+                    if retry:
+                        # 原页还在时留足切页时间，再取新帧决定是否补按。
+                        self.sleep(1.)
                 previous = view if confirmed or exit_page else None
                 looks += 1
                 self.sleep(.15)

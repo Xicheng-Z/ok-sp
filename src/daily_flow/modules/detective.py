@@ -1,4 +1,5 @@
 """侦探行令入口和各阶段的停止说明。"""
+from src.daily_flow.modules import detective_reader
 from src.daily_flow.modules.detective_reader import (
     NEEDS, marker, read_pass, weekly_refused, verified,
 )
@@ -89,3 +90,10 @@ class DetectiveModule(RewardModule):
     resume_pages = frozenset({TRACK, TASKS})
     stage_of = staticmethod(stage_of)
     stage_note = staticmethod(stage_note)
+
+    @classmethod
+    def pending_exit_page(cls, frame, task) -> str | None:
+        """退页时按下一项识别入口，先单独排除仍露出行令页头的专属奖励弹窗。"""
+        if detective_reader.reward_popup(frame, task):
+            return None
+        return super().pending_exit_page(frame, task)

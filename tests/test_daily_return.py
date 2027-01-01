@@ -179,6 +179,34 @@ class PendingRewardTests(Fixture):
                            second=True, obstruction=SECOND)
         self.assertEqual(result, (['menu_arrow', 'achievement_entry', 'achievement_claim', ESC], 0))
 
+    def test_pending_detective_popup_never_sends_escape(self):
+        from src.daily_flow.modules import go_home, pc_ui
+        from src.daily_flow.modules.detective import DetectiveModule
+        from src.daily_flow.modules.reward_types import OVERLAY
+        from tests.test_pass_popup import Game, Native
+        from tests.test_roam_pending import Executor
+
+        game = Game()
+        game.page = OVERLAY
+        game.native = Native(game)
+        game.native.clickable = game.native.check
+        task, _ = load_task()
+        task.config = {'自动执行授权': True}
+        task.executor, task.ocr = Executor(game), game.words
+        gateway = ActionGateway(task, self.journal)
+        claim = self.journal.for_module('detective')
+        claim.begin(ActionPlan('detective', 'claim', 'pass_tasks', 'pass_tasks_claim', '领取'))
+        with self.leases.acquire() as lease, patch.object(pc_ui, 'unique_hit', game.hit), \
+                patch.object(pc_ui, 'hud_key', return_value=None), patch.object(go_home, 'page_icons', return_value=True), \
+                patch.object(go_home, '_text', return_value='侦探行令纪事'):
+            frame = task.executor.next_frame()
+            self.assertEqual(pc_ui.read_pc(frame, task, None, 'detective').page, OVERLAY)
+            result = task.recover_daily(MailModule(), lease, gateway, exit_page=DetectiveModule.pending_exit_page,
+                                        pending=claim.current)
+        self.assertEqual(game.sent, [])
+        self.assertIsNone(result)
+        self.assertTrue(claim.has_pending())
+
 
 @unittest.skipIf(np is None, '需要图像库')
 class DailyReturnTests(Fixture):
@@ -772,6 +800,39 @@ class DailyReturnTests(Fixture):
         with self.leases.acquire() as lease, patch.object(pc_ui, 'read_pc', side_effect=lambda *a, **kw: next(exit_views)):
             self.assertEqual(self.task.recover_daily(None, lease, self.gateway, exit_page=True, pending=None), 'home')
         self.assertEqual(self.sent, ['Esc'])
+
+    def test_pending_escape_delayed_by_1_1_seconds_does_not_reopen_menu(self):
+        self.native.clickable = self.native.check
+        due = []
+
+        def press(guard):
+            guard()
+            self.sent.append('Esc')
+            due.append(self.now + 1.1)
+
+        def sleep(seconds):
+            self.now += seconds
+            while due and due[0] <= self.now:
+                due.pop(0)
+                self.here = '世界' if self.here == '菜单' else '菜单'
+
+        self.task.sleep = sleep
+        self.native.send_reward_esc = press
+        with self.leases.acquire() as lease:
+            result = self.task.recover_daily(None, lease, self.gateway, exit_page=self.mail.pending_exit_page)
+        self.assertEqual((result, self.here, self.sent, due), ('home', '世界', ['Esc'], []))
+
+    def test_pending_retry_waits_for_late_menu_before_handoff(self):
+        from src.daily_flow.modules.pc_ui import PENDING_EXIT
+
+        self.native.clickable = self.native.check
+        self.here = '邮件'
+        self.views['邮件'] = Snapshot(PENDING_EXIT, payload=('邮件',))
+        self.pages_after_esc([], ['世界']*31 + ['菜单'])
+        with self.leases.acquire() as lease:
+            result = self.task.recover_daily(self.mail, lease, self.gateway, exit_page=self.mail.pending_exit_page)
+        self.assertEqual((result, self.here, self.sent), ('menu', '菜单', ['Esc', 'Esc']))
+        self.assertGreaterEqual(self.task.executor.next_frame.call_count - self.esc_at[-1], 35)
 
     def test_start_daily_skips_modal_dialog(self):
         self.start_on('邮件')

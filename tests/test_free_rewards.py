@@ -45,6 +45,7 @@ class Menu(Pending):
         self.task.executor = FakeExecutor(driver)
         self.task.ocr = lambda **_: []
         self.task.executor.feature_set = SimpleNamespace(check_size=lambda _: True, feature_exists=lambda _: True)
+        driver.clickable = driver.check
         driver.send_reward_point = self.send
         driver.send_reward_esc = lambda guard: self.send(ESC, None, guard)
         self.enterContext(patch.object(pc_ui, 'read_pc', new=lambda *_args, **_kw: self.view))
