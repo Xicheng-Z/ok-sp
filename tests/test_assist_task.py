@@ -285,7 +285,7 @@ class AssistTests(unittest.TestCase):
         native = SimpleNamespace(size=(1920, 1080), check=lambda: None, click_client=click_client,
                                  hwnd_window=SimpleNamespace(visible_monitors=[]))
         task.executor.interaction.foreground_input = lambda: native
-        watch = SimpleNamespace(touched=False)
+        watch = SimpleNamespace(touched=False, ignore_motion=False)
         with (patch.object(module, 'monotonic', lambda: now[0]),
               patch.object(story_task, 'monotonic', lambda: now[0]),
               patch.object(story_task, 'check_task_runtime'),
