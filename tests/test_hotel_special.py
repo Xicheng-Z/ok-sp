@@ -28,6 +28,26 @@ class HotelSpecialTests(TestCase):
                 self.assertIn(expected, self.detect({region: (word,)}))
                 self.assertIn(expected, self.detect({region: (word[:2], word[2:])}))
 
+    def test_event_gift_shop_dialogue(self):
+        speaker = '礼品商店服务员'
+        line = '为了跟上年轻人的潮流，希尔伯特礼品商店最近也在尝试更加新颖的销售方式。'
+        self.assertTrue(special._safe_dialogue_line(speaker, line))
+
+    def test_event_gift_shop_purchase_dialogue(self):
+        for speaker in ('礼品商店服务员', '礼品商店'):
+            for line in ('您想购买哪一种？', '您想购买盲盒吗？'):
+                with self.subTest(speaker=speaker, line=line):
+                    self.assertTrue(special._safe_dialogue_line(speaker, line))
+        self.assertFalse(special._safe_dialogue_line('礼品商店服务员', '购买盲盒需要支付硬币'))
+
+    def test_event_dialogue_rejects_ui_titles(self):
+        for title in (
+            '商店', '补给商店', '住宿激励', '客房寻珍', '纪念品选择', '礼宾卡选择', '催化剂选择',
+            '其他商店', '补给商店礼品商店服务员', '礼品商店服务员住宿激励',
+        ):
+            with self.subTest(title=title):
+                self.assertFalse(special._safe_dialogue_line(title, '您想购买盲盒吗？'))
+
     def test_shop_requires_title_and_purchase_in_independent_regions(self):
         crops = {special.ROOM_TITLE: ('商店',)}
         self.assertIsNone(self.detect(crops))

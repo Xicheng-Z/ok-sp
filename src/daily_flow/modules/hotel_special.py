@@ -430,7 +430,9 @@ def _safe_dialogue_line(speaker: str, line: str) -> bool:
     """安全边界：拒绝含消费/扣费指令及非事件 UI 标题的对白或弹窗。"""
     if not speaker or not line:
         return False
-    if any(bad in speaker for bad in _EVENT_REJECT_SPEAKERS):
+    # 盲盒事件的「礼品商店服务员」含有「商店」，仍需拦截 OCR 混入的其他界面标题。
+    title_text = speaker.replace('礼品商店', '')
+    if any(bad in title_text for bad in _EVENT_REJECT_SPEAKERS):
         return False
     if any(w in line for w in _EVENT_DANGER_LINE_WORDS):
         return False
