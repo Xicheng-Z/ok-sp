@@ -19,7 +19,6 @@
 - 阶段支持「最高已解锁」以及一阶至六阶；选择具体阶段时在详情页点左栏阶段行，
   再用右上标题 OCR 复核。自动一键装配开启、账本异常都在发送任何输入之前停止。
 """
-from datetime import datetime
 import logging
 from math import atan2, degrees
 import os
@@ -36,23 +35,23 @@ from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.loading import Loading, loading_percent
 from src.daily_flow.modules import combat, training_combat_nav, weekly_review
 from src.daily_flow.modules import weekly_review_vision as _vision
-from src.daily_flow.modules.pc_ui import TODO_TRAINING, read_pc
+from src.daily_flow.modules.pc_ui import read_pc
 from src.daily_flow.modules.reward_ui import HOME, MENU
 from src.daily_flow.modules.training_run import wait_for_clock
 from src.daily_flow.modules.training_vision import _read
 from src.daily_flow.modules.weekly_review import DUNGEONS, WeeklyLedger, WeeklyView, read_weekly_view
 from src.daily_flow.modules.weekly_review_vision import (
-    CLAIM_RESULT_BUTTON_REGION,
-    CLAIM_RESULT_TITLE_REGION,
+    CLAIM_RESULT_BUTTON_REGION as CLAIM_RESULT_BUTTON_REGION,
+    CLAIM_RESULT_TITLE_REGION as CLAIM_RESULT_TITLE_REGION,
     ClaimPanel,
-    DIAG_REGION,
-    PANEL_BUTTONS_REGION,
-    PANEL_DESC_REGION,
-    PANEL_ENERGY_REGION,
-    PANEL_ROW_REGION,
-    PANEL_TITLE_REGION,
-    PROMPT_REGION,
-    VICTORY_REGION,
+    DIAG_REGION as DIAG_REGION,
+    PANEL_BUTTONS_REGION as PANEL_BUTTONS_REGION,
+    PANEL_DESC_REGION as PANEL_DESC_REGION,
+    PANEL_ENERGY_REGION as PANEL_ENERGY_REGION,
+    PANEL_ROW_REGION as PANEL_ROW_REGION,
+    PANEL_TITLE_REGION as PANEL_TITLE_REGION,
+    PROMPT_REGION as PROMPT_REGION,
+    VICTORY_REGION as VICTORY_REGION,
     DETAIL_ENERGY_REGION as DETAIL_ENERGY_REGION,
     claim_visual_state as _claim_visual_state,
     compact_text as _compact_text,
@@ -351,7 +350,7 @@ class WeeklyReviewModule:
     """在 DailyTraining 之前检查并进入一次周本；失败/未确认时由编排器硬停。
 
     actions 沿用历练的回执口径：只统计已提交的开战次数（本版仅在点击「开始战斗」
-    后为 1），不含导航点击；只有实机走完领奖成功页、确认并回到大世界后才算已核验。
+    后为 1），不含导航点击；核对成功页和精力扣减后即算已核验，退页另外判断。
     """
 
     module_id = 'weekly_review'
@@ -1011,6 +1010,7 @@ class WeeklyReviewModule:
         # 当前周本难度，目标是领奖确认按钮。待核记录只在这三者都匹配时归入周本分项。
         plan = ActionPlan('weekly_review', 'weekly_reward', dungeon, 'weekly_claim_confirm',
                           plan_text, mutating=True)
+        submitted_at = weekly_review.local_now()
         token = gateway.journal.begin(plan)
         if shared is not None:
             if not shared.begin(token, panel.cost, balance=panel.energy,
@@ -1043,13 +1043,13 @@ class WeeklyReviewModule:
             return stop(ModuleStatus.UNCERTAIN,
                         '已点击领奖「领取奖励」确认，但多轮观察面板仍未消失；不重试、未发送其他输入，'
                         '本轮跳过。')
-        settled = _wait_for(
+        success_visible = _wait_for(
             task,
             lambda: _claim_result_visible(task, capture_inflight()),
             lambda value: value is True,
             limit=CLAIM_RESULT_FRAMES,
         )
-        if settled is not True:
+        if success_visible is not True:
             gateway.journal.mark_uncertain(
                 token, '周本领奖确认点击后面板已消失，但未确认「历练成功／获得」结算页与'
                        '「确认」按钮；不重试，请人工核对')
@@ -1173,6 +1173,13 @@ class WeeklyReviewModule:
         evidence = (f'已识别「历练成功／获得」，{dungeon}详情页连续两帧核对精力由 {panel.energy} '
                     f'变为 {post_energy}（核对消耗 {panel.cost}）')
         gateway.journal.confirm(token, evidence)
+        # 一次确认只记一场。退页失败或被接管也不能丢掉已经到账的这一笔。
+        try:
+            self.ledger.record_claim(dungeon, observed_at=submitted_at)
+        except (OSError, ValueError) as error:
+            return self._result(ModuleStatus.PARTIAL,
+                                f'周本奖励已核验，但进度未保存（{error}），请先核对游戏次数。',
+                                home=False, actions=actions, verified=actions)
         # 已到账的操作不能因退页异常再变成未确认，尤其不能在失焦恢复后重进战斗。
         try:
             returned = back_to_world(landing)
@@ -1217,22 +1224,12 @@ class WeeklyReviewModule:
                                 f'「{ASSEMBLE_KEY}」设置无效（{type(assemble).__name__}），应为开或关；未发送输入。',
                                 home=True)
         try:
-            problem = ledger.problem()
-        except OSError as error:
-            problem = f'账本无法读取（{type(error).__name__}）'
-        if problem is not None:
-            return self._result(ModuleStatus.FAILED,
-                                f'周本次数账本异常：{problem}；请修复或删除周本账本后再试（未发送输入）。',
-                                home=True)
-        try:
-            exhausted = ledger.exhausted(dungeon, stage)
+            reason = ledger.skip_reason(dungeon, stage)
         except (OSError, ValueError) as error:
             return self._result(ModuleStatus.FAILED,
-                                f'周本次数账本异常：{type(error).__name__}；未发送输入。', home=True)
-        if exhausted:
-            return self._result(ModuleStatus.SKIPPED_COOLDOWN,
-                                f'本地账本记录本周「{dungeon}」（{stage}）可收取次数已用尽，跳过；'
-                                '未取新帧、未发送输入（依据：同一 ISO 周的耗尽记录）。', home=True)
+                                f'周本次数账本异常：{error}；未发送输入。', home=True)
+        if reason:
+            return self._result(ModuleStatus.SKIPPED_COOLDOWN, reason, home=True)
         if stage != STAGE and stage not in STAGE_POINTS:
             return self._result(ModuleStatus.NOT_IMPLEMENTED,
                                 f'周本阶段「{stage}」无效或未适配：支持「{STAGE}」或 '
@@ -1397,14 +1394,14 @@ class WeeklyReviewModule:
                 return self._result(ModuleStatus.FAILED,
                                     f'周本详情页标题为「{view.title}」，与所选副本「{dungeon}」不符；'
                                     '未点击进入，已停止。', home=False)
-            observed_at = datetime.now().astimezone()
+            observed_at = weekly_review.local_now()
 
             # ---- 5. 次数为 0：记账并回大世界后退避 ----
             if view.remaining == 0:
                 record_error = None
                 try:
                     ledger.record_exhausted(dungeon, stage, view, observed_at=observed_at,
-                                            now=datetime.now().astimezone())
+                                            now=weekly_review.local_now())
                 except (OSError, ValueError) as error:
                     record_error = str(error)
                 home = escape_to_world()

@@ -75,6 +75,9 @@ def minutes(task, keys):
 
 def summary(task, translate=None):
     item = registry.definition(task)
+    if item and item.name == 'WeeklyReviewTask':
+        from src import daily_extended_ui
+        return daily_extended_ui.weekly_summary(task)
     if item and item.summary:
         return item.summary
     text = getattr(task, 'description', '') or ''

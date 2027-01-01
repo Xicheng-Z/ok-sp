@@ -1,5 +1,6 @@
 """WeeklyPlanModule 的离线编排测试：不读画面、不发输入；只证明逐场授权/计数/停手逻辑。"""
 import unittest
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 from src.daily_flow import consumption_plan as cp, reward_budget
@@ -43,7 +44,9 @@ class WeeklyPlanModuleTests(unittest.TestCase):
         wpr.weekly_review_runner.WeeklyReviewModule = FakeSingle
         FakeSingle.calls = []
         FakeSingle.script = []
-        self.ledger = WeeklyLedger.__new__(WeeklyLedger)
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.ledger = WeeklyLedger(f'{folder.name}/weekly-review.json')
         self.task = SimpleNamespace(config=config(2, 1), weekly_only=True)
 
     def tearDown(self):

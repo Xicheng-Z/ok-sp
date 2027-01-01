@@ -15,6 +15,7 @@ from ok.ui.qt.kit import Label, theme
 from ok.ui.qt.tasks import tasks_page as base
 from src import task_registry as registry
 from src.daily_flow import daily_order, roam_topup
+from src.daily_flow.modules import weekly_review
 from src.look import glass, weekly
 from src.look.controls import LEFT, Field, Menu, Pill, Roll, Segments, Toggle, font, ramp, solid, symbol, tone
 from src.look.desk_meta import (
@@ -184,7 +185,6 @@ class Sheet(QWidget):
         self.raise_()
 
     def build(self):
-        from src import daily_extended_ui as extended
         from src.daily_flow import consumption_plan as cp
         if self.plan is not None:
             self.plan.hide()
@@ -1096,6 +1096,8 @@ class Desk(QWidget):
         self.said, self.undone, self.strip, self.busy, self.moved = 0, None, None, False, []
         self.timer = QTimer(self, interval=1000)
         self.timer.timeout.connect(self.refresh)
+        self.weekly_reset = QTimer(self, singleShot=True, timerType=Qt.PreciseTimer)
+        self.weekly_reset.timeout.connect(self.refresh)
         self.wait_single = QTimer(self, interval=200, singleShot=True)
         self.wait_single.timeout.connect(self.refresh)
         self.setMinimumSize(0, 0)
@@ -1798,6 +1800,8 @@ class Desk(QWidget):
     def edited(self, source):
         """小窗和整页改的是同一份设置，改完把另一处也刷新。"""
         self.stage.stop()
+        if getattr(self.task, 'weekly_only', False) is True:
+            self.sub.put(summary(self.task), animate=False)
         self.save_plan()
         if self.sheet and self.sheet.once:
             self.prepare_once(self.sheet.once, self.sheet.tile)
@@ -1934,7 +1938,7 @@ class Desk(QWidget):
             return
         self.close_sheet(True)
         self.release_header()
-        d, top = self.devicePixelRatioF(), QPointF(cards.x(), cards.y() - cards.verticalScrollBar().value())
+        top = QPointF(cards.x(), cards.y() - cards.verticalScrollBar().value())
         live = seen(self.right)
         parts = []
         if live:
@@ -2102,6 +2106,8 @@ class Desk(QWidget):
         if task is None:
             return
         active = base.task_active(task) or bool(self.board and self.temporary)
+        if getattr(task, 'weekly_only', False) is True:
+            self.sub.put(summary(task), animate=False)
         if self.trigger:
             hint = assist_hint(task)
             self.sub.put(hint or summary(task), animate=False)
@@ -2177,7 +2183,13 @@ class Desk(QWidget):
         tasks = [*self.page.onetime_tasks, *self.page.trigger_tasks]
         tasks.extend(once for host in self.page.trigger_tasks if (once := registry.advanced_task(host)))
         busy = any(base.task_active(t) for t in tasks if not getattr(t, 'paused', False))
-        if busy and self.isVisible() and not self.window().isMinimized():
+        visible = self.isVisible() and not self.window().isMinimized()
+        if visible and (self.daily or getattr(self.task, 'weekly_only', False) is True):
+            if not self.weekly_reset.isActive():
+                self.weekly_reset.start(int(weekly_review.until_reset().total_seconds() * 1000) + 1)
+        else:
+            self.weekly_reset.stop()
+        if busy and visible:
             if not self.timer.isActive():
                 self.timer.start()
         else:
@@ -2196,6 +2208,7 @@ class Desk(QWidget):
 
     def hideEvent(self, _):
         self.timer.stop()
+        self.weekly_reset.stop()
         self.stage.stop()
         self.close_sheet(True)
 
@@ -2269,7 +2282,10 @@ class Watcher(QObject):
         self.desk = desk
 
     def eventFilter(self, obj, event):
-        if event.type() == QEvent.WindowStateChange and self.desk.isVisible():
+        # 清除本周缓存的原生对话框关闭时没有配置变更信号。
+        activated = event.type() == QEvent.WindowActivate and (
+            self.desk.daily or getattr(self.desk.task, 'weekly_only', False) is True)
+        if (activated or event.type() == QEvent.WindowStateChange) and self.desk.isVisible():
             self.desk.refresh()
         return False
 
@@ -2302,7 +2318,7 @@ def attach(page):
     layout.addWidget(desk, 1)
     page.desk = desk
     base.communicate.task_list_updated.connect(desk.rebuild)
-    desk.watcher = watcher = Watcher(desk)
+    desk.watcher = Watcher(desk)
     QTimer.singleShot(0, desk, desk.settle)
     return True
 

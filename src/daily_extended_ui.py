@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from src.daily_flow import consumption_plan as cp
+from src.daily_flow.modules import weekly_review
 
 AUTO_TRAINING = '自动历练'
 AUTO_WEEKLY = '自动重案回顾'
@@ -87,15 +88,17 @@ def sheet_field_keys(task, keys):
 
 
 def weekly_summary(task, *_args) -> str:
-    """给新增的重案回顾卡一行状态；只读取配置，不访问游戏。"""
+    """优先显示本机周进度，尚未领奖时展示原计划。"""
     config = task.config
-    if config.get(AUTO_WEEKLY) is not True:
+    if config.get(AUTO_WEEKLY) is not True and not getattr(task, 'weekly_only', False):
         return '未开启'
     mode = config.get(cp.WEEK_MODE_KEY, cp.MODE_NONE)
     if mode == cp.MODE_NONE:
         return '已开启 · 还没选消耗方式'
     plan = cp.weekly_plan(config)
     if plan.ok:
+        if text := weekly_review.progress_summary():
+            return text
         count = sum(n for _, n in plan.allocations)
         return f'计划 {count} 次 · 最多 {count * cp.WEEKLY_COST} 精力'
     return '已开启 · 次数或方式还要调整'
