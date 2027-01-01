@@ -99,6 +99,30 @@ print('OK')
 
 
 class DeskMetaPureTests(unittest.TestCase):
+    def test_active_rules_follow_parent_switches_and_sale_policy(self):
+        from src.daily_flow.modules.vine_plan import CLASSIC_POLICY, ES_POLICY, POLICY_OPTION
+
+        shop, sale = '使用秘密线索升级牌型', 'E_s 自动出售知情者换卡'
+        config = {shop: True, sale: True, '自动更换商品': True, POLICY_OPTION: ES_POLICY, '当前关为末关': True}
+
+        def summaries():
+            return [rule.text for rule in desk_meta.active_rules(config, config)]
+
+        self.assertEqual(summaries(), ['自动出售知情者换卡', '花线索换商品'])
+        config[POLICY_OPTION] = CLASSIC_POLICY
+        self.assertNotIn('自动出售知情者换卡', summaries())
+        config[POLICY_OPTION] = ES_POLICY
+        config[shop] = False
+        self.assertEqual(summaries(), ['当前关为末关'])
+        config['当前关为末关'] = False
+        self.assertEqual(summaries(), [])
+        self.assertEqual(desk_meta.active_rules(config, [desk_meta.TIME]), [])
+
+    def test_advanced_timeout_is_always_last(self):
+        for name in ('WeeklyReviewTask', 'HotelTask', 'VineTask', 'CoffeeTask', 'HerdTask'):
+            task = type(name, (), {})()
+            self.assertEqual(desk_meta.task_advanced_sections(task)[-1][1][-1], desk_meta.TIME)
+
     def test_desk_meta_has_no_qt_ok_or_look_imports(self):
         source = (ROOT / 'src/look/desk_meta.py').read_text(encoding='utf-8')
         tree = ast.parse(source, filename='src/look/desk_meta.py')

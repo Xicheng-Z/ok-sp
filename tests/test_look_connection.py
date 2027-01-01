@@ -208,6 +208,60 @@ class BarTests(unittest.TestCase):
         self.assertEqual(labels, {'启动白银之城'})
         self.assertIn('还原', self.pill.toolTip())
 
+    def connected_panel(self):
+        def pause():
+            self.executor.paused = True
+            self.bus.executor_paused.emit(True)
+
+        self.executor.pause = Mock(side_effect=pause)
+        self.executor.connected = lambda: True
+        self.executor.active_trigger_task_count = lambda: 0
+        self.executor.paused = False
+        self.dm.capture_method = SimpleNamespace(hwnd_window=self.window, connected=lambda: True)
+        self.dm.windows_capture_config = {'interaction': ['Pynput', 'PostMessage']}
+        self.dm.available_interaction_methods = lambda device: ['Pynput', 'PostMessage']
+        self.dm.set_interaction = Mock()
+        self.check(.1, '正在连接')
+        self.check(2.1, '游戏已连接')
+        self.bar.popover.refresh()
+        return self.bar.popover
+
+    def test_pause_and_edit_without_live_assists(self):
+        panel = self.connected_panel()
+        self.assertTrue(self.bar.executor_button.isHidden())
+        self.assertFalse(panel.pause_edit.isHidden())
+        self.assertFalse(panel.interaction_group.isEnabled())
+        panel.pause_edit.click()
+        self.executor.pause.assert_called_once_with()
+        self.assertTrue(panel.pause_edit.isHidden())
+        self.assertTrue(panel.capture_group.isEnabled())
+        self.assertTrue(panel.window_combo.isEnabled())
+        self.assertTrue(panel.interaction_group.isEnabled())
+        panel.interaction_group.cards[1].clicked.emit()
+        self.dm.set_interaction.assert_called_once_with('PostMessage')
+        self.executor.paused = False
+        self.bus.executor_paused.emit(False)
+        self.assertFalse(panel.interaction_group.isEnabled())
+        self.assertFalse(panel.pause_edit.isHidden())
+
+    def test_pause_rechecks_queue_and_waits_for_window_release(self):
+        from src.daily_flow.window_lease import acquire_window_lease
+        panel = self.connected_panel()
+        self.launch.enabled = True
+        panel.pause_edit.click()
+        self.executor.pause.assert_not_called()
+        self.assertFalse(panel.pause_edit.isEnabled())
+        self.launch.enabled = False
+        with acquire_window_lease():
+            self.bar.refresh()
+            self.assertFalse(panel.pause_edit.isEnabled())
+        self.bar.refresh()
+        self.assertTrue(panel.pause_edit.isEnabled())
+        self.signal(3, False)
+        self.assertFalse(panel.pause_edit.isEnabled())
+        self.signal(4, True)
+        self.assertTrue(panel.pause_edit.isEnabled())
+
     def test_permission_report_is_not_guessed_and_clears_on_new_window(self):
         self.dm.capture_method = SimpleNamespace(hwnd_window=self.window, connected=lambda: True)
         self.check(.1, '正在连接')

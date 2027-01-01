@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QPainter
-from PySide6.QtWidgets import QHBoxLayout, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QScrollArea, QVBoxLayout, QWidget
 
 from ok import og
 from ok.ui.qt.kit import Label, theme
@@ -11,11 +11,22 @@ from ok.ui.qt.kit import Label, theme
 from src import combat_preferences as prefs, task_settings
 from src.daily_flow import reward_budget
 from src.look import glass
-from src.look.controls import Chips, Field, Segments, font, tone
+from src.look.controls import Chips, Field, font, tone
 from src.look.desk_meta import ADVANCED_NAMES as NAMES, TIME, short, shown
 from src.task_registry import MAP_ACCESS
 
 CATEGORIES = ('通用',)
+DAILY_NAMES = {
+    reward_budget.ENABLED: '日常合算总精力',
+    reward_budget.ENERGY_LIMIT: '精力最多花多少',
+    reward_budget.ENERGY_RESERVE: '精力至少留多少',
+    reward_budget.TRIP_LIMIT: '空闲行程最多花多少',
+    reward_budget.TRIP_RESERVE: '空闲行程至少留多少',
+    TIME: '一键日常最长运行时间',
+    '保存执行报告': '一键日常保存执行报告',
+}
+BUDGET_NOTE = ('所有玩法合起来最多花这么多；具体哪项花精力，仍在各自卡片里开。'
+               '精力和空闲行程分开算，哪项上限填 0 就不花哪项。')
 ACTIONS = {
     prefs.ATTACK: '普攻', prefs.SKILL: '技能 E', prefs.ULTIMATE: '大招 Q',
     prefs.PARRY: '格挡', prefs.DODGE: '闪避', prefs.FINISH: '追击 F',
@@ -41,9 +52,11 @@ def sections(category, tasks):
             if owner:
                 shared = SimpleNamespace(config=owner.shared_preferences, default_config=prefs.DEFAULTS,
                                          config_type={}, config_description=task_settings.COMBAT_HELP)
-        yield '自动战斗 · 不影响打轴', shared, [prefs.ATTACK, prefs.LOCK_ONCE, prefs.SINGLE, prefs.RESTORE]
-        yield '一键日常 · 全局运行', tasks.get('DailyUnifiedTask'), [TIME, '保存执行报告', reward_budget.ENABLED]
-        yield '小地图 · 仅勾选的任务可以改为锁定玩家视角', global_settings(task_settings.MAP_SECTION), [MAP_ACCESS]
+        daily = tasks.get('DailyUnifiedTask')
+        yield '玩法与资源', shared, [prefs.ATTACK, prefs.LOCK_ONCE, prefs.SINGLE, prefs.RESTORE]
+        yield '玩法与资源', daily, [reward_budget.ENABLED]
+        yield '运行与控制', daily, [TIME, '保存执行报告']
+        yield '运行与控制', global_settings(task_settings.MAP_SECTION), [MAP_ACCESS]
     elif category == '系统':
         general = global_settings('高级')
         yield '启动和结束', general, ['启动助手后自动运行一键日常', '一键日常完成后关闭游戏和助手', '游戏关闭后关闭启动器']
@@ -61,7 +74,7 @@ class Actions(Field):
         return [label for key, label in ACTIONS.items() if self.task.config[key]]
 
     def __init__(self, task, parent):
-        super().__init__(task, prefs.ATTACK, 'line', name='自动执行', parent=parent)
+        super().__init__(task, prefs.ATTACK, 'line', name='自动战斗动作（不影响打轴）', parent=parent)
         self.control.changed.connect(self.apply)
         self.below = True
         self.setToolTip('技能和大招就绪后释放，格挡和闪避看中央提示。旅馆不使用红圈追击。')
@@ -82,12 +95,27 @@ class Group(QWidget):
     def __init__(self, task, keys, edited, parent):
         super().__init__(parent)
         self.fields = []
+        self.note = None
+        self.add_fields(task, keys, edited)
+
+    def add_fields(self, task, keys, edited):
+        """同一块玻璃里可以放不同任务的设置，各自写回原配置。"""
         for key in keys:
             if key == prefs.ATTACK:
                 field = Actions(task, self)
             else:
                 name = '最长运行时间' if key == TIME else NAMES.get(key, short(key))
-                field = Field(task, key, 'line', name=name, parent=self)
+                if type(task).__name__ == 'DailyUnifiedTask':
+                    name = DAILY_NAMES.get(key, name)
+                note = BUDGET_NOTE if key == reward_budget.ENABLED else None
+                field = Field(task, key, 'line', name=name, text=note, parent=self)
+                if note:
+                    field.control.setAccessibleDescription(note)
+                    self.note = Label(note, 'secondary')
+                    self.note.setParent(field)
+                    self.note.setAttribute(Qt.WA_TransparentForMouseEvents)
+                    self.note.setWordWrap(True)
+                    self.note.setFont(font(12.5))
             field.changed.connect(edited)
             self.fields.append(field)
         self.fit()
@@ -99,6 +127,11 @@ class Group(QWidget):
         y, width = 8, max(220, self.width() - 24)
         for field in self.fields:
             height = max(48, field.preferred_height(width))
+            if field.key == reward_budget.ENABLED:
+                room = width - field.control.width() - 36
+                extra = self.note.heightForWidth(room)
+                self.note.setGeometry(12, 36, room, extra)
+                height += extra
             field.setGeometry(12, y, width, height)
             y += height
         self.setFixedHeight(y + 8)
@@ -132,15 +165,6 @@ class Advanced(QWidget):
         layout.setContentsMargins(0, 12, 0, 0)
         layout.setSpacing(8)
         self.tabs = None
-        if not system and len(CATEGORIES) > 1:
-            header = QHBoxLayout()
-            header.setContentsMargins(28, 0, 28, 0)
-            self.tabs = Segments(CATEGORIES, 0, 40)
-            self.tabs.setAccessibleName('设置分类')
-            self.tabs.picked.connect(self.open)
-            header.addWidget(self.tabs)
-            header.addStretch()
-            layout.addLayout(header)
         self.scroll = QScrollArea()
         self.scroll.setFrameShape(QScrollArea.NoFrame)
         self.scroll.setWidgetResizable(True)
@@ -158,14 +182,12 @@ class Advanced(QWidget):
         layout.addWidget(self.scroll)
 
     def showEvent(self, event):
-        self.open(self.tabs.current if self.tabs else 0)
+        self.open()
 
     def open(self, index=0, *, keep_scroll=False):
         previous = self.scroll.verticalScrollBar().value() if keep_scroll else 0
         category, tasks = '系统', {}
         if not self.system:
-            if self.tabs:
-                self.tabs.set_current(index)
             category = CATEGORIES[index]
             tasks = {type(t).__name__: t for t in og.executor.get_all_tasks()}
         body = Contents()
@@ -173,14 +195,23 @@ class Advanced(QWidget):
         column = QVBoxLayout(body)
         column.setContentsMargins(28, 4, 28, 32)
         column.setSpacing(8)
+        groups = {}
         for title, task, keys in sections(category, tasks):
             if task is None or not (visible := shown(task, keys)):
+                continue
+
+            def edited(key, t=task):
+                self.edited(t, key)
+
+            if title in groups:
+                groups[title].add_fields(task, visible, edited)
                 continue
             heading = Label(title, 'section')
             heading.setFont(font(14, 600))
             heading.setContentsMargins(6, 8, 0, 0)
             column.addWidget(heading)
-            column.addWidget(Group(task, visible, lambda key, t=task: self.edited(t, key), body))
+            groups[title] = Group(task, visible, edited, body)
+            column.addWidget(groups[title])
         column.addStretch()
         old = self.scroll.takeWidget()
         if old:
@@ -195,4 +226,4 @@ class Advanced(QWidget):
         elif desk and desk.board:
             desk.board.words()
         if not self.system and key == reward_budget.ENABLED:
-            self.open(self.tabs.current if self.tabs else 0, keep_scroll=True)
+            self.open(keep_scroll=True)
