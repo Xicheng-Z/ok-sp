@@ -66,6 +66,7 @@ class WeeklyPlanModule:
         # 分关次数要等绑定客户端、账号和详情页都核对后才能抵扣。
         task._weekly_owner = ''
         self.ledger.owner = ''
+        run_progress = None
         available = consumption.WEEKLY_MAX_COUNT
         remaining = self.entries
         actions = verified = completed = 0
@@ -94,6 +95,7 @@ class WeeklyPlanModule:
                 # 单场执行器在战后领奖前、提交确认前再次调用，按当前入口配置和
                 # 本轮 entries 重核授权；中期改次数/模式/关日常开关立即停手。
                 single.plan_count = count
+                single.run_progress = run_progress
                 single.remaining_after = None
                 single.dungeon_claims = 0
                 single.claim_authorizer = lambda current: self._claim_authorized(current, started)
@@ -115,6 +117,7 @@ class WeeklyPlanModule:
                                         home=bool(result.returned_home),
                                         actions=actions, verified=verified)
                 completed += 1
+                run_progress = single.run_progress
                 if single.remaining_after is not None:
                     available = min(available, completed + single.remaining_after)
                 notes.append(f'第 {completed} 场 · {dungeon}：{result.note}')

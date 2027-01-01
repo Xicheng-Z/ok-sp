@@ -123,7 +123,7 @@ def progress_summary(task) -> str:
     """卡片不读取游戏，只显示任务上次核对的次数。"""
     ledger = WeeklyLedger()
     try:
-        entry = ledger.entry(getattr(task, '_weekly_owner', ''))
+        entry = ledger.entry(getattr(task, '_weekly_owner', ''), for_display=True)
     except ValueError:
         return '账本异常，请检查重案回顾记录'
     if not entry:
@@ -182,8 +182,8 @@ class WeeklyLedger:
     def _save(self, data):
         atomic_write_json(self.path, data, ensure_ascii=False, indent=2, trailing_newline=True, fsync=True)
 
-    def entry(self, owner: str, *, now=None) -> dict:
-        """读取最近实测，仅用于展示或与新画面对照。"""
+    def entry(self, owner: str, *, now=None, for_display: bool = False) -> dict:
+        """计划只读已确认同周的账号记录。刷新规则未知时只可展示上次实测总数。"""
         entry = self._load().get('accounts', {}).get(owner, {})
         if not entry:
             return {}
@@ -193,7 +193,10 @@ class WeeklyLedger:
         # 即便游戏剩余次数恰好相同，也不能拿相隔一周以上的旧分关记录抵扣。
         if now.utcoffset() is None or not timedelta(0) <= now - recorded < timedelta(days=7):
             return {}
-        if week_key(recorded, server=server) != week_key(now, server=server):
+        current = week_key(now, server=server)
+        if current is None:
+            return {**entry, 'counts': {}} if for_display else {}
+        if week_key(recorded, server=server) != current:
             return {}
         return entry
 
@@ -212,10 +215,14 @@ class WeeklyLedger:
             raise ValueError('周本次数或账号信息无效')
         self._save(data)
 
-    def observe(self, view: WeeklyView, *, now: datetime) -> dict[str, int]:
-        """每次先读游戏。次数回升时丢弃旧分配，手动消耗只减少总余量。"""
+    def observe(self, view: WeeklyView, *, now: datetime,
+                run_progress: tuple[str, dict[str, int]] | None = None) -> dict[str, int] | None:
+        """核对游戏余量。连续执行只接同账号的本轮回执，账号无法确认时返回 None。"""
         if view.limit != WEEKLY_MAX_COUNT or not 0 <= view.remaining <= view.limit:
             raise ValueError('游戏周本次数与已知上限不符')
+        if run_progress is not None and view.remaining:
+            owner, counts = run_progress
+            return counts if owner and owner == self.owner else None
         entry = self.entry(self.owner, now=now)
         if entry and view.remaining == entry['remaining']:
             return entry['counts']
@@ -225,14 +232,16 @@ class WeeklyLedger:
         return counts
 
     def record_claim(self, dungeon: str, *, remaining: int, counts: dict[str, int],
-                     observed_at: datetime, now=None) -> None:
-        """只在游戏次数减一、成功页和精力扣费均核验后写入。"""
+                     observed_at: datetime, now=None) -> dict[str, int]:
+        """只在游戏次数减一、成功页和精力扣费均核验后写入，返回本轮可接续的分关次数。"""
         now = now or local_now()
         if week_key(observed_at, server=self.server) != week_key(now, server=self.server):
             raise ValueError('领奖与核验跨周，拒绝写入')
         if dungeon not in DUNGEONS or not 0 <= remaining < WEEKLY_MAX_COUNT:
             raise ValueError('无效的重案回顾领奖记录')
-        self._store(remaining, {**counts, dungeon: counts.get(dungeon, 0) + 1}, now)
+        updated = {**counts, dungeon: counts.get(dungeon, 0) + 1}
+        self._store(remaining, updated, now)
+        return updated
 
     def exhausted(self, dungeon, stage, *, now=None):
         """仅供查询旧版单关记录，不能作为跳过依据。"""
@@ -276,7 +285,7 @@ class WeeklyLedger:
         current_week = _iso_week(now or local_now())
         rows = []
         owner = self.owner
-        if entry := self.entry(owner, now=now):
+        if entry := self.entry(owner, now=now, for_display=True):
             counts = entry['counts']
             rows.append(f"上次核对的账号（{owner.partition(':')[0]}）已领 "
                         f"{WEEKLY_MAX_COUNT - entry['remaining']}/{WEEKLY_MAX_COUNT}，运行时重新核对。")
@@ -298,7 +307,7 @@ class WeeklyLedger:
         exhausted = data.get('exhausted', {})
         kept = {dungeon: entry for dungeon, entry in exhausted.items() if _cache_week(entry) != current_week}
         removed = len(exhausted) - len(kept)
-        if self.entry(self.owner, now=now):
+        if self.entry(self.owner, now=now, for_display=True):
             del data['accounts'][self.owner]
             removed += 1
         if data.get('claims', {}).pop(current_week, None):

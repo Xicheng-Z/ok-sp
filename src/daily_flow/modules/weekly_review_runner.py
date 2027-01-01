@@ -391,6 +391,7 @@ class WeeklyReviewModule:
         # 本轮计划；返回 (是否允许, 拒绝原因)。旧单场调用无此回调。
         self.claim_authorizer = None
         self.plan_count = None
+        self.run_progress: tuple[str, dict[str, int]] | None = None
         self.remaining_after = None
         self.dungeon_claims = 0
 
@@ -1199,9 +1200,11 @@ class WeeklyReviewModule:
         gateway.journal.confirm(token, evidence)
         # 一次确认只记一场。退页失败或被接管也不能丢掉已经到账的这一笔。
         try:
-            self.ledger.record_claim(dungeon, remaining=remaining, counts=counts, observed_at=submitted_at)
+            updated = self.ledger.record_claim(dungeon, remaining=remaining, counts=counts, observed_at=submitted_at)
+            if self.plan_count is not None:
+                self.run_progress = (self.ledger.owner, updated)
             self.remaining_after = remaining
-            self.dungeon_claims = counts.get(dungeon, 0) + 1
+            self.dungeon_claims = updated[dungeon]
         except (OSError, ValueError) as error:
             task._weekly_owner = ''
             reason = type(error).__name__ if isinstance(error, OSError) else str(error)
@@ -1425,16 +1428,22 @@ class WeeklyReviewModule:
                                     '未点击进入，已停止。', home=False)
             observed_at = weekly_review.local_now()
 
-            # 旧文件、未知账号或刷新时刻均不能替代这次实测。手动领取只影响共享次数。
             self.remaining_after = view.remaining
             try:
-                counts = ledger.observe(view, now=observed_at)
+                counts = ledger.observe(view, now=observed_at, run_progress=self.run_progress)
             except (OSError, ValueError) as error:
                 task._weekly_owner = ''
                 reason = type(error).__name__ if isinstance(error, OSError) else str(error)
                 home = escape_to_world()
                 return self._result(ModuleStatus.FAILED if home else ModuleStatus.NOT_RETURNED,
                                     f'周本次数未能核对或保存（{reason}），未开战。', home=home)
+            # 游戏只给总数。只要有一次对不上副本，就不能推断下一场仍在计划内。
+            if counts is None or (self.plan_count is not None and view.remaining
+                                  and sum(counts.values()) + view.remaining != view.limit):
+                home = escape_to_world()
+                return self._result(ModuleStatus.NOT_AUTHORIZED if home else ModuleStatus.NOT_RETURNED,
+                                    f'周本还剩 {view.remaining}/{view.limit} 次，无法确认这个账号本周各副本已领几次，'
+                                    '已暂停，请核对各副本领奖次数。', home=home)
             self.dungeon_claims = counts.get(dungeon, 0)
             if not view.remaining or (self.plan_count is not None and self.dungeon_claims >= self.plan_count):
                 home = escape_to_world()
