@@ -114,6 +114,15 @@ class TestLeg(TestCase):
         self.assertTrue(self.leg.confirmed((75, 50)))
         self.assertFalse(self.leg.confirmed((74, 50)))
 
+    def test_no_route_driver_never_falls_back_to_a_pulse(self):
+        tracking = Driver(self.frames(0, 0))
+        native = NS(run=Mock())
+        self.assertFalse(self.leg.follow(tracking, native, lambda: None,
+                                         self.leg.metres(self.leg.goal), .5, pause=tracking.sleep))
+        self.assertEqual(tracking.observed, [False, False])
+        native.run.assert_not_called()
+        self.assertFalse(self.leg.confirmed((75, 50)))
+
     def test_motion_corrects_camera_offset_in_a_narrow_lane(self):
         for yaw in range(70, 111, 5):
             with self.subTest(yaw=yaw):

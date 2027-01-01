@@ -332,7 +332,11 @@ class GroundLeg:
                     final_fix = None
                 if steering.pulse is None:
                     steering.braking.pressed = started
-                    native.run_route_action(*move, guard, steer)
+                    if hasattr(native, 'run_route_action'):
+                        native.run_route_action(*move, guard, steer)
+                    else:
+                        # 不支持连续行走的驱动不能退回盲按或改用其他窗口。
+                        return False
                     # 松手前已决定只留一次短步。即使滑行期间丢帧也不能重新长按。
                     finish_step = steering.braking.split
                     if not steering.braking.late or finished or not releasing or journey.previous is None:
