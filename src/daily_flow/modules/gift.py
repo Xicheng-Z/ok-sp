@@ -640,7 +640,9 @@ class GiftModule:
             done = '；' + run.summary() if run and (run.given or run.bought or run.refused) else ''  # 停下前买了、送了什么，谁没送成
             if gateway.journal.has_pending():
                 home = bool(run and run.retreat_unverified())
-                return result(ModuleStatus.UNCERTAIN, '每日送礼没看清结果，本轮跳过。', home)
+                held = gateway.journal.for_module('gift').current
+                what = '每日送礼购买' if held and held.plan.action_id == 'gift_buy' else '每日送礼'
+                return result(ModuleStatus.UNCERTAIN, f'{what}没看清结果，本轮跳过。', home)
             return result(ModuleStatus.FAILED, str(error) + done, run is not None and run.retreat())
         finally:
             release(native)

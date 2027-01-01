@@ -204,6 +204,7 @@ class Failure:
     pending: bool = False
     also: str = ''           # 首行之外还需先核对的项目
     notice: str = ''         # 已经留档、不能再核对的旧结果
+    charged: bool | None = None  # 是否有付费操作没看清。None 表示按本项自己的名称和状态判断
 
     @property
     def quiet(self) -> bool:
@@ -212,9 +213,11 @@ class Failure:
     @property
     def warning(self) -> str:
         """付费项目没看清结果时的提醒。没有点击、没有执行的，以及只花局内货币的商店不算。"""
-        names = [name for name in (self.task, self.step, self.also) if name]
-        paid = self.pending and self.kind not in (Kind.NOT_SUBMITTED, Kind.NOT_RUN) and '局内商店' not in self.step
-        return MAYBE_PAID if paid and _PAID.search(' '.join(names)) else ''
+        paid = self.charged
+        if paid is None:
+            paid = (self.pending and self.kind not in (Kind.NOT_SUBMITTED, Kind.NOT_RUN)
+                    and '局内商店' not in self.step and _PAID.search(f'{self.task} {self.step}'))
+        return MAYBE_PAID if paid else ''
 
     def brief(self) -> str:
         extra = f'（{self.retries}）' if self.retries else ''
@@ -381,7 +384,7 @@ _KNOWN_PATTERNS = (
     (r'没有回到大世界或主菜单，没去送礼', _U, None, RETURN_HOME),
     (r'传送后没看到[^；]{1,30}(?:的互动选项|，可能在做任务|，旁边的选项是「[^；]*」)|给[^；]{1,30}送礼时没能选中「对话」|连续两人没能对话，停止送礼', _U, None, ''),
     (r'没能选中「对话」|没有打开同谋页|主菜单里没找到「同谋」', _U, None, ''),
-    (r'每日送礼没看清结果，本轮跳过', _N, None, PENDING_ACTION),
+    (r'每日送礼(?:购买)?没看清结果，本轮跳过', _N, None, PENDING_ACTION),
     (r'点了「赠送」后回到大世界，没看到剩余次数|没看到剩余次数减少|剩余次数变化不符|「已获得」没有关闭', _S, None, ''),
     # 咖啡工坊与活动导航
     (r'未确认活动画面，停止操作', _U, '启动后未认出活动画面', _COFFEE_START),
@@ -1141,7 +1144,8 @@ def with_claims(top, claims, record_left) -> 'Failure':
     else:
         own = '' if top.pending or top.kind in QUIET_KINDS else f'。然后{top.suggestion()}'
     record = top.record if top.pending or len(claims) != 1 else claims[0].record
-    return replace(top, action=f'先{checks}{own}', pending=True, record=record,
+    charged = any(item.warning for item in [top, *claims])  # 合并前逐项判断，不受首项状态影响
+    return replace(top, action=f'先{checks}{own}', pending=True, record=record, charged=charged,
                    also='、'.join([*filter(None, [top.also]), *(f'「{item.step}」{item.kind.value}' for item in claims)]))
 
 
