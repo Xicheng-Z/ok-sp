@@ -5,13 +5,18 @@
 到达只表示平面坐标接近，不代表已拾取。
 """
 from src.daily_flow.modules.gather_walk import Trail
+from contextlib import nullcontext
 from math import ceil, dist, isfinite
-from time import monotonic, sleep
+# Windows 下连续两次取帧可能落在同一系统时钟刻度，恢复复核需要高分辨率单调时间。
+from time import perf_counter as monotonic, sleep
 
+from src.daily_flow import camera_turn
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.modules import material_walk as gather_walk, street_map
 from src.daily_flow.modules.street_way import ahead
 from src.daily_flow.modules.world_nav import LOST_SECONDS, MAX_SIDES, SIDE_SECONDS, Detour, bearing
+from src.daily_flow.modules.world_recovery import Decision, Event, Recovery
+from src.daily_flow.modules.world_tracking import MAX_MOVING_AGE
 from src.daily_flow.player_input import PlayerInput
 from src.resolution import supported_size
 
@@ -64,6 +69,13 @@ class _Path(Detour):
         self.way.read_map = street_map.read     # frame 给的是整张画面，要找路时才认小地图
         self.plan = ()
 
+    def pause(self):
+        """丢帧后作废旧方向与局部地图。保留撞墙记录、绕行次数及原有超时。"""
+        self.way.rest()
+        self.way.planned = self.updated = float('-inf')
+        self.escape = self.intermediate = self.sketch = None
+        self.plan = ()
+
     def steer(self, pose, now):
         aim = super().steer(pose, now)
         # 只有正照小地图走时才画规划路径，换边和直走时不画。
@@ -80,7 +92,8 @@ class _Path(Detour):
 
 
 class Walker:
-    def __init__(self, task, native, lease, sample, note, frame=None, on_plan=None):
+    def __init__(self, task, native, lease, sample, note, frame=None, on_plan=None, *, tracking=None):
+        self.tracking = tracking
         self.on_plan = on_plan
         self.landing_ok = None
         self.tried = []
@@ -110,7 +123,7 @@ class Walker:
         trail.path = dense
         return self.go(target, radius, trail=trail)
 
-    def go(self, target, radius, *, trail=None):
+    def go(self, target, radius, *, trail=None, terrain=None):
         """True 已到达，False 确认受阻。定位、前台、停止或输入异常均直接上抛。"""
         native = self.native
         if getattr(native, 'is_child_session', False) or getattr(native, 'is_background', False):
@@ -124,7 +137,8 @@ class Walker:
             progress_at = monotonic()
             progress_index = 0
             rejoin = None
-        previous = lost = candidate = None
+        previous = candidate = None
+        recovery = Recovery(timeout=LOST_SECONDS)
         done = blocked = False
         last = monotonic()
         deadline = last + 240
@@ -142,34 +156,42 @@ class Walker:
             if monotonic() >= deadline:
                 raise RuntimeError('移动到采集点超时，已停止')
 
-        def read(held=None):
-            nonlocal previous, lost, candidate, last, done, blocked
+        def read(held=None, *, crossing=False):
+            nonlocal previous, candidate, last, done, blocked
             guard()
             before = monotonic()
-            pose = self.sample()
+            pose = tracking.read(guard, bool(held) or crossing) if tracking else self.sample()
             guard()
             now = monotonic()
-            if held and now-before > .6:
+            if (held or crossing) and now-before > .6:
                 raise RuntimeError('移动时取位过慢，已停下')
-            if lost is not None and now-lost >= LOST_SECONDS:
+            observed = tracking.clock() if tracking else now
+            state = recovery.check(observed)
+            if state is Decision.STOP:
                 raise RuntimeError('小地图定位丢失，已停止采集')
             if pose is None:
-                path.way.rest()
+                path.pause()
                 candidate = None
-                if lost is None:
-                    lost = now
+                recovery.interrupt(tracking.event if tracking else Event.LOST, observed)
                 return None
             if len(pose) != 3 or not all(map(isfinite, pose)):
                 raise RuntimeError('采集定位坐标无效')
             here = pose[:2]
             if previous is not None and dist(here, previous) > min(5., 1.5+10*(now-last)):
                 raise RuntimeError('采集定位跳变，已停下')
-            if previous is None or lost is not None:
-                # 起步及断帧恢复均须松键观察两次。不能将丢帧期间的轨迹推算成到达。
-                if lost is None:
-                    lost = now
-                if (candidate is None or dist(candidate[:2], here) > .85
-                        or abs(gather_walk.wrap(pose[2]-candidate[2])) > 15):
+            if state is not Decision.READY:
+                # Trail.join 通常允许向前找 15 米。中断后先逐帧确认仍在原路边，
+                # 避免隔墙的折返段或终点把进度直接吸到后面。起步前仍按原规则选线。
+                if (previous is not None and trail is not None and len(trail.path) > 1
+                        and gather_walk._gap(trail.path[trail.index-1], trail.path[trail.index], here) > .9):
+                    candidate = None
+                    recovery.interrupt(Event.LOST, observed)
+                    return None
+                stable = (candidate is not None and dist(candidate[:2], here) <= .85
+                          and abs(gather_walk.wrap(pose[2]-candidate[2])) <= 15)
+                stamp = tracking.stamp if tracking else before
+                pair_age = MAX_MOVING_AGE if tracking else .6
+                if recovery.observe(stamp, observed, stable=bool(stable), pair_age=pair_age) is not Decision.READY:
                     candidate = pose
                     return None
                 candidate = None
@@ -177,21 +199,58 @@ class Walker:
             done = gather_walk._gap(previous if held else here, here, target) <= radius
             if trail is not None and trail.path:
                 done = done and trail.index >= len(trail.path)-1 and rejoin is None
-            previous, last, lost = here, now, None
+            previous, last = here, now
             if held and not done:
                 blocked = path.blocked(pose, pose[2]+gather_walk.DIRECTIONS[held], now, trail is not None)
             return pose
 
+        def check_direction(live, step):
+            # 固定朝北小地图、键位反向等会导致实测位移与指令明显相反。
+            dx, dy = ahead(pose[2]+gather_walk.DIRECTIONS[step])
+            if (live[0]-pose[0])*dx+(live[1]-pose[1])*dy < -1.2:
+                raise RuntimeError('移动方向与定位相反，已松键。请检查 WASD 和小地图是否随镜头旋转')
+
         def release():
             live = read(held)
             if live is not None:
-                # 固定朝北小地图、键位反向等会导致实测位移与指令明显相反。
-                dx, dy = ahead(pose[2]+gather_walk.DIRECTIONS[held])
-                if (live[0]-pose[0])*dx+(live[1]-pose[1])*dy < -1.2:
-                    raise RuntimeError('移动方向与定位相反，已松键。请检查 WASD 和小地图是否随镜头旋转')
+                check_direction(live, held)
             if live is None or done or blocked or dist(live[:2], aim) < .55:
                 return True
             return gather_walk._direction(bearing(live, aim)-live[2], held) != held
+
+        def steer(step):
+            # 只在规划段上续走。每帧仍按实测位移判反向、撞墙与路点进度。
+            nonlocal held, pose, aim, guide, progress_at, progress_index
+            live = read(step)
+            now = monotonic()
+            if live is None:
+                return None
+            check_direction(live, step)
+            if done or blocked or now-started >= 2.5:
+                return None
+            here = live[:2]
+            # 偏出走廊先松键，不在运动中向前搜索另一段折返路。
+            if not trail.path:
+                return None
+            if gather_walk._gap(trail.path[trail.index-1], trail.path[trail.index], here) > .9:
+                return None
+            guide = trail.next_goal(here, reach=PLAN_LOOKAHEAD)
+            if guide is None:
+                if dist(here, target) <= radius:
+                    return None
+                guide = endpoint
+            if trail.index > progress_index:
+                progress_at, progress_index = now, trail.index
+            if not .55 <= dist(here, guide) <= PLAN_REACH or now-progress_at >= SIDE_SECONDS:
+                return None
+            turn = bearing(live, guide)-live[2]
+            direction = gather_walk._direction(turn, step)
+            if abs(gather_walk.wrap(gather_walk.DIRECTIONS[direction]-gather_walk.DIRECTIONS[step])) > 45:
+                return None
+            if step != direction:
+                pose = live
+            aim, held = guide, direction
+            return held, ()
 
         def cross():
             # 松键后复核方向和落脚区。横向擦墙、绕行中或同一处失败过都不连跳。
@@ -217,6 +276,7 @@ class Walker:
             if (fresh is None or done or dist(fresh[:2], here) > 1.5
                     or abs((fresh[0]-here[0])*dx+(fresh[1]-here[1])*dy) > .45
                     or not self.landing_ok(fresh[:2], (dx,dy))
+                    or (tracking and not tracking.fresh())
                     or abs(gather_walk.wrap(fresh[2]-live[2])) > 5):
                 return False
             here = fresh[:2]
@@ -225,7 +285,7 @@ class Walker:
             passed = False
             def observe(step):
                 nonlocal passed
-                at = read()
+                at = read(crossing=True)
                 if at is None:
                     return None
                 elapsed = monotonic()-started
@@ -246,7 +306,17 @@ class Walker:
                 self.note('已越过受阻位置，继续沿原路线走')
             return passed
 
-        with PlayerInput() as person:
+        with PlayerInput() as person, (self.tracking() if self.tracking else nullcontext()) as tracking:
+            if terrain is not None:
+                if all(callable(getattr(type(native), name, None)) for name in ('view_turn', 'center_cursor')):
+                    def turn(units, check):
+                        def clear():
+                            check()
+                            if person.any_input:
+                                raise RuntimeError('检测到手动操作，已停止转向')
+                        camera_turn.turn(native, units, clear)
+                    return terrain.follow(tracking, native, guard, target, radius, self.on_plan, turn=turn)
+                return terrain.follow(tracking, native, guard, target, radius, self.on_plan)
             while not done:
                 pose = read()
                 if pose is None:
@@ -303,7 +373,16 @@ class Walker:
                 if not path.way.path:
                     path.blocked(pose, pose[2]+gather_walk.DIRECTIONS[held], monotonic())
                 guard()
-                native.run(tuple(held), .65, guard, release)
+                if tracking and not tracking.fresh():
+                    path.pause()
+                    recovery.interrupt(Event.LOST, tracking.clock())
+                    continue
+                if (tracking and trail is not None and len(trail.path) > 1
+                        and rejoin is None and not path.way.walls and hasattr(native, 'run_route_action')):
+                    started = monotonic()
+                    native.run_route_action(held, (), guard, steer)
+                else:
+                    native.run(tuple(held), .65, guard, release)
                 if blocked:
                     blocked = False
                     if trail is not None and rejoin is None:

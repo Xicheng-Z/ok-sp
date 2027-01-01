@@ -1,6 +1,7 @@
 """按材料选择离传送落点最近的一组，沿街走访；到访不等于拾取。"""
 import csv
 from contextlib import nullcontext
+from copy import copy
 from heapq import nsmallest
 from io import StringIO
 from math import dist, isfinite
@@ -14,6 +15,8 @@ from src.daily_flow.modules import (atlas_points, atlas_travel, fight_icon, gath
                                     harvest_cluster, harvest_locate, harvest_materials, harvest_nav,
                                     harvest_walk, street_vision, harvest_tour)
 from src.daily_flow.modules.exploration import pack
+from src.daily_flow.modules.world_recovery import Event
+from src.daily_flow.modules.world_tracking import Tracking
 
 
 def uv(item):
@@ -129,6 +132,8 @@ class Run:
         self.check()
         data = pack.load_pack(atlas_points.ROOT)
         self.grid, self.ground = data.grid, pack.load_ground(data)
+        self.regions = None
+        self.map_data = data
         self.unit = self.grid.units_per_px/100.
         # 风道等入口的标记不在实际落地处，比较距离用落点。
         self.ports = [(r, self.grid.world_to_map(*atlas_points.landing_xy(r))) for r in atlas_points.selectable().values()]
@@ -157,6 +162,22 @@ class Run:
         if tuple(self.native.size) != self.size or monotonic() >= self.deadline:
             raise RuntimeError('窗口尺寸变化或运行满一小时，已停止')
 
+    def _load_regions(self):
+        if getattr(self, 'map_data', None) is not None and not getattr(self, '_checked_regions', False):
+            from src.daily_flow.modules.terrain_store import read_regions
+            self.regions = read_regions(atlas_points.ROOT.parent, self.map_data, self.ground)
+            self.check()
+            self._checked_regions = True
+        return getattr(self, 'regions', None)
+
+    def _plan_auto(self, here, target, z, radius):
+        regions = self._load_regions()
+        if getattr(regions, 'world', None) is not None:
+            result = regions.plan_walk(here, target, z, radius)
+            if result is not None:
+                return result
+        return harvest_nav.plan_auto(here, target, z, radius)
+
     def navigation_available(self, material, radius, reach):
         """只读预检路网或实际 V5 候选；文件存在本身不代表可规划。"""
         from src.daily_flow.modules import harvest_v5
@@ -169,6 +190,18 @@ class Run:
                 available = bool(harvest_v5.plans(material, pending, self.ports, int(reach)))
             except (*harvest_nav.ERRORS, AttributeError, IndexError, OverflowError, RecursionError):
                 available = False
+        regions = self._load_regions()
+        if not available and getattr(regions, 'world', None) is not None:
+            pool = harvest_materials.breakthrough_materials().get(material, ())
+            for p in near_targets(material, pool, self.ports, reach):
+                for entry, pos in self.ports:
+                    if separation(p, entry) > reach:
+                        continue
+                    self.check()
+                    route = regions.plan_walk(pos, p, entry['z'], radius)
+                    if route and route['path'] and route['distance_m'] <= reach:
+                        self.check()
+                        return True
         self.check()
         return available
 
@@ -181,12 +214,7 @@ class Run:
         return (frame is not None and street_vision.read_ring(frame) is not None
                 and not fight_icon.visible(frame) and self.task.in_world(frame, 'detective'))
 
-    def sample(self, *, locate=True):
-        def missing():
-            if locate and self.goal is not None:
-                self.display(None, self.goal, self.plan)
-            return None
-
+    def _capture(self, inspect_map=False, *, moving=False, preview=None):
         self.record_frame = None
         self.map_seen = False
         self.travel_button = None
@@ -194,14 +222,34 @@ class Run:
         self.check()
         executor = self.task.executor
         if not executor.can_capture():
-            return missing()
-        raw = executor.method.get_frame(busy_wait=.055)
+            return None
+        method = executor.method
+        if moving and callable(getattr(type(method), 'get_frame_for_probe', None)):
+            # 普通 get_frame 的 busy_wait 只限锁等待，持键时还需要限制 WGC 实际取帧。
+            try:
+                from ok.task.exceptions import CaptureBusyException
+            except ImportError:
+                busy = ()
+            else:
+                busy = (CaptureBusyException,)
+            try:
+                raw = method.get_frame_for_probe(.045)
+            except busy:
+                raw = None
+            if method.capture_hwnd != self.native.target:
+                raise RuntimeError('移动定位的截图窗口已改变')
+        else:
+            raw = method.get_frame(busy_wait=.055)
         self.check()
         if raw is None:
-            return missing()
+            return None
         frame = self.gate.accept(raw, client_size=self.size)
+        if moving and preview is not None:
+            preview(frame)
         if not self.world(frame):
-            if not locate:
+            if moving:
+                return Event.COMBAT if fight_icon.visible(frame) else Event.MENU
+            if inspect_map:
                 from src.daily_flow.modules import map_travel, street_ui
                 confirm = map_travel.confirm_button(frame)
                 panel = map_travel.panel_open(frame)
@@ -212,14 +260,52 @@ class Run:
                 self.map_seen = bool(panel or confirm or street_ui.ready(frame,self.task,None))
                 if self.map_seen and not panel and not confirm:
                     self.map_view = monotonic(),frame
-            return missing()
+            return None
         self.record_frame = frame
         self.map_frame = (monotonic(),frame)
-        if not locate:
-            return missing()
-        pose = self.locator.sample(frame)
+        return frame
+
+    def sample(self, *, locate=True):
+        frame = self._capture(inspect_map=not locate)
+        if locate:
+            return self._publish(frame, self.locator.sample(frame) if frame is not None else None)
+
+    def _tracking(self):
+        # 传送会替换定位器，必须在每段起步时绑定。
+        locator = self.locator
+
+        def match(frame):
+            # 匹配器复用只读底图与缓存。跟踪状态先写副本，避免迟到帧改写下一次搜索中心。
+            candidate = copy(locator)
+            return candidate, candidate.sample(frame)
+
+        def preview(submit):
+            # 已锁定时只做局部匹配，无需访问全图索引。自定义采集适配器保留原有同步入口。
+            if (getattr(self._capture, '__func__', None) is Run._capture
+                    and isinstance(locator, harvest_locate.Locator) and locator._locked):
+                return self._capture(moving=True, preview=submit)
+            return self._capture(moving=True)
+
+        def bound():
+            if self.locator is not locator:
+                raise RuntimeError('定位器已被替换，停止使用上一段定位')
+
+        def publish(frame, result):
+            bound()
+            return self._publish(frame, result[1])
+
+        def commit(result):
+            nonlocal locator
+            bound()
+            self.locator = locator = result[0]
+
+        return Tracking(lambda: self._capture(moving=True), match, publish, preview=preview, commit=commit)
+
+    def _publish(self, frame, pose):
         if pose is None:
-            return missing()
+            if self.goal is not None:
+                self.display(None, self.goal, self.plan)
+            return None
         self.frame, self.pose = frame, pose
         if self.goal is not None:
             self.display(pose, self.goal, self.plan)
@@ -411,9 +497,7 @@ class Run:
         if selection is None or self.clicked_detail is None:
             return None
         frame, point = selection
-        if not hasattr(self, 'click_matcher'):
-            self.click_matcher = atlas_travel.AtlasMatcher(self.ground)
-        transform = self.click_matcher.locate(frame)
+        transform = self._atlas_index().locate(frame)
         if transform is None:
             return None
         near = [(dist(point,atlas_travel.project(transform,r)),r) for r,_ in self.ports]
@@ -426,9 +510,16 @@ class Run:
             near = [(d,r) for d,r in near if atlas_travel.Atlas.matches(r,text)]
         return near[0][1] if len(near)==1 else None
 
+    def _atlas_index(self):
+        if self.atlas is not None:
+            return self.atlas.matcher
+        if not hasattr(self, 'click_matcher'):
+            self.click_matcher = atlas_travel.AtlasMatcher(self.ground)
+        return self.click_matcher
+
     def current_landing(self):
         """仅接受全图定位复核通过且附近只有一个入口的落点。"""
-        self.locator = harvest_locate.Locator(self.ground,None)
+        self.locator = harvest_locate.Locator(self.ground, atlas=self._atlas_index)
         for _ in range(3):
             if self.sample() is not None:
                 if self.clicked_port:
@@ -584,7 +675,7 @@ class Run:
         total = min(limit or len(pending), len(pending))
         self.note(f'{material} · 传送点 {reach} 米内有 {len(pending)} 个候选，最多访问 {total} 个')
         mover = harvest_walk.Walker(self.task, self.native, self.lease, self.sample, self.note, frame=lambda: self.frame,
-                                    on_plan=self.show_plan)
+                                    on_plan=self.show_plan, tracking=self._tracking)
         hits = blocked = 0
         while pending and len(self.visits) < total:
             self.check()
@@ -740,7 +831,7 @@ class Run:
             return
         ports = [(entry,pos) for entry,pos in self.ports if entry['id'] not in self.excluded]
         self.check()
-        plans = harvest_cluster.plan_clusters(pending, ports, config, check=self.check)
+        plans = harvest_cluster.plan_clusters(pending, ports, config, check=self.check, planner=self._plan_auto)
         planned = harvest_tour.covered_ids(plans)
         if not plans and not (harvest_nav.v4_available() or harvest_nav.v3_available()):
             self.note('缺少可用 V3/V4 导航地图，未规划其余点，不直线试走')
@@ -778,7 +869,8 @@ class Run:
                 return valid, reason, leg.target['z']
             self.note(f'V5 接近路线需重新规划 #{leg.target["id"]}')
         self.check()
-        result = harvest_nav.plan_auto(here, leg.target, z, radius)
+        planner = harvest_nav.plan_auto if plan.cluster_id.startswith('V5 ') else self._plan_auto
+        result = planner(here, leg.target, z, radius)
         self.check()
         path, reason = harvest_tour.checked_path(result, here, leg.target, self.unit, radius, bound)
         if path is not None:
@@ -792,13 +884,26 @@ class Run:
             z_ref = leg.target['z']
         return path, reason, z_ref
 
+    def _terrain_leg(self, plan, leg, here, endpoint, z, reach):
+        regions = getattr(self, 'regions', None)
+        if regions is None or plan.cluster_id.startswith('V5 '):
+            return None
+        area = regions.select(here, endpoint)
+        if area is None:
+            return None
+        from src.daily_flow.modules.harvest_terrain import GroundLeg
+        target = leg.target if area is getattr(regions, 'world', None) else None
+        return GroundLeg(self.grid, area, endpoint, z, max(reach, leg.distance_m)+2, target=target)
+
     def _walk_clusters(self, plans, material, limit, reach, effective_radius, total_planned):
         mover = harvest_walk.Walker(self.task, self.native, self.lease, self.sample, self.note,
-                                    frame=lambda: self.frame, on_plan=self.show_plan)
+                                    frame=lambda: self.frame, on_plan=self.show_plan, tracking=self._tracking)
         mover.landing_ok = lambda here, direction: harvest_nav.safe_landing(here, direction, self.unit)
         hits = blocked = clusters_done = 0
         attempted = {str(v[1]) for v in self.visits}
         preset = material is None
+        if not preset:
+            self._load_regions()
         for number,plan in enumerate(plans,1):
             if preset:
                 material = plan.members[0]['name']
@@ -845,9 +950,21 @@ class Run:
                             self.check()
                             self.plan = (path,path[-1],False)
                             self.display(self.pose,self.goal,self.plan)
-                            walked = self.walk_target(mover,target,effective_radius,path,planned=True)
+                            terrain = None if preset else self._terrain_leg(plan, leg, here, path[-1], z_ref, reach)
+                            if terrain is None:
+                                walked = self.walk_target(mover,target,effective_radius,path,planned=True)
+                            else:
+                                self.remaining = ()
+                                self.note(f'三维步行复核 #{key}，无唯一落脚层或无通路时跳过')
+                                u, v = uv(target)
+                                walked = mover.go((u*self.unit, -v*self.unit), effective_radius, terrain=terrain)
                             after = self._fresh_uv()  # 不是按键完成时间或路线穿过的预测
                             reached = walked and dist(after,uv(target))*self.unit <= effective_radius+1e-6
+                            if terrain is not None:
+                                reached = reached and terrain.confirmed(after)
+                                if not reached:
+                                    reason = 'terrain_unconfirmed'
+                                break
                             if reached:
                                 break
                             # 只对确实走了且已松键的失败重规划一次。不重复同一路线盲撞。
@@ -864,7 +981,7 @@ class Run:
                     self.record(target, '自动规划走访' if reached else f'规划跳过:{reason}', reached)
                     attempted.add(key)
                     if reached:
-                        current_z = z_ref
+                        current_z = terrain.landing[2] if terrain is not None else z_ref
                     hits += int(reached)
                     blocked = 0 if reached else blocked+1
                     self.task.info_set('点位统计', f'已靠近 {hits}，跳过 {len(self.visits)-hits}')

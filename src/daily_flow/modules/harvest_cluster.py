@@ -187,7 +187,7 @@ def _plan_one(cluster, ports, cfg, query, cache, check):
     return candidates[0], tuple(candidates[1:])
 
 
-def plan_clusters(points, ports, config=None, query=None, *, check=lambda: None):
+def plan_clusters(points, ports, config=None, query=None, *, check=lambda: None, planner=None):
     """对材料点聚类、逐簇选传送入口与访问顺序。返回按 (目标数降序, 传送距离, 总路程) 排好的 ClusterPlan。"""
     cfg = config or PlannerConfig()
     if cfg.reach_m <= 0 or cfg.cluster_radius_m <= 0 or cfg.cluster_z_m < 0 or cfg.visit_radius_m <= 0:
@@ -212,7 +212,7 @@ def plan_clusters(points, ports, config=None, query=None, *, check=lambda: None)
                    round(float(start_z), 1), str(target.get('id', '')), round(float(radius), 2))
             if key in cache:
                 return cache[key]
-            result = harvest_nav.plan_auto(start_uv, target, start_z, radius)
+            result = (planner or harvest_nav.plan_auto)(start_uv, target, start_z, radius)
             path, reason = harvest_tour.checked_path(
                 result, start_uv, target, harvest_nav.UNIT, radius, cfg.reach_m+2)
             if path is None:
