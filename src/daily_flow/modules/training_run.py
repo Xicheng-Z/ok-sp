@@ -1969,6 +1969,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             nonlocal unclear
             unclear += 1
             epoch, clear = recoveries(), 0
+            task.sleep(.50)     # 停转后镜头还会滑一小段，等停稳再看位置
             for _ in range(UNCLEAR_LOOKS if unclear <= UNCLEAR_STOPS else 0):
                 task.sleep(.15)
                 check_budget()
@@ -2110,7 +2111,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                         steady = settled.reward_star
                         task.info_set('历练星芒 引路停稳复核',
                                       f'停止时 x={star[0]:.0f}，停稳后 ' + (f'x={steady[0]:.0f}' if steady is not None else f'页面 {settled.page}，未见到领奖点'))
-                        current = settled
+                        current = settled if readable(settled) else look_again()
                     continue
                 if guide_turns >= 72:
                     raise RuntimeError('已单向寻找一圈（72 次实际转向），仍未观察到蓝白星芒；未前进、未按 F')
@@ -2231,7 +2232,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                                and center_tol < abs(steady[0] - 960) <= AIM_FINE_DISTANCE
                                and abs(steady[1] - point[1]) <= center_tol)
                     crossings = crossings + 1 if crossed else 0
-                    current = settled
+                    current = settled if readable(settled) else look_again()
                     if crossings >= 2:
                         sidestepped = True
                         current = clear_view(current)
