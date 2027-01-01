@@ -20,7 +20,7 @@ from src.start_queue import onetime_active
 from src.tasks.AxisTask import AxisAssist
 from src.tasks.BaseSPTask import BaseSPTask, background_clicks
 from src.tasks.CombatTask import CombatTask
-from src.tasks.StoryTask import MODE, NUDGE, SKIP, StoryTask
+from src.tasks.StoryTask import MODE, NUDGE, SKIP, StoryTask, option_point
 
 QUIET = 1.         # 玩家松手多少秒后才接手
 BG_INPUT = '优先后台输入（PostMessage，实验）'
@@ -347,18 +347,22 @@ class StoryAssist(Assist, StoryTask):
         in_story = story.skip_button(frame)[0] >= story.SKIP_SCORE
         control = None
         if self._skips is not None:
-            control = False if in_story else story.in_control(frame)
-            self.watch_ending(control)
-        if in_story:
+            if not in_story:
+                control = story.in_control(frame)
+            self.watch_ending(not in_story and control)
+        if in_story and self._stuck_tick is None:
             return True
         if qte.find(frame):
             self._hits = 1  # QTE 时间短，看到一次就接手；圆盘判断够严
             return True
-        if getattr(self, 'config', {}).get(MODE) != SKIP:
+        mode = getattr(self, 'config', {}).get(MODE)
+        if mode is None:
             return False
-        if control is None:
+        if control is None and not in_story:
             control = story.in_control(frame)
-        if control:
+        if frame is not None and option_point(frame, mode, in_story, control) is not None:
+            return True
+        if mode != SKIP or self._stuck_tick is not None or control:
             return False
         now = monotonic()
         if not self._hits and self._summary_at is not None and now - self._summary_at < SUMMARY_CHECK:
@@ -375,7 +379,7 @@ class StoryAssist(Assist, StoryTask):
             self._control_since = now
         elif now - self._control_since >= STORY_OVER:
             self.info_set('状态', f'剧情结束，跳过 {self._skips} 次' if self._skips else '剧情结束')
-            self._skips = self._control_since = None
+            self._skips = self._control_since = self._stuck_tick = None
 
     def run(self):
         if self._stuck_tick is not None:
@@ -384,10 +388,10 @@ class StoryAssist(Assist, StoryTask):
                 self.executor.pause()
                 self.info_set('状态', '已按 F10 停止实时辅助')
                 return False
-            if last_input_tick() == self._stuck_tick:
-                return False
-            self._stuck_tick = None
-            self.info_set('状态', '检测到操作，继续')
+            if last_input_tick() != self._stuck_tick:
+                self._stuck_tick = None
+                self._hits = 0
+                self.info_set('状态', '检测到操作，继续')
         return super().run()
 
     def wait_for_player(self, error):
@@ -405,8 +409,13 @@ class StoryAssist(Assist, StoryTask):
         with PlayerInput(foreground_target=native.target if bg else None) as raw_player:
             player = _ForegroundPlayer(raw_player, self.on_foreground) if bg else raw_player
             raw_player.yield_on_press = True
-            self._skips += self.run_loop(native, lease, lost_after=STORY_LOST,
-                                         player_acting=lambda: player.touched, player=raw_player)
+            try:
+                self._skips += self.run_loop(native, lease, lost_after=STORY_LOST,
+                                             player_acting=lambda: player.touched, player=raw_player)
+            finally:
+                # 交回常驻辅助时才记录系统时刻，避免助手自己按 F 或处理 QTE 解锁鼠标。
+                if hasattr(self, '_waiting_move'):
+                    self._stuck_tick = last_input_tick() if self._waiting_move is not None else None
 
 
 class _Changed(RuntimeError):
