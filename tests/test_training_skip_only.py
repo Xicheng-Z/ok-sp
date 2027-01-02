@@ -118,7 +118,8 @@ class SkipOnlyTrainingTests(unittest.TestCase):
         """替换整场历练：进场，停在 page，再按 ending 结束（报错、先执行再报错，或只返回说明）。"""
         def run(*args, receipt, **options):
             self.fights += 1
-            receipt.entered, self.page = True, page
+            receipt.entered = receipt.fought = True
+            self.page = page
             result = ending(receipt) if callable(ending) else ending
             if isinstance(result, BaseException):
                 raise result
@@ -148,6 +149,19 @@ class SkipOnlyTrainingTests(unittest.TestCase):
                 self.check_skipped(report, int(page == 'reward'))
                 self.assertIn(reason, report.modules[0].note)
                 self.assertEqual(self.moves.count('training_confirm'), 0)
+
+    def test_window_after_an_unconfirmed_fight_is_left_open(self):
+        """用真实的开战流程：战斗函数返回了，但之后没认出战后画面，就不算打完，领奖窗口原样留着。"""
+        def combat(*args, **kwargs):
+            self.fights += 1
+            self.view, self.page = tr.Scene(), 'reward'
+            return '战斗画面消失，已停止'
+        self.task.sleep = lambda seconds: setattr(self, 'now', self.now+seconds)
+        with patch.object(tr.combat, 'run_combat', combat):
+            report, _ = self.run_daily()
+        self.assertEqual((self.fights, self.escapes, self.followed, self.page), (1, 0, [], 'reward'))
+        self.assertIn('未确认战后', report.modules[0].note)
+        self.assertTrue(report.round_stopped)
 
     def test_every_kind_of_training_skips_only_itself(self):
         for name, make, config in [*self.modules()]:
@@ -188,10 +202,14 @@ class SkipOnlyTrainingTests(unittest.TestCase):
                 self.assertTrue(report.round_stopped)
 
     def test_window_is_closed_only_when_this_fight_is_unclaimed(self):
-        """没进场就看到领奖窗口，或者这一场已经领过：不知道窗口是哪来的，不按 Esc，停下。"""
+        """没进场、点了进入但没确认打完，或者这一场已经领过：不知道窗口是哪来的，不按 Esc，停下。"""
         def not_entered(receipt):
-            receipt.entered = False
+            receipt.entered = receipt.fought = False
             return RuntimeError('没有进场')
+
+        def not_finished(receipt):
+            receipt.fought = False
+            return RuntimeError('点击「进入历练」后未确认限时战斗，未重复点击')
 
         def claimed(receipt):
             receipt.submitted = receipt.verified = True
@@ -199,11 +217,18 @@ class SkipOnlyTrainingTests(unittest.TestCase):
 
         def second_round(receipt):
             receipt.submitted = receipt.verified = receipt.exited = True
-            receipt.later_rounds.append(tr.TrainingReceipt(entered=True))
+            receipt.fought = True
+            receipt.later_rounds.append(tr.TrainingReceipt(entered=True, fought=True))
+            return RuntimeError(MISSED)
+
+        def second_round_unfinished(receipt):
+            second_round(receipt)
+            receipt.later_rounds[-1].fought = False     # 第一场打完不算数
             return RuntimeError(MISSED)
 
         for name, make, config in [*self.modules()]:
-            for ending, escapes in ((not_entered, 0), (claimed, 0), (second_round, 1)):
+            for ending, escapes in ((not_entered, 0), (not_finished, 0), (claimed, 0), (second_round, 1),
+                                    (second_round_unfinished, 0)):
                 with self.subTest(name=name, ending=ending.__name__):
                     self.reset()
                     self.task.config.update(config)

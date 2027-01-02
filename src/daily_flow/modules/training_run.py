@@ -277,6 +277,8 @@ class TrainingReceipt:
     # 不能由调用方指定，replace 出的新回执另取序号。
     serial: int = field(default_factory=count(1).__next__, init=False, repr=False, compare=False)
 
+    # 这一场打完后认出了战后画面。entered 在点「进入历练」前就置真，领以前留下的奖励时也会置真，都不能说明打完了。
+    fought: bool = field(default=False, compare=False)
     energy_after: int | None = field(default=None, compare=False)  # 末组结束后从列表复读，不使用估算值
 
     @property
@@ -2786,6 +2788,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     else:
         view = wait(reward_routes | search_pages, 14, choose_route=bool(prepare and auto_rate),
                     reason='未确认战后大世界或奖励指引，未转动或领奖')
+        receipt.fought = True
     # 只在第一次战后观察时选路。开始对中后，交互或画面不明时停手。
     use_star = auto_rate and view.reward_star_checked and view.page != 'reward_prompt'
     if use_star:

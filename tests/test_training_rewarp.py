@@ -163,6 +163,27 @@ class ReturnToRewardTests(unittest.TestCase):
             self.play()
         self.assertEqual((self.actions, native_keys), (self.CLAIMED, ['w']))
 
+    def test_only_a_confirmed_finish_counts_as_fought(self):
+        """点了「进入历练」、领以前留下的奖励都会记 entered，但这一场没打完，不能算打过。"""
+        def press(name, point, guard, *, real=type(self).click):
+            real(self, name, point, guard)
+            if name == stuck:
+                self.state = Scene('unknown')
+
+        enter = Scene('enter', (1675, 987), 120, 4)
+        for name, arrival, stuck, after, fought in (
+                ('entry not confirmed', enter, 'training_enter', self.after, False),
+                ('fight end not seen', enter, None, Scene('unknown'), False),
+                ('reward from before', Scene('reward_prompt'), 'f', self.after, False),
+                ('finished', enter, 'f', self.after, True)):
+            with self.subTest(name):
+                self.setUp()
+                self.arrival, self.after, self.click = arrival, after, press
+                with self.assertRaises((RuntimeError, tr.TrainingSkip)):
+                    self.play()
+                self.assertEqual((self.receipt.entered, self.receipt.fought, self.receipt.submitted),
+                                 (True, fought, False))
+
     def test_prompt_that_shows_only_after_the_walk_limit_is_still_used(self):
         """走到时限刚松键，人还在往前滑，这时才露出「领取」。"""
         self.arrival, prompt = Scene('gate_walk'), Scene('reward_prompt')
