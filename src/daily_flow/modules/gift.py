@@ -618,10 +618,11 @@ class GiftModule:
     evidence_level = EvidenceLevel.PC_TEST
 
     def run(self, task, lease, gateway):
-        def result(status, note, home=False):
+        def result(status, note, home=False, *, pending_action=''):
             count = run.actions if run else 0
             return ModuleResult(self.module_id, status, self.title, self.evidence_level, actions=count,
-                                verified_actions=count, returned_home=home, note=note)
+                                verified_actions=count, returned_home=home, note=note,
+                                pending_action=pending_action)
 
         run = None
         lease.assert_valid()
@@ -641,8 +642,10 @@ class GiftModule:
             if gateway.journal.has_pending():
                 home = bool(run and run.retreat_unverified())
                 held = gateway.journal.for_module('gift').current
-                what = '每日送礼购买' if held and held.plan.action_id == 'gift_buy' else '每日送礼'
-                return result(ModuleStatus.UNCERTAIN, f'{what}没看清结果，本轮跳过。', home)
+                action_id = held.plan.action_id if held else ''
+                what = '每日送礼购买' if action_id == 'gift_buy' else '每日送礼'
+                return result(ModuleStatus.UNCERTAIN, f'{what}没看清结果，本轮跳过。', home,
+                              pending_action=action_id)
             return result(ModuleStatus.FAILED, str(error) + done, run is not None and run.retreat())
         finally:
             release(native)

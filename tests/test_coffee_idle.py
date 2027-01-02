@@ -141,6 +141,44 @@ class IdlePlayerTest(TestCase):
             with patch.object(coffee_business, 'end_step', return_value={'page': 'end', 'click': (1131, 640)}):
                 self.assertEqual(p.step(None, task, None)['page'], 'idle_confirm')
 
+    def test_escape_interrupted_retries_only_on_business_page_and_respects_pause(self):
+        """A10：发 Esc 失焦后，恢复时先查暂停页，仍在经营页时限次补按，不在经营页不乱按。"""
+        task = NS()
+        # 1) 恢复后仍在经营页：限次补按 MAX_ESCAPE_ATTEMPTS 次后停止补按。
+        p = coffee_idle.IdlePlayer()
+        p.cups_completed = 5
+        p.ending = 'escape'
+        with patch.object(coffee_business, 'end_step', return_value={'page': 'transition'}), \
+             patch.object(coffee.Player, 'step', return_value={'page': 'beans'}):
+            for attempt in range(1, coffee_idle.MAX_ESCAPE_ATTEMPTS + 1):
+                p.escape_interrupted()
+                state = p.step(None, task, None)
+                self.assertEqual(state['page'], 'idle_escape')
+                self.assertIn(f'{attempt}/{coffee_idle.MAX_ESCAPE_ATTEMPTS}', state['label'])
+            # 超出上限后不再补按
+            p.escape_interrupted()
+            self.assertEqual(p.step(None, task, None)['page'], 'transition')
+
+        # 2) 恢复后暂停菜单已打开：直接切入 pause 返回 idle_leave，不补按 Esc。
+        p2 = coffee_idle.IdlePlayer()
+        p2.ending = 'escape'
+        p2.escape_interrupted()
+        with patch.object(coffee_business, 'end_step',
+                          return_value={'page': 'leave', 'click': (191, 985), 'label': '退出经营'}):
+            state = p2.step(None, task, None)
+        self.assertEqual(state['page'], 'idle_leave')
+        self.assertEqual(p2.ending, 'pause')
+        self.assertEqual(p2.escape_retries, 0)
+
+        # 3) 恢复后在过场/未知页：不盲目补按，等待画面落稳。
+        p3 = coffee_idle.IdlePlayer()
+        p3.ending = 'escape'
+        p3.escape_interrupted()
+        with patch.object(coffee_business, 'end_step', return_value={'page': 'transition'}), \
+             patch.object(coffee.Player, 'step', return_value={'page': 'unknown'}):
+            self.assertEqual(p3.step(None, task, None)['page'], 'transition')
+            self.assertEqual(p3.escape_retries, 0)
+
     def test_forces_theory_stage_instead_of_another_selected_stage(self):
         p = coffee_idle.IdlePlayer()
         wanted = {'page': 'select', 'click': (230, 462), 'label': '选择理论与实践', 'level': 6}
@@ -936,3 +974,75 @@ class IdleStageGuardTest(TestCase):
                                   'coffee', StopAfterStart, ())
         self.assertEqual(status, '已开始')
         self.assertEqual([k for k, _ in clicks], ['activity_select', 'activity_list'])
+
+    def test_idle_escape_focus_loss_retries_and_reaches_pause(self):
+        """A10 端到端：run_activity 发 Esc 时失焦，恢复后仍在经营页则补按 Esc 并进入暂停退出。"""
+        from src.daily_flow.activities import run_activity
+        from src.daily_flow.window_retry import INTERRUPTIONS, WindowTemporarilyBlocked
+
+        self.addCleanup(INTERRUPTIONS.clear)
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        now = [300.0]
+        win = NS(hwnd=1)
+        escapes = [0]
+        clicks = []
+        paused = [False]
+
+        def send_reward_esc(guard):
+            escapes[0] += 1
+            if escapes[0] == 1:
+                raise WindowTemporarilyBlocked('窗口失焦')
+            paused[0] = True
+
+        def click_client(key, point, guard):
+            guard()
+            clicks.append(key)
+
+        native = NS(hwnd_window=win, target=1, size=(1920, 1080), point=None,
+                    check=Mock(), click_client=click_client, activity_keys=Mock(),
+                    send_reward_esc=send_reward_esc)
+        ex = NS(method=NS(hwnd_window=win), feature_set=Mock(), _last_frame_time=0)
+
+        def next_frame():
+            now[0] += .1
+            ex._last_frame_time = now[0]
+            return frame.copy()
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        task = NS(config={'总超时（秒）': 60, '消耗模式': '部分', '部分领取次数': 1}, idle_clear=True,
+                  max_claims=15, executor=ex, next_frame=next_frame, sleep=sleep, info_set=Mock(), ocr=Mock(),
+                  wait_window_ready=lambda *a: True)
+
+        class EscapeOnStart(coffee_idle.IdlePlayer):
+            def __init__(self):
+                super().__init__()
+                self._triggered = False
+
+            def step(self, f, t, hit):
+                if not self._triggered:
+                    self._triggered = True
+                    self.cups_completed = 5
+                    self.ending = 'escape'
+                    return {'page': 'idle_escape', 'label': '已完成 5 杯，退出经营'}
+                if clicks:
+                    return {'page': 'stuck', 'label': '已点击退出经营'}
+                return super().step(f, t, hit)
+
+        def fake_end_step(f, t, phase):
+            if phase == 'pause' and paused[0]:
+                return {'page': 'leave', 'click': (191, 985), 'label': '退出经营'}
+            return {'page': 'transition'}
+
+        with patch('src.daily_flow.activities.monotonic', lambda: now[0]), \
+             patch.object(coffee_idle, 'monotonic', lambda: now[0]), \
+             patch.object(coffee, 'monotonic', lambda: now[0]), \
+             patch('src.daily_flow.activities.unique_hit', return_value=None), \
+             patch.object(coffee.Player, 'step', return_value={'page': 'beans'}), \
+             patch.object(coffee_business, 'end_step', side_effect=fake_end_step):
+            status = run_activity(task, native, NS(assert_valid=Mock()), NS(assert_clear=Mock()),
+                                  'coffee', EscapeOnStart, ())
+        self.assertEqual(status, '已点击退出经营')
+        self.assertEqual(escapes[0], 2)
+        self.assertEqual(clicks, ['activity_idle_leave'])

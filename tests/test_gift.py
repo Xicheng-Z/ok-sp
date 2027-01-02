@@ -1110,6 +1110,47 @@ class DailyRoundTests(unittest.TestCase):
         self.assertEqual(self.play('没有打开角色列表', **{rules.ENABLED: True})[0], ['gift', 'roam'])
         self.assertEqual(self.play('没有打开角色列表', home=False, **{rules.ENABLED: True})[0], ['gift'])
 
+    def test_orchestrator_keeps_purchase_charge_warning_when_buy_is_unclear(self):
+        """A4：送礼购买结果不明经过编排器后，按回执动作保留古董币扣费提醒；送背包里的不提醒。"""
+        from src.daily_flow import failure as messages
+        from src.daily_flow.contracts import ActionPlan
+        from src.daily_flow.journal import ActionJournal
+        from src.daily_flow.report import module_failure, report_failure
+
+        for action, warns, expected_note in (
+            ('gift_buy', True, '每日送礼购买没看清结果，本轮跳过。'),
+            ('gift_send', False, '每日送礼没看清结果，本轮跳过。'),
+        ):
+            with self.subTest(action):
+                task, _ = load_task()
+                native = SimpleNamespace(hwnd_window=SimpleNamespace(visible_monitors=[]))
+                task.executor.interaction = SimpleNamespace(foreground_input=Mock(return_value=native))
+                task.config.update({'自动执行授权': True, '城市地产': False, '邮件': False, '声望奖励': False,
+                                    '成就奖励': False, '侦探行令': False, rules.ENABLED: True})
+                journal = ActionJournal()
+
+                def stop(self_run):
+                    self_run.gateway.journal.begin(
+                        ActionPlan('gift', action, 'gift_shop', action, '', mutating=True))
+                    raise RuntimeError('没看清')
+
+                def roam(*_, **__):
+                    return ModuleResult('roam', ModuleStatus.COMPLETED, returned_home=True)
+
+                with patch.object(gift.GiftRun, 'run', stop), \
+                        patch.object(gift.GiftRun, 'retreat_unverified', lambda *_: True), \
+                        patch.object(RoamModule, 'run', roam):
+                    report = DailyOrchestrator(task, task.build_modules(), ActionGateway(task, journal)).run()
+                gift_res = next(m for m in report.modules if m.module_id == 'gift')
+                self.assertEqual(gift_res.status, ModuleStatus.UNCERTAIN)
+                self.assertEqual(gift_res.pending_action, action)
+                self.assertEqual(gift_res.note, expected_note)
+                self.assertEqual(module_failure(report, gift_res).headline().count(messages.MAYBE_PAID), int(warns))
+                self.assertEqual(report_failure(report).headline().count(messages.MAYBE_PAID), int(warns))
+                # 即使说明文字不含「购买」，只要回执动作是 gift_buy 仍保留扣费提醒。
+                gift_res.note = '每日送礼没看清结果，本轮跳过。'
+                self.assertEqual(module_failure(report, gift_res).headline().count(messages.MAYBE_PAID), int(warns))
+
 
 if __name__ == '__main__':
     unittest.main()

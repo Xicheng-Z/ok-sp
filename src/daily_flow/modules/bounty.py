@@ -579,14 +579,39 @@ class BountyRun(PageRun):
             """海报是一张张翻出来的，每格都有名字或刷新时间才算摆好。"""
             slots = ui.slots(frame, self.task)
             return names(slots) if slots and all(slot.name or slot.wait is not None for slot in slots) else None
+
+        def board_after_miss(frame):
+            """准备结束前复读整个告示板：有可接的新悬赏或任意格的刷新倒计时，就不直接收工。"""
+            slots = ui.slots(frame, self.task)
+            if not slots:
+                return None
+            wanted = next(((i, slot.name) for i, slot in enumerate(slots)
+                           if slot.name and self.wanted(slot.name)), None)
+            if wanted is not None:
+                return ('pick', wanted)
+            waits = [slot.wait for slot in slots if slot.wait is not None]
+            return ('wait', min(waits)) if waits else None
+
+        def same_board(first, second):
+            return (first[0] == second[0]
+                    and (first[1] == second[1] if first[0] == 'pick' else abs(first[1] - second[1]) <= 2))
+
         while True:
             found = self.wait(dealt, 5) or self.wait(lambda frame: names(ui.slots(frame, self.task)), 3, '没有读出万事公契栏上的悬赏')
             index = next((i for i, name in enumerate(found) if self.wanted(name)), None)
             if index is not None:
                 return index, found[index]
-            waits = [slot.wait for slot in ui.slots(self.fresh(), self.task) if slot.wait is not None]
-            if not waits or not self.plan.wait:
+            if not self.plan.wait:
                 return None
+            waits = [slot.wait for slot in ui.slots(self.fresh(), self.task) if slot.wait is not None]
+            if not waits:
+                recheck = self.wait(board_after_miss, 3, same=same_board)
+                if recheck is None:
+                    return None
+                kind, value = recheck
+                if kind == 'pick':
+                    return value
+                waits = [value]
             self.rest(min(waits) + 2)
 
     def rest(self, seconds):

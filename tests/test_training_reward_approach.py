@@ -246,6 +246,45 @@ class RewardApproachTrajectoryTest(unittest.TestCase):
         self.assertIn('已交回转向', r['error'])
         self.assertEqual(r['turns'], 0)
 
+    def test_reconnect_clears_previous_marker_and_requires_two_fresh_frames(self):
+        """A7：重连前后的领奖标记不能拼成连续两帧；仅一帧接近不移动，重新取得连续两帧才移动。"""
+        S = tr.Scene
+        walk = S('reward_walk', reward_marker=(960, 330), reward_distance=6)
+        lost = S('reward_world')
+        epoch = [0]
+        seen_frames = [0]
+
+        def run_script(frames, bump_on_reward_sample):
+            epoch[0] = 0
+            seen_frames[0] = 0
+            real_execute = tr.execute
+
+            def wrapped_execute(task, native, lease, journal, sample, guard, *args, **kwargs):
+                def hooked_sample(reward=False, *s_args, **s_kwargs):
+                    if reward:
+                        seen_frames[0] += 1
+                        if seen_frames[0] in bump_on_reward_sample:
+                            epoch[0] += 1
+                    return sample(reward, *s_args, **s_kwargs)
+
+                return real_execute(task, native, lease, journal, hooked_sample, guard, *args, **kwargs)
+
+            with patch.object(tr, 'recoveries', side_effect=lambda: epoch[0]), \
+                    patch.object(tr, 'execute', side_effect=wrapped_execute):
+                return sim.run(tr, sim.Trajectory('重连测试', (0., 7.), script=frames))
+
+        # 1) 第 1-2 帧由战后确认消耗进入 nearby_reward，第 3 帧是 nearby_reward 内的首帧。
+        # 触发重连后仅给 1 帧 walk，紧接着全 lost：不得发送任何移动键。
+        r1 = run_script([walk] * 2 + [walk] + [lost] * 400, {3})
+        self.assertSafe(r1)
+        self.assertEqual(r1['inputs'], [])
+        self.assertIn('未重获同一领奖标记', r1['error'])
+
+        # 2) 重连后重新取得连续两帧 walk，随后到达交互提示 -> 正常前进并按 F。
+        r2 = run_script([walk] * 2 + [walk, walk] + [S('reward_prompt')] * 8, {3})
+        self.assertReached(r2)
+        self.assertEqual(r2['inputs'], ['w', 'f'])
+
 
 if __name__ == '__main__':
     unittest.main()

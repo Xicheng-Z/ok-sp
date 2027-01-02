@@ -1017,6 +1017,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
                 guard()
                 native.send_reward_esc(lambda: guard(holding=True))
             except WindowTemporarilyBlocked as blocked:
+                if hasattr(player, 'escape_interrupted'):
+                    player.escape_interrupted()
                 if stop := pause_window(blocked):
                     return stop
                 continue

@@ -1434,11 +1434,21 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         blocked = {}        # 本次进入内不再重复的键及原因
         stalls = {'a': 0, 'd': 0, 'w': 0, 'turn': 0}
         exit_reason = '达到阶段时限'
+        epoch = recoveries()
         try:
             while near.spent + monotonic() - start < NEAR_SECONDS:
                 check_budget()
                 journal.assert_clear()
                 fresh = sample(True)
+                if epoch != recoveries():
+                    # 断线重连前后的画面不能拼成连续两帧；清空旧候选，重新确认领奖标记。
+                    epoch = recoveries()
+                    previous = Scene()
+                    pending = None
+                    lateral_shift = False
+                    lost_since = None
+                    if handoff is not None:
+                        handoff.forget()
                 if fresh.reward_loops and anchor_loops is False:
                     fresh = Scene()  # 已看到宝箱，双环不能替代丢失的图标。
                 last = fresh

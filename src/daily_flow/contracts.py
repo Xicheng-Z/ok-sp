@@ -80,6 +80,8 @@ class ModuleResult:
     returned_page: str = field(default='', kw_only=True)
     # 子任务停下时给出的处理建议。仅供本轮展示，不写进报告。
     child_suggestion: str = field(default='', kw_only=True)
+    # 未确认提交对应的动作标识（如 gift_buy）。仅供本轮报告判断，不写进报告。
+    pending_action: str = field(default='', kw_only=True)
 
     def display_name(self) -> str:
         return self.title or self.module_id

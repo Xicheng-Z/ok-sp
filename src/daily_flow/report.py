@@ -187,9 +187,10 @@ def module_failure(report: 'DailyReport', module: ModuleResult) -> Failure:
             return made(Kind.NOT_SUBMITTED, '没有点击领取，本轮跳过', PENDING_ACTION, first=first, pending=True)
         if '已发出领取，结果未核验' in note or note.startswith('漫游领取后'):
             return made(Kind.SUBMITTED, '领取已发出，未核验到账', first=first, pending=True)
-        # 送礼只有购买会花古董币，送背包里的不算付费。
+        # 送礼只有购买会花古董币，送背包里的不算付费；按回执动作判断涉费，兼顾仅有说明文字的旧结果。
+        paid = getattr(module, 'pending_action', '') == 'gift_buy' or '购买没看清结果' in note
         return made(Kind.UNCLEAR, '领取结果不明，无法确认是否已发出', first=first, pending=True,
-                    charged=True if '购买没看清结果' in note else None)
+                    charged=True if paid else None)
     doubt = (cause.kind is Kind.UNCLEAR if cause else bool(classify_block(note).kind)) or _unverified_receipts(module)
     if doubt:  # 状态说没有留下记录，但回执没有核验或记录异常：不能说没有提交
         known = (stop.kind, stop.reason) if stop is not None else (

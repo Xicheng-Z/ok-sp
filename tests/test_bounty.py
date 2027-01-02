@@ -818,6 +818,27 @@ class FlowTests(unittest.TestCase):
         self.assertGreater(game.now, 250)
         self.assertEqual(self.info[bounty.DONE], '2 个：哈曼特、补上的新悬赏')
 
+    def test_single_missed_countdown_frame_rereads_board_before_stopping(self):
+        """A11：开启等待时，单帧漏读告示板倒计时不能直接收工，复读告示板后继续等并接新悬赏。"""
+        game = Game(['哈曼特'])
+        readers = game.readers()
+        orig_slots = readers['slots']
+        missed = [0]
+
+        def flaky_slots(frame, task):
+            slots = orig_slots(frame, task)
+            # 当板上全为空位倒计时、刚走完 dealt 准备读倒计时那一帧，模拟单帧漏读 wait=None。
+            if slots and all(s.name is None and s.wait is not None for s in slots) and missed[0] < 3:
+                missed[0] += 1
+                if missed[0] == 3:
+                    return [ui.Slot(None, None) for _ in slots]
+            return slots
+
+        game.readers = lambda: dict(readers, slots=flaky_slots)
+        self.assertIn('完成 2 个悬赏', self.play(game, **{bounty.LIMIT: 2, bounty.WAIT: True}))
+        self.assertEqual(missed[0], 3)
+        self.assertEqual(self.info[bounty.DONE], '2 个：哈曼特、补上的新悬赏')
+
     def test_skipped_names_are_left_on_the_board(self):
         game = Game(['哈曼特', '劫匪头目“银刃”'])
         self.assertIn('完成 1 个悬赏', self.play(game, **{bounty.WAIT: False, bounty.SKIP: '哈曼特'}))

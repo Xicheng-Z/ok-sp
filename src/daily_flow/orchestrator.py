@@ -458,7 +458,10 @@ class DailyOrchestrator:
                 uncertain = real and result.status is ModuleStatus.UNCERTAIN
                 if uncertain:
                     root.skip(module.module_id)
-                    result.note = f'{module.title}没看清结果，本轮跳过。'
+                    if own is not None:
+                        result.pending_action = own.plan.action_id
+                    what = f'{module.title}购买' if result.pending_action == 'gift_buy' else module.title
+                    result.note = f'{what}没看清结果，本轮跳过。'
                     report.mark_unconfirmed(module.module_id)
                 if INTERRUPTIONS.hard_stop:
                     stop_round = True
