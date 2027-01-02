@@ -162,7 +162,7 @@ class ReconnectTests(unittest.TestCase):
 
     def test_hotel_requires_fresh_quotes_and_receipts_after_reconnect(self):
         from src.daily_flow.modules import hotel_reward as reward, hotel_special
-        for cut in (2, 4, 5):
+        for cut in (2, 3, 4):
             with self.subTest(cut=cut):
                 g = self.game_at(10)
                 g.config[hotel_special.CFG_CLAIM_REWARD] = True
@@ -182,7 +182,7 @@ class ReconnectTests(unittest.TestCase):
                       patch.object(reward, '_text', new=lambda *_: '已获得')):
                     self.assertEqual(reward.claim_once(g, g.native, journal, read, g.check), (60, ''))
                 # 断线后的那张画面算新的第一张，还要再看到一张一样的
-                self.assertEqual(reads, {2: 6, 4: 5, 5: 6}[cut])
+                self.assertEqual(reads, {2: 5, 3: 4, 4: 5}[cut])
                 self.assertEqual(len(g.sent), 1)
                 self.assertFalse(journal.has_pending())
 
@@ -618,6 +618,8 @@ class ReconnectTests(unittest.TestCase):
         def sleep(seconds):
             self.assertFalse(case.game.walking)
             g.sleep(seconds)
+            if case.clock[0] < case.game.loaded_at:     # 读盘画面按用例自己的时钟结束
+                case.clock[0] += seconds
 
         case.task.sleep, case.task.info_set = sleep, g.info_set
         return case
@@ -785,6 +787,7 @@ class ReconnectTests(unittest.TestCase):
             for page in ('路上', '到了', '未知'):
                 with self.subTest(key=key, page=page):
                     g = self.game_at(10)
+                    g.gateway.deadline += 10
                     run = street_hunt.HuntRun(g, g.native, g.lease, None, NS(claims=0), person=NS(acting=lambda: False))
                     run.walkable = lambda frame: page != '未知'
                     run.alarmed = lambda frame: page == '到了'

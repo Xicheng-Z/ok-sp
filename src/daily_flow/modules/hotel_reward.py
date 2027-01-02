@@ -15,6 +15,10 @@ from src.daily_flow.ocr import read_region_words as _read
 
 CLAIM = ('核对住宿激励', 'reward_claim')
 TRIES = 3   # 按下前画面变了可以重新核对几次；按下以后不重发
+LOOKS = 14  # 每次核对最多看几张，隔 0.18 秒一张，约 2.5 秒。漏读的不算，接着看
+CLOSE_LOOKS = 40    # 关弹窗最多看几张，约 7 秒。点三次后还留着余量等旅馆画面
+# 一直没认清、没有点击就放弃宝箱的原因。只放弃这一个，旅馆接着走
+UNREAD = ('宝箱的倍率、费用或精力没有核对上，未领取住宿激励', '点领取前弹窗、费用或精力一直在变，没有点击，未领取住宿激励')
 BODY, GIVE_UP, RECEIVED = (760, 520, 1160, 575), (560, 730, 680, 790), (890, 208, 1030, 262)
 # 倍率（即按钮文字）→ 费用、费用文字的位置、按钮文字的位置
 BUTTONS = {special.REWARD_MULT_SINGLE: (60, (825, 730, 910, 790), (930, 730, 1085, 790)),
@@ -73,22 +77,55 @@ def read_offer(frame, task, multiple):
     return None if left is None else Offer(*left, cost, ((button[0]+button[2])//2, (button[1]+button[3])//2))
 
 
-def decline(task, native, read, guard):
-    """精力不够时点「放弃」关掉弹窗。没反应就再点，最多三次；关掉了返回 True。"""
+def _ours(frame, task):
+    """确实是住宿激励弹窗，「放弃」也还在：标题、正文和按钮三处都对上。"""
+    return popup(frame, task) and _text(frame, task, BODY) == '消耗精力获得住宿激励' and _text(frame, task, GIVE_UP) == '放弃'
+
+
+def decline(task, native, read, guard, back):
+    """领不了时点「放弃」关掉弹窗。没反应就再点，最多三次；连着两张都看到 back 认得的旅馆房间才算关掉，返回 True。
+    只点核对过的住宿激励弹窗，换成别的页面或认不清就只看不点，到头返回 False。"""
     x, y, r, b = GIVE_UP
-    for _ in range(3):
-        if _text(read(), task, GIVE_UP) == '放弃':
-            native.click_client('hotel_放弃', ((x+r)//2, (y+b)//2), guard)
-        for _ in range(8):
-            task.sleep(.18)
-            if not popup(read(), task):
+
+    def still():
+        """光标落稳后、按下前换新画面再核对一遍。"""
+        guard()
+        if getattr(native, 'point', None) is not None:
+            if not _ours(read(), task):
+                raise _Changed
+            guard()
+
+    sent = gone = wait = 0
+    online = recoveries()
+    for _ in range(CLOSE_LOOKS):
+        frame = read()
+        if online != recoveries():      # 断线前后的画面不算连续
+            gone, online = 0, recoveries()
+        wait -= 1
+        if _ours(frame, task):
+            gone = 0
+            if wait <= 0 and sent < 3:
+                try:
+                    native.click_client('hotel_放弃', ((x+r)//2, (y+b)//2), still)
+                    sent, wait = sent+1, 8
+                except _Changed:    # 没有按下，接着看
+                    pass
+        else:
+            # 标题、正文、按钮都不在，还要读到旅馆的房号，才不会把漏读或别的页面当成已经关掉。
+            away = not (popup(frame, task) or _text(frame, task, BODY) == '消耗精力获得住宿激励'
+                        or _text(frame, task, GIVE_UP) == '放弃')
+            gone = gone+1 if away and back(frame) else 0
+            if gone == 2:
                 return True
+        task.sleep(.18)
     return False
 
 
 def claim_once(task, native, journal, read, guard, *, receipt=None):
-    """返回 (扣掉的精力, '')；没有提交时返回 (0, 原因)，精力不够时返回 (None, 原因)。点击后核验不全则保留记录并抛错，不重发。"""
-    multiple = task.config.get(special.CFG_REWARD_MULT, special.REWARD_MULT_SINGLE)
+    """返回 (扣掉的精力, '')。没有点击、只放弃这个宝箱时返回 (None, 原因)：精力不够，或一直没认清（原因在 UNREAD 里）。
+    还有没确认的消费时返回 (0, 原因)，停在这里。点击后核验不全则保留记录并抛错，不重发。"""
+    configured = task.config.get(special.CFG_REWARD_MULT, special.REWARD_MULT_SINGLE)
+    fallback = task.config.get(special.CFG_SINGLE_FALLBACK, False) is True
 
     shared = reward_budget.shared_resource(task, 'energy')
 
@@ -97,35 +134,50 @@ def claim_once(task, native, journal, read, guard, *, receipt=None):
         if shared is not None and reward_budget.shared_resource(task, 'energy') is not shared:
             raise RuntimeError('共享预算设置已变更，已停止本轮')
         if (task.config.get(special.CFG_CLAIM_REWARD) is not True
-                or task.config.get(special.CFG_REWARD_MULT, special.REWARD_MULT_SINGLE) != multiple):
+                or (task.config.get(special.CFG_SINGLE_FALLBACK, False) is True) != fallback
+                or task.config.get(special.CFG_REWARD_MULT, special.REWARD_MULT_SINGLE) != configured):
             raise RuntimeError('领奖设置已变化，未领取住宿激励')
 
     def quote():
-        """跨过弹窗淡入，隔开的三帧完全一致才算核实。"""
-        offer, same, online = None, 0, recoveries()
-        for _ in range(12):
+        """跨过弹窗淡入，漏读就接着看，隔开的两张完全一致才算核实。点击前还要再核对一张，见 last_look。"""
+        last, online = None, recoveries()
+        for _ in range(LOOKS):
             check()
             seen = read_offer(read(), task, multiple)
             if online != recoveries():      # 断线前后的画面不算连续
-                offer, online = None, recoveries()
-            same = same+1 if seen and seen == offer else 0
-            if same == 2:
-                return offer
-            offer = seen
+                last, online = None, recoveries()
+            if seen and seen == last:
+                return seen
+            last = seen
             task.sleep(.18)
 
     def last_look():
         """点击前可能要等玩家松手、等光标落稳。落稳后、按下前换新画面再核对一遍，有变化就不按。"""
         check()
-        if (getattr(native, 'point', None) is not None
-                and read_offer(read(), task, multiple) not in (offer, replace(offer, energy=offer.energy+1))):
-            raise _Changed
+        if getattr(native, 'point', None) is not None:
+            current = read_offer(read(), task, multiple)
+            if current not in (offer, replace(offer, energy=offer.energy+1)):
+                raise _Changed
+            if multiple != configured and current.energy >= BUTTONS[configured][0]:
+                raise _Changed
 
     journal.assert_clear()
     for _ in range(TRIES):
+        multiple = configured  # 提交前画面变化时，重新核对原倍率，不能沿用上次降档。
         offer = quote()
         if offer is None:
-            return 0, '住宿激励的倍率、费用或精力没有核对上，未领取，请手动处理'
+            return None, UNREAD[0]
+        # 双倍的费用和余额须已连续核实。另外核实单倍，绝不因识别失败换按钮。
+        if (fallback and multiple == special.REWARD_MULT_DOUBLE
+                and BUTTONS[special.REWARD_MULT_SINGLE][0] <= offer.energy < offer.cost):
+            previous = offer
+            multiple = special.REWARD_MULT_SINGLE
+            offer = quote()
+            if offer is None:
+                return None, UNREAD[0]
+            if (offer.cap != previous.cap or offer.energy not in (previous.energy, previous.energy + 1)
+                    or offer.energy >= previous.cost):
+                continue  # 两次读数矛盾，或精力刚恢复到足够双倍：还没有点击，从头复核。
         left = offer.energy-offer.cost
         if left < 0:
             return None, f'精力 {offer.energy} 不够{multiple}的 {offer.cost}，未领取住宿激励'
@@ -144,27 +196,44 @@ def claim_once(task, native, journal, read, guard, *, receipt=None):
             native.click_client('hotel_'+multiple, offer.point, last_look)
             clicked = True  # noqa: F841 - stop_outcome.hotel_result 从异常栈读取是否已点击
             deadline = monotonic()+10
-            deducted = False
-            got = wrong = 0
+            deducted = cap_odd = got_pair = recheck = False
+            got = wrong = deducted_frames = 0
             online = recoveries()
             odd = None                                   # 对不上的余额；同一个数读到几次记在 wrong 里
             while monotonic() < deadline:
                 frame = read()
                 if online != recoveries():
-                    got = wrong = 0
+                    got = wrong = deducted_frames = 0
+                    got_pair = deducted = False
+                    odd = None
                     online = recoveries()
                 reading = energy(frame, task)
                 if reading and reading.cap != offer.cap:
-                    raise RuntimeError('精力上限前后不一致')
-                now = reading.amount if reading else None
+                    cap_odd, recheck, deducted, deducted_frames, now = True, True, False, 0, None
+                else:
+                    now = reading.amount if reading else None
                 got = got+1 if _text(frame, task, RECEIVED) == '已获得' else 0
-                if now in (left, left+1, offer.energy, offer.energy+1):  # 期间可能自然恢复 1 点
-                    deducted, wrong = deducted or now in (left, left+1), 0
+                got_pair = got_pair or got >= 2
+                if now in (left, left+1):                # 期间可能自然恢复 1 点
+                    wrong, cap_odd = 0, False
+                    deducted_frames += 1
+                    if not recheck or deducted_frames >= 2:
+                        deducted, recheck = True, False
+                elif now in (offer.energy, offer.energy+1):
+                    if deducted or deducted_frames:
+                        recheck = True
+                    deducted, deducted_frames, wrong, cap_odd = False, 0, 0, False
                 elif now is not None:
+                    if deducted or deducted_frames:
+                        recheck = True
+                    deducted, deducted_frames = False, 0
                     wrong, odd = wrong+1 if now == odd else 1, now
+                else:
+                    deducted_frames = 0
                 if wrong == 3 or wrong == 2 and got >= 2:
                     raise RuntimeError(f'精力变为 {odd}，与费用不符')
-                if got >= 2 and (now is None or not wrong):  # 这一帧的余额对不上就再看一帧
+                if ((got >= 2 or got_pair and deducted_frames >= 2)
+                        and not cap_odd and not recheck and (now is None or not wrong)):
                     # 获得弹窗会盖住精力。沿用两帧回执与报价，不把预计余额当实读。
                     if shared is not None and not shared.confirm_charge(token, offer.cost, verified=True):
                         raise RuntimeError('住宿激励领奖结果不明，已保留记录，不重试')
@@ -172,10 +241,16 @@ def claim_once(task, native, journal, read, guard, *, receipt=None):
                     if receipt is not None and receipt.until_empty:
                         # 已获得可能挡住余额。只据此减少后续开局，下一次领取仍须重新读报价。
                         remaining = now if now in (left, left + 1) else left
-                        receipt.next_short = shared.exhausted(offer.cost, remaining) if shared is not None else ''
-                        if remaining < offer.cost:
-                            receipt.next_short = f'预计还剩 {remaining} 精力，不够下一箱的 {offer.cost}'
+                        single_cost = BUTTONS[special.REWARD_MULT_SINGLE][0]
+                        next_cost = (single_cost if fallback and configured == special.REWARD_MULT_DOUBLE
+                                     and single_cost <= remaining < BUTTONS[special.REWARD_MULT_DOUBLE][0]
+                                     else offer.cost)
+                        receipt.next_short = shared.exhausted(next_cost, remaining) if shared is not None else ''
+                        if remaining < next_cost:
+                            receipt.next_short = f'预计还剩 {remaining} 精力，不够下一箱的 {next_cost}'
                     return offer.cost, ''
+            if cap_odd:
+                raise RuntimeError('精力上限前后不一致')
             if not deducted:
                 raise RuntimeError('未读到精力扣减')
             raise RuntimeError('未读到连续两帧「已获得」')
@@ -190,4 +265,4 @@ def claim_once(task, native, journal, read, guard, *, receipt=None):
             if str(error) == special.MODALS['客房寻珍']:
                 raise
             raise RuntimeError('住宿激励领奖结果不明，已保留记录，不重试') from error
-    return 0, '点领取前弹窗、费用或精力一直在变，没有点击，未领取，请手动处理'
+    return None, UNREAD[1]

@@ -10,6 +10,7 @@ import re
 
 from src.daily_flow import consumption_plan as cp, daily_order, roam_topup
 from src.daily_flow.contracts import ModuleResult, ModuleStatus
+from src.daily_flow.modules import weekly_review
 from src.daily_flow.modules.gift_plan import NAMES
 from src.daily_flow.report import DailyReport
 
@@ -67,16 +68,20 @@ def _choice(config, key):
             return energy
         return '选打哪个副本', ''
     goal = config.get(cp.GOAL) is True
+    reserve = cp.training_reserve_summary(config)
+    prefix = f'{reserve}，' if reserve else ''
     if mode == cp.MODE_LEGACY:
         fee = 30 if config[cp.RATE] == cp.SINGLE else 60
         runs = (config.get(cp.BUDGET, 180) or fee) // fee
-        return '', f'最多 {runs} 场，{runs * fee} 精力'
+        return '', f'{prefix}最多 {runs} 场，{runs * fee} 精力'
     if mode == cp.MODE_ALL:
-        if goal:
-            return '', '全部花完，按培养目标打'
-        return '', f'全部花完，打 {len(cp.training_all_targets_from_config(config))} 个副本'
+        target = '按培养目标打' if goal else f'打 {len(cp.training_all_targets_from_config(config))} 个副本'
+        return '', f'{prefix}其余{target}' if reserve else f'全部花完，{target}'
     entries = cp.training_count_entries_from_config(config)
     total = sum(amount for _, amount in entries)
+    if reserve:
+        target = '按培养目标' if goal else f'{len(entries)} 个副本'
+        return '', f'{prefix}最多花 {total} 精力，{target}'
     text = f'按培养目标，花 {total} 精力' if goal else f'{len(entries)} 个副本，共 {total} 精力'
     return '', text if len(text) <= 17 else text.replace(' ', '')
 
@@ -97,6 +102,8 @@ def summary(task, key):
         count = '刷到精力用完' if runs == 0 else f'刷 {runs} 次'
         return f'刷宝箱领奖 · {rate} · {count}'
     need, text = _choice(task.config, key)
+    if key == _WEEK and not need:
+        return weekly_review.progress_summary(task) or text
     return f'还差一步：{need}' if need else text
 
 
@@ -159,6 +166,8 @@ def _result(module, status, note='', verified=0, actions=0):
         return Say('none', {'gift': '今天送过了', 'estate_assist': '人都派出去了',
                             'training': '精力不够，没打'}.get(module, '没有可领的'))
     if status == 'skipped_cooldown':
+        if module == 'weekly_review' and (weekly_review.FULL_NOTE in note or weekly_review.PLAN_DONE in note):
+            return Say('ok', '本周计划已完成')
         clock = re.search(r'([0-9]{1,2}):([0-5][0-9])', note)
         return Say('none', f'还要等 {int(clock[1])}:{clock[2]}' if clock else '还没到时间')
     if status == 'partial':
@@ -308,7 +317,15 @@ def _view(task):
 
 def cards(task):
     result, finished, _, _ = _view(task)
-    return {} if finished and finished.date() != datetime.now().date() else dict(result)
+    cards = {} if finished and finished.date() != datetime.now().date() else dict(result)
+    # 最近一轮的普通结果会盖住卡片小结。刷新或清缓存后恢复计划，保留运行中和待核提醒。
+    weekly = cards.get(_WEEK)
+    if weekly and weekly.kind == 'ok' and cp.weekly_plan(task.config).ok:
+        if text := weekly_review.progress_summary(task):
+            cards[_WEEK] = Say('ok', text)
+        else:
+            del cards[_WEEK]
+    return cards
 
 
 def _when(finished):

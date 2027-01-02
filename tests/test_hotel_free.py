@@ -136,10 +136,38 @@ class LobbyTests(unittest.TestCase):
             self.assertIn('没有可领', self.collect())
             self.assertEqual(self.actions, [])
 
+    def test_weekly_progress_reads_only_a_complete_fraction(self):
+        frame = self.read()
+        for text, expected in [('3000/3000', (3000, 3000)), ('1500/3000', (1500, 3000)),
+                               ('0/3000', (0, 3000)), (None, None), ('', None), ('3000/', None),
+                               ('3000/3O00', None), ('3000/3000积分', None)]:
+            with self.subTest(text=text), patch.object(free, '_text', return_value=text) as read:
+                self.assertEqual(free.weekly_reward_progress(frame, self.task), expected)
+                read.assert_called_once_with(frame, self.task, (78, 331, 195, 358))
+
+    def test_weekly_only_claim_leaves_points_and_member_alone(self):
+        self.dots = {WEEKLY, POINTS, '会员特权'}
+        self.assertIs(free.weekly_reward_has_red_dot(self.read()), True)
+        note = free.collect(self.task, self.native, self.journal, self.read, self.journal.assert_clear, weekly_only=True)
+        self.assertIn('每周报酬已领取', note)
+        self.assertEqual(self.actions.count(CELLS[WEEKLY]), 1)
+        self.assertIs(free.weekly_reward_has_red_dot(self.read()), False)
+        self.assertEqual(self.dots, {POINTS, '会员特权'})
+        self.assertFalse(list_pending_records(self.journal))
+
     def test_covered_dot_is_not_evidence_of_an_empty_lobby(self):
         frame = self.read()
         frame[290:294, 173:185] = (30, 70, 245)
         self.assertIsNone(free.lobby(frame, self.task))
+        with patch.object(free, 'weekly_reward_progress', return_value=(3000, 3000)):
+            self.assertIsNone(free.full_weekly_reward(frame, self.task))
+
+    def test_full_progress_requires_lobby_and_minimum_target(self):
+        frame = self.read()
+        with patch.object(free, 'weekly_reward_progress', return_value=(550, 500)):
+            self.assertEqual(free.full_weekly_reward(frame, self.task), (550, 500, False))
+            frame[29:98, 100:297] = 0
+            self.assertIsNone(free.full_weekly_reward(frame, self.task))
 
     def test_unreached_or_missing_gold_border_cannot_be_claimed(self):
         self.here, self.dots = POINTS, {POINTS}

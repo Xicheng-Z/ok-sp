@@ -18,7 +18,7 @@ class OcrThreadsTest(unittest.TestCase):
             ocr_threads.install()
             self.assertIs(installed, Core.compile_model)
             core = Core()
-            config = {'CPU_RUNTIME_CACHE_CAPACITY': '16', 'INFERENCE_PRECISION_HINT': 'f32'}
+            config = {'CPU_RUNTIME_CACHE_CAPACITY': '16'}
             self.assertIs(core.compile_model(model=None, device_name='CPU', config=config), config)
             scope = {'__name__': 'onnxocr.predict_base', 'core': core, 'config': config}
             exec('def compile_for(device): return core.compile_model(model=None, device_name=device, config=config)', scope)
@@ -26,8 +26,17 @@ class OcrThreadsTest(unittest.TestCase):
             self.assertIs(compile_for('NPU'), config)
             for count, expected in [(None, 1), (1, 1), (6, 3), (9, 4), (32, 4)]:
                 with patch.object(ocr_threads.os, 'cpu_count', return_value=count):
-                    self.assertEqual(compile_for('CPU'), dict(config, INFERENCE_NUM_THREADS=expected))
-            self.assertNotIn('INFERENCE_NUM_THREADS', config)
+                    self.assertEqual(compile_for('CPU'), dict(
+                        config, INFERENCE_NUM_THREADS=expected, INFERENCE_PRECISION_HINT='f32'))
+            self.assertEqual(config, {'CPU_RUNTIME_CACHE_CAPACITY': '16'})
+            # 线程和精度各自补缺，已指定的不改。
+            config['INFERENCE_NUM_THREADS'] = 7
+            self.assertEqual(compile_for('CPU'), dict(config, INFERENCE_PRECISION_HINT='f32'))
+            config['INFERENCE_PRECISION_HINT'] = 'bf16'
+            self.assertEqual(compile_for('CPU'), config)
+            del config['INFERENCE_NUM_THREADS']
+            with patch.object(ocr_threads.os, 'cpu_count', return_value=6):
+                self.assertEqual(compile_for('CPU'), dict(config, INFERENCE_NUM_THREADS=3))
 
     def test_executor_installs_once_before_load(self):
         events = []

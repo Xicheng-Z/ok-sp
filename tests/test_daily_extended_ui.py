@@ -8,7 +8,7 @@ import unittest
 from types import SimpleNamespace
 
 from src import daily_extended_ui as extended
-from src.daily_flow import consumption_plan as cp
+from src.daily_flow import consumption_plan as cp, reward_budget
 from src.daily_flow.modules import training_options, training_run as tr
 
 AUTO = training_options.AUTO
@@ -64,7 +64,7 @@ class SummaryTests(unittest.TestCase):
         config = {AUTO: True, cp.TRAIN_MODE_KEY: cp.MODE_COUNT,
                   cp.TRAIN_COUNT_PLAN_KEY: cp.training_count_to_config(entries)}
         self.assertEqual(extended.training_summary(daily(config)),
-                         f'次数消耗 · 2 个副本 · 共 90 精力')
+                         '次数消耗 · 2 个副本 · 共 90 精力')
         self.assertEqual(
             extended.training_summary(daily({AUTO: True, cp.TRAIN_MODE_KEY: cp.MODE_COUNT})),
             '次数消耗 · 还没选副本')
@@ -85,6 +85,22 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(
             extended.training_summary(daily({AUTO: True, cp.TRAIN_MODE_KEY: cp.MODE_ALL})),
             '全部消耗 · 还没选副本')
+
+    def test_summary_shows_active_reserves_before_the_plan(self):
+        task = daily({AUTO: True, tr.RESERVE: 60, reward_budget.ENERGY_RESERVE: 30,
+                      reward_budget.ENERGY_LIMIT: 180, cp.TRAIN_ALL_PLAN_KEY: cp.training_all_to_config((FIRST,)),
+                      cp.TRAIN_COUNT_PLAN_KEY: cp.training_count_to_config(((FIRST, 120),))})
+        for mode in (cp.MODE_ALL, cp.MODE_COUNT):
+            for goal in (True, False):
+                with self.subTest(mode=mode, goal=goal):
+                    task.config.update({cp.TRAIN_MODE_KEY: mode, cp.GOAL: goal, reward_budget.ENABLED: False})
+                    text = extended.training_summary(task)
+                    self.assertTrue(text.startswith('保留 60 精力'), text)
+                    self.assertNotIn('共享', text)
+                    self.assertIn(mode, text)
+                    task.config[reward_budget.ENABLED] = True
+                    text = extended.training_summary(task)
+                    self.assertTrue(text.startswith('留60，共享预留30'), text)
 
     def test_legacy_mode_keeps_old_budget_title(self):
         config = {AUTO: True, tr.TARGET: '日常筹备', '日常筹备': tr.EXERCISE, tr.ALLOW: True,
@@ -126,6 +142,15 @@ class SheetAdaptationTests(unittest.TestCase):
             daily({cp.TRAIN_MODE_KEY: cp.MODE_ALL}), [AUTO, cp.EDIT_TRAIN_PLAN_KEY]), [AUTO, cp.EDIT_TRAIN_PLAN_KEY])
         self.assertEqual(extended.sheet_field_keys(daily({cp.TRAIN_MODE_KEY: cp.MODE_ALL}), [AUTO]), [AUTO])
 
+    def test_hotel_shows_single_fallback_only_for_double_claims(self):
+        keys = ['自动领取宝箱奖励', '领奖倍率', '精力不足双倍时改领单倍']
+        HotelTask = type('HotelTask', (), {})
+        for claim, multiple, count in ((True, '双倍领取', 3), (True, '单倍领取', 2), (False, '双倍领取', 1)):
+            with self.subTest(claim=claim, multiple=multiple):
+                task = HotelTask()
+                task.config = {'自动领取宝箱奖励': claim, '领奖倍率': multiple, '精力不足双倍时改领单倍': True}
+                self.assertEqual(extended.sheet_field_keys(task, keys), keys[:count])
+
     def test_legacy_mode_offers_the_category_and_its_dungeon(self):
         """旧版预算照手选的副本打：看不到也改不了的话，玩家不知道它会去打哪个。"""
         picked = {tr.TARGET: '行装整顿', '行装整顿': '请选择副本', '日常筹备': tr.EXERCISE}
@@ -150,19 +175,23 @@ class SheetAdaptationTests(unittest.TestCase):
                 self.assertEqual(extended.sheet_width(task, tile('城市地产')), 316)
         self.assertEqual(extended.sheet_width(other({cp.TRAIN_MODE_KEY: cp.MODE_COUNT}), tile(AUTO)), 316)
 
-    def test_full_page_hides_legacy_budget_unless_legacy_mode(self):
+    def test_switching_modes_keeps_reserve_but_hides_superseded_budget(self):
         raw = [cp.TRAIN_MODE_KEY, cp.EDIT_TRAIN_PLAN_KEY, cp.RATE_KEY, tr.ALLOW,
                tr.BUDGET, tr.RESERVE]
         new = [cp.TRAIN_MODE_KEY, cp.EDIT_TRAIN_PLAN_KEY]
-        for mode in (cp.MODE_COUNT, cp.MODE_ALL):
-            with self.subTest(mode=mode):
-                task = daily({cp.TRAIN_MODE_KEY: mode})
-                self.assertEqual(extended.sheet_field_keys(task, raw), new + ([cp.RATE_KEY] if mode == cp.MODE_COUNT else []))
-        none = daily({cp.TRAIN_MODE_KEY: cp.MODE_NONE})
-        self.assertEqual(extended.sheet_field_keys(none, raw), [cp.TRAIN_MODE_KEY])
-        legacy = daily({cp.TRAIN_MODE_KEY: cp.MODE_LEGACY})
-        self.assertEqual(extended.sheet_field_keys(legacy, raw),
+        task = daily({cp.TRAIN_MODE_KEY: cp.MODE_LEGACY, tr.BUDGET: 90, tr.RESERVE: 60})
+        self.assertEqual(extended.sheet_field_keys(task, raw),
                          [cp.TRAIN_MODE_KEY, cp.RATE_KEY, tr.ALLOW, tr.BUDGET, tr.RESERVE])
+        for reserve in (60, 0):
+            task.config[tr.RESERVE] = reserve
+            for mode in (cp.MODE_ALL, cp.MODE_COUNT):
+                with self.subTest(mode=mode, reserve=reserve):
+                    task.config[cp.TRAIN_MODE_KEY] = mode
+                    rate = [cp.RATE_KEY] if mode == cp.MODE_COUNT else []
+                    self.assertEqual(extended.sheet_field_keys(task, raw), new + rate + [tr.RESERVE])
+                    self.assertEqual(task.config[tr.RESERVE], reserve)
+        task.config[cp.TRAIN_MODE_KEY] = cp.MODE_NONE
+        self.assertEqual(extended.sheet_field_keys(task, raw), [cp.TRAIN_MODE_KEY])
 
     def test_full_settings_offered_only_for_daily_training_tile(self):
         task = daily({cp.TRAIN_MODE_KEY: cp.MODE_COUNT})

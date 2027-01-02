@@ -1,5 +1,6 @@
 """只对模拟输入和临时路线测试。"""
 import sys
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest import TestCase, skipUnless
 from unittest.mock import Mock, patch
@@ -87,6 +88,37 @@ class MotionTests(TestCase):
                 gather_walk.walk(w,d['points'],w.sample,w.note,w,SimpleNamespace(assert_valid=Mock()),motion.Actions(d))
             self.assertLessEqual(abs(presses[0]-4),1.2)
             self.assertGreaterEqual(w.point[1],9.1)
+
+    def test_lost_frame_after_a_jump_does_not_press_space_again(self):
+        w, pressed, lost = World(), [], []
+        points = [(0, y) for y in range(0, 13, 2)]
+        event = dict(type='press', action='jump', route_index=2, position=points[2], duration_ms=900)
+
+        def action(direction, extras, guard, next_keys):
+            step, held = (direction, extras), False
+            while step:
+                if 'space' in step[1] and not held:
+                    pressed.append(w.point[1])
+                held = 'space' in step[1]
+                guard()
+                w.now += .04
+                w.point = 0, w.point[1]+.28
+                step = next_keys(step[0])
+
+        def sample():
+            if pressed and not lost:
+                lost.append(1)
+                return None
+            return w.sample()
+        w.run_route_action = action
+        with (patch.object(gather_walk, 'PlayerInput') as person, patch.object(gather_walk, 'sleep', w.sleep),
+              patch.object(gather_walk, 'monotonic', lambda: w.now)):
+            person.return_value.__enter__.return_value.acting.return_value = False
+            gather_walk.walk(w, points, sample, w.note, w, SimpleNamespace(assert_valid=Mock()),
+                             motion.Actions(dict(points=points, events=[event])))
+        self.assertTrue(lost)
+        self.assertEqual(len(pressed), 1)
+        self.assertLess(abs(w.point[1]-12), 1)
 
     def test_terminal_jump_is_sent_without_walking_past_the_last_point(self):
         w = World()
@@ -191,6 +223,82 @@ class MotionTests(TestCase):
                 self.assertFalse(any('w' in keys for xy, keys in samples if xy == points[-1]
                                      and 'space' in keys))
                 self.assertEqual(dropped, drop_frame)
+
+    def replay_with_slow_fix(self, slow, *, still_slow=False, always=False, jump_ms=700):
+        """用真实驱动回放到起跳，按下空格后的取位慢了 slow 秒。返回 (世界, 按键记录, 错误)。"""
+        from src import estate_live
+        points = [(0, y) for y in range(0, 13, 2)]
+        event = dict(type='press', action='jump', route_index=2, position=points[2], duration_ms=jump_ms)
+        w, held, events, hit = World(), set(), [], []
+        w.is_background = False
+
+        def change(key, pressed):
+            (held.add if pressed else held.remove)(key)
+            events.append((key, pressed))
+
+        def advance(seconds):
+            w.now += max(seconds, .08)
+            if 'w' in held:
+                w.point = 0, w.point[1]+.5
+
+        def sample():
+            if 'space' in held and not hit or always and held or still_slow and hit:
+                hit.append(1)
+                w.now += slow
+                if 'w' in held:
+                    w.point = 0, w.point[1]+1.5
+            return w.sample()
+        keyboard = SimpleNamespace(press=lambda key: change(key, True), release=lambda key: change(key, False))
+        w._wait_keys_clear, w._key_controller = Mock(), lambda key: (keyboard, key)
+        w.run_route_action = estate_live.LiveInput.run_route_action.__get__(w)
+        clock = SimpleNamespace(monotonic=lambda: w.now, sleep=advance)
+        error = None
+        with (patch.object(gather_walk, 'PlayerInput') as person, patch.object(gather_walk, 'sleep', advance),
+              patch.object(gather_walk, 'monotonic', clock.monotonic), patch.object(estate_live, 'time', clock),
+              patch.object(estate_live.win32api, 'GetAsyncKeyState', return_value=0)):
+            person.return_value.__enter__.return_value.acting.return_value = False
+            try:
+                gather_walk.walk(w, points, sample, w.note, w, SimpleNamespace(assert_valid=Mock()),
+                                 motion.Actions(dict(points=points, events=[event])))
+            except RuntimeError as stop:
+                error = str(stop)
+        self.assertFalse(held)
+        return w, events, error
+
+    @skipUnless(sys.platform == 'win32', '需要 Windows 前台驱动')
+    def test_slow_fix_releases_and_replay_goes_on(self):
+        w, events, error = self.replay_with_slow_fix(.7)
+        self.assertIsNone(error)
+        self.assertLess(abs(w.point[1]-12), 1)
+        # 空格已经按出去了，恢复后不补按。
+        self.assertEqual([e for e in events if e[0] == 'space'], [('space', True), ('space', False)])
+
+    @skipUnless(sys.platform == 'win32', '需要 Windows 前台驱动')
+    def test_slow_fixes_that_do_not_recover_stop_the_replay(self):
+        for more in (dict(still_slow=True), dict(always=True)):
+            with self.subTest(**more):
+                _, events, error = self.replay_with_slow_fix(.7, **more)
+                self.assertEqual(error, '移动动作取位过慢，已停止')
+                self.assertLessEqual(events.count(('w', True)), 3)
+
+    @skipUnless(sys.platform == 'win32', '需要 Windows 前台驱动')
+    def test_driver_refuses_to_keep_pressing_after_a_slow_fix(self):
+        from src import estate_live
+        for answer in (None, ('w', ())):
+            now, held = [0.], set()
+            keyboard = SimpleNamespace(press=held.add, release=held.remove)
+            fake = SimpleNamespace(is_background=False, _wait_keys_clear=Mock(),
+                                   _key_controller=lambda key: (keyboard, key))
+
+            def step(_, answer=answer):
+                now[0] += .7
+                return answer
+            clock = SimpleNamespace(monotonic=lambda: now[0], sleep=lambda _: None)
+            with (self.subTest(answer=answer), patch.object(estate_live, 'time', clock),
+                  patch.object(estate_live.win32api, 'GetAsyncKeyState', return_value=0),
+                  self.assertRaisesRegex(RuntimeError, '取位过慢') if answer else nullcontext()):
+                estate_live.LiveInput.run_route_action(fake, 'w', (), lambda: None, step)
+            self.assertFalse(held)
 
     @skipUnless(sys.platform == 'win32', '需要 Windows 前台驱动')
     def test_release_on_stop_and_lost_pose(self):

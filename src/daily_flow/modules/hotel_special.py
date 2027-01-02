@@ -2,6 +2,7 @@
 import re
 
 from src.daily_flow.modules.hotel_door import _SPECKS, objective, whole
+from src.daily_flow.modules.hotel_sight import small_checkout_key
 from src.daily_flow.key_vision import button_key, f_prompt
 from src.daily_flow.mode_prompt import dialog_buttons
 from src.daily_flow.ocr import blank_hint, crop_region, norm, read_region_words as _read
@@ -33,10 +34,40 @@ ABORTED = '住宿中止，不视为通关，未退出或重新挑战'
 HOTEL_PAGES = frozenset({SHOP_PAGE, ABORTED, TUTORIAL_STOP, *MODALS.values()})  # 只有旅馆里才有的页面，不知道房号也认得准
 
 
-def check_settlement(frame, task):
+SETTLEMENT_CONFIRM_FRAMES = 3  # 第一帧松键冻结输入，再取两帧确认（共 3 帧）
+
+
+def is_settlement(frame, task) -> bool:
     """走门和战斗也逐帧检查。先看两个按钮的底色，避免每帧都读字。"""
-    if (getattr(frame, 'shape', ())[:2] == (1080, 1920) and callable(getattr(task, 'ocr', None))
-            and dialog_buttons(frame, SETTLE_ROW) and ''.join(_read(frame, task, *MODAL_TITLE)) == '客房寻珍'):
+    return bool(getattr(frame, 'shape', ())[:2] == (1080, 1920)
+                and callable(getattr(task, 'ocr', None))
+                and dialog_buttons(frame, SETTLE_ROW)
+                and ''.join(_read(frame, task, *MODAL_TITLE)) == '客房寻珍')
+
+
+def confirm_settlement(frame, task, read_next, *, sleep=None, frames=SETTLEMENT_CONFIRM_FRAMES, resumed=None):
+    """首帧疑似「客房寻珍」时（调用方已松键、冻结输入），再取新帧确认。
+
+    连续 frames 帧（含首帧）均匹配时硬停并禁止自动退页；任意一帧不匹配或发生中断恢复则视为未确认，
+    返回最后读到的那张非确认框画面，让调用方重新识别继续。
+    """
+    if not is_settlement(frame, task):
+        return frame, False
+    for _ in range(frames - 1):
+        if sleep is not None:
+            sleep(.06)
+        fresh = read_next()
+        if resumed is not None and resumed():
+            return fresh, True
+        if not is_settlement(fresh, task):
+            return fresh, True
+    # 一键日常也在这里停，不再尝试退回大世界。
+    raise hard_stop(MODALS['客房寻珍'])
+
+
+def check_settlement(frame, task):
+    """单帧命中即硬停的底层入口，保留给直接调用方。"""
+    if is_settlement(frame, task):
         # 一键日常也在这里停，不再尝试退回大世界。
         raise hard_stop(MODALS['客房寻珍'])
 
@@ -168,6 +199,16 @@ def checkout_prompt(frame, task):
 
 def checkout_action(frame, task):
     """末房打完后：退房提示在手边就按 F，否则走过去。"""
+    if small_checkout_key(frame) and not f_prompt(frame):
+        # 单独读小键帽容易漏字。须整行认到 F，并排除同屏的其他交互和冲突按键。
+        if not checkout_prompt(frame, task):
+            return None
+        if (''.join(_read(frame, task, 1050, 537, 1300, 590)) == '退房离店'
+                and offers(frame, task) == '退房离店'
+                and ''.join(_read(frame, task, 870, 505, 1310, 610)) == 'F退房离店'
+                and ''.join(_read(frame, task, 920, 540, 970, 585)) in ('', 'F')):
+            return '退房离店', 'f'
+        return '走向退房离店', 'checkout_walk'
     if not checkout_prompt(frame,task):
         return None
     walk = '走向退房离店', 'checkout_walk'
@@ -221,6 +262,7 @@ BLANK_CONTINUE = ('点击空白处关闭', (960, 950))
 CATALYST_REFORGE = ('确认催化剂重塑', 'f')
 CFG_CLAIM_REWARD = '自动领取宝箱奖励'
 CFG_REWARD_MULT = '领奖倍率'
+CFG_SINGLE_FALLBACK = '精力不足双倍时改领单倍'
 REWARD_MULT_SINGLE = '单倍领取'
 REWARD_MULT_DOUBLE = '双倍领取'
 REWARD_MULT_OPTIONS = (REWARD_MULT_SINGLE, REWARD_MULT_DOUBLE)
@@ -352,7 +394,10 @@ EVENT_OPTIONS_AREA = (1000, 360, 1840, 880)
 EVENT_DIALOGUE_SPEAKER = (565, 816, 840, 868)
 EVENT_DIALOGUE_LINE = (570, 864, 1390, 990)
 EVENT_DIALOGUE_ADVANCE = (960, 1004)
-_EVENT_DANGER_LINE_WORDS = ('消耗', '支付', '扣除', '花费', '兑换', '充值', '精力')
+_EVENT_DANGER_LINE_WORDS = (
+    '消耗', '支付', '扣除', '扣费', '花费', '兑换', '充值', '精力',
+    '购买确认', '确认购买', '立即购买',
+)
 _EVENT_DANGER_OPTION_WORDS = ('购买确认', '确认购买', '立即购买', '支付', '扣除', '消耗精力', '兑换')
 _EVENT_REJECT_SPEAKERS = ('补给商店', '商店', '住宿激励', '客房寻珍', '纪念品选择', '礼宾卡选择', '催化剂选择')
 _EVENT_PRICE_ONLY_RE = None
@@ -430,9 +475,15 @@ def _safe_dialogue_line(speaker: str, line: str) -> bool:
     """安全边界：拒绝含消费/扣费指令及非事件 UI 标题的对白或弹窗。"""
     if not speaker or not line:
         return False
-    if any(bad in speaker for bad in _EVENT_REJECT_SPEAKERS):
+    # 盲盒事件的「礼品商店服务员」含有「商店」，仍需拦截 OCR 混入的其他界面标题。
+    if speaker != '礼品商店服务员' and any(bad in speaker for bad in _EVENT_REJECT_SPEAKERS):
+        return False
+    if line in _EVENT_REJECT_SPEAKERS or line == '礼品商店':
         return False
     if any(w in line for w in _EVENT_DANGER_LINE_WORDS):
+        return False
+    # 「硬币的去向」等事件的台词本来就有硬币，只在服务员说话时当成要花钱。
+    if speaker == '礼品商店服务员' and any(w in line for w in ('硬币', '金币')):
         return False
     # 「购买」只允许在明确属于随机事件叙事（如死神保险、盲盒）时通过，绝不在商店/确认弹窗放行。
     if '购买' in line and not any(k in (speaker + line) for k in ('死神保险', '保险推销员', '礼品商店', '盲盒', '意外险', '代金券')):
@@ -483,7 +534,7 @@ def _phone_context(frame, task, room):
     if modal_text in MODALS or _MODAL_WORDS.search(modal_text):
         return None, '弹窗标题区有其他文字'
     room_title = ''.join(_read(frame, task, *ROOM_TITLE))
-    if room_title in ('商店', '补给商店'):
+    if '商店' in room_title:
         return None, '画面中有商店标题'
     speaker = ''.join(_read(frame, task, *EVENT_DIALOGUE_SPEAKER))
     line = ''.join(_read(frame, task, *EVENT_DIALOGUE_LINE))

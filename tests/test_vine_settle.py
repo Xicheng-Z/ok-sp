@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 import cv2
 
+from src.daily_flow.window_retry import WindowTemporarilyBlocked
 from src.daily_flow.modules import vine, vine_roles
 from src.resolution import normalize_frame
 from tests import test_vine_reward_shares as shares
@@ -109,6 +110,55 @@ class SettleTests(games.NewGameCase):
         self.assertEqual([s for s, _ in game.inputs], ['settle', 'summary', 'three', 'round'])
         self.assertEqual(game.claims, ['win'])
         self.assertNotIn('失败重挑战', dict(game.infos))
+
+    def test_page_changing_under_the_pointer_never_leads_to_a_claim(self):
+        """旧败局统计页、商店页点击前换成能领奖的页面：不管中间有没有一张没认清，都停下，不领奖。"""
+        for script, leaving in ((['settle', 'summary'], 'summary'), (['stage', 'round', 'hand', 'round_win', 'shop'], 'shop')):
+            for late in ('three', 'win', 'loss', 'loss_paid'):
+                # 没认清的画面数；'闪回' 是没认清以后原来那页又出现一张；'断线'、'切出' 是这一眼正好断线或切了窗口，
+                # '断线另页' 是重连后先闪过别的页面。
+                for blanks in (0, 1, 2, '闪回', '断线', '断线另页', '切出'):
+                    for count in (0, 1) if blanks == 1 else (1,):
+                        with self.subTest(leaving=leaving, late=late, blanks=blanks, count=count):
+                            self.setUp()
+                            game = games.Game(self.journal, list(script), 领取次数=count)
+                            left, offline, seen, covered = [None], [False], [], [False]
+
+                            def change_page(game):
+                                if left[0] is None and game.screen == leaving and game.native.point is not None:
+                                    left[0] = {'闪回': ['dark', leaving, late], '断线': [late], '切出': [late],
+                                               '断线另页': ['round', 'round', late]}.get(blanks) or ['dark']*blanks+[late]
+                                    offline[0] = blanks in ('断线', '断线另页')
+                                    covered[0] = blanks == '切出'
+                                if left[0] and game.at < len(game.script):
+                                    game.script[game.at] = left[0].pop(0) if len(left[0]) > 1 else left[0][0]
+
+                            def check():
+                                if covered[0]:
+                                    covered[0] = False
+                                    raise WindowTemporarilyBlocked('游戏窗口失去前台')
+
+                            game.native.check = check
+
+                            def reconnecting(frame, task):
+                                was, offline[0] = offline[0], False
+                                seen.append(was)
+                                return was
+
+                            game.on_capture = change_page
+                            with patch.object(games, 'build', new=lambda name: Scene() if name == 'dark' else scene(name)), \
+                                    patch('src.daily_flow.activities.is_reconnecting', new=reconnecting):
+                                try:
+                                    result = game.run()
+                                except RuntimeError as error:
+                                    result = str(error)
+                            self.assertIsNotNone(left[0])
+                            if leaving == 'shop':       # 统计页的断线由取帧处发现，不走这里
+                                self.assertEqual(any(seen), blanks in ('断线', '断线另页'))
+                            self.assertEqual(game.claims, [])
+                            self.assertNotIn(leaving, [name for name, _ in game.inputs])
+                            self.assertFalse({'three', 'win', 'loss', 'loss_paid'} & {name for name, _ in game.inputs})
+                            self.assertRegex(result, '点击前复核未通过|未确认活动画面')
 
     def test_old_loss_ends_there_once_the_daily_cap_is_used_up(self):
         from tests.test_shared_handoff import owner

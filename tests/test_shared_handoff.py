@@ -747,7 +747,8 @@ class HotelHandoffTests(unittest.TestCase):
                 (119, 480, 0, 0), (240, 480, 0, 2), (None, 359, 0, 2), (480, 240, 1, 1)):
             with self.subTest(limit=limit, balance=balance, reserve=reserve):
                 task = module.HotelTask(executor=MagicMock(), app=None)
-                task.config = {**task.default_config, '刷取次数': 0, '自动领取宝箱奖励': True, '领奖倍率': '双倍领取'}
+                task.config = {**task.default_config, '刷取次数': 0, '自动领取宝箱奖励': True, '领奖倍率': '双倍领取',
+                               '精力不足双倍时改领单倍': False}
                 task.sleep = Mock()
                 if limit is not None:
                     config = {reward_budget.ENABLED: True, reward_budget.ENERGY_LIMIT: limit, reward_budget.ENERGY_RESERVE: reserve}
@@ -810,7 +811,7 @@ class HotelHandoffTests(unittest.TestCase):
                 shared = reward_budget.ResourceBudget(limit, 0)
                 shared.journal_locked = locked
                 with patch.object(reward_budget, 'shared_resource', return_value=shared):
-                    cost, note = case.claim(*[hotel_sim.offer()]*4)
+                    cost, note = case.claim(*[hotel_sim.offer()]*3)
                 self.assertIs(cost if cost is None else int(cost), want)
                 self.assertTrue(note.endswith('未领取住宿激励'))
                 self.assertFalse(case.pressed)
@@ -842,6 +843,91 @@ class HotelHandoffTests(unittest.TestCase):
                 self.assertEqual(len(played), rounds)
                 self.assertIs(failure.known_cause(result).kind, failure.Kind.FINISHED)
                 self.assertEqual('不再开下一轮' in result, rounds < 3)
+
+    @unittest.skipUnless(HAS_OK, '需要 OK')
+    def test_single_fallback_counts_only_when_the_known_balance_cannot_pay_double(self):
+        """共享额度只剩 60～119：精力还够双倍时到宝箱处不会降档，不再多打一轮；精力也不够双倍时再打一轮领单倍。"""
+        from src.tasks import HotelTask as module
+        from src.daily_flow.modules import hotel_special as special
+        for limit, before, fallback, paid in (
+                (180, 240, True, [120]),            # 领完还有 120，额度剩 60
+                (239, 300, True, [120]),
+                (180, 239, True, [120, 60]),        # 领完剩 119，额度剩 60
+                (200, 190, True, [120, 60]),
+                (200, 190, False, [120]),           # 关掉后仍按双倍判断
+                (180, 170, True, [120]),            # 领完剩 50，连单倍也不够
+                (300, 310, True, [120, 120, 60]),   # 额度够双倍时照常开下一轮
+                (100, None, True, [0])):            # 没核实过余额，不当作精力不足
+            with self.subTest(limit=limit, before=before, fallback=fallback):
+                task = module.HotelTask(executor=MagicMock(), app=None)
+                task.config = {**task.default_config, module.CFG_RUN_COUNT: 3, special.CFG_CLAIM_REWARD: True,
+                               special.CFG_REWARD_MULT: special.REWARD_MULT_DOUBLE, special.CFG_SINGLE_FALLBACK: fallback}
+                task.sleep = Mock()
+                task.within = shared = owner(0, energy=limit)
+                budget, left, played = shared.shared_budget.energy, [before], []
+
+                def run(task, native, lease, journal, receipt):
+                    receipt.left = True
+                    receipt.won.add((5, 12))
+                    if left[0] is None:
+                        receipt.skipped.add((5, 12))
+                        played.append(0)
+                        return '四层速刷完成：已按设置处理奖励，已退出。'
+                    cost = 60 if fallback and 60 <= left[0] < 120 else 120
+                    if why := budget.exhausted(cost, left[0]):
+                        played.append(why)
+                        return f'四层速刷完成：{why}，未领取住宿激励，已退出。'
+                    token = str(len(played))
+                    self.assertTrue(budget.begin(token, cost, balance=left[0], authorized=cost))
+                    self.assertTrue(budget.confirm_charge(token, cost, verified=True))
+                    left[0] -= cost
+                    receipt.claimed[(5, 12)] = cost
+                    played.append(cost)
+                    return '四层速刷完成：已按设置处理奖励，已退出。'
+                with patch.object(module, 'run_hotel', run):
+                    result = task.run_flow(None, None, None)
+                self.assertEqual(played, paid)
+                self.assertIs(failure.known_cause(result).kind, failure.Kind.FINISHED)
+
+    @unittest.skipUnless(HAS_OK, '需要 OK')
+    def test_an_unread_chest_keeps_the_later_rounds_and_the_later_tasks(self):
+        """宝箱一直没认清只放弃那一个：后面几轮照常，一键日常接着做下一项。连着两轮都认不清才不再开局。"""
+        from src.tasks import HotelTask as module
+        from src.daily_flow.modules import hotel_reward, hotel_special as special
+        for unread, rounds, told in (((1,), 3, '共 1 个宝箱没认清'), ((1, 3), 3, '共 2 个宝箱没认清'),
+                                     ((1, 2), 2, '连着两轮没认清宝箱'), ((), 3, '')):
+            with self.subTest(unread=unread):
+                task = module.HotelTask(executor=MagicMock(), app=None)
+                task.config = {**task.default_config, module.CFG_RUN_COUNT: 3, special.CFG_CLAIM_REWARD: True}
+                task.sleep, played = Mock(), []
+
+                def flow(task, native, lease, journal, receipt):
+                    played.append(receipt.collect_free)
+                    receipt.left = True
+                    receipt.won.add((5, 12))
+                    if len(played) in unread:
+                        receipt.unread.add((5, 12))
+                        return f'四层速刷完成：{hotel_reward.UNREAD[0]}，已退出。'
+                    receipt.claimed[(5, 12)] = 60
+                    return '四层速刷完成：已按设置处理奖励，已退出。'
+
+                def run():
+                    with patch.object(module, 'run_hotel', flow):
+                        said = task.run_flow(None, None, None)
+                    task.outcome = stop_outcome.hotel_result('希尔伯特旅馆', said, {}, Run())
+                task.run, task.outcome = run, None
+                later = NS(run=Mock(), outcome=failure.Failure(LATER, '', failure.Kind.FINISHED, '做完了'), within=None)
+                later.run.side_effect = lambda: setattr(later, 'outcome', failure.Failure(LATER, '', failure.Kind.FINISHED, '做完了'))
+                report = DailyReport.create().finish('completed')
+                daily = NS(config={}, check_runtime=Mock(), info_set=Mock(), executor=NS(onetime_tasks=[]))
+                with patch.object(extras, 'task_of', side_effect=lambda _, key: later if key == LATER else task), \
+                     patch.object(extras, 'go_home'):
+                    self.assertTrue(extras.run(daily, report, ['希尔伯特旅馆', LATER]))
+                self.assertEqual(len(played), rounds)
+                self.assertEqual(played[-1], rounds == 3)       # 最后一轮照常领免费奖励
+                later.run.assert_called_once()
+                self.assertEqual([found.status for found in report.modules], [ModuleStatus.COMPLETED]*2)
+                self.assertIn(told, task.outcome.reason)
 
 
 @unittest.skipIf(street.hunt is None, '需要 NumPy 与 OpenCV')

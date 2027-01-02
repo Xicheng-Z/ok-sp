@@ -477,8 +477,10 @@ class HotelTests(RunCase):
             ('未找到旅馆的新提示。', '原因未确定'), (RuntimeError('旅馆任务达到总超时'), '等待超时'),
             ('已点击退房结算页退出，住宿激励已领取 2 次，未重新挑战。', '已结束'),
             ('已点击退房结算页退出，住宿激励已领取 1 次，未重新挑战。精力 11 不够单倍领取的 60，未领取住宿激励。', '已结束'),
-            ('住宿激励的倍率、费用或精力没有核对上，未领取，请手动处理', '未提交'),
-            ('点领取前弹窗、费用或精力一直在变，没有点击，未领取，请手动处理', '未提交'),
+            ('宝箱的倍率、费用或精力没有核对上，未领取住宿激励', '未提交'),
+            ('点领取前弹窗、费用或精力一直在变，没有点击，未领取住宿激励', '未提交'),
+            ('四层速刷完成：宝箱的倍率、费用或精力没有核对上，未领取住宿激励，已退出。', '已结束'),
+            ('已点击退房结算页退出，住宿激励已领取 1 次，未重新挑战。宝箱的倍率、费用或精力没有核对上，未领取住宿激励。', '已结束'),
             ('精力 19 不够单倍领取的 60，未领取住宿激励', '未提交'),
             ('没有走到开启战斗的沙漏旁（换了几个地方环视，都没看到要找的标记），已停在本局。', '运行停止'),
             ('没有走到随机事件旁（走过 3 趟都没成功），已停在本局。', '运行停止'),
@@ -607,7 +609,7 @@ class HotelTests(RunCase):
         offer = hotel_reward.Offer(79, 240, 60, point)
         with patch.object(module, 'run_hotel', lambda task, native, lease, journal, receipt: hotel_reward.claim_once(
                 task, native, journal, lambda: None, lambda: None)), \
-             patch.object(hotel_reward, 'read_offer', side_effect=[offer]*3 + [None, RuntimeError('旅馆任务达到总超时')]):
+             patch.object(hotel_reward, 'read_offer', side_effect=[offer]*2 + [None, RuntimeError('旅馆任务达到总超时')]):
             line = self.finish(task, RuntimeError)
         self.assertIn('等待超时', line)
         self.assertNotIn('住宿激励', line)
@@ -1377,9 +1379,13 @@ class KnownTextTests(unittest.TestCase):
         """星芒对中、引路和领奖前落位停手时，要让玩家看到真实原因和下一步。"""
         from src.daily_flow.failure import Kind, known_cause
         for text in ('对中复核未确认领奖场景，未前进或按 F',
-                     '领奖点对中后位置不稳定，未前进或按 F，请人工核对',
                      '对中复核期间发生重连，未向领奖点前进'):
             self.assertIn('手动', known_cause(text).action)
+        aim_timeout = known_cause('领奖点搜索与对中超过 60 秒仍未对准，停止转向')
+        self.assertIsNotNone(aim_timeout)
+        self.assertIs(aim_timeout.kind, Kind.TIMEOUT)
+        self.assertIn('手动走到奖励处领取', aim_timeout.action)
+        self.assertIs(known_cause('一键日常总超时，停止等待窗口恢复').kind, Kind.TIMEOUT)
         visited = '手动走到奖励处领取，或放弃本场奖励'
         for text in (
             '子会话历练连续对中鼠标回中失败，已停止转动',
@@ -1527,7 +1533,6 @@ class KnownTextTests(unittest.TestCase):
         '…。未发送输入，也未改变分辨率。': ['客户区 800×600 不是 16:9，请调整为无黑边的 16:9 窗口。未发送输入，也未改变分辨率。'],
         '…，已停止单场任务': ['已识别目标完成，已停止单场任务', '单目标已完成，停止战斗，已停止单场任务'],
         '看到…，已松键，交回旅馆复核': ['看到战斗失败提示，已松键，交回旅馆复核'],
-        '历练返回前画面变化，最后确认：…，没有按键': ['历练返回前画面变化，最后确认：地图，没有按键'],
         '…超过 … 秒，已松键停下': ['看不到目标标记超过 4 秒，已松键停下', '读不到目标距离超过 4 秒，已松键停下'],
         '… …，扣除本场 … 后低于预留 …，…': ['读到余额 60，扣除本场 30 后低于预留 45，未进入',
                                  '预计余额（未核实） 60，扣除本场 30 后低于预留 45，未领奖'],

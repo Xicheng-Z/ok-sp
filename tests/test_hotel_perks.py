@@ -7,6 +7,7 @@ import cv2
 import numpy as np
 
 from src.daily_flow import extras
+from src.daily_flow.contracts import ModuleStatus
 from src.daily_flow.journal import ActionJournal, list_pending_records
 from src.daily_flow.modules import hotel, hotel_entry, hotel_free, hotel_perks as perks
 from tests.test_stop_outcome import RunCase
@@ -41,9 +42,11 @@ class PerkTests(RunCase):
         self.nodes = {'逾期清算': (0, BONUS)}
         self.done, self.actions, self.slide = [], [], []
         self.frames = 0
+        self.weekly, self.weekly_dot = '', False
         for module in (hotel_entry, hotel_free, perks):
             self.enterContext(patch.object(module, '_text', self.text))
         self.enterContext(patch.object(hotel.hotel_fight, 'RoomPlayer', lambda boss: NS(clock=False, step=lambda *a: {'page': ''})))
+        self.run_home = hotel.go_home.HomeRun.run
         self.home = self.enterContext(patch.object(hotel.go_home.HomeRun, 'run'))
         self.mode_check = self.enterContext(patch.object(hotel.battle_mode, 'ensure_simple'))
         self.enterContext(patch.object(hotel.hotel_roster, 'roster_action', lambda *a, **kw: None))
@@ -53,6 +56,8 @@ class PerkTests(RunCase):
 
     def text(self, frame, task, box):
         if self.here == '大厅':
+            if box == (78, 331, 195, 358):
+                return self.weekly() if callable(self.weekly) else self.weekly
             return {hotel_free.HEADER: '希尔伯特旅馆', (74, 189, 182, 225): '会员特权',
                     (72, 285, 235, 356): '每周报酬', (1115, 947, 1350, 1011): '辉煌岁月层级'}.get(box, '')
         if self.here == '登记':
@@ -82,6 +87,8 @@ class PerkTests(RunCase):
         f = np.zeros((1080, 1920, 3), np.uint8)
         if self.here == '大厅':
             f[50:65, 120:260] = 210
+            if self.weekly_dot:
+                cv2.circle(f, (181, 291), 7, RED, -1)
             cv2.circle(f, (154, 396), 7, RED, -1)
             if self.dot:
                 cv2.circle(f, (181, 187), 7, RED, -1)
@@ -169,6 +176,124 @@ class PerkTests(RunCase):
         self.dot = False
         self.play(2)
         self.assertEqual(self.actions, [LEVEL, EXIT, perks.ENTRY, perks.CENTER, perks.ACTIVATE, perks.CLOSE, LEVEL, EXIT])
+
+    def finish_weekly_at_home(self):
+        self.task.main_page = lambda frame, mode: hotel.go_home.HOME if self.here == '大世界' else None
+
+        def close(label, point, check):
+            check()
+            self.assertEqual((self.here, label, point), ('大厅', 'home_back', hotel_free.CORNER))
+            self.actions.append(point)
+            self.here = '大世界'
+
+        self.native.click_client = close
+        with (patch.object(hotel.go_home.HomeRun, 'run', self.run_home), patch.object(hotel.go_home, '_text', self.text)):
+            line = self.finish(self.task)
+        self.assertIn('每周报酬已满（3000/3000）', line)
+        self.assertNotIn('已打完 1 轮', line)
+        self.assertEqual(self.actions, [hotel_free.CORNER])
+        self.assertEqual(self.here, '大世界')
+        self.mode_check.assert_not_called()
+        return line
+
+    def test_weekly_full_before_first_round_returns_home_without_spending_stamps(self):
+        self.weekly = '3000/3000'
+        self.task.config[hotel_free.CFG_FREE] = True
+        self.finish_weekly_at_home()
+
+    def test_weekly_full_does_not_report_success_if_return_failed(self):
+        self.weekly = '3000/3000'
+        self.home.side_effect = RuntimeError('没有退回大世界')
+        line = self.finish(self.task, RuntimeError)
+        self.assertIn('没有退回大世界', line)
+        self.assertNotIn('已完成', line)
+        self.assertEqual(self.actions, [])
+
+    def test_daily_weekly_full_after_checkout_counts_only_finished_round(self):
+        self.task.config.update(刷取次数=3, 自动点会员特权=False)
+        self.weekly = lambda: '3000/3000' if EXIT in self.actions else '1500/3000'
+        daily = NS(executor=NS(onetime_tasks=[self.task]))
+        result, onward = extras.run_one(daily, '希尔伯特旅馆')
+        self.assertTrue(onward)
+        self.assertIs(result.status, ModuleStatus.COMPLETED)
+        self.assertIn('已完成 1/3 轮旅馆', result.note)
+        self.assertIn('每周报酬已满', result.note)
+        self.assertEqual(self.actions, [LEVEL, EXIT])
+        self.assertEqual(self.home.call_count, 2)  # 开局检查简化模式，退房后返回大世界
+
+    def test_weekly_check_from_empty_registration_without_perks(self):
+        self.mode = '退到登记页'
+        self.task.config.update(刷取次数=2, 自动点会员特权=False)
+        self.weekly = lambda: '3000/3000' if EXIT in self.actions else '0/3000'
+        with patch.object(hotel_entry, '_registration', lambda f, t: ('选择难度I', (116, 959))):
+            self.assertIn('每周报酬已满', self.finish(self.task))
+        self.assertEqual(self.actions, [LEVEL, EXIT, hotel_free.CORNER])
+
+    def test_weekly_claim_before_stop_requires_two_new_lobby_reads(self):
+        self.task.config[hotel_free.CFG_FREE] = True
+        self.weekly_dot = True
+        seen = []
+
+        def progress():
+            seen.append((self.weekly_dot, self.frames))
+            return '3000/3000'
+
+        def collect(*args, **kwargs):
+            self.assertTrue(self.weekly_dot)
+            self.assertTrue(kwargs['weekly_only'])
+            self.weekly_dot = False
+            return '每周报酬已领取'
+
+        self.weekly = progress
+        with patch.object(hotel_free, 'collect', side_effect=collect) as claim:
+            self.assertIn('每周报酬已满（3000/3000），已领完并停止刷取', self.finish_weekly_at_home())
+        claim.assert_called_once()
+        for dot in (True, False):
+            self.assertGreaterEqual(len({frame for red, frame in seen if red == dot}), 2)
+
+    def test_weekly_red_dot_with_collection_disabled_returns_home(self):
+        self.weekly, self.weekly_dot = '3000/3000', True
+        with patch.object(hotel_free, 'collect') as claim:
+            self.assertIn('免费奖励领取已关闭，已停止刷取', self.finish_weekly_at_home())
+        claim.assert_not_called()
+
+    def test_weekly_red_dot_persists_after_claim_returns_home(self):
+        self.task.config[hotel_free.CFG_FREE] = True
+        self.weekly, self.weekly_dot = '3000/3000', True
+        with patch.object(hotel_free, 'collect', return_value='每周报酬已领取') as claim:
+            self.assertIn('红点仍在，已停止刷取', self.finish_weekly_at_home())
+        claim.assert_called_once()
+        self.assertTrue(claim.call_args.kwargs['weekly_only'])
+
+    def test_weekly_failed_claim_with_unreadable_recheck_returns_home(self):
+        self.task.config[hotel_free.CFG_FREE] = True
+        self.weekly, self.weekly_dot = '3000/3000', True
+
+        def failed(*args, **kwargs):
+            self.weekly = None
+            return '没认出可领的奖励'
+
+        with patch.object(hotel_free, 'collect', side_effect=failed) as claim:
+            self.assertIn('领取结果未确认，已停止刷取', self.finish_weekly_at_home())
+        claim.assert_called_once()
+
+    def test_weekly_unclear_or_not_full_still_opens_level(self):
+        self.task.config['自动点会员特权'] = False
+        for value in ('0/3000', '1500/3000', None, '300/300', '3000/3O00', 'single', 'changed'):
+            with self.subTest(value=value):
+                self.actions.clear()
+                readings = iter(['3000/3000', '3500/3500' if value == 'changed' else None])
+                self.weekly = (lambda: next(readings, None)) if value in ('single', 'changed') else value
+                self.play()
+                self.assertEqual(self.actions, [LEVEL, EXIT])
+
+    def test_weekly_full_does_not_limit_chest_runs(self):
+        self.task.config.update(自动领取宝箱奖励=True, 自动点会员特权=False)
+        self.weekly = '3000/3000'
+        with patch.object(hotel_free, 'weekly_reward_progress') as read:
+            self.play(2)
+        read.assert_not_called()
+        self.assertEqual(self.actions, [LEVEL, EXIT]*2)
 
     def test_single_and_next_round(self):
         self.play(2)

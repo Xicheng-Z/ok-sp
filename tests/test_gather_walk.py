@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 from src.daily_flow.camera_turn import check_run
 from src.daily_flow.modules import material_walk as gw
+from src.daily_flow.reconnect import recovered
 
 
 class World:
@@ -101,6 +102,26 @@ class TestGatherWalk(unittest.TestCase):
                 self.assertFalse(w.held)
                 self.assertEqual(w.keys, [('w',)])
 
+    def test_one_jump_releases_and_looks_again(self):
+        w, held = World(), []
+
+        def sample():
+            held.append(w.held)
+            return (20, 1, 0) if len(held) == 3 else w.sample()
+
+        w.follow([(0, y) for y in range(0, 13, 2)], sample)
+        # 松着键连看两张都回到原处，才接着走。
+        self.assertEqual(held[:6], [False, True, True, False, False, True])
+        self.assertFalse(w.held)
+        self.assertLess(dist(w.point, (0, 12)), 1)
+
+    def test_jump_every_time_it_moves_is_tried_three_times(self):
+        w = World()
+        with self.assertRaisesRegex(RuntimeError, '跳变'):
+            w.follow([(0, 0), (0, 5)], lambda: (20, 1, 0) if w.held else w.sample())
+        self.assertFalse(w.held)
+        self.assertEqual(len(w.keys), 3)
+
     def test_temporary_loss_releases_before_retry(self):
         w = World()
         held = []
@@ -112,5 +133,43 @@ class TestGatherWalk(unittest.TestCase):
             return w.sample()
 
         w.follow([(0, 0), (0, 3)], sample)
-        self.assertEqual(held[:3], [False, True, False])
+        # 只是没认出来，也要松着键连看两张才接着走。
+        self.assertEqual(held[:5], [False, True, False, False, True])
         self.assertFalse(w.held)
+
+    def test_reconnect_while_looking_again_starts_counting_again(self):
+        w, held = World(), []
+
+        def sample():
+            held.append(w.held)
+            if len(held) == 2:
+                return None
+            if len(held) == 4:
+                recovered()
+            return w.sample()
+
+        w.follow([(0, 0), (0, 3)], sample)
+        # 第 4 张取图时断过线，它和前一张都不算，要再连看两张。
+        self.assertEqual(held[:7], [False, True, False, False, False, False, True])
+
+    def test_reconnect_while_holding_releases_first(self):
+        w, held = World(), []
+
+        def sample():
+            held.append(w.held)
+            if len(held) == 2:
+                recovered()
+            return w.sample()
+
+        w.follow([(0, 0), (0, 3)], sample)
+        self.assertEqual(held[:5], [False, True, False, False, True])
+
+    def test_loss_that_never_gives_two_frames_in_a_row_stops(self):
+        w, seen = World(), []
+
+        def sample():
+            seen.append(1)
+            return w.sample() if len(seen) == 1 or len(seen) % 2 else None
+        with self.assertRaisesRegex(RuntimeError, '定位丢失'):
+            w.follow([(0, 0), (0, 3)], sample)
+        self.assertEqual(len(w.keys), 1)

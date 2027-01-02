@@ -23,7 +23,9 @@ class Probe(module.Assist):
 
     executor = property(lambda self: self._executor)
     on_foreground = picture = seen = lambda self, *_: True
-    info_set = lambda self, key, value: self.info.update({key: value})
+
+    def info_set(self, key, value):
+        self.info[key] = value
 
     def engage(self, native, lease):
         self.engaged += 1
@@ -157,10 +159,15 @@ class AssistTests(unittest.TestCase):
 
     def test_failed_story_click_waits_for_the_mouse_instead_of_switching_off(self):
         class Story(Probe, module.StoryAssist):
-            _stuck_tick = None
-            log_info = lambda self, text: None
-            run = lambda self: module.StoryAssist.run(self)
+            _skips = _control_since = _stuck_tick = None
+            seen = module.StoryAssist.seen
+
+            def log_info(self, text):
+                pass
+
         with patch.object(module, 'last_input_tick', return_value=100) as tick, \
+                patch.object(module.story, 'skip_button', return_value=(1., (1840, 78))), \
+                patch.object(module.qte, 'find', return_value=None), \
                 patch.object(module, 'player_idle', return_value=5), patch.object(module, 'f10_down', return_value=False):
             task = Story(RuntimeError('点击目标被遮挡，停止点击。'))
             for _ in range(6):
@@ -231,7 +238,10 @@ class AssistTests(unittest.TestCase):
         class Story(Probe, module.StoryAssist):
             _skips = _control_since = _stuck_tick = None
             seen, engage = module.StoryAssist.seen, module.StoryAssist.engage
-            run_loop = lambda self, *_, **__: 1
+
+            def run_loop(self, *_, **__):
+                return 1
+
         task, now = Story(), [0.]
         with patch.object(module, 'monotonic', side_effect=lambda: now[0]), \
                 patch.object(module.story, 'skip_button') as button, patch.object(module.story, 'in_control') as control, \
@@ -389,6 +399,135 @@ class AssistTests(unittest.TestCase):
         task.executor.pause.assert_called()  # 暂停后 OK 不再调用触发器，松开 F10 也不会接手
         self.assertEqual(task.engaged, 0)
 
+    def test_f10_stops_stuck_story_before_reading_the_screen(self):
+        class Story(Probe, module.StoryAssist):
+            _stuck_tick = 100
+            run = module.StoryAssist.run
+
+        task = Story()
+        task.picture = MagicMock(return_value=None)
+        with (patch.object(module, 'last_input_tick', return_value=100),
+              patch.object(module, 'f10_down', return_value=True)):
+            self.assertFalse(task.run())
+        task.executor.pause.assert_called_once()
+        task.picture.assert_not_called()
+        self.assertEqual(task.engaged, 0)
+
+    def test_stuck_story_waits_through_black_screen_until_control_is_confirmed(self):
+        class Story(Probe, module.StoryAssist):
+            _stuck_tick, _skips, _control_since = 100, 3, None
+            seen, run = module.StoryAssist.seen, module.StoryAssist.run
+
+        task = Story()
+        task.picture = MagicMock(return_value=np.zeros((1080, 1920, 3), np.uint8))
+        with (patch.object(module, 'last_input_tick', return_value=100),
+              patch.object(module, 'f10_down', return_value=False),
+              patch.object(module, 'monotonic') as now,
+              patch.object(module.story, 'skip_button', return_value=(0., None)),
+              patch.object(module.story, 'auto_button', return_value=(None, None)),
+              patch.object(module.story, 'in_control') as control,
+              patch.object(module.qte, 'find', return_value=None)):
+            for at, able in [(0., True), (1., False), (10., False), (11., True)]:
+                now.return_value, control.return_value = at, able
+                self.assertFalse(task.run())
+                self.assertEqual(task._stuck_tick, 100)
+            now.return_value = 11. + module.STORY_OVER
+            self.assertFalse(task.run())
+            self.assertIsNone(task._stuck_tick)
+            self.assertIsNone(task._skips)
+
+    def test_story_assist_option_requires_not_in_control_and_auto_button(self):
+        class Story(Probe, module.StoryAssist):
+            _skips = _control_since = _stuck_tick = None
+            config = {module.MODE: module.SKIP}
+            seen = module.StoryAssist.seen
+        task = Story()
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        with patch.object(module.story, 'skip_button', return_value=(0., None)), \
+                patch.object(module.qte, 'find', return_value=None), \
+                patch.object(module.story, 'summary_skip', return_value=None), \
+                patch.object(module.story, 'option_key', return_value=(.95, (1150, 600))):
+            # 无跳过按钮 + 无自动播放按钮：绝不触发（防菜单/加载页误触）
+            with patch.object(module.story, 'in_control', return_value=False), \
+                    patch.object(module.story, 'auto_button', return_value=(None, None)):
+                self.assertFalse(task.seen(frame))
+            # 无跳过按钮 + 有自动播放按钮（off 或 on）+ 非操控态：返回 True
+            for auto_state in ('off', 'on'):
+                with patch.object(module.story, 'in_control', return_value=False), \
+                        patch.object(module.story, 'auto_button', return_value=(auto_state, (1735, 78))):
+                    self.assertTrue(task.seen(frame))
+            # 大世界操控态：即使有自动播放按钮和 F 选项也绝不触发
+            with patch.object(module.story, 'in_control', return_value=True), \
+                    patch.object(module.story, 'auto_button', return_value=('off', (1735, 78))):
+                self.assertFalse(task.seen(frame))
+
+    def test_stuck_tick_allows_keyboard_option_and_qte_without_clicking_skip(self):
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        state = {'in_story': True, 'in_control': False, 'auto': ('off', (1735, 78)),
+                 'option': (0., None), 'qte': None}
+        passed_waiting = []
+
+        class Story(Probe, module.StoryAssist):
+            _skips = _control_since = None
+            _stuck_tick = 100
+            config = {module.MODE: module.SKIP}
+            seen = module.StoryAssist.seen
+            run = module.StoryAssist.run
+            engage = module.StoryAssist.engage
+
+            def picture(self):
+                return frame
+
+            def run_loop(self, native, lease, lost_after=None, player_acting=None, *, player):
+                self.engaged += 1
+                passed_waiting.append(self._stuck_tick)
+                self.yield_on_press = player.yield_on_press
+                return 0
+
+        task = Story()
+        with patch.object(module, 'last_input_tick', return_value=100), \
+                patch.object(module, 'player_idle', return_value=5), \
+                patch.object(module, 'f10_down', return_value=False), \
+                patch.object(module, 'PlayerInput') as listener, \
+                patch.object(module.story, 'skip_button', side_effect=lambda _: (1. if state['in_story'] else 0., (1840, 78))), \
+                patch.object(module.story, 'auto_button', side_effect=lambda _: state['auto']), \
+                patch.object(module.story, 'in_control', side_effect=lambda _: state['in_control']), \
+                patch.object(module.story, 'option_key', side_effect=lambda _: state['option']), \
+                patch.object(module.qte, 'find', side_effect=lambda _: state['qte']):
+            listener.return_value.__enter__.return_value = player_input.PlayerInput()
+            # SKIP 模式：只有跳过按钮时仍等待用户动鼠标，不空点
+            for _ in range(4):
+                self.assertFalse(task.run())
+            self.assertEqual(task.engaged, 0)
+
+            # 大世界自由态或无 auto_button 时，即使 F 选项高分也不触发
+            state.update({'in_story': False, 'in_control': True, 'auto': ('off', (1735, 78)),
+                          'option': (.95, (1150, 600))})
+            for _ in range(4):
+                self.assertFalse(task.run())
+            state.update({'in_story': False, 'in_control': False, 'auto': (None, None),
+                          'option': (.95, (1150, 600))})
+            for _ in range(4):
+                self.assertFalse(task.run())
+            self.assertEqual(task.engaged, 0)
+
+            # 无跳过按钮、有 auto_button + F 选项：连续两帧后接手，并保留鼠标等待
+            state.update({'in_story': False, 'in_control': False, 'auto': ('off', (1735, 78)),
+                          'option': (.95, (1150, 600))})
+            self.assertEqual((task.run(), task.run()), (False, True))
+            self.assertEqual((task.engaged, passed_waiting), (1, [100]))
+            self.assertTrue(task.yield_on_press)
+
+            # 有跳过按钮也有 F 选项：点不动鼠标不妨碍按 F，照样接手
+            state.update({'in_story': True})
+            self.assertEqual((task.run(), task.run()), (False, True))
+            self.assertEqual((task.engaged, passed_waiting), (2, [100, 100]))
+
+            # 出现 QTE：首帧即可接手
+            state.update({'in_story': True, 'in_control': False, 'option': (0., None), 'qte': (600, 720)})
+            self.assertTrue(task.run())
+            self.assertEqual((task.engaged, passed_waiting), (3, [100, 100, 100]))
+
 
 class AutoPlayTests(unittest.TestCase):
     def clicks(self, sights, mode=None, touch_at=None):
@@ -462,6 +601,335 @@ class AutoPlayTests(unittest.TestCase):
         self.assertEqual(self.clicks([(True, 'off')]*5), ['story_auto'])
         # 剧情已经离开，2 秒等待期内同一位置出现相似的圆形按钮：不点
         self.assertEqual(self.clicks([(True, 'on')]*5 + [(False, 'off')]*40), [])
+
+    def _run_story_frames(self, frames_spec, mode=None, step=.05, waiting_tick=None, summary_point=None,
+                          qte_at=None, move_at=None, key_updates_tick=False, f10_at=None, takeover_at=None,
+                          option_text='我知道了', queued=False):
+        """每帧 (in_story, in_control, (opt_score, opt_point), 可选的自动播放状态)。帧号从 1 开始。"""
+        from src.daily_flow.modules import bounty_ui
+        from src.tasks import StoryTask as story_task
+
+        class Over(Exception):
+            pass
+
+        now, current, actions = [0.], [None], []
+        frames = iter(frames_spec)
+        index, tick = 0, 100
+        player = SimpleNamespace(touched=False, ignore_motion=False, moving=False, move_last=0.)
+
+        def next_frame():
+            nonlocal index, tick
+            index += 1
+            if index == takeover_at:
+                player.touched = True
+            if index == move_at:
+                tick += 1
+                player.move_last = now[0]
+            now[0] += step
+            current[0] = next(frames, None)
+            if current[0] is None:
+                raise Over
+            return np.zeros((1080, 1920, 3), np.uint8)
+
+        def keys(names, seconds, guard, release_when=None):
+            nonlocal tick
+            guard()
+            actions.append((round(now[0], 3), 'qte' if release_when else 'key_' + '+'.join(names)))
+            if key_updates_tick:
+                tick += 1
+            if release_when:
+                release_when()
+
+        def check():
+            if index == f10_at:
+                actions.append((round(now[0], 3), 'F10'))
+                raise RuntimeError('按下 F10，停止本次前台操作')
+
+        def words(_frame, _task, area):
+            point = current[0][2][1]
+            if area[0] != 1000 or not point:
+                return []
+            self.reads.append(index)
+            if isinstance(option_text, dict):
+                text = option_text.get(index, '')
+            elif callable(option_text):
+                text = option_text(len(self.reads))
+            else:
+                text = option_text
+            return [(text, (point[0] + 200, point[1]))] if text else []
+
+        self.reads, self.status, self.notices = [], [], []
+        executor = SimpleNamespace(onetime_tasks=[SimpleNamespace(enabled=True)]) if queued else None
+        task = SimpleNamespace(config={story_task.MODE: mode or story_task.SKIP}, executor=executor,
+                               next_frame=next_frame, sleep=lambda s: None,
+                               info_set=lambda key, value: self.status.append(value),
+                               notification=lambda text, **k: self.notices.append(text))
+        task._skips, task._stuck_tick = None, waiting_tick
+        task.run_loop = story_task.StoryTask.run_loop.__get__(task)
+        self.loop_task, self.actions = task, actions
+        native = SimpleNamespace(
+            size=(1920, 1080),
+            check=check,
+            click_client=lambda name, point, guard: actions.append((round(now[0], 3), name)),
+            activity_keys=keys,
+        )
+        with patch.object(story_task, 'monotonic', lambda: now[0]), \
+                patch.object(story_task, 'check_task_runtime'), \
+                patch.object(story_task, 'FrameGate') as gate, \
+                patch.object(module, 'PlayerInput') as listener, \
+                patch.object(module, 'last_input_tick', lambda: tick), \
+                patch.object(story_task.qte, 'monotonic', lambda: now[0]), \
+                patch.object(story_task.qte, 'find', lambda f: (600, 720) if index == qte_at else None), \
+                patch.object(story_task.story, 'skip_button', lambda f: (1. if current[0][0] else 0., (1840, 78))), \
+                patch.object(story_task.story, 'auto_button', lambda f: (
+                    current[0][3] if len(current[0]) > 3 else 'off', (1735, 78))), \
+                patch.object(story_task.story, 'in_control', lambda f: current[0][1]), \
+                patch.object(story_task.story, 'option_key', lambda f: current[0][2]), \
+                patch.object(bounty_ui, 'read', words), \
+                patch.object(story_task.story, 'summary_skip', lambda f, t: summary_point):
+            gate.return_value.accept = lambda frame, *a, **k: frame
+            listener.return_value.__enter__.return_value = player
+            with suppress(Over):
+                module.StoryAssist.engage(task, native, SimpleNamespace(assert_valid=lambda: None))
+        self.frames_used = index
+        return actions
+
+    def test_option_key_comes_before_skip_and_auto_buttons(self):
+        """跳过按钮和 F 选项同时出现，两种模式都先按 F，也不看能不能操作人物。选项消失后才点按钮。"""
+        from src.tasks import StoryTask as story_task
+        for mode, button in ((story_task.SKIP, 'story_skip'), (story_task.AUTO, 'story_auto')):
+            for control in (False, True):
+                with self.subTest(mode=mode, control=control):
+                    frames = [(True, control, (.95, (1150, 600)))] * 4 + [(True, control, (0., None))] * 2
+                    actions = self._run_story_frames(frames, mode=mode, step=.05)
+                    self.assertEqual([name for _, name in actions], ['key_f', button])
+
+    def test_skip_cooldown_does_not_block_option_key(self):
+        """SKIP 模式下点完跳过后的 0.35s 冷却期内弹出 F 选项，不管跳过按钮还在不在都立即按 F。"""
+        for in_story in (False, True):
+            with self.subTest(in_story=in_story):
+                frames = [
+                    (True, False, (0., None)),
+                    (True, False, (0., None)),              # t=0.10 点击 story_skip，quiet_until=0.45
+                    (in_story, False, (.95, (1150, 600))),  # t=0.15 冷却期内出现选项
+                    (in_story, False, (.95, (1150, 600))),  # t=0.20 连续两帧确认
+                    (in_story, False, (.95, (1150, 600))),  # t=0.25 没有跳过按钮时按下前复核
+                ]
+                actions = self._run_story_frames(frames, step=.05)
+                self.assertEqual([name for _, name in actions], ['story_skip', 'key_f'])
+                self.assertLess(actions[1][0] - actions[0][0], .35)
+
+    def test_sliding_option_without_skip_button_is_not_preempted_by_confirm(self):
+        """无跳过按钮时 F 选项处于滑动入场动画，坐标差 > 4px 不应回落点别的按钮。"""
+        frames = [
+            (False, False, (.95, (1150, 660))),
+            (False, False, (.95, (1150, 640))),
+            (False, False, (.95, (1150, 620))),
+            (False, False, (.95, (1150, 602))),
+            (False, False, (.95, (1150, 600))),
+            (False, False, (.95, (1150, 600))),   # 稳定后按 F
+        ]
+        actions = self._run_story_frames(frames, step=.05, summary_point=(1250, 845))
+        self.assertEqual([name for _, name in actions], ['key_f'])
+
+    def test_option_requires_story_evidence_on_both_frames_and_before_press(self):
+        badge = (.95, (1150, 600))
+        for state in ('on', 'off'):
+            option = (False, False, badge, state)
+            with self.subTest(state=state):
+                self.assertEqual(self._run_story_frames([option] * 3), [(.15, 'key_f')])
+        unknown = (False, False, badge, None)
+        self.assertEqual(self._run_story_frames([unknown] * 4), [])
+        for invalid in (unknown, (False, True, badge), (False, False, (0., None))):
+            for index in range(3):
+                with self.subTest(invalid=invalid, index=index):
+                    frames = [option] * 3
+                    frames[index] = invalid
+                    self.assertEqual(self._run_story_frames(frames), [])
+        for index in range(3):  # 跳过按钮中途出现，选项没动，照样按一次
+            with self.subTest(skip_at=index):
+                frames = [option] * 3
+                frames[index] = (True, False, badge)
+                self.assertEqual([name for _, name in self._run_story_frames(frames)], ['key_f'])
+
+    def test_shop_and_cost_options_without_skip_button_are_left_to_the_player(self):
+        """没有跳过按钮的普通对白可能是商店或付费。读到这类字样或一直读不清就不按，看几次后说明原因，不每帧重读。"""
+        from src.tasks import StoryTask as story_task
+        option = (False, False, (.95, (1150, 600)))
+        for text in ('支付1000', '我想看看商品', '购买', '确认', ''):
+            for mode in (story_task.SKIP, story_task.AUTO):
+                with self.subTest(text=text, mode=mode):
+                    self.assertEqual(self._run_story_frames([option] * 200, mode=mode, option_text=text), [])
+                    self.assertEqual(len(self.reads), story_task.OPTION_TRIES)
+                    self.assertIn('请自己选', self.status[-1])
+                    self.assertEqual(self.notices, [])
+        # 只有一次没读清：再看一遍就按
+        actions = self._run_story_frames([option] * 30, option_text=lambda count: '问线索' if count > 1 else '')
+        self.assertEqual(actions[0][1], 'key_f')
+        self.assertGreater(actions[0][0], .8)
+
+    def test_same_point_text_changing_to_paid_or_unreadable_on_fresh_frame_blocks_option_key(self):
+        """前两帧同坐标为安全文案，按下前新帧变为付费词或看不清：必须拦截不按 F，也不绕过点其他按钮。"""
+        from src.tasks import StoryTask as story_task
+        badge = (.95, (1150, 600))
+        for in_story in (False, True):
+            for mode in (story_task.SKIP, story_task.AUTO):
+                for fresh_text in ('支付1000', ''):
+                    with self.subTest(in_story=in_story, mode=mode, fresh_text=fresh_text):
+                        frames = [(in_story, False, badge)] * 3
+                        texts = {1: '我知道了', 2: '我知道了', 3: fresh_text}
+                        actions = self._run_story_frames(frames, mode=mode, option_text=texts)
+                        self.assertEqual(actions, [])
+                        self.assertEqual(self.reads, [3])
+
+    def test_skip_button_with_paid_or_unreadable_option_never_presses_f_or_falls_back(self):
+        """跳过按钮与付费/看不清的 F 选项同时存在时：拦截不按 F，用完次数也不改点跳过、自动或确认按钮。"""
+        from src.tasks import StoryTask as story_task
+        option = (True, False, (.95, (1150, 600)))
+        for text in ('支付1000', '我想看看商品', '购买', '确认', ''):
+            for mode in (story_task.SKIP, story_task.AUTO):
+                with self.subTest(text=text, mode=mode):
+                    actions = self._run_story_frames(
+                        [option] * 200, mode=mode, option_text=text, summary_point=(1250, 845))
+                    self.assertEqual(actions, [])
+                    self.assertEqual(len(self.reads), story_task.OPTION_TRIES)
+                    self.assertEqual(self.status[-1], story_task.OPTION_BLOCKED)
+                    self.assertEqual(self.notices, [])
+        # 无跳过按钮、阅读不清且用完重试次数时，同样保持人工选择，不回落去点确认按钮
+        unreadable = (False, False, (.95, (1150, 600)))
+        self.assertEqual(
+            self._run_story_frames([unreadable] * 200, mode=story_task.SKIP, option_text='',
+                                   summary_point=(1250, 845)), [])
+        self.assertEqual(len(self.reads), story_task.OPTION_TRIES)
+        self.assertEqual(self.status[-1], story_task.OPTION_BLOCKED)
+        # 受阻期间偶发单帧漏认选项，也不趁机点击跳过按钮
+        flicker = [(True, False, (0., None)) if i % 40 == 39 else option for i in range(200)]
+        self.assertEqual(self._run_story_frames(flicker, mode=story_task.SKIP, option_text='支付1000'), [])
+
+    def test_swallowed_option_key_is_pressed_again_a_limited_number_of_times(self):
+        """按 F 被游戏吞掉：还是同一个选项就隔一会儿再按，几次都没反应才停手说明，不报错也不退出。"""
+        from src.tasks import StoryTask as story_task
+        badge, gone = (.95, (1150, 600)), (False, False, (0., None), None)
+        for in_story in (False, True):
+            option = (in_story, False, badge)
+            with self.subTest(in_story=in_story):  # 只吞一次：补按后选项消失，不再按
+                actions = self._run_story_frames([option] * 24 + [gone] * 10)
+                self.assertEqual([name for _, name in actions], ['key_f'] * 2)
+                self.assertGreaterEqual(actions[1][0] - actions[0][0], story_task.OPTION_GAP)
+                self.assertEqual(self.notices, [])
+        # 一直没反应：中间偶尔漏认一张也算同一个选项，次数有上限
+        option = (False, False, badge)
+        stuck = [gone if i % 30 == 29 else option for i in range(300)]
+        self.assertEqual([name for _, name in self._run_story_frames(stuck)], ['key_f'] * story_task.OPTION_TRIES)
+        self.assertEqual(self.frames_used, 301)  # 一直看到画面用完，没有提前退出
+        self.assertIn('请自己选', self.status[-1])
+        self.assertEqual(len(self.notices), 1)
+        # 选项真的消失后再出现是下一个，重新计数
+        actions = self._run_story_frames(stuck + [gone] * 15 + [option] * 4)
+        self.assertEqual(len(actions), story_task.OPTION_TRIES + 1)
+        # 有跳过按钮：按 F 没反应就改点跳过
+        actions = self._run_story_frames([(True, False, badge)] * 120)
+        self.assertEqual([name for _, name in actions][:story_task.OPTION_TRIES + 1],
+                         ['key_f'] * story_task.OPTION_TRIES + ['story_skip'])
+        self.assertNotIn(story_task.OPTION_STUCK, self.notices)
+
+    def test_one_unrecognised_frame_only_delays_the_option_key(self):
+        """第二张或按下前那张没认出 F、自动播放按钮：不退出，接着看，认准后按一次。"""
+        option = (False, False, (.95, (1150, 600)))
+        for missed in ((False, False, (0., None)), (False, False, (.95, (1150, 600)), None)):
+            for index in (1, 2):
+                with self.subTest(missed=missed, index=index):
+                    frames = [option] * 7
+                    frames[index] = missed
+                    actions = self._run_story_frames(frames)
+                    self.assertEqual(actions, [(round((index + 4) * .05, 3), 'key_f')])
+
+    def test_story_waiting_for_the_player_lets_a_queued_task_start(self):
+        """等玩家动鼠标或自己选时，有普通任务在排队就交出去，不能让一键日常一直等。没有卡住时照常处理剧情。"""
+        skip, option = (True, False, (0., None)), (False, False, (.95, (1150, 600)))
+        for frames, kwargs in (([skip] * 300, {}), ([option] * 300, {}), ([option] * 300, {'option_text': '购买'})):
+            with self.subTest(frames=frames[0], **kwargs):
+                self._run_story_frames(frames, **kwargs)
+                self.assertEqual(self.frames_used, 301)
+                self._run_story_frames(frames, queued=True, **kwargs)
+                self.assertLess(self.frames_used, 130)
+        actions = self._run_story_frames([option] * 3 + [skip] * 2, queued=True)
+        self.assertEqual([name for _, name in actions], ['key_f', 'story_skip'])
+
+    def test_waiting_survives_missing_icon_option_qte_confirm_and_skip(self):
+        skip = (True, False, (0., None))
+        option = (False, False, (.95, (1150, 600)))
+        blank = (False, False, (0., None), None)
+        # 第 6 帧出现 QTE，第 7 帧圆盘消失，随后确认框和跳过各出现两帧。
+        frames = [skip, blank] + [option] * 3 + [blank] * 4 + [skip] * 2
+        for updated in (False, True):
+            with self.subTest(key_updates_tick=updated):
+                actions = self._run_story_frames(frames, step=.5, waiting_tick=100, qte_at=6,
+                                                 summary_point=(1250, 845), key_updates_tick=updated)
+                self.assertEqual([name for _, name in actions], ['key_f', 'qte'])
+                self.assertEqual(self.loop_task._stuck_tick, 102 if updated else 100)
+
+    def test_waiting_needs_two_fresh_sightings_after_input(self):
+        skip = (True, False, (0., None))
+        frames = [(False, False, (0., None), None)] + [skip] * 4
+        self.assertEqual(self._run_story_frames(frames, waiting_tick=100, move_at=4), [(.25, 'story_skip')])
+
+    def test_f10_during_final_option_check_stops_before_any_input(self):
+        option = (False, False, (.95, (1150, 600)))
+        with self.assertRaisesRegex(RuntimeError, 'F10'):
+            self._run_story_frames([option] * 5, waiting_tick=100, f10_at=3)
+        self.assertEqual(self.actions, [(.15, 'F10')])
+
+    def test_takeover_during_final_option_check_stops_before_any_input(self):
+        option = (False, False, (.95, (1150, 600)))
+        with self.assertRaisesRegex(RuntimeError, '手动操作'):
+            self._run_story_frames([option] * 3, waiting_tick=100, takeover_at=3)
+        self.assertEqual(self.actions, [])
+
+    def test_summary_after_option_still_needs_two_frames_for_one_click(self):
+        option = (False, False, (.95, (1150, 600)))
+        summary = (False, False, (0., None), None)
+        actions = self._run_story_frames([option] * 5 + [summary] * 4, summary_point=(1250, 845))
+        self.assertEqual(actions, [(.15, 'key_f'), (.35, 'story_confirm')])
+
+    def test_late_summary_after_third_skip_is_still_confirmed(self):
+        """第三次点跳过后确认框才弹出：点击其实有效，接着点「跳过剧情」，不等玩家动鼠标。"""
+        skip = (True, False, (0., None))
+        for control in (False, True):
+            with self.subTest(control=control):
+                summary = (False, control, (0., None), None)
+                actions = self._run_story_frames([skip] * 6 + [summary] * 3, step=.5, summary_point=(1250, 845))
+                self.assertEqual([name for _, name in actions], ['story_skip'] * 3 + ['story_confirm'])
+                self.assertIsNone(self.loop_task._stuck_tick)
+
+    def test_three_failed_clicks_keep_waiting_when_loop_yields_to_assist(self):
+        skip = (True, False, (0., None))
+        blank = (False, False, (0., None), None)
+        actions = self._run_story_frames([skip] * 6 + [blank] * 5, step=.5)
+        self.assertEqual([name for _, name in actions], ['story_skip'] * 3)
+        self.assertEqual(self.loop_task._stuck_tick, 100)
+
+    def test_in_control_world_never_presses_option_key(self):
+        """安全回归：大世界自由态（in_control=True）下，即使 option_key 高达 0.95 也绝不按 F。"""
+        from src.tasks import StoryTask as story_task
+        frames = [(False, True, (.95, (1150, 600)))] * 6
+        self.assertEqual(self._run_story_frames(frames, mode=story_task.SKIP, step=.05), [])
+        self.assertEqual(self._run_story_frames(frames, mode=story_task.AUTO, step=.05), [])
+
+    def test_waiting_tick_blocks_auto_click_but_still_presses_option_key(self):
+        """waiting_tick 等待鼠标期间不点鼠标按钮，但遇到需按 F 的选项仍正常按 F。"""
+        from src.tasks import StoryTask as story_task
+        frames = [
+            (True, False, (0., None)),
+            (True, False, (0., None)),           # 只有按钮：不点
+            (True, False, (.95, (1150, 600))),
+            (True, False, (.95, (1150, 600))),
+            (True, False, (.95, (1150, 600))),   # AUTO 模式出现 F 选项：两帧确认 + 新帧核对后按 F
+            (True, False, (0., None)),
+            (True, False, (0., None)),           # 选项消失后仍不点 auto
+        ]
+        actions = self._run_story_frames(frames, mode=story_task.AUTO, step=.05, waiting_tick=100)
+        self.assertEqual([name for _, name in actions], ['key_f'])
 
 
 class StoryNudgeTests(unittest.TestCase):
@@ -742,6 +1210,27 @@ class StoryNudgeTests(unittest.TestCase):
                 task, _, clicked = self.simulate([(.1, 'move'), (.15, event)])
                 self.assertIn('先让开', task.info['状态'])
                 self.assertEqual(len(clicked), 3)
+
+    def test_click_yields_but_only_real_motion_clears_the_nudge(self):
+        for moved in (False, True):
+            events = [(.1, 'move'), (.15, 'click')] if moved else [(.15, 'click')]
+            with self.subTest(moved=moved), patch.object(module, 'last_input_tick', return_value=12):
+                task, _, clicks = self.simulate(events)
+                self.assertIn('先让开', task.info['状态'])
+                self.assertEqual(len(clicks), 3)
+                self.assertEqual(task._stuck_tick, None if moved else 12)
+                self.assertEqual(task._waiting_move is None, moved)
+
+                # 松手后系统输入时刻没再变，分别只出现跳过或确认框。
+                with (patch.object(module.story, 'skip_button', return_value=(1., (1840, 78))) as button,
+                      patch.object(module.story, 'in_control', return_value=False),
+                      patch.object(module.story, 'auto_button', return_value=(None, None)),
+                      patch.object(module.story, 'option_key', return_value=(0., None)),
+                      patch.object(module.story, 'summary_skip', return_value=(1254, 844)),
+                      patch.object(module.qte, 'find', return_value=None)):
+                    self.assertEqual(module.StoryAssist.seen(task, True), moved)
+                    button.return_value = (0., None)
+                    self.assertEqual(module.StoryAssist.seen(task, True), moved)
 
     def test_nudge_still_honours_f10(self):
         task, _, clicked = self.simulate([(.1, 'f10')])

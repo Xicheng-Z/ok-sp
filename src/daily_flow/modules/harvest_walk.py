@@ -111,7 +111,14 @@ class Walker:
         return self.go(target, radius, trail=trail)
 
     def go(self, target, radius, *, trail=None):
-        """True 已到达，False 确认受阻。定位、前台、停止或输入异常均直接上抛。"""
+        """True 已到达，False 确认受阻或取位一直过慢。定位、前台、停止或输入异常均直接上抛。"""
+        try:
+            return self._go(target, radius, trail)
+        except gather_walk.TooSlow:
+            self.note('取位一直过慢，已松键跳过')
+            return False
+
+    def _go(self, target, radius, trail):
         native = self.native
         if getattr(native, 'is_child_session', False) or getattr(native, 'is_background', False):
             raise RuntimeError('自动采集只支持前台游戏窗口')
@@ -125,6 +132,7 @@ class Walker:
             progress_index = 0
             rejoin = None
         previous = lost = candidate = None
+        doubt = gather_walk.Doubt(1.5, 5.)
         done = blocked = False
         last = monotonic()
         deadline = last + 240
@@ -149,21 +157,18 @@ class Walker:
             pose = self.sample()
             guard()
             now = monotonic()
-            if held and now-before > .6:
-                raise RuntimeError('移动时取位过慢，已停下')
             if lost is not None and now-lost >= LOST_SECONDS:
-                raise RuntimeError('小地图定位丢失，已停止采集')
+                raise doubt.error or RuntimeError('小地图定位丢失，已停止采集')
+            if pose is not None and (len(pose) != 3 or not all(map(isfinite, pose))):
+                raise RuntimeError('采集定位坐标无效')
+            pose = doubt.sift(pose, previous, now-last, now-before, bool(held))
             if pose is None:
                 path.way.rest()
                 candidate = None
                 if lost is None:
                     lost = now
                 return None
-            if len(pose) != 3 or not all(map(isfinite, pose)):
-                raise RuntimeError('采集定位坐标无效')
             here = pose[:2]
-            if previous is not None and dist(here, previous) > min(5., 1.5+10*(now-last)):
-                raise RuntimeError('采集定位跳变，已停下')
             if previous is None or lost is not None:
                 # 起步及断帧恢复均须松键观察两次。不能将丢帧期间的轨迹推算成到达。
                 if lost is None:
@@ -178,6 +183,7 @@ class Walker:
             if trail is not None and trail.path:
                 done = done and trail.index >= len(trail.path)-1 and rejoin is None
             previous, last, lost = here, now, None
+            doubt.settle(held)
             if held and not done:
                 blocked = path.blocked(pose, pose[2]+gather_walk.DIRECTIONS[held], now, trail is not None)
             return pose
@@ -225,9 +231,10 @@ class Walker:
             passed = False
             def observe(step):
                 nonlocal passed
+                before = monotonic()
                 at = read()
-                if at is None:
-                    return None
+                if at is None or monotonic()-before > gather_walk.SLOW_SECONDS:
+                    return None     # 没认清或太慢都先松键，当成没翻过去
                 elapsed = monotonic()-started
                 x, y = at[0]-here[0], at[1]-here[1]
                 passed = x*nx+y*ny >= 1.5 and x*dx+y*dy >= 1.5

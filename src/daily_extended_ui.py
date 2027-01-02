@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from src.daily_flow import consumption_plan as cp
+from src.daily_flow.modules import weekly_review
 
 AUTO_TRAINING = '自动历练'
 AUTO_WEEKLY = '自动重案回顾'
@@ -23,27 +24,30 @@ def training_summary(task, *_args) -> str:
     config = task.config
     if config.get(run.training_options.AUTO) is not True:
         return '未开启'
-    mode = config.get(cp.TRAIN_MODE_KEY, cp.MODE_NONE)
+    mode = cp.effective_training_mode(config)
     if mode == cp.MODE_NONE:
         return '已开启 · 还没选消耗方式'
     if config.get(cp.ALLOW) is not True:  # 不授权就不会入场，不能只写选好的方式
         return '已开启 · 还没允许消耗精力'
+    reserve = cp.training_reserve_summary(config)
+    prefix = f'{reserve} · ' if reserve else ''
     if config.get(cp.GOAL) is True:
         plan = cp.training_plan(config)
-        return plan.title if plan.ok else f'按培养目标 · {plan.error}'
+        return prefix + plan.title if plan.ok else f'按培养目标 · {plan.error}'
     if mode == cp.MODE_COUNT:
         entries = cp.training_count_entries_from_config(config)
         if entries and all(energy > 0 for _, energy in entries):
-            return f'次数消耗 · {len(entries)} 个副本 · 共 {sum(energy for _, energy in entries)} 精力'
+            amount = '最多' if reserve else '共'
+            return f'{prefix}次数消耗 · {len(entries)} 个副本 · {amount} {sum(energy for _, energy in entries)} 精力'
         return '次数消耗 · 还没选副本'
     if mode == cp.MODE_ALL:
         targets = cp.training_all_targets_from_config(config)
         if targets:
-            return f'全部消耗 · {len(targets)} 个副本 · 余额决定场数'
+            return f'{prefix}全部消耗 · {len(targets)} 个副本 · 余额决定场数'
         return '全部消耗 · 还没选副本'
     if mode == cp.MODE_LEGACY:
         plan = cp.training_plan(config)
-        return plan.title if plan.ok else '旧版预算 · 暂不执行'
+        return prefix + plan.title if plan.ok else '旧版预算 · 暂不执行'
     return '消耗方式设置待调整'
 
 
@@ -52,7 +56,9 @@ def sheet_field_keys(task, keys):
     result = list(keys)
     if type(task).__name__ == 'HotelTask':
         if task.config.get('自动领取宝箱奖励') is not True:
-            result = [key for key in result if key != '领奖倍率']
+            result = [key for key in result if key not in ('领奖倍率', '精力不足双倍时改领单倍')]
+        elif task.config.get('领奖倍率') != '双倍领取':
+            result = [key for key in result if key != '精力不足双倍时改领单倍']
     if not _daily(task):
         return result
     mode = task.config.get(cp.TRAIN_MODE_KEY)
@@ -79,23 +85,25 @@ def sheet_field_keys(task, keys):
             at = result.index(cp.TRAIN_MODE_KEY) + 1
             result[at:at] = [key for key in (TARGET, task.config.get(TARGET)) if key in task.config and key not in result]
         else:
-            from src.daily_flow.modules import training_run as run
-            # 这两项是旧版预算专属。新方式已有数量清单/全部消耗，不再把旧预算和预留摆在页面上。
-            legacy = {run.BUDGET, run.RESERVE}
-            result = [key for key in result if key not in legacy]
+            # 新方式替代了旧预算，但仍按预留精力限制可用余额。
+            result = [key for key in result if key != cp.BUDGET]
+            if mode not in (cp.MODE_COUNT, cp.MODE_ALL):
+                result = [key for key in result if key != cp.RESERVE]
     return result
 
 
 def weekly_summary(task, *_args) -> str:
-    """给新增的重案回顾卡一行状态；只读取配置，不访问游戏。"""
+    """优先显示本机周进度，尚未领奖时展示原计划。"""
     config = task.config
-    if config.get(AUTO_WEEKLY) is not True:
+    if config.get(AUTO_WEEKLY) is not True and not getattr(task, 'weekly_only', False):
         return '未开启'
     mode = config.get(cp.WEEK_MODE_KEY, cp.MODE_NONE)
     if mode == cp.MODE_NONE:
         return '已开启 · 还没选消耗方式'
     plan = cp.weekly_plan(config)
     if plan.ok:
+        if text := weekly_review.progress_summary(task):
+            return text
         count = sum(n for _, n in plan.allocations)
         return f'计划 {count} 次 · 最多 {count * cp.WEEKLY_COST} 精力'
     return '已开启 · 次数或方式还要调整'

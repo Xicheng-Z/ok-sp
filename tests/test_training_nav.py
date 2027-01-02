@@ -1,8 +1,11 @@
 from types import SimpleNamespace
+from itertools import chain, repeat
 import unittest
 from unittest.mock import Mock, patch
 
 from src.daily_flow import click_policy
+from src.daily_flow.menu import TODO_LOCKED
+from src.daily_flow.modules.training_entry import TrainingSkip
 from src.daily_flow.modules.training_nav import navigation_scene, prepare
 from src.daily_flow.modules.training_run import ALLOW, RATE, SINGLE, Scene
 
@@ -67,17 +70,43 @@ class TrainingNavTest(unittest.TestCase):
                     lambda: next(frames), lambda: None)
         self.assertEqual(sent, [('training_tab', (663, 238))])
 
-        jumped = iter([Scene('roam', (662, 238)), Scene('roam', (662, 238)), Scene('roam', (680, 238))])
+        jumped = chain([Scene('roam', (662, 238))]*2, repeat(Scene('roam', (680, 238))))
         with patch('src.daily_flow.battle_mode.ensure_simple'), self.assertRaisesRegex(RuntimeError, '页面已切换'):
             prepare(task, driver, SimpleNamespace(assert_valid=Mock()), SimpleNamespace(assert_clear=Mock()),
                     lambda: next(jumped), lambda: None)
 
         # 非坐标字段变化即使坐标在 4px 内也不能算同一画面。
-        drifted = iter([Scene('roam', (662, 238), energy=120), Scene('roam', (662, 238), energy=120),
-                        Scene('roam', (663, 238), energy=90)])
+        drifted = chain([Scene('roam', (662, 238), energy=120)]*2, repeat(Scene('roam', (663, 238), energy=90)))
         with patch('src.daily_flow.battle_mode.ensure_simple'), self.assertRaisesRegex(RuntimeError, '页面已切换'):
             prepare(task, driver, SimpleNamespace(assert_valid=Mock()), SimpleNamespace(assert_clear=Mock()),
                     lambda: next(drifted), lambda: None)
+        self.assertEqual(len(sent), 1)
+
+    def test_menu_opened_by_itself_but_locked_is_skipped_without_a_click(self):
+        world, menu = Scene('world'), Scene('menu')
+        task = SimpleNamespace(config={ALLOW: True, RATE: SINGLE}, sleep=lambda _: None, info_set=Mock())
+        feed = chain([world, world, Scene()], repeat(menu))
+        driver = SimpleNamespace(send_reward_esc=Mock(), send_reward_point=Mock())
+        with patch('src.daily_flow.battle_mode.available', return_value=False), \
+                self.assertRaisesRegex(TrainingSkip, TODO_LOCKED):
+            prepare(task, driver, SimpleNamespace(assert_valid=Mock()), SimpleNamespace(assert_clear=Mock()),
+                    lambda: next(feed), lambda: None)
+        driver.send_reward_esc.assert_not_called()
+        driver.send_reward_point.assert_not_called()
+
+    def test_one_bad_frame_before_sending_is_read_again(self):
+        roam, listed = Scene('roam', (662, 238)), Scene('list', (872, 458), 240)
+        task = SimpleNamespace(config={ALLOW: True, RATE: SINGLE}, sleep=lambda _: None, info_set=Mock())
+        # 单帧漏认后恢复：只点一次。重看期间已经自己切到列表：一次也不点。
+        for frames, clicks in (([roam]*2+[Scene()]+[roam]*2+[listed]*2, 1), ([roam]*2+[Scene()]+[listed]*2, 0)):
+            sent, feed = [], iter(frames)
+            driver = SimpleNamespace(send_reward_esc=Mock(),
+                                     send_reward_point=lambda action, point, check: sent.append(action))
+            with self.subTest(clicks=clicks), patch('src.daily_flow.battle_mode.ensure_simple'):
+                prepare(task, driver, SimpleNamespace(assert_valid=Mock()), SimpleNamespace(assert_clear=Mock()),
+                        lambda: next(feed), lambda: None)
+            self.assertEqual(sent, ['training_tab']*clicks)
+            driver.send_reward_esc.assert_not_called()
 
 
 @unittest.skipIf(np is None, '需要 NumPy')

@@ -8,6 +8,7 @@ from time import monotonic, sleep
 
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.player_input import PlayerInput
+from src.daily_flow.reconnect import recoveries
 from src.daily_flow.walk_intent import wrap
 from src.resolution import supported_size
 
@@ -15,6 +16,48 @@ from src.resolution import supported_size
 DIRECTIONS = {'w': 0, 'wd': 45, 'd': 90, 's': 180, 'a': -90, 'wa': -45}
 RADIUS = .85
 LOOK_AHEAD = 2.8
+SLOW_SECONDS = .55      # 按着键时一次取位最多等多久。驱动超过 .6 秒会报错，这里先一步松键
+BLIND_METRES = 8.       # 慢帧里键还按着，人会多走一段。按最快每秒 7 米算，这么远以内不当成跳变
+MAX_TRIPS = 3           # 松键重看后，一起步又出错，连着这么多次就不再试
+
+
+class TooSlow(RuntimeError):
+    """松键重看后，取位仍然过慢。"""
+
+
+class Doubt:
+    """走路时单次取位跳变或过慢，先松键原地重看，不马上停。重看多久由调用方计时，到时抛出 error。"""
+
+    def __init__(self, slack, reach):
+        self.slack, self.reach = slack, reach   # 正常情况下，离上次可信位置最多几米
+        self.error = self.room = None
+        self.trips = 0
+
+    def sift(self, pose, previous, since, took, held, strict=True):
+        """这次取位可用就原样返回，不可用返回 None，按着键时要马上松开。
+
+        since 是离上次可信取位几秒，took 是这次取位花了几秒。strict 为假时，慢帧只要位移合理就照用。"""
+        waiting = isinstance(self.error, TooSlow)
+        # 跳变后按出错那一刻的范围核对，不随重看的时间放宽。
+        room = self.room or min(BLIND_METRES if waiting else self.reach, self.slack+10*since)
+        far = pose is not None and previous is not None and dist(pose[:2], previous) > room
+        if took > SLOW_SECONDS and (waiting or held and (strict or far)):
+            self.error = TooSlow('移动动作取位过慢，已停止')
+        elif far:
+            self.error, self.room = RuntimeError('采集定位跳变，已停下'), room
+        else:
+            return pose
+        if held:
+            self.trips += 1
+            if self.trips >= MAX_TRIPS:
+                raise self.error
+        return None
+
+    def settle(self, held):
+        """位置重新可信。按着键也认得出，才算真的恢复。"""
+        self.error = self.room = None
+        if held:
+            self.trips = 0
 
 
 def _gap(a, b, point):
@@ -60,7 +103,9 @@ def walk(task, points, sample, note, native, lease, actions=None):
         raise RuntimeError('采集路线坐标无效或有断点，请重新录制')
 
     index = 0
-    previous = lost = None
+    previous = lost = seen = None
+    epoch = recoveries()
+    doubt = Doubt(1.4, 4.)
     started = last_hit = last_sample = monotonic()
     deadline = started + min(3600, 30 + 3*len(points))
 
@@ -80,29 +125,40 @@ def walk(task, points, sample, note, native, lease, actions=None):
     extra = ()
     terminal_idle_until = None
 
-    def read(held=None):
+    def read(held=None, strict=False):
         nonlocal extra, terminal_idle_until
-        nonlocal index, previous, lost, last_hit, last_sample
+        nonlocal index, previous, lost, last_hit, last_sample, seen, epoch
         guard()
+        before = monotonic()
         pose = sample()
         guard()
         now = monotonic()
+        if pose is not None and (len(pose) != 3 or not all(map(isfinite, pose))):
+            raise RuntimeError('采集定位坐标无效')
+        pose = doubt.sift(pose, previous, now-last_sample, now-before, held is not None, strict)
+        if epoch != recoveries():
+            epoch, seen, pose = recoveries(), None, None    # 断线前后的位置不能算连着两张
+        elif pose is None:
+            seen = None
+        elif lost is not None and (seen is None or dist(seen, pose[:2]) > RADIUS):
+            # 没认出、跳变或过慢都一样，松键后连着两张对得上才接着走。
+            seen, pose = pose[:2], None
         if pose is None:
             extra = ()
+            if actions:
+                actions.until.pop('jump', None)     # 空格已经按出去了，恢复后不补按
             if lost is None:
                 lost = now
             if now-lost >= 2:
-                raise RuntimeError(f'第 {index+1} 点附近小地图定位丢失，已停下')
+                raise doubt.error or RuntimeError(f'第 {index+1} 点附近小地图定位丢失，已停下')
             return None
-        if len(pose) != 3 or not all(map(isfinite, pose)):
-            raise RuntimeError('采集定位坐标无效')
+        seen = None
+        doubt.settle(held is not None)
         here = pose[:2]
         if previous is None:
             if dist(here, (0, 0)) > 3:
                 raise RuntimeError('不在录制起点附近，请重新传送')
             previous = here
-        if dist(here, previous) > min(4., 1.4+10*(now-last_sample)):
-            raise RuntimeError('采集定位发生跳变，已停下')
         last_sample = now
         if lost is not None:
             previous, lost = here, None  # 不推断失去定位时经过了哪些点
@@ -153,7 +209,7 @@ def walk(task, points, sample, note, native, lease, actions=None):
                 if actions and (extra or actions.queue):
                     started_step = monotonic()
                     def next_keys(current):
-                        step = read(current)
+                        step = read(current, strict=True)
                         if step is None or (not extra and monotonic()-started_step >= 1.):
                             return None
                         return step,extra

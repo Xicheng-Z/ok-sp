@@ -1,7 +1,7 @@
 """剧情辅助：在剧情里自动点「跳过」，或打开游戏自带的自动播放。
 
 只在识别到右上角剧情按钮、或「剧情梗概」确认框时点击；同一目标须连续两帧一致才点。
-游戏窗口不在前台时只等待，不点击。剧情里出现带 F 徽标的选项时按 F 选当前项。"""
+游戏窗口不在前台时只等待，不点击。两种模式遇到带 F 徽标的选项都先按 F 选当前项，没有跳过按钮的分支对话也按。"""
 from src.daily_flow.reconnect import monotonic
 
 from src.tasks.BaseSPTask import BaseSPTask
@@ -10,8 +10,10 @@ from ok.ui.qt.kit import icon
 from src.daily_flow.actions import acquire_window_lease, check_task_runtime, task_input
 from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.modules import qte, story
+from src.daily_flow.modules.bounty_ui import talk_blocked
 from src.daily_flow.player_input import PlayerInput
 from src.daily_flow.window_retry import WindowTemporarilyBlocked
+from src.start_queue import onetime_active
 
 MODE = '模式'
 SKIP, AUTO = '跳过', '自动播放'
@@ -22,10 +24,30 @@ CONTROL_GAP = .5  # 两张可操作画面间隔过长则从头计时
 NUDGE_AFTER = 3
 NUDGE_GRACE = 1.  # 恢复后短暂忽略纯移动，不延迟重认剧情按钮
 NUDGE = '没点上，请移动一下鼠标，动了会自动继续'
+OPTION_TRIES = 5  # 同一个选项最多试几次：按 F 可能被游戏吞掉，文字也可能一时没读清
+OPTION_GAP = .8   # 两次之间隔多少秒
+OPTION_GONE = .5  # 连续这么多秒看不到才算选项消失，偶尔漏认一张不重新计数
+OPTION_BLOCKED = '选项提到商店或消费，或者文字看不清，请自己选'
+OPTION_STUCK = '按 F 没反应，请自己选一下'
 
 
 class _MouseMoving(RuntimeError):
     """提示期间玩家又动了鼠标，这次还没点下。"""
+
+
+def option_point(frame, in_story: bool, control: bool | None = None) -> tuple[int, int] | None:
+    """接手和按键共用：要按 F 的选项在哪。没有跳过图标时，须不能操作人物且另认出自动播放按钮。"""
+    if not in_story:
+        if control is None:
+            control = story.in_control(frame)
+        if control or story.auto_button(frame)[0] is None:
+            return None
+    score, point = story.option_key(frame)
+    return point if score >= story.OPTION_SCORE else None
+
+
+def _same_point(first, second):
+    return second is not None and max(abs(first[0] - second[0]), abs(first[1] - second[1])) <= 4
 
 
 class StoryTask(BaseSPTask):
@@ -63,9 +85,17 @@ class StoryTask(BaseSPTask):
         gate = FrameGate()
         pending = None
         quiet_until = 0.
+        option_quiet_until = 0.
         skips = 0
         tries = 0  # 本段剧情里连续点了几次跳过/自动，剧情仍在
-        waiting = None  # 提示时的动作和移动时刻
+        option_tries, option_at, option_seen = 0, None, 0.  # 同一个选项试了几次、在哪、最后看到的时刻
+        option_note = ''  # 一直没选上时告诉玩家的话
+        option_told = False
+        # 常驻辅助重新接手时换了监听器，只比较本次监听到的真实移动。
+        self._waiting_move = waiting_action = None
+        if player is not None and getattr(self, '_stuck_tick', None) is not None:
+            player.ignore_motion = True
+            self._waiting_move = player.move_last
         grace_until = 0.
         notified = False
         story_seen = monotonic()
@@ -73,20 +103,20 @@ class StoryTask(BaseSPTask):
         control_last = 0.
 
         def wait_for_motion(action):
-            nonlocal pending, waiting
+            nonlocal pending, waiting_action
             if player is None:
                 self.info_set('状态', '没点上，无法监听游戏内的鼠标移动，请手动继续剧情')
                 return False
             pending = None
             player.ignore_motion = True
-            waiting = action, player.move_last
+            self._waiting_move, waiting_action = player.move_last, action
             self.info_set('状态', NUDGE)
             return True
 
         def guard():
             lease.assert_valid()
             check_task_runtime(self)
-            if (player is not None and player.ignore_motion and waiting is None
+            if (player is not None and player.ignore_motion and self._waiting_move is None
                     and monotonic() >= grace_until and not player.moving):
                 player.ignore_motion = False
             if player_acting is not None and player_acting():
@@ -99,14 +129,18 @@ class StoryTask(BaseSPTask):
             if player is not None and player.ignore_motion and player.moving:
                 raise _MouseMoving
 
+        def next_picture():
+            frame = read_frame(gate, self, native, guard)
+            if frame.shape[:2] != (1080, 1920):
+                raise RuntimeError('画面不是受支持的 16:9 尺寸，已停止')
+            return frame
+
         while True:
             try:
                 guard()
-                frame = read_frame(gate, self, native, guard)
+                frame = next_picture()
                 if gate.resumed:
                     pending = control_since = None
-                if frame.shape[:2] != (1080, 1920):
-                    raise RuntimeError('画面不是受支持的 16:9 尺寸，已停止')
                 if qte.unfinished(frame):  # 留给玩家按，圆盘消失前什么都不做
                     if lost_after:
                         return skips
@@ -116,32 +150,51 @@ class StoryTask(BaseSPTask):
                 spot = qte.find(frame)
                 if spot:
                     control_since = None
-                    note = qte.play(self, native, lambda: read_frame(gate, self, native, guard), guard, spot)
+                    note = qte.play(self, native, next_picture, guard, spot)
                     if note:
                         self.info_set('状态', note)
                     pending, story_seen = None, monotonic()
                     continue
                 now = monotonic()
                 target = None
-                in_story = story.skip_button(frame)[0] >= story.SKIP_SCORE
-                if in_story:
+                skip_score, skip_point = story.skip_button(frame)
+                in_story = skip_score >= story.SKIP_SCORE
+                control = not in_story and story.in_control(frame)
+                key_point = option_point(frame, in_story, control)
+                if in_story or key_point is not None:
                     story_seen = now
                 elif lost_after and now - story_seen > lost_after:
                     return skips
+                if key_point is not None:
+                    if now - option_seen > OPTION_GONE or not _same_point(key_point, option_at):
+                        option_tries, option_at, option_told, option_note = 0, key_point, False, ''
+                    option_seen = now
+                # 试够次数还是同一个选项：受阻（商店/消费或看不清）时始终留给玩家；
+                # 仅按 F 没反应且有跳过/自动按钮时才改用按钮，没有就留给玩家选。
+                option_left = key_point is not None and option_tries >= OPTION_TRIES and now >= option_quiet_until
+                option_blocked = option_note == OPTION_BLOCKED and (
+                    key_point is not None or (option_at is not None and now - option_seen <= OPTION_GONE))
+                if option_left and not option_told:
+                    option_told = True
+                    self.info_set('状态', option_note)
+                    if option_note == OPTION_STUCK:
+                        self.notification(option_note, tray=True)
+                if lost_after and (option_left or self._waiting_move is not None) and onetime_active(self.executor):
+                    return skips  # OK 不会打断常驻任务。只是在等玩家时交出去，别让排队的任务一直等
                 # 独立入口不退出循环。上一段自然结束后，下一段的同名按钮不能被旧提示挡住。
-                if lost_after is None and waiting is not None and not in_story and story.in_control(frame):
+                if lost_after is None and self._waiting_move is not None and not in_story and control:
                     if control_since is None or now - control_last > CONTROL_GAP:
                         control_since = now
                     control_last = now
                     if now - control_since >= STORY_OVER:
-                        waiting = pending = control_since = None
-                        quiet_until = grace_until = 0.
+                        self._waiting_move = pending = control_since = None
+                        quiet_until = option_quiet_until = grace_until = 0.
                         tries, notified = 0, False
                         player.ignore_motion = False
                         self.info_set('状态', '运行中')
                 else:
                     control_since = None
-                if not in_story and tries and waiting is None:
+                if not in_story and tries and self._waiting_move is None:
                     tries, notified = 0, False
                     self.info_set('状态', '运行中')
                 # 不和玩家争光标。等这串移动停稳，再用新画面确认位置。
@@ -149,41 +202,58 @@ class StoryTask(BaseSPTask):
                     pending = None
                     self.sleep(.03)
                     continue
-                if waiting is not None and player.move_last != waiting[1]:
+                if self._waiting_move is not None and player.move_last != self._waiting_move:
                     # 每次提示只接受之后的新移动，重新识别两帧，不再等上一次点击的冷却。
-                    waiting, tries, pending = None, 0, None
+                    self._waiting_move, tries, pending = None, 0, None
                     quiet_until, grace_until = now, now + NUDGE_GRACE
                     self.info_set('状态', '检测到鼠标移动，继续识别')
-                if now >= quiet_until:
-                    key_score, key_point = story.option_key(frame) if in_story else (0., None)
-                    if key_score >= story.OPTION_SCORE:
-                        # 需要选的选项：两种模式都按 F 选当前项，大世界（无剧情按钮）不按。
+                if key_point is not None and not option_left:
+                    # 选项不受点击冷却阻塞。滑动入场或按键冷却中也不回落点别的按钮。
+                    if now >= option_quiet_until:
                         target = ('option', key_point)
-                    elif mode == AUTO:
-                        # 剧情按钮不在时，同一位置可能是别的圆形按钮，不看也不点。
-                        state, point = story.auto_button(frame) if in_story else (None, None)
-                        target = ('auto', point) if state == 'off' else None
-                    else:
-                        score, point = story.skip_button(frame)
-                        if score >= story.SKIP_SCORE:
-                            target = ('skip', point)
-                        else:  # 确认框只读两小块文字，约 40ms，每帧都看
-                            point = story.summary_skip(frame, self)
-                            target = ('confirm', point) if point else None
-                if waiting is not None and target is not None and target[0] == waiting[0]:
+                elif option_blocked:
+                    # 受阻的选项（商店/消费或文字不清）保持人工选择，不回落去点其他按钮。
+                    pass
+                elif self._waiting_move is not None and (in_story or waiting_action != 'skip'):
+                    # 跳过按钮没了就往下看：可能是最后一次点击其实有效，确认框晚一点才弹出。
                     pending = None
                     self.sleep(.1)
                     continue
+                elif now >= quiet_until:
+                    if mode == AUTO and in_story:
+                        state, point = story.auto_button(frame)
+                        target = ('auto', point) if state == 'off' else None
+                    elif in_story:
+                        target = ('skip', skip_point)
+                    elif mode == SKIP:
+                        point = story.summary_skip(frame, self)
+                        target = ('confirm', point) if point else None
                 same = (target is not None and pending is not None and pending[0] == target[0]
-                        and max(abs(pending[1][0] - target[1][0]), abs(pending[1][1] - target[1][1])) <= 4)
+                        and _same_point(pending[1], target[1]))
                 if not same:
                     pending = target
                     self.sleep(.03)
                     continue
                 action, point = target
-                if waiting is not None:  # 新目标已连续确认，例如第三次跳过后出现了确认框
-                    waiting, tries, notified = None, 0, False
+                if action == 'confirm' and self._waiting_move is not None:
+                    self._waiting_move, tries, notified = None, 0, False
                 if action == 'option':
+                    pending = None
+                    # 无论是否有跳过按钮，按下前统一取新帧，核对同一选项及商店/消费/可读性。
+                    latest = next_picture()
+                    guard()
+                    if gate.resumed or qte.unfinished(latest) or qte.find(latest):
+                        continue
+                    latest_in_story = story.skip_button(latest)[0] >= story.SKIP_SCORE
+                    latest_point = option_point(latest, latest_in_story)
+                    if not _same_point(point, latest_point):
+                        continue
+                    if talk_blocked(latest, self, latest_point):
+                        option_tries, option_note = option_tries + 1, OPTION_BLOCKED
+                        option_seen = monotonic()
+                        option_quiet_until = option_seen + OPTION_GAP
+                        continue
+                    guard()
                     try:
                         native.activity_keys(('f',), .06, guard)
                     except RuntimeError as error:
@@ -208,7 +278,13 @@ class StoryTask(BaseSPTask):
                         continue
                 pending = None
                 # 点完给游戏一点时间换画面，避免对同一个按钮连点。
-                quiet_until = monotonic() + {'skip': .35, 'confirm': .5, 'auto': 2, 'option': .8}[action]
+                if action == 'option':
+                    option_tries += 1
+                    option_note = '按 F 没反应，改点「跳过」' if latest_in_story and mode == SKIP else OPTION_STUCK
+                    option_seen = monotonic()
+                    option_quiet_until = option_seen + OPTION_GAP
+                else:
+                    quiet_until = monotonic() + {'skip': .35, 'confirm': .5, 'auto': 2}[action]
                 if action == 'auto':
                     self.info_set('状态', '已打开自动播放')
                 elif action == 'skip':

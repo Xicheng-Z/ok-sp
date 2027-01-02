@@ -544,7 +544,7 @@ def _ledger_score(frame):
 
 
 @_one_frame
-def _refresh_view(frame, task, hit):
+def _refresh_button(frame, task, hit):
     if frame is None or frame.shape[:2] != (1080, 1920) or not _shop(frame, hit, task):
         return None
     point = hit('vine_refresh', 612, 902, 866, 1020, threshold=.80)
@@ -564,11 +564,88 @@ def _refresh_view(frame, task, hit):
     price = re.fullmatch(r'([1-9])[|｜]?更换', text)
     if clues is None or not price or clues < int(price[1]):
         return None
-    if _extra_prompt(frame, task):
-        raise RuntimeError('出现额外确认提示')
+    return clues, int(price[1]), point
+
+
+@_one_frame
+def _refresh_view(frame, task, hit):
+    button = _refresh_button(frame, task, hit)
+    if button is None or _extra_prompt(frame, task):
+        return None
+    clues, price, point = button
     names = _shelf(frame, task, hit, clues)
     if names is not None:
-        return Refresh(clues, int(price[1]), point, names, stock(frame, task, 'white'))
+        return Refresh(clues, price, point, names, stock(frame, task, 'white'))
+
+
+PROMPT_CONFIRM_FRAMES = 3
+REFRESH_PROMPT_WAIT_SECONDS = 2.0
+REPLACEMENT_WAIT_SECONDS = 3.0
+
+
+def _confirm_refresh_view(task, sample, frame, hit, has_offer=lambda *a: False):
+    """换货前复核：单帧误命中额外提示时限时重读，连续确认真弹窗才停，到时限未明则跳过本次更换。"""
+    view = _refresh_view(frame, task, hit)
+    if view is not None:
+        return view
+    if _refresh_button(frame, task, hit) is None or not _extra_prompt(frame, task):
+        return None
+    prompt_hits = 1
+    candidate = None
+    for next_frame, next_hit, _ in shop_frames(task, sample, REFRESH_PROMPT_WAIT_SECONDS):
+        if task.config.get(OPTION) is not True or task.config.get(REFRESH_OPTION) is not True:
+            return None
+        if next_frame is None or next_frame.shape[:2] != (1080, 1920):
+            prompt_hits = 0
+            candidate = None
+            continue
+        if _extra_prompt(next_frame, task):
+            candidate = None
+            prompt_hits += 1
+            if prompt_hits >= PROMPT_CONFIRM_FRAMES:
+                raise RuntimeError('出现额外确认提示')
+            continue
+        prompt_hits = 0
+        if has_offer(next_frame, next_hit):
+            return None
+        current = _refresh_view(next_frame, task, next_hit)
+        if (current is not None and candidate is not None
+                and replace(current, names=candidate.names) == candidate
+                and _same_shelf(current.names, candidate.names)):
+            return current
+        candidate = current
+    info = getattr(task, 'info_set', None)
+    if callable(info):
+        info('红藤商店', '换货前画面未确认，跳过本次更换')
+    return None
+
+
+def _find_replacement(task, sample, wanted):
+    """卖出已确认后，限时重读原来的替换商品，连续两帧一致才交付。不更换目标，也不重复出售。"""
+    previous = None
+    frame, hit = sample()
+    frames = shop_frames(task, sample, REPLACEMENT_WAIT_SECONDS)
+    while task.config.get(OPTION) is True:
+        found = None
+        if frame is not None:       # 重连或窗口恢复前后的两帧不能拼在一起
+            found = next((o for o in _all_offers(frame, task, hit) if wanted.matches(o)), None)
+        if found is not None and found.matches(previous) and _near(found.point, previous.point):
+            return frame, found
+        previous = found
+        following = next(frames, None)
+        if following is None:
+            break
+        frame, hit, _ = following
+    return frame, None
+
+
+def _near(point, other):
+    """悬停和缩放会让按钮中心略移，超出这个范围就不是同一个按钮。"""
+    return abs(point[0]-other[0]) <= 8 and abs(point[1]-other[1]) <= 6
+
+
+class OfferChanged(RuntimeError):
+    """移到替换商品上再看，商品、标价、余额或位置和刚才不一样，没有点。"""
 
 
 class RefreshChanged(RuntimeError):
@@ -632,15 +709,24 @@ def _refresh(task, native, journal, sample, check, view):
         previous = None
         same = moved and view.held is not None and None not in view.names
         interrupted, visible = False, False
+        prompt_hits = 0
         for frame, hit, long_enough in shop_frames(task, sample, since=clicked):
             interrupted |= frame is None
             visible = frame is not None and frame.shape[:2] == (1080, 1920) and _shop(frame, hit, task)
             if not visible:
                 previous = None  # 换货时货架会淡出再淡入
                 same = False
+                prompt_hits = 0
                 continue
             if _extra_prompt(frame, task):
-                raise RuntimeError('出现额外确认提示')
+                # 换货已提交，任何提示帧都禁止再判未生效补点；连续多帧确认真弹窗才停止。
+                previous = None
+                same = False
+                prompt_hits += 1
+                if prompt_hits >= PROMPT_CONFIRM_FRAMES:
+                    raise RuntimeError('出现额外确认提示')
+                continue
+            prompt_hits = 0
             # 红色的「-5」可能被读成 5，恰好等于余额。避开左侧红账本，等飘字消失。
             b, g, r = frame[39:94, 339:410, :3].astype('int16').transpose(2, 0, 1)
             clues = None if ((r-g > 35) & (r-b > 35)).any() else _clues(frame, task)
@@ -670,8 +756,8 @@ def _refresh(task, native, journal, sample, check, view):
 
 @_with_samples
 def _buy_one(task, native, lease, journal, read, guard, offer, refusal_baseline,
-             full_baseline=False, levels=None, held=None):
-    """每笔独立记账。成交、明确拒购和没点上分开返回。"""
+             full_baseline=False, levels=None, held=None, *, recheck=False):
+    """每笔独立记账。成交、明确拒购和没点上分开返回。recheck 时落位后再核对一次商品，不符就撤回记录不点。"""
     def check():
         lease.assert_valid()
         guard()
@@ -707,10 +793,24 @@ def _buy_one(task, native, lease, journal, read, guard, offer, refusal_baseline,
             raise RuntimeError('已关闭秘密线索升级')
         _clear_cache()
 
+    def press_guard():
+        input_guard()
+        if not recheck or getattr(native, 'point', None) is None:
+            return
+        frame, hit = sample()
+        if not any(offer.matches(o) and _near(offer.point, o.point) for o in _all_offers(frame, task, hit)):
+            raise OfferChanged
+        input_guard()
+
     extra_scopes = (read.scope,) if isinstance(read, _ShopRead) else ()
     try:
         input_guard()
-        _click_client(native, 'vine_upgrade', offer.point, input_guard, extra_scopes)
+        try:
+            _click_client(native, 'vine_upgrade', offer.point, press_guard, extra_scopes)
+        except OfferChanged:        # 只在按下前抛出
+            if not journal.withdraw_unsent(token):
+                raise RuntimeError('替换商品没有点击，但记录未能撤回') from None
+            return None, {}
         clicked = vine_wait.monotonic()
         moved = _leave_button(task, native, input_guard)
         old = None
@@ -838,7 +938,8 @@ def handle_shop(task, native, lease, journal, read, guard, *, strategy=None, lev
 
     def buy(frame, offer, baseline, *, replacement=False):
         held = stock(frame, task, 'white') if offer.category == 'upgrade' else None
-        result = _buy_one(task, native, lease, journal, read, guard, offer, baseline, False, levels, held)
+        result = _buy_one(task, native, lease, journal, read, guard, offer, baseline, False, levels, held,
+                          recheck=replacement)
         if result[0] is not _MISSED:
             return result
         journal.assert_clear()
@@ -859,7 +960,8 @@ def handle_shop(task, native, lease, journal, read, guard, *, strategy=None, lev
                     return _MISSED, {}
             elif _full_notice(frame, task, offer.category):
                 return _MISSED, {}
-        return _buy_one(task, native, lease, journal, read, guard, offer, baseline, False, levels, held)
+        return _buy_one(task, native, lease, journal, read, guard, offer, baseline, False, levels, held,
+                        recheck=replacement)
 
     retries = getattr(task, 'vine_retry', {}).get('红藤重新识别次数', 3)
     if type(retries) is not int or not 1 <= retries <= 5:
@@ -942,15 +1044,25 @@ def handle_shop(task, native, lease, journal, read, guard, *, strategy=None, lev
                         strategy.stock = wanted.owned-1, wanted.capacity
                         strategy.money=expected_balance=balance
                         on_verified()
-                        frame,hit=sample()
                         wanted=replace(wanted,clues=balance,owned=wanted.owned-1)
-                        found=next((o for o in _all_offers(frame,task,hit) if wanted.matches(o)),None)
+                        frame, found = _find_replacement(task, sample, wanted)
                         if not found:
-                            raise RuntimeError('已核验出售，替换商品变更，未购买')
+                            if task.config.get(OPTION) is True:
+                                info = getattr(task, 'info_set', None)
+                                if callable(info):
+                                    info('红藤商店', '已核验出售，未重新确认替换商品，结束本店购物')
+                            return updated
                         bought, values = buy(frame, found, set(), replacement=True)
-                        if bought is _MISSED:
-                            blocked.add((found.kind, found.slot))
-                            continue
+                        if bought is _MISSED:   # 没点上，再看时商品可能已经换了，不改买别的
+                            info = getattr(task, 'info_set', None)
+                            if callable(info):
+                                info('红藤商店', '已核验出售，替换商品没有点上，没有买，结束本店购物')
+                            return updated
+                        if bought is None:
+                            info = getattr(task, 'info_set', None)
+                            if callable(info):
+                                info('红藤商店', '已核验出售，替换商品在点击前变了，没有买，结束本店购物')
+                            return updated
                         if not bought:
                             raise RuntimeError('已核验出售，未核验替换商品买入')
                         strategy.bought(found)
@@ -965,7 +1077,10 @@ def handle_shop(task, native, lease, journal, read, guard, *, strategy=None, lev
                     continue
             if (task.config.get(REFRESH_OPTION) is True and not seen_offer and refreshes < 2 and frame is not None
                     and strategy is not None and strategy.refresh_rounds()[0]):
-                view = _refresh_view(frame, task, hit)
+                view = _confirm_refresh_view(
+                    task, sample, frame, hit,
+                    has_offer=lambda f, h: _offer(f, task, h, blocked, strategy) is not None,
+                )
 
                 def can_refresh(v):
                     if getattr(strategy, 'policy', None) == '精算最优':

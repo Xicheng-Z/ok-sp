@@ -3,20 +3,24 @@ from time import monotonic
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import QApplication, QWidget, QPushButton
+from PySide6.QtWidgets import QAbstractButton, QApplication, QWidget, QPushButton
 
 from src.daily_flow import consumption_plan as cp
-from src.daily_flow import plain
+from src.daily_flow import plain, reward_budget
+from src.daily_flow.modules import energy_refill
 from src.look import glass
-from src.look.controls import Cast, Roll, CENTER, LEFT, Segments, blend, font, gradient, lines, short, solid, symbol, tone, wide
+from src.look.controls import (
+    Cast, Drawn, Field, Roll, CENTER, LEFT, Segments, blend, font, gradient, lines, short, solid, symbol, tone, wide,
+)
 from src.look.board import SPACE_X, Board, Tile, daily_items
+from src.look.desk_meta import supply_summary
 from src.look.motion import LIGHT, OUT, PAGE, POP, SLIDE, Spring, clock, cut, mix
 
 # 今天会做的多高、还能加的多高、隔多远。窗口矮时收紧，高时舒展，正好铺满一页；再矮才滚动
 TIGHT, LOOSE = (68, 47, 8), (82, 56, 11)
 HEAD, LEAST, MOST = 42, 300, 400    # 下面每组的名字占的高度，一张卡最窄、最宽
 WEEKLY = '自动重案回顾'
-DO = 58     # 「▶」离卡片右边多远；最右边那一格留给「›」
+DO = 82     # 单跑按钮和点击区域一起给「小窗 › / 整页 ›」留位，悬停时不挪动。
 TONES = dict(ok='success', look='warning', now='warning', none='text_secondary')
 
 
@@ -81,6 +85,14 @@ class Item(Tile):
     def full_page(self):
         """平时看得见的超过四条就进整页，四条以内开小窗；打开某一条才跟着出现的不算。"""
         return len(self.settings()) + (self.key == cp.AUTO) > 4
+
+    def open_hint(self) -> str:
+        board = self.owner
+        if board.running or board.desk.sheet or board.held:
+            return ''
+        if board.hovered is self or (board.focus is self and board.hasFocus()):
+            return '整页' if self.full_page() else '小窗'
+        return ''
 
     def wanted(self):
         config = self.owner.task.config
@@ -160,6 +172,15 @@ class Item(Tile):
         x = box.right() + mix(12, 14, m)
         cleared_k = cut(self.owner.triangle.x)
         room = rect.right() - x - mix(42 + (DO + 26 - 42) * cleared_k, 42, m)
+        hint = self.open_hint() if not turn and arrow > .01 else ''
+        if hint:
+            hint_width = wide(hint, 12)
+            p.setFont(font(12))
+            p.setPen(tone('text_secondary'))
+            p.setOpacity(whole * arrow * .85)
+            hint_x = rect.right() - 34 - hint_width
+            p.drawText(QRectF(hint_x, mid - 10, hint_width + 2, 20), LEFT, hint)
+            room = min(room, hint_x - x - 10)
         y = mix(mid - 11, mid - 23, m)
         if self.kind:
             y = mid - 22 - m
@@ -611,6 +632,111 @@ class Today(Board):
         self.sync_actions()
         self.desk.headline()
         self.update()
+
+
+class SupplyHeader(Drawn, QAbstractButton):
+    """整行可点，窄窗下完整摘要仍可通过悬停和读屏查看。"""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setCheckable(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.TabFocus)
+        self.setFixedHeight(36)
+
+    def paintEvent(self, event):
+        with self.start() as p:
+            rect, d = QRectF(self.rect()), self.devicePixelRatioF()
+            if not self.isEnabled():
+                p.setOpacity(.5)
+            if self.underMouse() and self.isEnabled():
+                solid(p, rect, 18, tone('tile'))
+            mid = rect.center().y()
+            symbol(p, 'bolt', tone('text_secondary'), 16, 20, mid, d)
+            p.setFont(font(13, 500))
+            p.setPen(tone('text'))
+            box = rect.adjusted(36, 0, -36, 0)
+            p.drawText(box, LEFT, short(self.text(), 13, 500, box.width()))
+            symbol(p, 'down', tone('text_secondary'), 12, rect.right() - 20, mid, d,
+                   turn=180 if self.isChecked() else 0)
+            self.ring(p, rect, 18)
+
+
+class SupplyField(Field):
+    def __init__(self, bar, key):
+        self.desk = bar.desk
+        name = '历练体力药上限' if key == energy_refill.LIMIT else None
+        super().__init__(bar.task, key, 'line', name=name, parent=bar.panel)
+
+    def _write(self, value):
+        # 直接输入数字时，任务排队导致失焦也会提交；写入前再查一次。
+        if self.desk.locked():
+            self.refresh()
+            return
+        super()._write(value)
+
+
+class SupplyBar(QWidget):
+    """方案下方的日常设置，展开后让清单往下移，仍由清单自己滚动。"""
+
+    def __init__(self, desk, task):
+        super().__init__(desk.right)
+        self.desk, self.task = desk, task
+        self.header = SupplyHeader(self)
+        self.header.clicked.connect(self.toggle)
+        self.panel = QWidget(self)
+        self.panel.hide()
+        self.fields = {}
+
+    def toggle(self):
+        self.desk.stage.stop()
+        self.desk.close_sheet(True)
+        self.desk.arrange()
+
+    def edited(self, key):
+        self.desk.edited(self)
+
+    def place(self, x, y, width):
+        config = self.task.config
+        text = supply_summary(config)
+        if text != self.header.text():
+            self.header.setText(text)
+            self.header.setAccessibleName(text)
+            self.header.setToolTip(text)
+        self.setEnabled(not self.desk.locked())
+        if not self.isEnabled():
+            self.header.setChecked(False)
+        self.header.resize(width, self.header.height())
+        height = self.header.height()
+        if self.header.isChecked():
+            if not self.fields:
+                for key in (reward_budget.ENABLED, energy_refill.LIMIT, *reward_budget.MAXIMUM):
+                    field = SupplyField(self, key)
+                    field.changed.connect(self.edited)
+                    self.fields[key] = field
+            columns = 2 if width >= 520 else 1
+            cell = (width - 16) // columns
+            count = 0
+            for key, field in self.fields.items():
+                visible = key not in reward_budget.MAXIMUM or config[reward_budget.ENABLED] is True
+                field.setVisible(visible)
+                if visible:
+                    field.refresh()
+                    row, column = divmod(count, columns)
+                    field.setGeometry(column * cell, row * 44, cell, 44)
+                    count += 1
+            rows = (count + columns - 1) // columns
+            self.panel.setGeometry(8, height, width - 16, rows * 44)
+            height += self.panel.height() + 6
+        self.panel.setVisible(self.header.isChecked())
+        self.setGeometry(x, y, width, height)
+
+    def paintEvent(self, event):
+        with QPainter(self) as p:
+            p.setRenderHint(QPainter.Antialiasing)
+            rect = QRectF(self.rect())
+            p.setClipPath(glass.shape(rect, 18))
+            glass.plate(p, rect, 'card', self.devicePixelRatioF(), radius=18)
 
 
 class PlanButton(QPushButton):

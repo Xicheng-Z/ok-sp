@@ -1,4 +1,4 @@
-"""最后一轮退房后，按大厅红点领取两项免费奖励。"""
+"""在大厅核对每周报酬，按红点领取旅馆免费奖励。"""
 import re
 
 import cv2
@@ -17,6 +17,7 @@ CORNER = (1845, 61)
 CLOSE_WEEKLY = '关闭每周报酬', CORNER  # 每周第一次进大厅会自己弹出来
 ENTRIES = {WEEKLY: (130, 315), POINTS: (110, 420)}
 HEADER = (100, 29, 297, 98)
+WEEKLY_PROGRESS = (78, 331, 195, 358)  # 1080p 大厅左侧，每周报酬标题下方的数字
 
 
 def _button(frame):
@@ -55,10 +56,34 @@ def is_lobby(frame, task):
             and (hotel_entry.entry_action(frame, task, None) or [None])[0] in hotel_entry.OPEN_LEVEL)
 
 
-def lobby(frame, task):
+def weekly_reward_progress(frame, task) -> tuple[int, int] | None:
+    """只认大厅里完整的当前值和目标值，缺字不补。"""
+    match = re.fullmatch(r'([0-9]+)/([1-9][0-9]*)', _text(frame, task, WEEKLY_PROGRESS) or '')
+    if match:
+        return int(match[1]), int(match[2])
+
+
+def weekly_reward_has_red_dot(frame) -> bool | None:
+    """1080p 大厅的每周报酬红点。红色残缺时返回 None。"""
+    return _dot(frame, 177, 290)
+
+
+def full_weekly_reward(frame, task) -> tuple[int, int, bool] | None:
+    """供开局前连续两帧核对，只有进度已满且红点状态明确才返回读数。"""
+    progress = weekly_reward_progress(frame, task)
+    if not progress or progress[1] < 500 or progress[0] < progress[1] or not is_lobby(frame, task):
+        return None
+    dot = weekly_reward_has_red_dot(frame)
+    if dot is not None:
+        return *progress, dot
+
+
+def lobby(frame, task, *, weekly_only=False):
     if not is_lobby(frame, task):
         return None
-    dots = {WEEKLY: _dot(frame, 177, 290), POINTS: _dot(frame, 137, 395)}
+    dots = {WEEKLY: weekly_reward_has_red_dot(frame)}
+    if not weekly_only:
+        dots[POINTS] = _dot(frame, 137, 395)
     return dots if None not in dots.values() else None
 
 
@@ -138,7 +163,7 @@ class _Changed(Exception):
     """光标落位时页面或目标变化，停止输入。"""
 
 
-def collect(task, native, journal, read, guard):
+def collect(task, native, journal, read, guard, *, weekly_only=False):
     def wait(test, seconds=3):
         until = monotonic() + seconds
         for _ in range(16 if seconds <= 3 else 32):
@@ -163,8 +188,11 @@ def collect(task, native, journal, read, guard):
         click_recorded(native, 'hotel_' + label, point, check, pending)
         task.sleep(.35)
 
+    def read_dots(frame):
+        return lobby(frame, task, weekly_only=weekly_only)
+
     def at_lobby(frame):
-        return lobby(frame, task) is not None
+        return read_dots(frame) is not None
 
     def wait_lobby():
         previous = None
@@ -172,7 +200,7 @@ def collect(task, native, journal, read, guard):
 
         def stable(frame):
             nonlocal previous, seen
-            dots = lobby(frame, task)
+            dots = read_dots(frame)
             if dots is not None:
                 seen = True
                 if (dots, recoveries()) == previous:
@@ -186,13 +214,13 @@ def collect(task, native, journal, read, guard):
         return frame
 
     def at_level(frame):
-        return _difficulty(frame, task)
+        return not weekly_only and _difficulty(frame, task)
 
     def claim(kind, record):
         name = HOTEL_FREE[kind]
 
         def entry(frame):
-            return ((lobby(frame, task) or {}).get(kind)
+            return ((read_dots(frame) or {}).get(kind)
                     and (kind == WEEKLY or re.fullmatch(r'Lv\.?[0-9]+', _text(frame, task, (69, 385, 185, 436)))))
 
         def opened(frame):
@@ -227,7 +255,7 @@ def collect(task, native, journal, read, guard):
             if opened(frame):
                 ready, done, _ = rewards(frame, kind)
                 return not ready and point in done
-            return (lobby(frame, task) or {}).get(kind) is False
+            return (read_dots(frame) or {}).get(kind) is False
 
         for seen in range(5):
             frame = wait(lambda f: received(f, task) or (seen and claimed(f)))
@@ -251,9 +279,10 @@ def collect(task, native, journal, read, guard):
             frame = wait_lobby()
             if frame is None:
                 return '，'.join(notes + ['未领免费奖励'])
-        for kind, name in HOTEL_FREE.items():
-            if not lobby(frame, task)[kind]:
+        for kind in (WEEKLY,) if weekly_only else HOTEL_FREE:
+            if not read_dots(frame)[kind]:
                 continue
+            name = HOTEL_FREE[kind]
             record = journal.for_module(kind)
             if record.has_pending():
                 notes.append(name + '存在未确认操作，已跳过')

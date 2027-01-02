@@ -36,7 +36,7 @@ def _texts(banner='点击此处可以观察竞秘者', prompt='点击任意处�
     return lambda frame, task, box: mapping.get(box, '')
 
 
-def _simulate_vine(views, *, clock=None):
+def _simulate_vine(views, *, clock=None, clicked=None):
     window = NS(hwnd=5)
     native = NS(hwnd_window=window, target=5, size=(1920, 1080), check=Mock(),
                 point=None, activity_keys=Mock())
@@ -57,6 +57,8 @@ def _simulate_vine(views, *, clock=None):
             guard()
         finally:
             native.point = None
+        if clicked is not None:
+            clicked.append((key, point))
 
     native.click_client = Mock(side_effect=click_client)
     config = {'总超时（秒）': 120, '末关额外次数': 0, '当前关为末关': False, '通关后进入下一关': False}
@@ -217,10 +219,12 @@ class VineObserveTutorialTests(unittest.TestCase):
 
     def test_pre_click_recheck_aborts_if_tutorial_disappears(self):
         guide = self._guide(_banner_frame())
-        # 前两帧稳定，落位复核帧已切走：中止点击。
-        views = [guide, guide, {'page': 'unknown'}]
-        with self.assertRaisesRegex(RuntimeError, '红藤点击前复核未通过'):
-            _simulate_vine(views)
+        # 前两帧稳定，落位复核帧已切走：本次不点，之后也不再出现，等到超时停下。
+        clock, clicked = NS(now=0.0), []
+        with patch('src.daily_flow.activities.monotonic', side_effect=lambda: clock.now):
+            _, status = _simulate_vine([guide, guide]+[{'page': 'unknown'}]*900, clock=clock, clicked=clicked)
+        self.assertEqual(clicked, [])
+        self.assertIn('未确认活动画面', status)
 
 
 if __name__ == '__main__':

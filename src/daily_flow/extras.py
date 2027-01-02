@@ -19,6 +19,7 @@ DESCRIPTIONS = {key: '按日常清单中的顺序运行，用它自己的设置�
 STATUS = {Kind.VERIFIED: ModuleStatus.COMPLETED, Kind.FINISHED: ModuleStatus.COMPLETED,
           Kind.PARTIAL: ModuleStatus.PARTIAL, Kind.NOT_RUN: ModuleStatus.SKIPPED_NO_WORK,
           Kind.SUBMITTED: ModuleStatus.UNCERTAIN, Kind.UNCLEAR: ModuleStatus.UNCERTAIN}
+HOTEL_UNFINISHED = ('旅馆战斗失败，未终止结算或重新挑战', '住宿中止，不视为通关，未退出或重新挑战')
 
 
 def chosen(config):
@@ -46,16 +47,21 @@ class Schedule:
 
 def task_of(daily, key):
     """已经登记的那个任务，用户的设置就在它上面。"""
-    return next((task for task in getattr(daily.executor, 'onetime_tasks', None) or ()
+    return next((task for task in getattr(getattr(daily, 'executor', None), 'onetime_tasks', None) or ()
                  if type(task).__name__ == TASKS[key]), None)
 
 
-def go_home(daily, leave=True):
+def go_home(daily, leave=True, *, skip_coffee=False):
     from src.daily_flow.modules.go_home import HomeRun
     journal = getattr(daily, 'checkpoint_journal', None) or ActionJournal()
     with acquire_window_lease() as lease:
         with task_input(daily) as native:
-            HomeRun(daily, native, lease, journal, leave).run()
+            HomeRun(daily, native, lease, journal, leave, skip_coffee=skip_coffee).run()
+
+
+def hotel_unfinished(ended):
+    """旅馆战败或住宿中止。没有待领的奖励，可以点「退出」离开结算页。原因前面可能补了「未找到宝箱」。"""
+    return ended is not None and ended.kind is Kind.FINISHED and ended.reason.endswith(HOTEL_UNFINISHED)
 
 
 def result(key, status, note):
@@ -78,7 +84,7 @@ def run_one(daily, key, *, task=None):
         task = task_of(daily, key)
     if task is None:
         return result(key, ModuleStatus.NOT_IMPLEMENTED, '没有找到这个任务'), True
-    task.outcome, task.within = None, daily
+    task.outcome, task.within, task.coffee_played = None, daily, False
     try:
         task.run()
     except Exception as error:
@@ -91,7 +97,12 @@ def run_one(daily, key, *, task=None):
     ended = task.outcome
     if ended is None:
         return result(key, ModuleStatus.FAILED, '没有得到结果'), False
-    status = ModuleStatus.UNCERTAIN if ended.pending else STATUS.get(ended.kind, ModuleStatus.FAILED)
+    if ended.pending:
+        status = ModuleStatus.UNCERTAIN
+    elif hotel_unfinished(ended):
+        status = ModuleStatus.FAILED
+    else:
+        status = STATUS.get(ended.kind, ModuleStatus.FAILED)
     onward = status is not ModuleStatus.UNCERTAIN and ended.kind not in (Kind.TAKEOVER, Kind.FOCUS)
     return result(key, status, redact(ended.reason, 80) if ended.quiet else ended.brief()), onward
 
@@ -128,7 +139,17 @@ def run(daily, report, keys, *, on_progress=None, active_locks=None, expired=Non
 
     def back(when):
         try:
-            go_home(daily, quiet and not locks)
+            shop = task_of(daily, '咖啡工坊') if found is not None and found.module_id == 'extra_coffee' else None
+            # 本轮见过制作画面，停着的才是本轮的结算。没开始、没认出入口时，可能是上次遗留的。
+            leave, coffee = quiet and not locks, getattr(shop, 'coffee_played', False) is True
+            if coffee and found.status is not ModuleStatus.UNCERTAIN and getattr(shop, 'will_claim', None) is False:
+                # 设了不领奖就没有奖励可丢：咖啡没正常结束、别的项目待核，都不耽误离开结算页接着做后面的。
+                leave = True
+            # 首通页只有本轮刚打完的咖啡能点「跳过」，不碰启动前遗留的结算。
+            if leave and coffee:
+                go_home(daily, skip_coffee=True)
+            else:
+                go_home(daily, leave)
             if between and found is not None:
                 found.returned_home = True
             return ''
@@ -202,7 +223,9 @@ def run(daily, report, keys, *, on_progress=None, active_locks=None, expired=Non
                         found.status, found.returned_home = ModuleStatus.PARTIAL, True
                         found.note += '；已安全返回，本轮不再重复。'
                         onward = True
-        quiet = found.status is ModuleStatus.COMPLETED
+        # 旅馆没打过只算这一项失败，退出结算页，后面的照常做。
+        quiet = (found.status is ModuleStatus.COMPLETED
+                 or onward and hotel_unfinished(getattr(task_of(daily, key), 'outcome', None)))
         daily_order.finish(daily)
         _notify('extra_done')
         if not onward or INTERRUPTIONS.hard_stop or INTERRUPTIONS.blocked:

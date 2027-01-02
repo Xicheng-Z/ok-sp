@@ -28,6 +28,68 @@ class HotelSpecialTests(TestCase):
                 self.assertIn(expected, self.detect({region: (word,)}))
                 self.assertIn(expected, self.detect({region: (word[:2], word[2:])}))
 
+    def test_event_gift_shop_dialogue(self):
+        speaker = '礼品商店服务员'
+        line = '为了跟上年轻人的潮流，希尔伯特礼品商店最近也在尝试更加新颖的销售方式。'
+        self.assertTrue(special._safe_dialogue_line(speaker, line))
+
+    def test_event_gift_shop_purchase_dialogue(self):
+        for line in ('您想购买哪一种？', '您想购买盲盒吗？'):
+            with self.subTest(line=line):
+                self.assertTrue(special._safe_dialogue_line('礼品商店服务员', line))
+
+    def test_gift_shop_speaker_does_not_override_shop_or_fee_text(self):
+        for line in ('商店', '礼品商店', '补给商店', '购买确认', '确认购买盲盒', '立即购买',
+                     '购买盲盒需要支付硬币', '支付10', '盲盒10硬币', '盲盒10金币', '扣费确认'):
+            with self.subTest(line=line):
+                self.assertFalse(special._safe_dialogue_line('礼品商店服务员', line))
+
+    @patch.object(special, '_read_event_options', return_value=[])
+    def test_gift_shop_dialogue_requires_matching_room_and_no_shop_or_popup(self, _options):
+        crops = {
+            (36, 88, 213, 185): ('3/12', '进度'),
+            special.EVENT_DIALOGUE_SPEAKER: ('礼品商店服务员',),
+            special.EVENT_DIALOGUE_LINE: ('您想购买盲盒吗？',),
+        }
+        with patch.object(special, '_read', side_effect=lambda _f, _t, *r: crops.get(r, ())):
+            self.assertEqual(special.phone_dialogue(self.frame, self.task, (3, 12)),
+                             ('事件对白·推进(礼品商店服务员)', special.EVENT_DIALOGUE_ADVANCE))
+            self.assertIsNone(special.phone_dialogue(self.frame, self.task, (2, 12)))
+            for region, text in (
+                (special.EVENT_DIALOGUE_SPEAKER, '礼品商店'),
+                (special.ROOM_TITLE, '商店'),
+                (special.ROOM_TITLE, '补给商店'),
+                (special.ROOM_TITLE, '礼品商店'),
+                (special.MODAL_TITLE, '购买确认'),
+                (special.MODAL_TITLE, '扣费确认'),
+            ):
+                with self.subTest(text=text, region=region), patch.dict(crops, {region: (text,)}):
+                    self.assertIsNone(special.phone_dialogue(self.frame, self.task, (3, 12), begun=True))
+
+    @patch.object(special, '_read_event_options', return_value=[])
+    def test_coin_event_dialogue_still_advances(self, _options):
+        for speaker, line in (
+            ('神秘商客', '只要你能猜对硬币藏在我的哪只手里，我就会送你一样东西。'),
+            ('希尔伯特旅馆', '你没能猜到硬币的去向，遗憾落败。'),
+        ):
+            crops = {
+                (36, 88, 213, 185): ('3/12', '进度'),
+                special.EVENT_DIALOGUE_SPEAKER: (speaker,),
+                special.EVENT_DIALOGUE_LINE: (line,),
+            }
+            with self.subTest(line=line), \
+                    patch.object(special, '_read', side_effect=lambda _f, _t, *r, crops=crops: crops.get(r, ())):
+                self.assertEqual(special.phone_dialogue(self.frame, self.task, (3, 12)),
+                                 (f'事件对白·推进({speaker})', special.EVENT_DIALOGUE_ADVANCE))
+
+    def test_event_dialogue_rejects_ui_titles(self):
+        for title in (
+            '商店', '补给商店', '住宿激励', '客房寻珍', '纪念品选择', '礼宾卡选择', '催化剂选择',
+            '礼品商店', '礼品商店服务员甲', '其他商店', '补给商店礼品商店服务员', '礼品商店服务员住宿激励',
+        ):
+            with self.subTest(title=title):
+                self.assertFalse(special._safe_dialogue_line(title, '您想购买盲盒吗？'))
+
     def test_shop_requires_title_and_purchase_in_independent_regions(self):
         crops = {special.ROOM_TITLE: ('商店',)}
         self.assertIsNone(self.detect(crops))
@@ -478,3 +540,33 @@ class FreeSouvenirTests(TestCase):
         self.assertEqual(special.stop_reason(modal_frame(), self.task), special.MODALS['客房寻珍'])
         self.assertIsNone(special.tutorial_stop(modal_frame().astype(np.float32), self.task))
         self.assertIsNone(special.tutorial_stop(('fake', None, None), self.task))
+
+    def test_confirm_settlement_requires_three_consecutive_frames(self):
+        from src.daily_flow.window_retry import INTERRUPTIONS
+        self.addCleanup(INTERRUPTIONS.clear)
+        box = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        box[731:796, 970:1300] = 230
+        plain = np.full((1080, 1920, 3), 200, dtype=np.uint8)
+        self.labels.clear()
+        self.labels[special.MODAL_TITLE] = ('客房寻珍',)
+
+        for false_frames in (1, 2):
+            with self.subTest(false_frames=false_frames):
+                INTERRUPTIONS.clear()
+                rest = iter([box]*(false_frames - 1) + [plain])
+                sleeps = []
+                frame, rechecked = special.confirm_settlement(
+                    box, self.task, lambda: next(rest), sleep=sleeps.append)
+                self.assertIs(frame, plain)
+                self.assertTrue(rechecked)
+                self.assertEqual(len(sleeps), false_frames)
+                self.assertIsNone(INTERRUPTIONS.hard_stop)
+
+        with self.subTest('连续三帧确认硬停'):
+            INTERRUPTIONS.clear()
+            rest = iter([box, box])
+            sleeps = []
+            with self.assertRaisesRegex(RuntimeError, special.MODALS['客房寻珍']):
+                special.confirm_settlement(box, self.task, lambda: next(rest), sleep=sleeps.append)
+            self.assertEqual(len(sleeps), 2)
+            self.assertEqual(INTERRUPTIONS.hard_stop, special.MODALS['客房寻珍'])

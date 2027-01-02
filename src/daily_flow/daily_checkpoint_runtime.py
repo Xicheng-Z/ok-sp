@@ -52,7 +52,7 @@ SPENDING_DIGEST_OPTION_KEYS = (
 
 # 已选追加玩法中影响消费、领奖、印章与倍率的按模块白名单键（未勾选玩法的设置不纳入本轮摘要）
 EXTRA_SPENDING_KEYS_BY_MODULE: dict[str, tuple[str, ...]] = {
-    'extra_hotel': ('刷取次数', '自动领取宝箱奖励', '领奖倍率', '四层速刷', '自动点会员特权'),
+    'extra_hotel': ('刷取次数', '自动领取宝箱奖励', '领奖倍率', '精力不足双倍时改领单倍', '四层速刷', '自动点会员特权'),
     'extra_coffee': ('领取次数',),
     'extra_idle': ('消耗模式', '部分领取次数'),
     'extra_vine': ('领取次数',),

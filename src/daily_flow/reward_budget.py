@@ -124,6 +124,16 @@ class ResourceBudget:
         return self._balance
 
     @property
+    def settled_balance(self):
+        """最近一笔核验后的余额。没有扣后实读时，用扣前核实的余额减去已核验的费用。
+
+        只用来判断值不值得再开一局，不能当作余额读数去消费。没有记录或还在等核验时为 None。"""
+        if self.pending or not self._entries:
+            return None
+        cost, before, after = self._entries[next(reversed(self._entries))]
+        return before - cost if after == 'verified_charge' else after
+
+    @property
     def spent(self):
         return self._spent
 

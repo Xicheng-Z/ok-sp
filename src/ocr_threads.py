@@ -1,4 +1,4 @@
-"""ok-script 3.0.26 不转发线程参数，onnxocr-ppocrv6 0.0.1 又在模型内部创建 Core。"""
+"""ok-script 3.0.26 不转发线程和精度参数，onnxocr-ppocrv6 0.0.1 又在模型内部创建 Core。"""
 import logging
 import os
 import sys
@@ -25,10 +25,10 @@ def install():
                 config = kwargs.get('config')
                 if (not args and kwargs.keys() == {'model', 'device_name', 'config'}
                         and kwargs['device_name'] == 'CPU' and isinstance(config, dict)
-                        and 'INFERENCE_NUM_THREADS' not in config
                         and sys._getframe(1).f_globals.get('__name__') == 'onnxocr.predict_base'):
                     threads = max(1, min(4, (os.cpu_count() or 1) // 2))
-                    limited = dict(config, INFERENCE_NUM_THREADS=threads)
+                    # 调用方已指定的线程和精度不改。不指定精度时，支持 bf16 的处理器会改用 bf16。至强 8573C 上会偶发非法指令，整个程序退出。
+                    limited = {'INFERENCE_NUM_THREADS': threads, 'INFERENCE_PRECISION_HINT': 'f32', **config}
                     return original(self, **dict(kwargs, config=limited))
             except Exception:
                 logger.debug('OCR 线程限制不可用，按原配置编译', exc_info=True)

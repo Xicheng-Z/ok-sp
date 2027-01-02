@@ -214,7 +214,9 @@ class EstateModule:
             actions=cycle.actions,
             verified_actions=cycle.verified_actions,
             returned_home=flow.home,
-            navigation_only=not cycle.pending and not cycle.mutating_actions and not cycle.error,
+            navigation_only=(not cycle.pending and not cycle.mutating_actions
+                             and (not cycle.error or cycle.presend_rejected)
+                             and INTERRUPTIONS.blocked is None and INTERRUPTIONS.hard_stop is None),
             returned_page=ESTATE if getattr(flow, 'stayed', False) else '',
             note=note,
         )

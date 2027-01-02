@@ -1,7 +1,6 @@
 """采集路线的传送点书签。只点已展开在视野里的地图，不以同图标或固定屏幕位置代替识别。"""
 from base64 import b64decode, b64encode
 from math import dist
-from time import monotonic
 
 import cv2
 import numpy as np
@@ -10,6 +9,7 @@ from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.modules import map_travel, street_ui, street_vision
 from src.daily_flow.ocr import read
+from src.daily_flow.reconnect import monotonic, recoveries
 from src.resolution import supported_size
 
 
@@ -17,6 +17,8 @@ from src.resolution import supported_size
 W, H = 240, 200
 AREA = (90, 140, 1770, 980)
 F7 = 0x76
+RECHECK_SECONDS = 2.5   # 点之前的复核最多用这么久，从取第一张画面算起，不含断线
+SHIFT_PX = 4            # 同一个按钮在两张画面里最多差几像素
 
 
 def _crop(frame, point):
@@ -107,6 +109,31 @@ def _detail(frame, task):
         return title, button[1]
 
 
+def _same_detail(first, second):
+    return bool(first and second and first[0] == second[0] and dist(first[1], second[1]) <= SHIFT_PX)
+
+
+def still(page, task, same):
+    """点之前的最后一眼。same 返回 True 对得上，False 读出来不一样，None 没认清。
+
+    第一眼就对上直接放行。否则先不点，限时接着看，连着两张都对上才放行。连着两张都不一样说明真的变了，不再等。
+    认出是别的页面时，由 same 直接报错。第一张就耗时过久也不放行，坐标可能已经过期。"""
+    until = monotonic() + RECHECK_SECONDS
+    first, last = True, None
+    epoch = recoveries()
+    while True:
+        seen = same(page.frame())
+        if monotonic() >= until:
+            return False        # 取帧太慢，过了时限才看到的不算
+        if epoch != recoveries():
+            epoch = recoveries()
+            seen = last = None  # 断线前后的画面不能算连着两张，取两张之间断过也一样
+        if seen is not None and (seen == last or seen and first):
+            return seen
+        first, last = False, seen
+        task.sleep(.1)
+
+
 class _Map:
     def __init__(self, task, native, lease):
         self.task, self.native, self.lease = task, native, lease
@@ -133,9 +160,14 @@ class _Map:
         return not map_travel.panel_open(frame) and street_ui.ready(frame, self.task, None)
 
     def select(self, point, check):
+        """check 与 still 的 same 相同：True 位置没变，False 变了，None 没认清。"""
+        def same(frame):
+            if map_travel.panel_open(frame):
+                raise RuntimeError('地图位置变化，停止点击。')
+            return check(frame) if self.ready(frame) else None
+
         def guard():
-            frame = self.frame()
-            if not self.ready(frame) or not check(frame):
+            if not still(self, self.task, same):
                 raise RuntimeError('地图位置变化，停止点击。')
             self.guard()
         self.native.click_client('gather_pin', point, guard)
@@ -146,7 +178,7 @@ class _Map:
         self.task.sleep(.5)
         while monotonic() < end:
             value = _detail(self.frame(), self.task)
-            if value and value == prior:
+            if _same_detail(value, prior):
                 return value
             prior = value
             self.task.sleep(.15)
@@ -182,7 +214,8 @@ def bind(task, native, lease, note):
     located = finder.find(frame)
     if located is None or dist(located, point) > 4:
         raise RuntimeError('图钉周围地图无法唯一定位，请调整缩放再标记。')
-    title, _ = page.open(point, lambda f: finder.still(_crop(f, point)))
+    # 周围地形对不上时，分不清是没认清还是地图挪了，都接着看。
+    title, _ = page.open(point, lambda f: finder.still(_crop(f, point)) or None)
     return {'title': title, 'preview': _preview(frame, point), 'tile': b64encode(tile.tobytes()).decode('ascii')}
 
 
@@ -208,7 +241,7 @@ def travel(task, native, lease, note, mark):
 
     def same_map(frame):
         found = finder.find(frame)
-        return found is not None and dist(found, point) <= 4
+        return None if found is None else dist(found, point) <= 4
 
     title, target = page.open(point, same_map)
     if title != mark['title']:
@@ -220,8 +253,16 @@ def travel(task, native, lease, note, mark):
 def depart(page, task, native, title, target, note):
     """已核对入口后，只接受同一标题、同一位置的直接快速移动。"""
 
+    def same(frame):
+        if map_travel.confirm_button(frame):
+            raise RuntimeError('地点或按钮变化，已取消传送。')
+        live = _detail(frame, task)
+        if live is None or live[0] != title:
+            return None     # 名字可能漏读一个字，接着看。真换了地点就一直对不上，到时限照样停
+        return _same_detail(live, (title, target))
+
     def guard():
-        if _detail(page.frame(), task) != (title, target):
+        if not still(page, task, same):
             raise RuntimeError('地点或按钮变化，已取消传送。')
         page.guard()
 

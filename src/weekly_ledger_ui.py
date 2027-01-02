@@ -7,27 +7,27 @@
 from src.daily_flow.modules.weekly_review import LEDGER_UI_KEY, WeeklyLedger
 
 
-def ledger_buttons():
+def ledger_buttons(task=None):
     return [
-        {'text': '查看', 'callback': lambda *_: show_ledger()},
-        {'text': '清除本周缓存', 'callback': lambda *_: clear_ledger()},
+        {'text': '查看', 'callback': lambda *_: show_ledger(task)},
+        {'text': '清除本周缓存', 'callback': lambda *_: clear_ledger(task)},
     ]
 
 
-def show_ledger():
+def show_ledger(task=None):
     from PySide6.QtWidgets import QMessageBox
 
     try:
-        text = WeeklyLedger().describe()
+        text = WeeklyLedger(owner=getattr(task, '_weekly_owner', '')).describe()
     except Exception as error:
         text = f'无法读取重案回顾耗尽记录：{error}'
     QMessageBox.information(None, LEDGER_UI_KEY, text)
 
 
-def clear_ledger():
+def clear_ledger(task=None):
     from PySide6.QtWidgets import QMessageBox
 
-    ledger = WeeklyLedger()
+    ledger = WeeklyLedger(owner=getattr(task, '_weekly_owner', ''))
     try:
         text = ledger.describe()
     except Exception as error:

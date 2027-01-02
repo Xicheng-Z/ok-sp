@@ -28,8 +28,8 @@
 - `src/daily_flow/extras.py` 安排日常结束后追加的任务，复用各自的运行入口。设置和消费授权仍归对应任务。
 - `src/daily_flow/contracts.py` 是公共协议：`EvidenceLevel`（只有 `AUTO_EVIDENCE` 中的等级允许自动输入）、`ModuleStatus`、`DailyModule`、`ModuleResult`。改这里属于公共接口变动。
 - `src/daily_flow/actions.py`：输入网关与窗口租约（任务互斥）。
-- `src/daily_flow/journal.py`：领取前的待核记录（`configs/daily-pending.json`，旧版地产为 `configs/estate-pending.txt`）。结果不明时保留，任何模块都不得自动清除。
-- `src/daily_flow/journal_parse.py`：待核记录的只读解析（从已读出的字节解析字段、校验时间和格式）。纯函数，不读写文件；`journal.py` 继续导出原名。
+- `src/daily_flow/journal.py`：一轮任务共享的内存回执，领取前登记，结果不明时本轮不重发。每次启动都是新的，不读写文件。
+- `src/daily_flow/journal_parse.py`：操作标识和开箱进度共用的字段约束；`journal.py` 继续导出原名。
 - `src/daily_flow/template_match.py`、`ocr.py`、`frame_gate.py`：模板匹配、OCR 与画面确认的公共实现，功能模块复用，不重复封装。
 - `src/daily_flow/modules/`：各功能模块，按前缀分组（`training_*` 历练，`coffee_*` 咖啡工坊，`vine_*` 红藤秘弈，`hotel_*` 希尔伯特旅馆，以及 `signin`、`mail`、`roam`、`detective`、`estate` 等）。
 - `tests/test_architecture_interfaces.py` 检查模块间共用的接口。

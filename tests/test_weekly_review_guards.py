@@ -69,6 +69,7 @@ class WeeklyPlanAuthorizationTests(WeeklyClaimTests):
         self.d0, self.d1 = wr.DUNGEONS[:2]
 
     def setUpPlan(self, *, weekly_only=False):
+        self.game.remaining = wr.WEEKLY_MAX_COUNT  # 从满次数开战，才能验证战后撤销授权。
         self.task.weekly_only = weekly_only
         self.task.config.update({
             '自动重案回顾': True,

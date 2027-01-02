@@ -203,9 +203,10 @@ def _timed_objective(frame, hit, swords=None):
 
 def training_visible(frame, hit):
     """历练入口和战斗循环共享同一套限时目标条件。"""
-    return bool(hit('combat_clock', 870, 140, 999, 214, threshold=.74)
-                and _timed_objective(frame, hit)
-                and (hit('combat_e_key', 1740, 870, 1855, 928, threshold=.71) or fight_icon.e_key(frame)))
+    return bool(_ambiguous_none(lambda: (
+        hit('combat_clock', 870, 140, 999, 214, threshold=.74)
+        and _timed_objective(frame, hit)
+        and (hit('combat_e_key', 1740, 870, 1855, 928, threshold=.71) or fight_icon.e_key(frame)))))
 
 
 # 目标行在泛红或过亮的背景上会低于正常门槛，字仍在原位（#168）。只在下列条件全部成立时，
@@ -218,16 +219,27 @@ DIM_OBJECTIVE = .60    # 目标行匹配分由正常的 0.78 放宽到 0.60；�
 # 10/10 中间也含有「0/1」字样，所以只在本场曾清楚读到 0/1 后，按目标行的实际位置比较；其他总数不衔接。
 DIM_ACTIVE = .45
 DIM_MARGIN = .12
-# unique_hit 读不清时的两种报错。只为衔接而做的读取遇到它们时放弃衔接，不能让本来会继续的战斗停止。
-UNREADABLE = ('视觉目标存在多个匹配', '无效视觉模板')
+# unique_hit 读不清时的两种报错。单帧多匹配按画面未确认处理，模板损坏仍照常中止（仅衔接项忽略）。
+AMBIGUOUS = '视觉目标存在多个匹配'
+UNREADABLE = (AMBIGUOUS, '无效视觉模板')
 
 
-def _readable(read):
+def _ambiguous_none(read):
+    """单帧模板多匹配时返回 None；模板损坏及其他错误照常抛出。"""
+    try:
+        return read()
+    except RuntimeError as error:
+        if str(error) != AMBIGUOUS:
+            raise
+        return None
+
+
+def _readable(read, *, ignored=UNREADABLE):
     """读不清时返回 None；其他错误照常抛出。"""
     try:
         return read()
     except RuntimeError as error:
-        if str(error) not in UNREADABLE:
+        if str(error) not in ignored:
             raise
         return None
 
@@ -297,11 +309,22 @@ class Player:
             return None
         return dict(state, ultimate_ready=False, skill_ready=False, ultimate_dim=False, skill_dim=False)
 
+    def _unknown(self, reason):
+        self.reject = reason
+        return dict(page='unknown', label='未确认限时战斗', ultimate_ready=False,
+                    skill_ready=False, parry=False, dodge=False, ambiguous=True)
+
     def step(self, frame, task, hit, now=None):
         """now 为本帧时间，只有战斗循环和战斗回放提供；不提供时不衔接，每帧都须完整证据。"""
         self.reject, self.clock = '', False
         if now is None:
-            return self._read(frame, task, hit, None)
+            try:
+                return self._read(frame, task, hit, None)
+            except RuntimeError as error:
+                if str(error) != AMBIGUOUS:
+                    raise
+                self.clock = False
+                return self._unknown('多处匹配')
         again = self._second_look(frame, task, hit, now)
         if again:
             self.last_step, self.clock = now, again['timed']
@@ -312,12 +335,20 @@ class Player:
         recent = self.confirmed if self.confirmed and now - self.confirmed[0] <= BRIDGE_SECONDS else None
         bridge = recent[1] if recent and recent[2] and self.single else None
         self.bridging = False
+        ambiguous = False
         try:
             state = self._read(frame, task, hit, bridge)
         except RuntimeError as error:
-            if not self.bridging or str(error) not in UNREADABLE:
+            state = None
+            if self.bridging and str(error) == '无效视觉模板':
+                # 不衔接时目标行读不清即为未确认，不再读后面的项目
+                state = _ambiguous_none(lambda: self._read(frame, task, hit, None))
+            elif str(error) != AMBIGUOUS:
                 raise
-            state = self._read(frame, task, hit, None)  # 不衔接时目标行读不清即为未确认，不再读后面的项目
+            if state is None:
+                ambiguous = True
+                self.clock = False
+                state = self._unknown('多处匹配')
         if not self.clock:
             self.confirmed = None  # 倒计时消失：演出、结算、暂停菜单或战斗结束，须重新确认两次
         elif state['page'] == 'combat' and not state.get('bridged'):
@@ -326,7 +357,7 @@ class Player:
             self.single = self.single or bool(_readable(lambda: any(
                 hit('combat_'+key, 200, 243, 291, 298, threshold=.89) for key in SINGLE_MARKS[:2])))
         if state['page'] == 'unknown':
-            seen, local = self._sighted(task, hit)
+            seen, local = (None, None) if ambiguous else self._sighted(task, hit)
             state.update(clock=self.clock, sighted=seen or (), local_prompt=local,
                          prompts_valid=seen is not None and local is not None)
         elif state['page'] == 'combat' and state['parry'] != state['dodge'] and not state.get('bridged'):
@@ -336,8 +367,10 @@ class Player:
     @staticmethod
     def _dim_objective(hit):
         score = getattr(hit, 'score', None)
+        # 目标行出现多个匹配不能当成单纯漏字，否则发送线程仍会沿用上一帧的计划。
         line = score and _readable(
-            lambda: hit('combat_objective_light', 54, 235, 275, 308, threshold=DIM_OBJECTIVE))
+            lambda: hit('combat_objective_light', 54, 235, 275, 308, threshold=DIM_OBJECTIVE),
+            ignored=('无效视觉模板',))
         if not line:
             return False
         # 计数紧跟在目标行后面，随 HUD 一起晃动。模板原位：目标行中心 (144, 270)，计数左上角 (218, 259)、44×24，
@@ -1167,6 +1200,10 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
             hit = frame_hit(frame, features)
 
             state = player.step(frame, task, hit, recognition_start)
+            ambiguous = state.get('ambiguous', False)
+            if ambiguous:                           # 这一帧读不准：先松键、清掉计划，不拿它判断战斗结束
+                let_go()
+                queued_layout = None
             state['taken'] = recognition_start      # 认画面要花零点一秒上下，要对时的玩法从这一刻算
             guard()
             now = monotonic()
@@ -1193,7 +1230,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
             # 倒计时消失后，目标行还会留约 2 秒。连续两帧读到同样的「10/10」才算打完；
             # 演出、「9/10」和读不出时照旧等待。外层会复核的玩法和实时辅助各有自己的收尾判断。
             counted, full = full, None
-            if entered and state['page'] == 'unknown' and not (player.clock or handoff or untimed):
+            if entered and state['page'] == 'unknown' and not (ambiguous or player.clock or handoff or untimed):
                 full = fight_icon.full(frame, task)
                 if full and full == counted:
                     state = dict(state, page='settlement', label='已识别目标完成')
@@ -1244,7 +1281,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                 elif now - last_pair > HUD_SECONDS:
                     return rules.gave_up
             action = decision.next_action(state, options, now)
-            if sender is not None and action != 'attack':
+            if sender is not None and action != 'attack' and not ambiguous:
                 # 漏认和同布局恢复首帧只让旧计划走到时限。布局或倒计时模式变了，马上松键。
                 same = state['page'] == 'combat' and queued_layout == (state['layout'], state['timed'])
                 fighting = same or (
@@ -1254,6 +1291,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                            and not decision.prompts and not state.get('sighted') and not any(state.get(k) for k in OPTIONAL))
                 if not bridged:
                     sender.pause()
+                    queued_layout = None
             for flag, label in (('parry', '化解提示段数'), ('dodge', '闪避提示段数')):
                 if decision.segments[flag] != shown_prompts[flag]:
                     shown_prompts[flag] = decision.segments[flag]
@@ -1305,11 +1343,11 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                     task.info_set('战斗识别', '敌人已全部击败，停手')
             elif handoff:
                 # 外层已确认过战斗；进入子循环时也可能恰好在演出或已切到战后页。
-                clock_visible = hit('combat_clock', 870, 140, 999, 214, .74)
+                clock_visible = _ambiguous_none(lambda: hit('combat_clock', 870, 140, 999, 214, .74))
                 if clock_visible:
                     last_clock = now
                 # 短暂丢帧优先恢复战斗。单独残留的时钟不能长期阻止战后交接。
-                if now >= next_handoff_check and (not clock_visible or now - last_seen >= .5):
+                if not ambiguous and now >= next_handoff_check and (not clock_visible or now - last_seen >= .5):
                     next_handoff_check = now + .4
                     reason = handoff(frame, task)
                     guard()
@@ -1320,7 +1358,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                 if not lost:
                     task.info_set('战斗识别', f'已松键，等待{rules.place}战斗恢复或战后画面')
                     lost = True
-            elif entered and wait_reason is not None and (reason := wait_reason(hit)):
+            elif entered and wait_reason is not None and (reason := _ambiguous_none(lambda: wait_reason(hit))):
                 last_seen = now
                 if not lost:
                     task.info_set('战斗识别', reason)

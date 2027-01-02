@@ -1,5 +1,6 @@
 """WeeklyPlanModule 的离线编排测试：不读画面、不发输入；只证明逐场授权/计数/停手逻辑。"""
 import unittest
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 from src.daily_flow import consumption_plan as cp, reward_budget
@@ -43,7 +44,9 @@ class WeeklyPlanModuleTests(unittest.TestCase):
         wpr.weekly_review_runner.WeeklyReviewModule = FakeSingle
         FakeSingle.calls = []
         FakeSingle.script = []
-        self.ledger = WeeklyLedger.__new__(WeeklyLedger)
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.ledger = WeeklyLedger(f'{folder.name}/weekly-review.json')
         self.task = SimpleNamespace(config=config(2, 1), weekly_only=True)
 
     def tearDown(self):
@@ -201,6 +204,16 @@ class WeeklyPlanModuleTests(unittest.TestCase):
                 self.assertEqual(len(FakeSingle.calls), 2)
                 self.assertEqual((done.actions, done.verified_actions, done.returned_home), (2, 1, False))
                 self.assertIn('未确认/未确认结果', done.note)
+
+    def test_stuck_before_the_fight_keeps_the_return_handover(self):
+        """单场没开战就退不回去时，把「只放弃周本」和「可以退页」原样交给一键日常。"""
+        stuck = result(ModuleStatus.FAILED, actions=0, verified=0, home=False, note='没退回大世界')
+        stuck.navigation_only = True
+        for outcome, expected in ((stuck, True), (result(ModuleStatus.FAILED, home=False), False)):
+            FakeSingle.script = [outcome]
+            done = self.run_module()
+            self.assertIs(done.navigation_only, expected)
+            self.assertIs(done.returned_home, False)
 
     def test_setting_change_mid_run_stops_before_any_more_input(self):
         def turn_off(task):
