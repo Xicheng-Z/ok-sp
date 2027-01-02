@@ -1126,6 +1126,7 @@ class LauncherPlay:
         self._outcome = ''
         self._target = None    # 点「开始游戏」的那个启动器窗口
         self._ignored = False  # 已点掉驱动提示
+        self._refusals = set()  # 没点驱动提示的原因，已写进日志的
         self._signed = {}
         self._ran = False  # 等待窗口时出现过游戏进程
         self._seen = None
@@ -1391,9 +1392,14 @@ class LauncherPlay:
         try:
             _run_uia(lambda automation, api: self._click_ignore(automation, api, stop))
         except Exception as exc:
-            if self.state == 'driver':      # 没认出提示时，读不到界面不用说
-                logger.warning(f'启动器的驱动提示没有点掉: {exc}')
+            self._refuse(f'读取界面时出错（{exc}）')
         return 'ignored' if self._ignored else None
+
+    def _refuse(self, why):
+        """把没点的原因写进日志，每种只写一次。只写固定的话，启动器里的其他文字可能带账号。"""
+        if why not in self._refusals:
+            self._refusals.add(why)
+            logger.info(f'查看启动器的驱动提示，没有点击: {why}')
 
     def _click_ignore(self, automation, api, stop):
         from src.child_session_agent import _click_launcher_button
@@ -1406,15 +1412,16 @@ class LauncherPlay:
                 return None
             self._wait('driver')
             x, y = point = launcher_button_center(buttons[0].CurrentBoundingRectangle)
-            for button in buttons:      # 按钮和里面的文字同名，要叠在一起。分在两处时不知道该点哪个
+            for button in buttons:
                 rect = button.CurrentBoundingRectangle
-                if (button.CurrentProcessId != self._target.pid or not button.CurrentIsEnabled
-                        or not (rect.left <= x < rect.right and rect.top <= y < rect.bottom)):
-                    return None
+                if button.CurrentProcessId != self._target.pid or not button.CurrentIsEnabled:
+                    return self._refuse('「忽略」不可用，或不属于启动器')
+                if not (rect.left <= x < rect.right and rect.top <= y < rect.bottom):
+                    return self._refuse('有两处「忽略」')      # 按钮和里面的文字同名，那样会叠在一起
             # 提示可能画在启动器窗口里，也可能是它的另一个窗口，以鼠标会点到的那个为准。
             top = win32gui.GetAncestor(win32gui.WindowFromPoint(point), 2)
             if win32gui.GetForegroundWindow() != top or not _exposed(buttons[0], replace(self._target, hwnd=top)):
-                return None
+                return self._refuse('启动器不在前台，或「忽略」被挡住')
             return top, point
 
         found = position()
@@ -1428,23 +1435,30 @@ class LauncherPlay:
                 pressed.append(found)
             return bool(pressed)
 
-        _click_launcher_button(*found, before_down=before_down)     # 报错都在按下之前，下次再看
-        if pressed:
-            self._ignored = True
-            logger.info('已点掉启动器的显卡驱动提示')
+        try:
+            _click_launcher_button(*found, before_down=before_down)
+        except RuntimeError as exc:     # 都在按下之前，下次再看
+            return self._refuse(str(exc))
+        if not pressed:
+            return self._refuse('按下之前鼠标、窗口、提示或游戏进程有变化，或按了 F10')
+        self._ignored = True
+        logger.info('已在启动器的驱动提示上点了「忽略」')
 
     def _driver_notice(self, automation, api):
-        """驱动提示上的「忽略」。「前往更新」也看得见才算这个提示，没有时返回空列表。"""
+        """驱动提示上的「忽略」。「前往更新」也看得见才算这个提示，没有提示时返回空值。"""
         root = automation.ElementFromHandle(self._target.hwnd)
         if not root or root.CurrentProcessId != self._target.pid:
-            return []
+            return None
         found = root.FindAll(api.TreeScope_Descendants, automation.CreateOrCondition(
             automation.CreatePropertyCondition(api.UIA_NamePropertyId, IGNORE_LABEL),
             automation.CreatePropertyCondition(api.UIA_NamePropertyId, UPDATE_LABEL)))
         every = [found.GetElement(i) for i in range(found.Length)] if found else []
         shown = [button for button in every if not button.CurrentIsOffscreen]
         ignore = [button for button in shown if button.CurrentName == IGNORE_LABEL]
-        return ignore if len(ignore) < len(shown) else []
+        if every and not 0 < len(ignore) < len(shown):
+            return self._refuse(f'显示着 {len(ignore)} 个「忽略」、{len(shown)-len(ignore)} 个「前往更新」，'
+                                f'没显示的共 {len(every)-len(shown)} 个')
+        return ignore
 
     def _in_front(self, target):
         import win32gui

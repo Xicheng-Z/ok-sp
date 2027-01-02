@@ -1446,11 +1446,13 @@ class DriverNoticeTest(LauncherCase):
         self.on_click = dismissed
         return items
 
-    def assert_not_ignored(self, pattern):
-        """没有点任何东西，到时间后说明原因。"""
-        self.assertFalse(self.start())
+    def assert_not_ignored(self, pattern, why):
+        """没有点任何东西，到时间后告诉玩家。没点的原因在日志里只写一次。"""
+        with self.assertLogs('src.game_start', 'INFO') as logs:
+            self.assertFalse(self.start())
         self.assertEqual((self.clicks, self.button.invoked), ([], 1))
         self.assertRegex(self.error(), pattern)
+        self.assertEqual(sum(why in line for line in logs.output), 1, logs.output)
 
     def test_ignored_once_and_the_game_opens(self):
         text = self.item('忽略', 50020)
@@ -1465,30 +1467,38 @@ class DriverNoticeTest(LauncherCase):
 
     def test_anything_else_is_not_this_notice(self):
         """少一个按钮，或者按钮没有显示出来，都不算这个提示，也不提驱动。"""
-        for items in ((self.item('忽略'),), (self.item('前往更新'),), (self.item('忽略更新'), self.item('前往更新')),
-                      (self.item('忽略', offscreen=True), self.item('前往更新', offscreen=True)),
-                      (self.item('忽略'), self.item('前往更新', offscreen=True))):
+        hidden = [self.item(name, offscreen=True) for name in ('忽略', '前往更新')]
+        for items, seen in (((self.item('忽略'),), (1, 0, 0)), ((self.item('前往更新'),), (0, 1, 0)),
+                            ((self.item('忽略更新'), self.item('前往更新')), (0, 1, 0)),
+                            (hidden, (0, 0, 2)), ((self.item('忽略'), hidden[1]), (1, 0, 1))):
             with self.subTest([(item.name, item.CurrentIsOffscreen) for item in items]):
                 self.notice(*items, timeout=20)
-                self.assert_not_ignored('已点击「开始游戏」，但没有出现游戏窗口')
+                self.assert_not_ignored('已点击「开始游戏」，但没有出现游戏窗口',
+                                        '显示着 {} 个「忽略」、{} 个「前往更新」，没显示的共 {} 个'.format(*seen))
                 self.assertFalse(any('驱动' in text for text in self.notices()))
+
+    def test_unreadable_interface_is_noted_by_error_type_only(self):
+        self.notice(timeout=20)
+        self.on_show = lambda: self.enterContext(
+            patch.object(Automation, 'ElementFromHandle', side_effect=OSError('D:/secret')))
+        self.assert_not_ignored('已点击「开始游戏」，但没有出现游戏窗口', '没有点击: 读取界面时出错（OSError）')
 
     def test_unsafe_notice_is_left_to_the_player(self):
         def update(**options):
             return self.item('前往更新', left=800, **options)
         cases = {
-            '两处': ((self.item('忽略'), self.item('忽略', left=900), update()), lambda: None),
-            '别的进程': ((self.item('忽略', pid=9), update()), lambda: None),
-            '不可用': ((self.item('忽略', enabled=False), update()), lambda: None),
-            '被别的窗口挡住': ((), lambda: setattr(self.world, 'cover', TAPTAP)),
-            '不在前台': ((), lambda: setattr(self.world, 'front', HELPER)),
+            '两处': ((self.item('忽略'), self.item('忽略', left=900), update()), lambda: None, '有两处「忽略」'),
+            '别的进程': ((self.item('忽略', pid=9), update()), lambda: None, '「忽略」不可用，或不属于启动器'),
+            '不可用': ((self.item('忽略', enabled=False), update()), lambda: None, '「忽略」不可用，或不属于启动器'),
+            '被别的窗口挡住': ((), lambda: setattr(self.world, 'cover', TAPTAP), '启动器不在前台，或「忽略」被挡住'),
+            '不在前台': ((), lambda: setattr(self.world, 'front', HELPER), '启动器不在前台，或「忽略」被挡住'),
         }
-        for name, (items, change) in cases.items():
+        for name, (items, change, why) in cases.items():
             with self.subTest(name):
                 self.notice(*items, timeout=20)
                 self.world.add(TAPTAP, 'TapTap/TapTap.exe', title='TapTap', cls='Chrome_WidgetWin_1')
                 self.on_show = change
-                self.assert_not_ignored('显卡驱动过旧，助手没能点掉。请在启动器点「忽略」')
+                self.assert_not_ignored('显卡驱动过旧，助手没能点掉。请在启动器点「忽略」', why)
                 self.assertEqual(sum('没能点掉' in text for text in self.notices()), 1)
 
     def test_changes_right_before_the_press_cancel_it(self):
@@ -1521,8 +1531,11 @@ class DriverNoticeTest(LauncherCase):
                 raise RuntimeError('manual key/button pressed')
         self.notice()
         self.before = busy
-        self.assert_started()
+        with self.assertLogs('src.game_start', 'INFO') as logs:
+            self.assert_started()
         self.assertEqual((len(tries), len(self.clicks)), (3, 1))
+        said = [line.split('没有点击: ')[1] for line in logs.output if '没有点击: ' in line]
+        self.assertEqual(said, ['按下之前鼠标、窗口、提示或游戏进程有变化，或按了 F10', 'manual key/button pressed'])
 
         self.notice()
         self.on_click = lambda: None
