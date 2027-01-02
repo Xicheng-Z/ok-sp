@@ -218,17 +218,19 @@ class VineRewardTest(unittest.TestCase):
 
     def test_first_clear_multi_item_row_reads_amount_under_coin(self):
         from src.daily_flow.modules import vine_reward as vine
-        from tests.test_vine_skip import Page
+        from tests.test_vine_skip import PAID, SENTENCE, Page
         try:
             import numpy as np  # noqa: F401
         except ImportError:
             self.skipTest('需要本地 OK 识别环境')
 
-        def make_page(items, coin_center):
+        def make_page(items, coin_center, *, ambiguous=False):
             page = Page(*items, title='竞秘成功', heading='获得道具', left='退出', right='重新挑战')
 
             def hit(name, x, y, r, b, threshold=.9):
                 if name == 'vine_reward_coin':
+                    if ambiguous and x <= 816 and r >= 1104:
+                        raise RuntimeError('视觉目标存在多个匹配')
                     if coin_center and x <= coin_center[0] <= r and y <= coin_center[1] <= b:
                         return coin_center
                     return None
@@ -238,62 +240,111 @@ class VineRewardTest(unittest.TestCase):
 
             return page, hit
 
-        # 首通 3 道具并排：左 30、中 5（落在居中 AMOUNT_BOX）、右银币 20000/50000（位于 x=1104）
+        def read_page(page, hit, *, energy=(280, 300), many=True):
+            task = SimpleNamespace(ocr=page.ocr)
+            with patch.object(vine, '_energy', return_value=energy), \
+                    patch('src.daily_flow.modules.vine_skip._read', new=page.read), \
+                    patch('src.daily_flow.ocr.read_region_words', new=page.read):
+                return read_reward(page.base, task, hit, many=many)
+
+        # 首通 3 道具并排：左 30、中 5（落在居中 AMOUNT_BOX）、右银币 20000/50000/5000（位于 x=1104）
         for amount, expected_shares in (('20000', 4), ('50000', 10), ('5000', 1)):
             page, hit = make_page([('30', 816, 600), ('5', 960, 600), (amount, 1104, 600)], (1104, 520))
-            with self.subTest(amount=amount), \
-                    patch.object(vine, '_energy', return_value=(280, 300)), \
-                    patch('src.daily_flow.ocr.read_region_words', new=page.read):
-                got = read_reward(page.base, self.task, hit, many=True)
-                self.assertEqual(got, Reward('paid', '竞秘成功', 280, 300, shares=expected_shares))
+            with self.subTest(amount=amount):
+                self.assertEqual(read_page(page, hit, many=True),
+                                 Reward('paid', '竞秘成功', 280, 300, shares=expected_shares))
                 if expected_shares == 1:
-                    self.assertEqual(read_reward(page.base, self.task, hit), Reward('paid', '竞秘成功', 280, 300))
+                    self.assertEqual(read_page(page, hit, many=False), Reward('paid', '竞秘成功', 280, 300))
 
         # 2 道具并排（银币在右侧 x=1032）与 3 道具并排（银币在左侧 x=816）
         for items, center, expected_shares in (
                 ([('30', 888, 600), ('15000', 1032, 600)], (1032, 520), 3),
                 ([('10000', 816, 600), ('5', 960, 600), ('30', 1104, 600)], (816, 520), 2)):
             page, hit = make_page(items, center)
-            with self.subTest(center=center), \
-                    patch.object(vine, '_energy', return_value=(270, 300)), \
-                    patch('src.daily_flow.ocr.read_region_words', new=page.read):
-                self.assertEqual(read_reward(page.base, self.task, hit, many=True),
+            with self.subTest(center=center):
+                self.assertEqual(read_page(page, hit, energy=(270, 300), many=True),
                                  Reward('paid', '竞秘成功', 270, 300, shares=expected_shares))
 
-        # 证据暂缺（如缺少行程余额）时，_seen_amount 仍只看银币下方，不把中间首通道具 5 误报为矛盾
+        # 证据暂缺（缺行程余额）但唯一命中右侧银币时，_seen_amount 只看银币下方，不被中间首通道具 5 误导
         page, hit = make_page([('30', 816, 600), ('5', 960, 600), ('20000', 1104, 600)], (1104, 520))
-        with patch.object(vine, '_energy', return_value=None), \
-                patch('src.daily_flow.ocr.read_region_words', new=page.read):
-            self.assertEqual(read_reward(page.base, self.task, hit, many=True),
-                             Reward('amount', '', -1, None, shares=4))
+        self.assertEqual(read_page(page, hit, energy=None, many=True), Reward('amount', '', -1, None, shares=4))
 
-        # 银币下方数量确实错误时仍报 MISMATCH；找不到银币时不误认为已到账
+        # 唯一命中银币但下方数量确实错误（完整页与证据不全页均严格拦截）
         bad_page, bad_hit = make_page([('30', 816, 600), ('5', 960, 600), ('19999', 1104, 600)], (1104, 520))
-        with patch.object(vine, '_energy', return_value=(280, 300)), \
-                patch('src.daily_flow.ocr.read_region_words', new=bad_page.read):
-            self.assertEqual(read_reward(bad_page.base, self.task, bad_hit, many=True),
-                             Reward('paid', '竞秘成功', 280, 300, shares=vine.MISMATCH))
+        self.assertEqual(read_page(bad_page, bad_hit, many=True),
+                         Reward('paid', '竞秘成功', 280, 300, shares=vine.MISMATCH))
+        self.assertEqual(read_page(bad_page, bad_hit, energy=None, many=True),
+                         Reward('amount', '', -1, None, shares=vine.MISMATCH))
 
-        no_coin_page, no_coin_hit = make_page([('30', 816, 600), ('5', 960, 600), ('20000', 1104, 600)], None)
-        with patch.object(vine, '_energy', return_value=(280, 300)), \
-                patch('src.daily_flow.modules.vine_skip._read', new=no_coin_page.read), \
-                patch('src.daily_flow.ocr.read_region_words', new=no_coin_page.read):
-            self.assertIsNone(read_reward(no_coin_page.base, SimpleNamespace(ocr=no_coin_page.ocr), no_coin_hit))
-
-        # 端到端 claim_once：领取 4 份后落到首通 3 道具并排结算页，能正常核验，不误报数量不符
+        # 反例 1：首通 3 道具中间为 5 + 银币短暂漏检（无匹配）→ 不回退居中误报 MISMATCH，恢复命中后正常确认
+        miss_page, miss_hit = make_page([('30', 816, 600), ('5', 960, 600), ('20000', 1104, 600)], None)
+        self.assertIsNone(read_page(miss_page, miss_hit, many=True))
+        self.assertIsNone(read_page(miss_page, miss_hit, energy=None, many=True))
         self.task.config['领取次数'] = 4
         before = Reward('ready', '竞秘成功', 300, 300, (1330, 989), shares=4, total=4)
-        receipt_page, receipt_hit = make_page([('30', 816, 600), ('5', 960, 600), ('20000', 1104, 600)], (1104, 520))
-        calls = [0]
+        ok_page, ok_hit = make_page([('30', 816, 600), ('5', 960, 600), ('20000', 1104, 600)], (1104, 520))
+        frames = [before, before, before, (miss_page, miss_hit), (ok_page, ok_hit), (ok_page, ok_hit)]
 
-        def read(**kwargs):
-            calls[0] += 1
-            if calls[0] <= 3:
-                return before
-            return read_reward(receipt_page.base, self.task, receipt_hit, **kwargs)
+        def step_read(**kwargs):
+            item = frames.pop(0) if frames else (ok_page, ok_hit)
+            return item if isinstance(item, Reward) else read_page(*item, **kwargs)
 
-        with patch.object(vine, '_energy', return_value=(280, 300)), \
-                patch('src.daily_flow.ocr.read_region_words', new=receipt_page.read):
-            result = claim_once(self.task, self.native, self.lease, self.journal, read, self.guard, 20)
-        self.assertEqual(result, 20)
+        self.assertEqual(claim_once(self.task, self.native, self.lease, self.journal, step_read, self.guard, 20), 20)
         self.assertFalse(self.journal.has_pending())
+
+        # 持续无银币匹配也绝不自动通过，超时保留待核记录不重发
+        self.setUp()
+        self.task.config['领取次数'] = 4
+        now = [0.]
+        self.task.sleep = lambda s: now.__setitem__(0, now[0] + s)
+        no_coin_seq = [before, before, before]
+        with patch.object(vine, 'monotonic', lambda: now[0]), self.assertRaises(vine.RewardUncertain):
+            claim_once(self.task, self.native, self.lease, self.journal,
+                       lambda **kw: no_coin_seq.pop(0) if no_coin_seq else read_page(miss_page, miss_hit, **kw),
+                       self.guard, 20)
+        self.assertTrue(self.journal.has_pending())
+
+        # 反例 2：整排道具区同时出现多个银币（歧义，抛「视觉目标存在多个匹配」）
+        # 2a) 短暂多命中不中断复核循环，继续取新帧恢复唯一银币后可正常核验
+        self.setUp()
+        self.task.config['领取次数'] = 4
+        amb_page, amb_hit = make_page([('30', 816, 600), ('5', 960, 600), ('20000', 1104, 600)], None, ambiguous=True)
+        self.assertEqual(read_page(amb_page, amb_hit, many=True),
+                         Reward('amount', '', -1, None, shares=vine.MISMATCH))
+        recover_seq = [before, before, before, (amb_page, amb_hit), (ok_page, ok_hit), (ok_page, ok_hit)]
+        self.assertEqual(
+            claim_once(self.task, self.native, self.lease, self.journal,
+                       lambda **kw: (x if isinstance(x := recover_seq.pop(0), Reward) else read_page(*x, **kw)),
+                       self.guard, 20),
+            20,
+        )
+        self.assertFalse(self.journal.has_pending())
+
+        # 2b) 多命中后转入普通漏读（数量为空）→ 因歧义已置位冲突，绝不降级成普通漏读自动通过
+        self.setUp()
+        self.task.config['领取次数'] = 4
+        now = [0.]
+        self.task.sleep = lambda s: now.__setitem__(0, now[0] + s)
+        unread_page, unread_hit = make_page([('30', 816, 600), ('5', 960, 600)], (1104, 520))
+        amb_then_unread = [before, before, before, (amb_page, amb_hit)] + [(unread_page, unread_hit)] * 20
+        with patch.object(vine, 'monotonic', lambda: now[0]), self.assertRaises(vine.RewardUncertain):
+            claim_once(self.task, self.native, self.lease, self.journal,
+                       lambda **kw: (x if isinstance(x := (amb_then_unread.pop(0) if amb_then_unread
+                                                           else (unread_page, unread_hit)), Reward)
+                                     else read_page(*x, **kw)),
+                       self.guard, 20)
+        self.assertTrue(self.journal.has_pending())
+
+        # 反例 3：领取前预览页首通栏（非居中位置）出现银币，预览页仍沿用居中 COIN_BOX，不会被误判成不能领
+        preview_page = Page(SENTENCE, ('4/4', 962, 601), ('消耗:20', 1217, 932), title='竞秘成功', **PAID)
+
+        def preview_hit(name, x, y, r, b, threshold=.9):
+            if name == 'vine_items':
+                return (960, 409)
+            if name == 'vine_reward_coin':
+                # 首通栏银币在右侧 x=1104，不在居中 COIN_BOX (856..1071) 内
+                return (1104, 520) if x <= 1104 <= r and y <= 520 <= b else None
+            return None
+
+        preview_ready = read_page(preview_page, preview_hit, energy=(300, 300), many=False)
+        self.assertEqual(preview_ready, Reward('ready', '竞秘成功', 300, 300, (1330, 989), shares=4, total=4))

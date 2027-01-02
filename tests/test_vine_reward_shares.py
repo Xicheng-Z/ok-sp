@@ -46,11 +46,11 @@ def received(energy, amount='5000', *, marks=None, words=(), **kw):
     return page
 
 
-# 到账页各缺一项证据，其余都在。完整识别会在这一项上提前返回。
+# 到账页各缺一项证据（除金币图标外，未命中金币无法证明居中是银币），其余都在。完整识别会在这一项上提前返回。
 LACKING = {
     '行程余额': dict(energy=None), '标题': dict(title=''), '标题多读一个字': dict(title='D竞秘成功'),
     '获得道具模板': dict(marks={'items': 0}), '获得道具文字': dict(heading=''),
-    '失败标志误认': dict(marks={'failed': .95}), '金币图标': dict(marks={'reward_coin': 0}),
+    '失败标志误认': dict(marks={'failed': .95}),
     '退出按钮模板': dict(marks={'exit_free': 0}), '退出文字': dict(left=''), '重新挑战文字': dict(right=''),
     '领取按钮误认': dict(marks={'reward_claim': .95}), '费用图标误认': dict(marks={'cost': .95}),
     '预览图标误认': dict(marks={'reward_preview': .95}),
@@ -966,24 +966,25 @@ class ClaimTests(SharesCase):
                     self.assertIn('1 笔道具数量未读清', game.result)
         none = dict(energy=None, amount='39999', title='', heading='', left='', right='')
         off = {'items': 0, 'reward_coin': 0, 'exit_free': 0}
-        for only in (dict(marks={**off, 'reward_coin': .95}), dict(marks={**off, 'exit_free': .95}),
-                     dict(marks=off, left='退出'), dict(marks=off, right='重新挑战')):
-            with self.subTest('只剩一项到账页证据', **only):
-                play(received(**{**none, **only}), blank)
-                self.assertTrue(self.journal.has_pending())
+        with self.subTest('只剩金币图标'):
+            play(received(**{**none, 'marks': {**off, 'reward_coin': .95}}), blank)
+            self.assertTrue(self.journal.has_pending())
+        with self.subTest('未命中金币图标不把居中数字判成银币矛盾，但持续无金币也不自动通过'):
+            play(received(200, '30', marks={'reward_coin': 0}))
+            self.assertTrue(self.journal.has_pending())
         with self.subTest('只有相符数量、一直缺行程'):
             play(lacking('行程余额', 200, '40000'))
             self.assertTrue(self.journal.has_pending())
 
     def test_long_wrong_number_counts_even_with_preview_remnants_or_without_any_sign(self):
-        """四位以上的数字不可能是份数：预览的标价、按钮还没消失，或没有任何到账页证据时也算矛盾。"""
-        blank, off = received(200, ''), {'items': 0, 'reward_coin': 0, 'exit_free': 0}
+        """唯一命中金币时，四位以上的数字不可能是份数：预览的标价、按钮还没消失，或只剩金币图标时也算矛盾。"""
+        blank, only_coin = received(200, ''), {'items': 0, 'reward_coin': .95, 'exit_free': 0}
         cases = {
             '标价未消失': dict(energy=None, words=[('消耗:40', 1217, 932)]),
             '右按钮未消失': dict(energy=None, right='领取奖励'),
             '左按钮未消失': dict(energy=200, title='', left='跳过'),
-            '没有到账页证据': dict(energy=None, marks=off, left='', right=''),
-            '只剩数字': dict(energy=None, marks=off, title='', heading='', left='', right=''),
+            '只有金币图标': dict(energy=None, marks=only_coin, left='', right=''),
+            '只剩金币和数字': dict(energy=None, marks=only_coin, title='', heading='', left='', right=''),
         }
         for name, page in cases.items():
             for amount, pending in (('39999', True), ('4OOO0O', True), ('3万', True), ('10/15', False), ('40000', False)):

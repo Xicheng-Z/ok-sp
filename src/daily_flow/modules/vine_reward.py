@@ -25,8 +25,9 @@ REREADS = 3         # 写记录后，点击前复核缺失读数的次数上限�
 REGEN = reward_budget.TRIP_REGEN
 # 与旅馆领奖的 10 秒窗口一致，也容纳旧逻辑在慢机器上每帧约 0.4 秒识别加 0.1 秒等待的耗时。
 RECEIPT_POLL = .1
-# 到账页的默认居中数量框、整排道具区的金币搜索框和免费退出按钮。
-AMOUNT_BOX, COIN_BOX, EXIT_BOX = (894, 578, 1032, 633), (420, 436, 1500, 603), (595, 948, 811, 1020)
+# 到账页的默认居中数量框、预览页居中金币框、到账页整排金币搜索框和免费退出按钮。
+AMOUNT_BOX, COIN_BOX, EXIT_BOX = (894, 578, 1032, 633), (856, 436, 1071, 603), (595, 948, 811, 1020)
+COIN_ROW_BOX = (420, 436, 1500, 603)
 COIN_CENTER_X = 960  # 单道具居中时金币图标中心 x（模板位于 905..1015）
 MISMATCH = -1       # 到账道具数量读到了数字，但不是整份数
 # 一次领取多份而道具数量没读到时，连续这么多帧都如此才以行程为准，给数字留出显示时间。
@@ -156,30 +157,47 @@ def _preview_reason(quantity, fee):
     return 'unstable'
 
 
+def _find_coin(hit, box):
+    """在指定区域查找唯一金币图标，区分唯一命中、无匹配和多匹配歧义。"""
+    try:
+        coin = hit('vine_reward_coin', *box, threshold=.88)
+    except RuntimeError as error:
+        if '多个匹配' in str(error):
+            return 'ambiguous', None
+        raise
+    return ('ok', coin) if coin else ('none', None)
+
+
 def _amount_box(coin):
-    """根据唯一命中的金币图标中心定位其正下方的数量框；未命中或替身返回框外坐标时回退居中框。"""
+    """根据唯一命中的金币图标中心定位其正下方的数量框；未命中返回 None，替身返回框外坐标时回退居中框。"""
+    if not coin:
+        return None
     if not (isinstance(coin, tuple) and len(coin) == 2 and all(type(v) is int for v in coin)):
         return AMOUNT_BOX
     cx, cy = coin
-    if not (COIN_BOX[0] <= cx <= COIN_BOX[2] and COIN_BOX[1] <= cy <= COIN_BOX[3]):
+    if not (COIN_ROW_BOX[0] <= cx <= COIN_ROW_BOX[2] and COIN_ROW_BOX[1] <= cy <= COIN_ROW_BOX[3]):
         return AMOUNT_BOX
     dx = cx - COIN_CENTER_X
     return max(0, AMOUNT_BOX[0] + dx), AMOUNT_BOX[1], min(1920, AMOUNT_BOX[2] + dx), AMOUNT_BOX[3]
 
 
 def _seen_amount(frame, task, hit):
-    """到账页证据不全时，单独看道具数量框，返回 _paid_shares 的折合份数；不像到账页或没有数字时为 0。
+    """到账页证据不全时，仅在唯一确认金币图标后看其正下方数量框，返回 _paid_shares 的折合份数。
 
-    只用来发现矛盾，不能证明到账。完整到账页要求的胜负标题、「获得道具」、行程余额、金币、按钮等，缺哪一项都照样看。
-    奖励预览页也有胜负标题和「获得道具」，同一位置还显示份数，所以至少要有一项只在到账页出现的证据：
-    金币图标、免费退出按钮，或「退出」「重新挑战」字样。份数写法、标价或「跳过」「领取奖励」还在时，
-    画面仍是预览或正在切换，数字可能是份数，不算。
-    份数和总份数各不超过三位：读到四位以上的数字或「万」时不可能是份数，不论画面上还有什么都算。"""
+    只用来发现矛盾，不能证明到账。区分三种状态：
+    - 无匹配（未确认金币位置）：无法证明居中是金币，不回退读居中框，返回 0，避免把多道具中间的其他道具误判为银币矛盾；
+    - 多匹配（歧义）：返回 MISMATCH 阻断自动通过，不降级成普通漏读，也不中断后续取帧核对；
+    - 唯一命中金币：只读其正下方数量框，读到错误数量仍返回 MISMATCH 严格拦截。
+    份数写法、标价或「跳过」「领取奖励」还在时，画面仍是预览或正在切换，不算。"""
     from src.daily_flow.modules.vine_skip import FEE, LEFT_LABEL, RIGHT_LABEL, THREE_FEE, THREE_LABELS
     from src.daily_flow.ocr import read_region_words as _read
     if frame is None or frame.shape[:2] != (1080, 1920):
         return 0
-    coin = hit('vine_reward_coin', *COIN_BOX, threshold=.88)
+    coin_state, coin = _find_coin(hit, COIN_ROW_BOX)
+    if coin_state == 'ambiguous':
+        return MISMATCH
+    if coin_state != 'ok':
+        return 0
     words = _read(frame, task, *_amount_box(coin))
     shares = _paid_shares(words)
     text = ''.join(words)
@@ -192,8 +210,7 @@ def _seen_amount(frame, task, hit):
             or '领取' in ''.join(_read(frame, task, *THREE_LABELS[2]))
             or '消耗' in ''.join(_read(frame, task, *THREE_FEE))):
         return 0
-    return shares if ('退出' in left or '重新挑战' in right or coin
-                      or hit('vine_exit_free', *EXIT_BOX)) else 0
+    return shares
 
 
 def share_minus(frame):
@@ -260,16 +277,19 @@ def _read_page(frame, task, hit, why, many):
     claim = hit('vine_reward_claim', 1225, 941, 1387, 1024, threshold=.86)
     cost = hit('vine_cost', 1200, 891, 1410, 967)
     preview = hit('vine_reward_preview', 886, 651, 1034, 757, threshold=.88)
-    coin = hit('vine_reward_coin', *COIN_BOX, threshold=.88)
+    # 预览页判断沿用居中范围，避免首通栏里的银币把可领预览误判成不能领。
+    preview_coin_state, preview_coin = _find_coin(hit, COIN_BOX)
+    if preview_coin_state == 'ambiguous':
+        return miss('unstable')
     from src.daily_flow.modules.vine_skip import (
         FEE, QUANTITY, THREE_FEE, lost_preview, page_preview, parse_preview, result_action, three_buttons,
     )
     reason = single = None
-    win = not coin and not failed and energy >= COST
+    win = not preview_coin and not failed and energy >= COST
     quantity = ''.join(_read(frame, task, *QUANTITY)) if win else ''
     three = win and three_buttons(frame)
     # 有份数的胜利页即使只选了 1 份，也不能靠旧版 5000 道具模板跳过复核。
-    if claim and cost and preview and not coin and not quantity and not three:
+    if claim and cost and preview and not preview_coin and not quantity and not three:
         if energy < COST:
             reason = 'energy'
         elif not (hit('vine_exit', 536, 946, 714, 1031)
@@ -289,7 +309,7 @@ def _read_page(frame, task, hit, why, many):
                 else:
                     reason = 'price' if amount else 'price_missing'
     lost = False
-    if failed and not coin and energy >= COST:
+    if failed and not preview_coin and energy >= COST:
         # 失败页的奖励也可能有好几份可选。有份数的，和胜利页一样核对；份数框非空时也不放行旧版单份分支。
         quantity = ''.join(_read(frame, task, *QUANTITY))
         lost = three = bool(re.fullmatch('[0-9]{1,3}/[0-9]{1,3}', quantity))
@@ -311,9 +331,11 @@ def _read_page(frame, task, hit, why, many):
         if why is not None and reason is None:
             reason = _preview_reason(quantity, fee)
     # 到账后只剩退出和重新挑战。鼠标可能遮住重试文字，不把它当成必须点击的操作。
-    if coin and not (claim or cost or preview) and hit('vine_exit_free', *EXIT_BOX):
+    # 到账页在整排道具区查找唯一银币并只读其正下方数量框；多匹配歧义按本帧未读清处理，由外层继续取新帧核对。
+    row_coin_state, row_coin = _find_coin(hit, COIN_ROW_BOX)
+    if row_coin_state == 'ok' and not (claim or cost or preview) and hit('vine_exit_free', *EXIT_BOX):
         if ''.join(_read(frame, task, 883, 371, 1040, 456)) == '获得道具':
-            amount = _read(frame, task, *_amount_box(coin))
+            amount = _read(frame, task, *_amount_box(row_coin))
             if ''.join(amount) == str(AMOUNT):
                 return Reward('paid', title, energy, cap)
             if many:
@@ -321,7 +343,8 @@ def _read_page(frame, task, hit, why, many):
                 shares = _paid_shares(amount)
                 return Reward('paid', title, energy, cap, shares=MISMATCH if shares == 1 else shares)
     if reason is None:
-        reason = 'unstable' if coin else ('energy' if energy < COST else 'unknown')
+        reason = ('unstable' if (preview_coin or row_coin or row_coin_state == 'ambiguous')
+                  else ('energy' if energy < COST else 'unknown'))
     return miss(reason)
 
 
