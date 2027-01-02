@@ -20,6 +20,9 @@ class AgentWindowTests(unittest.TestCase):
         fixture = self.enterContext(FakeOKFixture(None))
         self.enterContext(patch.object(child_session_paths, 'configure'))
         self.enterContext(patch.object(wrapper, '_manual_pressed', return_value=set()))
+        # 这些用例验证窗口绑定；让它们默认处于已核实的逐显示器物理像素模式。
+        self.enterContext(patch.object(wrapper, '_dpi_process_awareness', return_value=2))
+        self.enterContext(patch.object(wrapper, '_dpi_thread_awareness', return_value=2))
         self.gui = SimpleNamespace(GetClientRect=lambda h: (0, 0, 1920, 1080), IsIconic=lambda h: False,
                                    GetForegroundWindow=lambda: 101)
         process = SimpleNamespace(GetWindowThreadProcessId=lambda h: (1, 88))
@@ -35,6 +38,10 @@ class AgentWindowTests(unittest.TestCase):
             try:
                 if cmd == 'send_key':
                     agent.input.send_key(hwnd, 'w')
+                elif cmd == 'key_up':
+                    agent.input.key_up(hwnd, req.get('key', 'w'))
+                elif cmd == 'mouse_up':
+                    agent.input.mouse_up(hwnd, req.get('key', 'left'))
                 else:
                     agent.input._front(hwnd)
             except fixture.modules['ok.child_session.agent_input'].NotInFront as exc:
@@ -74,6 +81,90 @@ class AgentWindowTests(unittest.TestCase):
                     self.assertTrue(reply.get('error', '').startswith('not sent:'))
                     self.assertTrue(self.agent._ok_stop_latch)
                     self.assertFalse(self.sent)
+
+    NONZERO_DPI = -2147024891  # E_ACCESSDENIED：SetProcessDpiAwareness 返回非零
+
+    def _dpi_reply(self, cmd):
+        self.agent._ok_stop_latch = False
+        self.agent._ok_stop_reason = None
+        return self.agent.handle(cmd, {'expected_window': self.target})
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows DPI')
+    def test_nonzero_dpi_result_already_per_monitor_still_allows_coordinate_dispatch(self):
+        from src import child_session_agent as wrapper
+        with patch.object(wrapper.ctypes.windll.shcore, 'SetProcessDpiAwareness', return_value=self.NONZERO_DPI) as dpi, \
+                patch.object(wrapper, '_dpi_process_awareness', return_value=2), \
+                patch.object(wrapper, '_dpi_thread_awareness', return_value=2):
+            self.assertEqual(wrapper._init_process_dpi(), self.NONZERO_DPI)
+            dpi.assert_called_once_with(2)
+            self.assertEqual(wrapper._dpi_state(),
+                             {'ok': True, 'state': 'ok', 'process': 2, 'thread': 2})
+            for cmd in ('click', 'mouse_down', 'move', 'scroll', 'swipe'):
+                with self.subTest(cmd=cmd):
+                    reply, payload = self._dpi_reply(cmd)
+                    self.assertIsNone(payload)
+                    self.assertIs(reply.get('window_checked'), True)
+            self.assertEqual([cmd for cmd, _ in self.sent], ['click', 'mouse_down', 'move', 'scroll', 'swipe'])
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows DPI')
+    def test_nonzero_dpi_result_incompatible_never_dispatches_coordinate_commands(self):
+        from src import child_session_agent as wrapper
+        # 任一可读状态不是逐显示器感知：不感知、系统感知、进程正确但线程被改为逻辑坐标等。
+        for process, thread in ((0, 0), (1, 1), (2, 0), (1, 2)):
+            with self.subTest(process=process, thread=thread):
+                self.sent.clear()
+                with patch.object(wrapper.ctypes.windll.shcore, 'SetProcessDpiAwareness', return_value=self.NONZERO_DPI), \
+                        patch.object(wrapper, '_dpi_process_awareness', return_value=process), \
+                        patch.object(wrapper, '_dpi_thread_awareness', return_value=thread):
+                    self.assertEqual(wrapper._init_process_dpi(), self.NONZERO_DPI)
+                    self.assertEqual(wrapper._dpi_state(), {'ok': False, 'state': 'incompatible',
+                                                            'process': process, 'thread': thread})
+                    for cmd in ('click', 'mouse_down', 'move', 'scroll', 'swipe'):
+                        with self.subTest(cmd=cmd):
+                            reply, payload = self._dpi_reply(cmd)
+                            self.assertIsNone(payload)
+                            self.assertTrue(reply.get('error', '').startswith('not sent:'), reply)
+                            self.assertIn('DPI', reply['error'])
+                            self.assertTrue(self.agent._ok_stop_latch)
+                            self.assertEqual(self.agent._ok_stop_reason, 'dpi')
+                    self.assertEqual(self.sent, [])
+                    # 采集、调窗和启动器点击同样依赖像素坐标，不能借其他命令绕过。
+                    for cmd in ('frame', 'ok_game_size', 'launcher_start'):
+                        with self.subTest(cmd=cmd):
+                            reply, payload = self._dpi_reply(cmd)
+                            self.assertIsNone(payload)
+                            self.assertIn('dpi', str(reply).lower())
+                            self.assertNotEqual(reply.get('ok'), True)
+                    self.assertEqual(self.sent, [])
+                    # 松键/松按钮不依赖坐标；即使已锁存也必须放行，避免按住不放。
+                    reply, _ = self.agent.handle('key_up', {'key': 'w'})
+                    self.assertNotIn('error', reply)
+                    reply, _ = self.agent.handle('mouse_up', {'key': 'left'})
+                    self.assertNotIn('error', reply)
+                    self.assertIn(('key_up', 101), self.sent)
+                    self.assertIn(('mouse_up', 101), self.sent)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows DPI')
+    def test_unreadable_dpi_state_never_dispatches_coordinate_commands(self):
+        from src import child_session_agent as wrapper
+        for process, thread in ((None, None), (2, None), (None, 2)):
+            with self.subTest(process=process, thread=thread):
+                self.sent.clear()
+                with patch.object(wrapper.ctypes.windll.shcore, 'SetProcessDpiAwareness', return_value=self.NONZERO_DPI), \
+                        patch.object(wrapper, '_dpi_process_awareness', return_value=process), \
+                        patch.object(wrapper, '_dpi_thread_awareness', return_value=thread):
+                    self.assertEqual(wrapper._init_process_dpi(), self.NONZERO_DPI)
+                    self.assertEqual(wrapper._dpi_state(), {'ok': False, 'state': 'unknown',
+                                                            'process': process, 'thread': thread})
+                    for cmd in ('click', 'mouse_down', 'move', 'scroll', 'swipe'):
+                        with self.subTest(cmd=cmd):
+                            reply, payload = self._dpi_reply(cmd)
+                            self.assertIsNone(payload)
+                            self.assertTrue(reply.get('error', '').startswith('not sent:'), reply)
+                            self.assertIn('DPI', reply['error'])
+                            self.assertTrue(self.agent._ok_stop_latch)
+                            self.assertEqual(self.agent._ok_stop_reason, 'dpi')
+                    self.assertEqual(self.sent, [])
 
 
 class Server:

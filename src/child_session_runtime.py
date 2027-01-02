@@ -312,8 +312,9 @@ class ChildInputBase:
         self._validate_probe(probe)
         if probe.get("safety_stop"):
             reason = probe.get('stop_reason')
-            if reason in ('F10', 'manual', 'missing', 'focus'):
-                detail = {'F10': '按下 F10', 'manual': '检测到人工输入', 'missing': '窗口消失', 'focus': '游戏失焦'}
+            if reason in ('F10', 'manual', 'missing', 'focus', 'dpi'):
+                detail = {'F10': '按下 F10', 'manual': '检测到人工输入', 'missing': '窗口消失', 'focus': '游戏失焦',
+                          'dpi': 'DPI 坐标单位未确认，未发送坐标输入（请检查子会话代理的 DPI 模式）'}
                 raise RuntimeError(f"子会话 agent 已触发安全停止：{detail[reason]}，请重新启动任务")
             raise RuntimeError("子会话 agent 已触发安全停止（F10、失焦或人工输入），请重新启动任务")
         if _f10_pressed() or _latched_f10():
@@ -1411,7 +1412,7 @@ def find_launcher(game_path, env=None):
 
     The client binary requires the launcher's short-lived -Key token; launching
     it directly is not equivalent. An explicit path can be supplied through
-    OK_SP_CHILD_LAUNCHER_PATH; otherwise only a bounded ancestor scan runs.
+    OK_SP_CHILD_LAUNCHER_PATH. Split installations can also use the signed registered launcher.
     """
     source = os.environ if env is None else env
     override = (source.get(LAUNCHER_ENV) or "").strip()
@@ -1435,6 +1436,19 @@ def find_launcher(game_path, env=None):
         return os.path.abspath(override)
     if not game_path:
         return None
+    # 游戏可能与启动器分开安装，复用前台模式的客户端目录、安装记录和签名校验。
+    if not root:
+        from src import game_start
+        from src.launcher_readonly import GLOBAL_GAMES
+        game_folder = game_start._game_folder(game_path)
+        split_roots = {"silverpalacegames": "cn", GLOBAL_GAMES: "global"}
+        split = split_roots.get(game_folder.parent.name.casefold()) if game_folder else None
+        if split and (registered := game_start._registered_launcher(game_path)):
+            if launcher_edition_conflict(registered) or launcher_edition(registered) != split:
+                raise RuntimeError("已登记的启动器与游戏区服不符，请检查游戏安装目录。")
+            if game_start.trusted_native_launcher(registered) is not True:
+                raise RuntimeError("无法核验白银之城官方启动器签名，请检查安装后重试。")
+            return str(registered)
     names = (_LAUNCHER_BY_ROOT[root],) if root else LAUNCHER_NAMES[1:]
     for _ in range(6):
         matches = {}
@@ -1813,9 +1827,14 @@ def _start_game_locked(controller, client, device, exit_event, stopped):
                             CHILD_START_TIMEOUT)
     deadline = time.monotonic() + max(timeout, CHILD_START_TIMEOUT)
     game_path = og.device_manager.get_exe_path(device)
-    launcher = find_launcher(game_path)
+    try:
+        launcher = find_launcher(game_path)
+    except RuntimeError as exc:
+        logger.warning(str(exc))
+        _emit_start_error(controller, str(exc))
+        return False
     if not launcher:
-        _emit_start_error(controller, f"未找到白银之城官方启动器，请先打开启动器（或设置 {LAUNCHER_ENV}）")
+        _emit_start_error(controller, f"未找到对应的白银之城官方启动器。请将 {LAUNCHER_ENV} 设为官方启动器 Launcher.exe 的完整路径后重启助手。")
         return False
     expected_edition = launcher_edition(game_path) or launcher_edition(launcher)
     if not expected_edition:

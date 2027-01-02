@@ -319,6 +319,16 @@ class RegisteredLauncherTest(LauncherCase):
         file.write_text(json.dumps({'scan_dir': (folder / 'SilverPalace/Saved/Crashes').as_posix()}), encoding='utf8')
         return file
 
+    def test_child_session_finds_signed_launcher_outside_game_directory(self):
+        from src.child_session_runtime import find_launcher
+
+        for folder, entry in (('SilverPalaceGames', NATIVE_EXE), ('SilverPalaceGamesGlobal', GLOBAL_EXE)):
+            self.save_game(folder)
+            launcher = self.register(entry)
+            with patch.object(game_start, 'trusted_native_launcher', return_value=True) as verify:
+                self.assertEqual(find_launcher(self.game_path, env={}), str(launcher))
+                verify.assert_called_once_with(launcher)
+
     def test_only_registered_launcher_and_same_client_ignoring_case(self):
         launcher = self.register(NATIVE_EXE, '用户', 32)
         self.desktop.path = self.game_path.upper()

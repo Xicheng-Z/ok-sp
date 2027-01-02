@@ -85,6 +85,7 @@ class FakeAgentClient(WireClient):
             'cursor_client': [500, 400], 'cursor_inside': True, 'cursor_on_game': True,
             'point_clear': True, 'cursor_at_point': True, 'down': [], 'safety_stop': False,
             'watched': list(_VK_LIST),
+            'dpi': {'ok': True, 'state': 'ok', 'process': 2, 'thread': 2},
         }
 
     def names(self):

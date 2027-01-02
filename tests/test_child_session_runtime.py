@@ -68,6 +68,27 @@ class TrainingTurnTests(unittest.TestCase):
         self.assertIsNone(owner._ok_aim_player)
         self.assertTrue(owner._ok_stop_latch)
 
+    def test_dpi_mismatch_latches_probe_but_keeps_f10_and_manual_priority(self):
+        from src import child_session_agent as agent
+        owner = SimpleNamespace()
+        result = dict(exists=True, foreground=True, down=[])
+        agent._latch_if_unsafe(owner, result, dpi_ok=False)
+        self.assertTrue(result['safety_stop'])
+        self.assertEqual(result['stop_reason'], 'dpi')
+        cases = ((SimpleNamespace(), [agent.F10_VK], 'F10'),
+                 (SimpleNamespace(_ok_aim_player=SimpleNamespace(touched=True)), [], 'manual'))
+        for owner, down, expected in cases:
+            with self.subTest(expected=expected):
+                result = dict(exists=True, foreground=True, down=down)
+                agent._latch_if_unsafe(owner, result, dpi_ok=False)
+                self.assertEqual(result['stop_reason'], expected)
+        # 调窗探测同样不能绕过 DPI 边界，即使窗口没有前景要求。
+        owner = SimpleNamespace()
+        result = dict(exists=False, foreground=False, down=[])
+        agent._latch_if_unsafe(owner, result, sizing=True, dpi_ok=False)
+        self.assertTrue(result['safety_stop'])
+        self.assertEqual(result['stop_reason'], 'dpi')
+
     def test_listener_timeout_never_installs_a_second_listener(self):
         from src import child_session_agent as agent
         player = Mock()
@@ -353,6 +374,58 @@ def local_clock():
 
 @unittest.skipIf(sys.platform != "win32", "Windows child-session runtime")
 class ChildSessionRuntimeTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows DPI')
+    def test_agent_initializes_physical_pixels_before_framework_import(self):
+        from src import child_session_agent as agent
+        # Neither importing the wrapper in the host nor testing it changes host DPI.
+        with (patch.object(agent.ctypes.windll.shcore, 'SetProcessDpiAwareness', return_value=0) as dpi,
+              patch.object(agent, '_bootstrap', side_effect=RuntimeError('stop before agent import')),
+              patch.object(agent, '_boot_log')):
+            with self.assertRaisesRegex(RuntimeError, 'stop before agent import'):
+                agent.main([])
+            dpi.assert_called_once_with(2)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows DPI')
+    def test_nonzero_dpi_result_logs_classified_state_and_still_starts_framework(self):
+        from ok.child_session import agent as upstream
+        from src import child_session_agent as agent
+        with patch.object(agent.ctypes.windll.shcore, 'SetProcessDpiAwareness', return_value=-2147024891) as dpi, \
+                patch.object(agent, '_dpi_process_awareness', return_value=1), \
+                patch.object(agent, '_dpi_thread_awareness', return_value=1), \
+                patch.object(agent, '_bootstrap'), patch.object(agent, '_install') as install, \
+                patch.object(upstream, 'main', return_value=0) as upstream_main, \
+                patch.object(agent, '_boot_log') as log:
+            self.assertEqual(agent.main([]), 0)
+        dpi.assert_called_once_with(2)
+        install.assert_called_once_with()
+        upstream_main.assert_called_once_with([])
+        logged = [call.args[0] for call in log.call_args_list]
+        self.assertTrue(any('returned -2147024891' in text and 'dpi=incompatible' in text
+                            and 'process=system-aware' in text and 'thread=system-aware' in text
+                            for text in logged), logged)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows DPI')
+    def test_importing_agent_module_does_not_change_host_dpi(self):
+        import subprocess
+        repo = str(Path(__file__).resolve().parents[1])
+        probe = '\n'.join([
+            'import ctypes',
+            'u = ctypes.windll.user32',
+            'u.GetThreadDpiAwarenessContext.restype = ctypes.c_void_p',
+            'def read():',
+            '    value = ctypes.c_int(-1)',
+            '    hr = ctypes.windll.shcore.GetProcessDpiAwareness(None, ctypes.byref(value))',
+            '    return hr, value.value, int(u.GetThreadDpiAwarenessContext()), int(u.GetDpiForSystem())',
+            'before = read()',
+            'import src.child_session_agent',
+            'after = read()',
+            'print(before, after)',
+            'raise SystemExit(0 if before == after else 3)',
+        ])
+        done = subprocess.run([sys.executable, '-E', '-s', '-B', '-c', probe], cwd=repo,
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
     def setUp(self):
         self.enterContext(local_clock())
         self.enterContext(patch("ok.child_session.win_api.child_session_id", return_value=None))
@@ -757,7 +830,9 @@ class ChildSessionRuntimeTests(unittest.TestCase):
             captures.append(capture)
             return capture
         worker = aw._WgcCaptureWorker(Agent(), capture_factory=factory)
-        with patch.object(aw, "_init_sta_apartment", return_value=lambda: None):
+        ok_dpi = {"ok": True, "state": "ok", "process": 2, "thread": 2}
+        with patch.object(aw, "_init_sta_apartment", return_value=lambda: None), \
+                patch.object(aw, "_dpi_state", return_value=ok_dpi):
             try:
                 self.assertEqual(worker.capture_frame(), "frame")
                 self.assertEqual(worker.capture_frame(), "frame")
@@ -766,8 +841,41 @@ class ChildSessionRuntimeTests(unittest.TestCase):
             finally:
                 worker.close()
         self.assertEqual(captures[-1].closed, 1)
-        with patch.object(aw, "_init_sta_apartment", return_value=lambda: None):
+        with patch.object(aw, "_init_sta_apartment", return_value=lambda: None), \
+                patch.object(aw, "_dpi_state", return_value=ok_dpi):
             self.assertIsNone(worker.capture_frame())
+
+    def test_wgc_worker_refuses_unconfirmed_dpi_on_worker_thread_without_capture_or_retry(self):
+        import threading
+        from src import child_session_agent as aw
+        calls, built = [], []
+        def worker_dpi():
+            calls.append(threading.get_ident())
+            return {"ok": False, "state": "incompatible", "process": 2, "thread": 0}
+        class Agent:
+            class window:
+                hwnd = 1
+            def log(self, message):
+                pass
+        def factory(window):
+            built.append(window)
+            raise AssertionError('capture must not be created without confirmed DPI units')
+        agent = Agent()
+        worker = aw._WgcCaptureWorker(agent, capture_factory=factory)
+        try:
+            with patch.object(aw, '_dpi_state', side_effect=worker_dpi), \
+                    patch.object(aw, '_init_sta_apartment', return_value=lambda: None):
+                with self.assertRaises(aw._DpiUnitsUnconfirmed) as caught:
+                    worker.capture_frame()
+            self.assertIn('DPI', str(caught.exception))
+        finally:
+            worker.close()
+        # The check ran on the capture worker (not the caller), and the refusal was not retried.
+        self.assertEqual(len(calls), 1)
+        self.assertNotEqual(calls[0], threading.get_ident())
+        self.assertEqual(built, [])
+        self.assertTrue(agent._ok_stop_latch)
+        self.assertEqual(agent._ok_stop_reason, 'dpi')
 
     def test_title_entry_recognizes_only_announcement_title_screen(self):
         import numpy as np
@@ -972,6 +1080,31 @@ class ChildSessionRuntimeTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as empty_tmp:
                 self.assertIsNone(rt.find_launcher(str(Path(empty_tmp) / "missing.exe"), env={}))
             self.assertIsNone(rt.find_launcher("", env={}))
+
+    def test_split_child_install_reuses_registered_launcher_with_signature_and_edition_checks(self):
+        from src import game_start
+        with tempfile.TemporaryDirectory() as tmp:
+            for suffix, edition in (("", "CN"), ("Global", "Global")):
+                folder = Path(tmp) / ("SilverPalaceGames" + suffix) / "Silver Palace"
+                game = folder / "SilverPalace" / "Binaries" / "Win64" / GAME_EXE
+                game.parent.mkdir(parents=True)
+                game.touch()
+                launcher = Path(tmp) / ("SilverPalaceLauncher" + edition) / "Launcher.exe"
+                launcher.parent.mkdir()
+                launcher.touch()
+                with (patch.object(game_start, "_registered_launcher", return_value=launcher) as lookup,
+                      patch.object(game_start, "trusted_native_launcher", return_value=True) as verify):
+                    self.assertEqual(rt.find_launcher(game, env={}), str(launcher))
+                    lookup.assert_called_once_with(game)
+                    verify.assert_called_once_with(launcher)
+                    for failed in (None, False):
+                        verify.return_value = failed
+                        with self.assertRaisesRegex(RuntimeError, "签名"):
+                            rt.find_launcher(game, env={})
+                    lookup.return_value = Path(tmp) / ("SilverPalaceLauncherCN" if suffix else
+                                                      "SilverPalaceLauncherGlobal") / "Launcher.exe"
+                    with self.assertRaisesRegex(RuntimeError, "区服"):
+                        rt.find_launcher(game, env={})
 
     def test_find_launcher_keeps_cn_and_global_separate(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2307,7 +2440,9 @@ class ChildSessionRuntimeTests(unittest.TestCase):
             calls.append(invoke)
             return {"ok": True, "launcher_found": True, "invoked": invoke}
         agent = SimpleNamespace(_ok_stop_latch=False)
-        with patch.object(aw, "_launcher_control", side_effect=fake_control):
+        ok_dpi = {"ok": True, "state": "ok", "process": 2, "thread": 2}
+        with patch.object(aw, "_launcher_control", side_effect=fake_control), \
+                patch.object(aw, "_dpi_state", return_value=ok_dpi):
             reply, payload = agent_server.Agent.handle(agent, "launcher_info", {})
             self.assertEqual(reply, {"ok": True, "launcher_found": True, "invoked": False})
             self.assertIsNone(payload)
@@ -2331,7 +2466,9 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         original_thread = aw._LAUNCHER_THREAD
         aw._LAUNCHER_THREAD = None
         try:
-            with patch.object(aw, "_launcher_control_on_sta", side_effect=fake_control):
+            ok_dpi = {"ok": True, "state": "ok", "process": 2, "thread": 2}
+            with patch.object(aw, "_launcher_control_on_sta", side_effect=fake_control), \
+                    patch.object(aw, "_dpi_state", return_value=ok_dpi):
                 self.assertEqual(aw._launcher_control(False), {"ok": True, "invoked": False})
                 first_thread = aw._LAUNCHER_THREAD
                 self.assertTrue(first_thread and first_thread.is_alive())
@@ -2339,6 +2476,38 @@ class ChildSessionRuntimeTests(unittest.TestCase):
                 self.assertIs(aw._LAUNCHER_THREAD, first_thread)
             self.assertEqual([item[0] for item in seen], [False, True])
             self.assertEqual(seen[0][1], seen[1][1])
+        finally:
+            thread = aw._LAUNCHER_THREAD
+            if thread is not None:
+                reply_q = __import__("queue").Queue(maxsize=1)
+                aw._LAUNCHER_QUEUE.put(("close", reply_q))
+                try:
+                    reply_q.get(timeout=5)
+                except Exception:
+                    pass
+                thread.join(timeout=2)
+            aw._LAUNCHER_THREAD = original_thread
+
+    def test_launcher_click_is_refused_on_sta_worker_when_its_dpi_context_is_unconfirmed(self):
+        import threading as _threading
+        from src import child_session_agent as aw
+        main_thread = _threading.get_ident()
+        bad = {"ok": False, "state": "incompatible", "process": 2, "thread": 0}
+        def by_thread():
+            return ({"ok": True, "state": "ok", "process": 2, "thread": 2}
+                    if _threading.get_ident() == main_thread else bad)
+        original_thread = aw._LAUNCHER_THREAD
+        aw._LAUNCHER_THREAD = None
+        try:
+            with patch.object(aw, "_launcher_control_on_sta", side_effect=AssertionError("must not reach click")) as sta, \
+                    patch.object(aw, "_dpi_state", side_effect=by_thread):
+                result = aw._launcher_control(True)
+            sta.assert_not_called()
+            self.assertFalse(result["ok"])
+            self.assertFalse(result["invoked"])
+            self.assertFalse(result["dpi_ok"])
+            self.assertEqual(result["dpi"], bad)
+            self.assertIn("DPI", result["reason"])
         finally:
             thread = aw._LAUNCHER_THREAD
             if thread is not None:
@@ -2359,6 +2528,15 @@ class ChildInputPointerTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(local_clock())
         self.addCleanup(rt.INTERRUPTIONS.clear)
+
+    def test_dpi_stop_reason_is_surfaced_and_refuses_before_input(self):
+        adapter, client, _ = make_adapter()
+        driver = adapter.foreground_input()
+        probe = client.probe()
+        probe.update(safety_stop=True, stop_reason='dpi')
+        with self.assertRaisesRegex(RuntimeError, 'DPI 坐标单位未确认'):
+            driver._require_front(probe)
+        adapter.on_destroy()
 
     def test_t66_completed_click_clears_old_point_drift_idle_checks_and_second_target(self):
         adapter, client, window = make_adapter()

@@ -84,6 +84,95 @@ def _init_sta_apartment():
     return lambda: None
 
 
+_DPI_UNAWARE = 0
+_DPI_SYSTEM_AWARE = 1
+_DPI_PER_MONITOR_AWARE = 2
+_DPI_STATE_OK = "ok"
+_DPI_STATE_INCOMPATIBLE = "incompatible"
+_DPI_STATE_UNKNOWN = "unknown"
+_DPI_COORDINATE_COMMANDS = frozenset({"click", "mouse_down", "move", "scroll", "swipe"})
+_DPI_REASON = "DPI 坐标单位未确认：进程或当前线程不是逐显示器感知，或 DPI 状态不可读"
+
+
+class _DpiUnitsUnconfirmed(RuntimeError):
+    """Win32 客户区/光标与 WGC 画面无法证明使用同一套物理像素。"""
+
+
+def _dpi_process_awareness():
+    """Return 0 unaware / 1 system / 2 per-monitor for the process, or None if unreadable."""
+    if os.name != "nt":
+        return None
+    try:
+        get = ctypes.windll.shcore.GetProcessDpiAwareness
+        get.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)]
+        get.restype = ctypes.c_long
+        value = ctypes.c_int(-1)
+        if get(None, ctypes.byref(value)) != 0:
+            return None
+        return value.value if value.value in (0, 1, 2) else None
+    except Exception:
+        return None
+
+
+def _dpi_thread_awareness():
+    """Return the calling thread's effective awareness, or None if unreadable.
+
+    GetThreadDpiAwarenessContext is per-thread: a worker can carry a different
+    context from the thread that started it. Both per-monitor v1 and v2 report 2,
+    and both return/accept physical pixels.
+    """
+    if os.name != "nt":
+        return None
+    try:
+        user32 = ctypes.windll.user32
+        get_context = user32.GetThreadDpiAwarenessContext
+        get_context.argtypes = []
+        get_context.restype = ctypes.c_void_p
+        context = get_context()
+        if not context:
+            return None
+        get_awareness = user32.GetAwarenessFromDpiAwarenessContext
+        get_awareness.argtypes = [ctypes.c_void_p]
+        get_awareness.restype = ctypes.c_int
+        value = int(get_awareness(context))
+        return value if value in (0, 1, 2) else None
+    except Exception:
+        return None
+
+
+def _dpi_state():
+    """Read the effective DPI mode of the process and the calling thread.
+
+    Per-monitor modes return physical pixels from GetClientRect, ClientToScreen,
+    SetCursorPos and SendInput and match WGC's physical frames. Unaware/system-aware
+    threads get virtualized/logical coordinates instead. Never guess: unreadable is
+    reported as unknown and callers treat it like a mismatch.
+    """
+    process = _dpi_process_awareness()
+    thread = _dpi_thread_awareness()
+    ok = process == _DPI_PER_MONITOR_AWARE and thread == _DPI_PER_MONITOR_AWARE
+    if ok:
+        state = _DPI_STATE_OK
+    elif process is None or thread is None:
+        state = _DPI_STATE_UNKNOWN
+    else:
+        state = _DPI_STATE_INCOMPATIBLE
+    return {"ok": ok, "state": state, "process": process, "thread": thread}
+
+
+def _dpi_label(value):
+    return {0: "unaware", 1: "system-aware", 2: "per-monitor-aware"}.get(value, "unreadable")
+
+
+def _dpi_summary(state):
+    return (f"dpi={state['state']} process={_dpi_label(state['process'])} "
+            f"thread={_dpi_label(state['thread'])}")
+
+
+def _dpi_refusal(state):
+    return f"{_DPI_REASON}（{_dpi_summary(state)}）"
+
+
 class _WgcCaptureWorker:
     """Keep every WGC/WinRT/D3D2 lifecycle call on one persistent STA thread.
 
@@ -120,6 +209,14 @@ class _WgcCaptureWorker:
                 pass
 
     def _capture_once(self):
+        dpi = _dpi_state()
+        if not dpi["ok"]:
+            # WGC frames are physical pixels. If this worker's Win32 view is logical,
+            # crop offsets and client sizes no longer describe the same image.
+            self._close_capture()
+            self._agent._ok_stop_latch = True
+            self._agent._ok_stop_reason = "dpi"
+            raise _DpiUnitsUnconfirmed(_dpi_refusal(dpi))
         hwnd = self._agent.window.hwnd
         if not hwnd:
             self._close_capture()
@@ -146,6 +243,9 @@ class _WgcCaptureWorker:
                 try:
                     frame = self._capture_once()
                     reply_q.put((frame, None))
+                except _DpiUnitsUnconfirmed as refused:
+                    # A DPI mismatch cannot be cured by rebuilding the capture; do not retry.
+                    reply_q.put((None, refused))
                 except Exception as first:
                     self._agent.log(f"wgc capture reset after {first!r}")
                     self._close_capture()
@@ -291,15 +391,17 @@ def _manual_pressed(agent, extra=()):
     return _pressed_vks() - set(getattr(agent, "_ok_owned_vk", set())) - set(extra)
 
 
-def _latch_if_unsafe(agent, result, *, sizing=False):
+def _latch_if_unsafe(agent, result, *, sizing=False, dpi_ok=True):
     down = set(result.get("down") or [])
     result['aim_watched'] = getattr(agent, '_ok_aim_player', None) is not None
     manual = _aim_taken(agent) or (sizing and bool(down))
+    dpi_blocked = not dpi_ok
     # 刚启动时启动器可能还在前面。调窗探测不发送输入，也不能清除已有停止记录。
     lost_focus = not result.get("exists") or not result.get("foreground")
-    if F10_VK in down or manual or (not sizing and lost_focus):
+    if F10_VK in down or manual or dpi_blocked or (not sizing and lost_focus):
         if not getattr(agent, '_ok_stop_latch', False):
             agent._ok_stop_reason = ('F10' if F10_VK in down else 'manual' if manual else
+                                     'dpi' if dpi_blocked else
                                      'missing' if not result.get('exists') else 'focus')
         agent._ok_stop_latch = True
     result["safety_stop"] = bool(getattr(agent, "_ok_stop_latch", False))
@@ -313,6 +415,7 @@ def _agent_probe(agent, req, *, sizing=False):
     import win32gui
     import win32process
     hwnd = int(agent.window.hwnd or 0)
+    dpi = _dpi_state()
     result = {"agent_pid": os.getpid(), "session": int(agent.session), "window_binding": True, "loading_probe": True,
               "elevated": bool(agent.elevated), "exists": False, "hwnd": hwnd,
               "title": "", "width": 0, "height": 0, "visible": False, "iconic": False,
@@ -322,7 +425,8 @@ def _agent_probe(agent, req, *, sizing=False):
               "cursor_client": None, "cursor_inside": False, "cursor_on_game": False,
               "point_clear": False, "cursor_at_point": False, "down": [],
               "watched": list(_VK_LIST),  # 会查哪些键有没有被玩家按着
-              "stopped_before": bool(getattr(agent, "_ok_stop_latch", False))}  # 不含这次核验自己触发的
+              "stopped_before": bool(getattr(agent, "_ok_stop_latch", False)),  # 不含这次核验自己触发的
+              "dpi": dpi}
     for vk in _VK_LIST:
         try:
             if int(win32api.GetAsyncKeyState(vk)) & 0x8000:
@@ -349,7 +453,7 @@ def _agent_probe(agent, req, *, sizing=False):
         result["match_count"] = -1
     try:
         if not hwnd or not win32gui.IsWindow(hwnd):
-            _latch_if_unsafe(agent, result, sizing=sizing)
+            _latch_if_unsafe(agent, result, sizing=sizing, dpi_ok=dpi["ok"])
             return result
         visible = bool(win32gui.IsWindowVisible(hwnd))
         iconic = bool(win32gui.IsIconic(hwnd))
@@ -394,7 +498,7 @@ def _agent_probe(agent, req, *, sizing=False):
         front = result['foreground_hwnd']
         result['launcher_in_front'] = bool(front and any(
             item[0] == front for item in _visible_launcher_entries(win32gui)))
-    _latch_if_unsafe(agent, result, sizing=sizing)
+    _latch_if_unsafe(agent, result, sizing=sizing, dpi_ok=dpi["ok"])
     return result
 
 
@@ -719,7 +823,12 @@ def _launcher_worker_loop():
                 reply_q.put({"ok": True})
                 return
             try:
-                if expected_edition is None and expected_hwnd is None:
+                dpi = _dpi_state() if invoke else None
+                if dpi is not None and not dpi["ok"]:
+                    # The click runs on this STA worker, so its own DPI context matters.
+                    result = {"ok": False, "invoked": False, "dpi_ok": False, "dpi": dpi,
+                              "reason": _dpi_refusal(dpi)}
+                elif expected_edition is None and expected_hwnd is None:
                     result = _launcher_control_on_sta(invoke)
                 else:
                     result = _launcher_control_on_sta(
@@ -1103,7 +1212,19 @@ def _install():
         if cmd == "ok_size_probe":
             return _agent_probe(self, req, sizing=True), None
         if cmd == "ok_game_size":
+            dpi = _dpi_state()
+            if not dpi["ok"]:
+                self._ok_stop_latch = True
+                self._ok_stop_reason = "dpi"
+                return {"ok": False, "reason": "dpi units unconfirmed", "dpi": dpi}, None
             return _resize_game(self, req), None
+        if cmd == "frame":
+            dpi = _dpi_state()
+            if not dpi["ok"]:
+                self._ok_stop_latch = True
+                self._ok_stop_reason = "dpi"
+                return {"error": f"capture refused: {_dpi_refusal(dpi)}"}, None
+            return original_handle(self, cmd, req)
         if cmd == "launcher_info":
             edition = req.get("expected_edition")
             return (_launcher_control(invoke=False, expected_edition=edition)
@@ -1111,6 +1232,10 @@ def _install():
         if cmd == "launcher_start":
             edition = req.get("expected_edition")
             hwnd = req.get("expected_hwnd")
+            dpi = _dpi_state()
+            if not dpi["ok"]:
+                return {"ok": False, "invoked": False, "dpi_ok": False, "dpi": dpi,
+                        "reason": _dpi_refusal(dpi)}, None
             if edition is None and hwnd is None:
                 return _launcher_control(invoke=True), None
             return _launcher_control(invoke=True, expected_edition=edition, expected_hwnd=hwnd), None
@@ -1134,6 +1259,12 @@ def _install():
             except Exception as exc:
                 self._ok_stop_latch = True
                 return {"error": f"not sent: cannot read key state: {exc}"}, None
+            if cmd in _DPI_COORDINATE_COMMANDS:
+                dpi = _dpi_state()
+                if not dpi["ok"]:
+                    self._ok_stop_latch = True
+                    self._ok_stop_reason = "dpi"
+                    return {"error": f"not sent: {_dpi_refusal(dpi)}"}, None
             command.window = req.get("expected_window")
             try:
                 check_window(self, self.window.hwnd)
@@ -1173,11 +1304,27 @@ def _install():
     _PATCHED = True
 
 
+def _init_process_dpi():
+    # 独立代理不经过 ok.App。让 GetClientRect 与 WGC、输入坐标都使用物理像素。
+    if os.name == 'nt':
+        try:
+            return ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except (OSError, AttributeError):
+            return None
+
+
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
     try:
+        dpi_result = _init_process_dpi()
         project = _project_from_argv(args)
         _bootstrap(project)
+        dpi = _dpi_state()
+        if dpi_result != 0 or not dpi["ok"]:
+            _boot_log(f"SetProcessDpiAwareness(2) returned {dpi_result}; {_dpi_summary(dpi)}")
+        # An unconfirmed mode is not fatal to the wrapper: the agent must stay reachable
+        # for read-only probes, release commands and takeover checks, while coordinate work
+        # is refused by the guards above.
         import ok.child_session.agent as upstream
         _install()
         return upstream.main(args)
