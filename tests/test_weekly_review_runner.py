@@ -2651,7 +2651,7 @@ class WeeklySharedBudgetTests(_FakeGameCase):
                 with patch.object(runner.combat, 'run_combat', battle):
                     with acquire_window_lease() as lease:
                         result = self.module.run(self.task, lease, self.gateway)
-                self.assertIs(result.status, ModuleStatus.NOT_AUTHORIZED)
+                self.assertIs(result.status, ModuleStatus.FAILED)
                 self.assertIs(result.returned_home, True)
                 self.assertIn(f'{actual}/3', result.note)
                 self.assertIn('2/3', result.note)

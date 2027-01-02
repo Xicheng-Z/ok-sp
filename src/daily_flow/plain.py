@@ -208,6 +208,8 @@ def _result(module, status, note='', verified=0, actions=0):
                 return _PANEL
             if '已发出领取' in note:
                 return _CHECK
+    if module == 'weekly_review' and (left := re.search(r'周本还剩 ([0-9])/[0-9] 次，无法确认', note)):
+        return Say('look', f'还剩 {left[1]} 次，要手动打')      # 再跑一次也认不准
     if module in ('training', 'weekly_review') or module in daily_order.EXTRAS:
         return _RETRY['没打完']
     return _RETRY['没送成' if module == 'gift' else '没领成']

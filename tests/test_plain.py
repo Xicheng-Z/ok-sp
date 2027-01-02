@@ -213,6 +213,7 @@ class Results(unittest.TestCase):
             ('mail', 'failed', '模块返回了无效结果。', 'look', '没领成，可以再跑一次'),
             ('training', 'unconfirmed', '入页确认最后拒绝：暗场或收益动画，同类连续 1 帧', 'look', '没打完，可以再跑一次'),
             ('weekly_review', 'not_returned', '未确认返回主界面', 'look', '没打完，可以再跑一次'),
+            ('weekly_review', 'failed', '周本还剩 2/3 次，无法确认这个账号本周各副本已领几次，已跳过周本', 'look', '还剩 2 次，要手动打'),
             ('extra_hotel', 'failed', '未确认返回主界面', 'look', '没打完，可以再跑一次'),
             ('gift', 'failed', '按下 F10，停止本次前台操作', 'look', '没送成，可以再跑一次'),
             ('mail', 'uncertain', '已发出领取，结果未核验', 'look', '没看清结果，本轮跳过'),

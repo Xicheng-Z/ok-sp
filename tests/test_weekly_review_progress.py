@@ -7,10 +7,11 @@ from unittest.mock import Mock, patch
 
 from src.daily_flow import consumption_plan as cp, plain, reward_budget
 from src.daily_flow.actions import ActionGateway, acquire_window_lease
-from src.daily_flow.contracts import ModuleResult, ModuleStatus
+from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules import weekly_plan_runner, weekly_review as wr, weekly_review_runner as runner
 from src.daily_flow.orchestrator import DailyOrchestrator
+from src.daily_flow.report import report_failure
 from src.daily_flow.window_retry import INTERRUPTIONS, blocked
 from src.look import desk_meta
 from tests import test_weekly_review_runner as fixtures
@@ -68,7 +69,7 @@ class WeeklyProgressTests(fixtures._FakeGameCase):
     def assert_plan_paused(self):
         self.native.calls.clear()
         result = self.run_plan()
-        self.assertIs(result.status, ModuleStatus.NOT_AUTHORIZED, result.note)
+        self.assertIs(result.status, ModuleStatus.FAILED, result.note)
         self.assertIn('核对', result.note)
         self.assertTrue(result.returned_home)
         self.assertEqual((result.actions, result.verified_actions), (0, 0))
@@ -87,6 +88,29 @@ class WeeklyProgressTests(fixtures._FakeGameCase):
         self.assertEqual(self.ledger.claims(), {})
         self.assertEqual((self.battles, self.game.claim_clicks), ([A], 1))
 
+    def test_not_sure_about_counts_skips_only_the_weekly(self):
+        """没开打就做不成周本时，后面的日常照做。"""
+        def damage():
+            self.ledger.path.write_text('坏的', encoding='utf8')
+
+        def refuse():
+            self.enterContext(patch.object(wr.WeeklyLedger, '_store', side_effect=PermissionError))
+        for name, prepare in (('认不准领过哪个', lambda: None), ('账本坏了', damage), ('账本写不进去', refuse)):
+            with self.subTest(name):
+                self.game.state, self.game.remaining = 'world', 2
+                self.ledger.path.unlink(missing_ok=True)
+                prepare()
+                follower = SimpleNamespace(
+                    module_id='training', title='历练', order=35, supports_menu=True, evidence_level=EvidenceLevel.PC_TEST,
+                    run=Mock(return_value=ModuleResult('training', ModuleStatus.COMPLETED, returned_home=True)))
+                self.task.shared_budget = reward_budget.SharedBudget.start(self.task.config)
+                module = weekly_plan_runner.WeeklyPlanModule(cp.weekly_plan(self.task.config).allocations, ledger=self.ledger)
+                report = DailyOrchestrator(self.task, [module, follower], self.gateway).run()
+                follower.run.assert_called_once()
+                self.assertIs(report.modules[0].status, ModuleStatus.FAILED)
+                self.assertIn('重案回顾', report_failure(report).headline())      # 总结里说得出周本没做
+                self.assertEqual((self.battles, self.game.claim_clicks), ([], 0))
+
     def test_unknown_account_cannot_repeat_first_dungeon_on_next_run(self):
         self.verified_reset()
         self.uid.return_value = None
@@ -101,7 +125,7 @@ class WeeklyProgressTests(fixtures._FakeGameCase):
         self.task.config[reward_budget.ENERGY_LIMIT] = 180
         self.uid.side_effect = ('12345678', '12345678', '12345679', '12345679')
         result = self.run_plan()
-        self.assertIs(result.status, ModuleStatus.PARTIAL, result.note)
+        self.assertIs(result.status, ModuleStatus.FAILED, result.note)
         self.assertIn('核对各副本', result.note)
         self.assertTrue(result.returned_home)
         self.assertEqual((result.verified_actions, self.battles, self.game.claim_clicks), (1, [A], 1))
