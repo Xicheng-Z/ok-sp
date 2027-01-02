@@ -232,7 +232,7 @@ class Sheet(QWidget):
             self.plan.show()
             y += high
         if self.all:
-            self.all.setGeometry(0, y, self.WIDE - 16, 38)
+            self.all.setGeometry(6, y, self.WIDE - 28, 38)
             self.all.show()
             y += 38
         if self.once:
@@ -318,6 +318,13 @@ class Sheet(QWidget):
             return
         if any(twin.moving for twin in self.host.findChildren(Twin, options=Qt.FindDirectChildrenOnly)):
             return  # 说明或面板正在收回去，拍下来会停在半路
+        others = [sheet for sheet in self.host.findChildren(Sheet, options=Qt.FindDirectChildrenOnly)
+                  if sheet is not self and (sheet.isVisible() or sheet.grow in clock.moving)]
+        if others:
+            for sheet in others:
+                sheet.drop_background()
+                sheet.update()
+            return  # 其他小窗正在收起或显示，不能互相截进底图，改由实时绘制
         area, d = self.geometry(), self.devicePixelRatioF()
         shown, self.tile.hide = self.isVisible(), 1.
         self.hide()
@@ -1948,11 +1955,14 @@ class Desk(QWidget):
             springs.append(spring)
             movers.append(self.card_mover(field, picture(field), start, end, spring, known))
             clock.after(i * .016 if known else .06 + i * .018, lambda s=spring: s.aim(1))
-        buttons = picture(self.right, QRect(int(self.back.x()) - 6, 0, self.right.width() - int(self.back.x()) + 6, 86))
+        bar = [w for w in (self.go, self.once, self.plan_toggle, self.hold, self.schedule, self.back, self.dots)
+               if not w.isHidden()]
+        chrome_left = max(0, min((int(w.x()) for w in bar), default=int(self.back.x())) - 6)
+        buttons = picture(self.right, QRect(chrome_left, 0, self.right.width() - chrome_left, 86))
 
         def chrome(p, _):
             p.setOpacity(cut(head.x * 1.6))
-            p.drawPixmap(QPointF(self.back.x() - 6, 0), buttons)
+            p.drawPixmap(QPointF(chrome_left, 0), buttons)
 
         def title(p, _):
             x = head.x
