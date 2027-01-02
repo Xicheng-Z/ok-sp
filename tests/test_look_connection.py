@@ -262,6 +262,29 @@ class BarTests(unittest.TestCase):
         self.signal(4, True)
         self.assertTrue(panel.pause_edit.isEnabled())
 
+    def test_paused_panel_stays_locked_while_child_session_is_connecting_or_starting(self):
+        panel = self.connected_panel()
+        panel.pause_edit.click()
+        self.assertTrue(self.executor.paused)
+        self.assertTrue(panel.capture_group.isEnabled())
+        tab = SimpleNamespace(_starting=True, _ok_autostart_running=False)
+        self.dm._ok_child_tab = tab
+        self.bar.refresh()
+        self.assertFalse(panel.pause_edit.isHidden())
+        self.assertFalse(panel.pause_edit.isEnabled())
+        self.assertEqual(panel.pause_edit.text(), '空闲后可修改')
+        for widget in (panel.window_combo, panel.capture_group, panel.interaction_group):
+            self.assertFalse(widget.isEnabled())
+        tab._starting = False
+        tab._ok_autostart_running = True
+        self.bar.refresh()
+        self.assertFalse(panel.capture_group.isEnabled())
+        tab._ok_autostart_running = False
+        self.bar.refresh()
+        self.assertTrue(panel.pause_edit.isHidden())
+        for widget in (panel.window_combo, panel.capture_group, panel.interaction_group):
+            self.assertTrue(widget.isEnabled())
+
     def test_permission_report_is_not_guessed_and_clears_on_new_window(self):
         self.dm.capture_method = SimpleNamespace(hwnd_window=self.window, connected=lambda: True)
         self.check(.1, '正在连接')

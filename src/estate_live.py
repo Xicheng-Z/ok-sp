@@ -884,11 +884,26 @@ class LiveInput(PynputInteraction):
             return
         super().scroll(x, y, scroll_amount)
 
+    def _remote_yields_focus(self, foreground):
+        """远程桌面内玩家切到助手或前台句柄不明时让出前台，不抢回游戏。"""
+        dm = getattr(self.hwnd_window, 'device_manager', None)
+        if foreground == self.target or not getattr(dm, 'in_child_session', False):
+            return False
+        try:
+            return not foreground or win32process.GetWindowThreadProcessId(foreground)[1] in (0, os.getpid())
+        except pywintypes.error:
+            return True
+
     def _wait_initial_foreground(self):
         # 只有新任务的首次绑定允许请求一次前台。后续模块与执行中失焦默认直接停止。
         self._check_binding()
         deadline = time.monotonic() + 1.5
-        if win32gui.GetForegroundWindow() != self.target:
+        foreground = win32gui.GetForegroundWindow()
+        if foreground != self.target:
+            dm = getattr(self.hwnd_window, 'device_manager', None)
+            current = getattr(getattr(dm, 'executor', None), 'current_task', None)
+            if getattr(current, 'live_assist', False) and self._remote_yields_focus(foreground):
+                raise RuntimeError('所选窗口不在前台，已停止输入。')
             try:
                 win32gui.SetForegroundWindow(self.target)
             except pywintypes.error as exc:
@@ -918,13 +933,8 @@ class LiveInput(PynputInteraction):
         if foreground == self.target and not force_top:
             return True
         # 即使开启了弹窗抢焦恢复，玩家切到同一远程桌面的助手时也要让出前台。
-        dm = getattr(self.hwnd_window, 'device_manager', None)
-        if foreground != self.target and getattr(dm, 'in_child_session', False):
-            try:
-                if not foreground or win32process.GetWindowThreadProcessId(foreground)[1] in (0, os.getpid()):
-                    return False
-            except pywintypes.error:
-                return False
+        if self._remote_yields_focus(foreground):
+            return False
         from src.game_start import focus_window
         focus_window(self.target)
         deadline = time.monotonic() + timeout

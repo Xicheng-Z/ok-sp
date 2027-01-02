@@ -193,6 +193,35 @@ class SheetAdaptationTests(unittest.TestCase):
         task.config[cp.TRAIN_MODE_KEY] = cp.MODE_NONE
         self.assertEqual(extended.sheet_field_keys(task, raw), [cp.TRAIN_MODE_KEY])
 
+    def test_legacy_fallback_with_blank_new_lists_exposes_legacy_budget_fields(self):
+        raw = [cp.TRAIN_MODE_KEY, cp.EDIT_TRAIN_PLAN_KEY, cp.RATE_KEY, tr.ALLOW, tr.BUDGET, tr.RESERVE]
+        base = {
+            cp.TRAIN_MODE_KEY: cp.MODE_ALL,
+            tr.ALLOW: True,
+            tr.TARGET: '日常筹备',
+            '日常筹备': tr.EXERCISE,
+            tr.RATE: tr.SINGLE,
+            tr.BUDGET: 90,
+            tr.RESERVE: 30,
+            cp.TRAIN_COUNT_PLAN_KEY: '[]',
+            cp.TRAIN_ALL_PLAN_KEY: '[]',
+        }
+        for auto in (True, False):
+            with self.subTest(auto=auto):
+                task = daily({AUTO: auto, **base})
+                self.assertEqual(cp.effective_training_mode(task.config), cp.MODE_LEGACY)
+                self.assertEqual(
+                    extended.sheet_field_keys(task, raw),
+                    [cp.TRAIN_MODE_KEY, tr.TARGET, '日常筹备', cp.RATE_KEY, tr.ALLOW, tr.BUDGET, tr.RESERVE],
+                )
+        # 一旦填写了新清单或取消旧目标，立刻恢复按「全部消耗」展示。
+        modern = daily({AUTO: True, **base, cp.TRAIN_ALL_PLAN_KEY: cp.training_all_to_config((FIRST,))})
+        self.assertEqual(cp.effective_training_mode(modern.config), cp.MODE_ALL)
+        self.assertEqual(
+            extended.sheet_field_keys(modern, raw),
+            [cp.TRAIN_MODE_KEY, cp.EDIT_TRAIN_PLAN_KEY, tr.RESERVE],
+        )
+
     def test_full_settings_offered_only_for_daily_training_tile(self):
         task = daily({cp.TRAIN_MODE_KEY: cp.MODE_COUNT})
         self.assertTrue(extended.has_full_settings(task, tile(AUTO)))

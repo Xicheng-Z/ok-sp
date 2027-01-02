@@ -706,8 +706,10 @@ class CardsBody(Panel):
             field.control.setAccessibleName(field.name)
             names = {cp.MODE_NONE: '暂不消耗', cp.MODE_COUNT: '指定精力上限', cp.MODE_ALL: '用完全部精力',
                      cp.MODE_LEGACY: '单副本预算'}
-            field.control.set_options([names[mode] for mode in field.choices], field.control.index)
-            if not self.task.config.get(cp.ALLOW) and self.task.config.get(cp.TRAIN_MODE_KEY) != cp.MODE_LEGACY:
+            effective = cp.effective_training_mode(self.task.config)
+            index = field.choices.index(effective) if effective in field.choices else field.control.index
+            field.control.set_options([names[mode] for mode in field.choices], index)
+            if not self.task.config.get(cp.ALLOW) and effective != cp.MODE_LEGACY:
                 field.control.set_index(-1)
         sections = self._sync_advanced_toggle()
         if self.advanced_open:

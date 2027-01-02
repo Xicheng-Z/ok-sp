@@ -2788,6 +2788,7 @@ def _ok_switch_busy(dm):
         if getattr(getattr(executor, 'current_job', None), 'name', None) == ENTRY_JOB:
             return AUTO_ENTRY
         if (getattr(executor, 'current_job', None) is not None
+                or getattr(executor, 'exclusive_owner', None) is not None
                 or getattr(executor, '_exclusive_owner', None) is not None):
             return '执行器正被占用'
     tab = getattr(dm, '_ok_child_tab', None)

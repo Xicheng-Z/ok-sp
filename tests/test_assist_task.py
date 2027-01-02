@@ -46,6 +46,24 @@ class AssistTests(unittest.TestCase):
         self.run_twice(task, idle=.2)
         self.assertEqual(task.engaged, 0)
 
+    def test_rechecks_foreground_before_rebind_and_requests_no_steal_focus(self):
+        task = Probe()
+        foreground = iter([True, True, False])
+        task.on_foreground = lambda: next(foreground)
+        on_run = MagicMock()
+        fg_input = MagicMock(return_value=SimpleNamespace(hwnd_window=SimpleNamespace(visible_monitors=[])))
+        task.executor.interaction.on_run = on_run
+        task.executor.interaction.foreground_input = fg_input
+        self.assertEqual(self.run_twice(task), (False, False))
+        on_run.assert_not_called()
+        fg_input.assert_not_called()
+        self.assertEqual(task.engaged, 0)
+
+        task = Probe()
+        task.executor.interaction.foreground_input = fg_input
+        self.assertEqual(self.run_twice(task), (False, True))
+        fg_input.assert_called_once_with(no_steal_focus=True)
+
     def test_waits_while_a_start_is_resizing_the_window(self):
         """启动正在调整窗口时先让开，不当成故障关掉开关；调整完照常接手。"""
         from src.daily_flow.actions import acquire_window_lease

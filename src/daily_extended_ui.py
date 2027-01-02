@@ -61,7 +61,7 @@ def sheet_field_keys(task, keys):
             result = [key for key in result if key != '精力不足双倍时改领单倍']
     if not _daily(task):
         return result
-    mode = task.config.get(cp.TRAIN_MODE_KEY)
+    mode = cp.effective_training_mode(task.config)
     from src.daily_flow.modules import gift_plan as gift
     if gift.BUY in result:
         moved = {gift.RESERVE, gift.ORDER} if task.config.get(gift.BUY) else {gift.RESERVE, gift.ORDER, gift.LIMIT}
@@ -114,7 +114,7 @@ def sheet_width(task, tile) -> int:
     if _daily(task) and getattr(tile, 'key', None) == AUTO_WEEKLY:
         return 364
     if _daily(task) and getattr(tile, 'key', None) == AUTO_TRAINING:
-        return 430 if task.config.get(cp.TRAIN_MODE_KEY) == cp.MODE_COUNT else 316
+        return 430 if cp.effective_training_mode(task.config) == cp.MODE_COUNT else 316
     return 316
 
 

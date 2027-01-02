@@ -887,10 +887,8 @@ def install_connection_edit(bar):
 
 def connection_busy(bar):
     from ok import og
-    from src.start_queue import busy
-    controller = getattr(og.app, 'start_controller', None)
-    return (bar._starting or getattr(controller, 'starting', False)
-            or og.executor.exclusive_owner is not None or busy(og.executor))
+    from src.child_session_runtime import _ok_switch_busy
+    return bool(bar._starting or _ok_switch_busy(getattr(og, 'device_manager', None)))
 
 
 def panel_status(panel):

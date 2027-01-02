@@ -282,7 +282,7 @@ def new_plan_active(config) -> bool:
 def effective_training_mode(config):
     """旧单目标和两张空清单同时存在时，运行端仍使用旧预算。只读，不迁移配置。"""
     mode = config.get(TRAIN_MODE_KEY, MODE_NONE)
-    if mode == MODE_ALL and config.get(AUTO) is True and not new_plan_active(config):
+    if mode == MODE_ALL and not new_plan_active({**config, AUTO: True}):
         return MODE_LEGACY
     return mode
 

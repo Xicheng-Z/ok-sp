@@ -2,6 +2,7 @@
 
 玩家动键盘或鼠标就让开，松手约一秒后再接手。只在游戏窗口位于前台时工作；按 F10 停止全部实时辅助。"""
 from contextlib import contextmanager
+import inspect
 
 from ok import TriggerTask
 from ok.ui.qt.kit import icon
@@ -69,7 +70,15 @@ class Assist(TriggerTask):
     def acquire_input(self):
         if self.wants_background():
             return self.executor.interaction.background_input()
-        return self.executor.interaction.foreground_input()
+        foreground = self.executor.interaction.foreground_input
+        try:
+            params = inspect.signature(foreground).parameters
+            supports = 'no_steal_focus' in params or any(
+                p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+            )
+        except (TypeError, ValueError):
+            supports = True
+        return foreground(no_steal_focus=True) if supports else foreground()
 
     def picture(self):
         from src.resolution import normalize_frame, unsupported_reason
@@ -109,6 +118,8 @@ class Assist(TriggerTask):
         INTERRUPTIONS.clear()
         try:
             with acquire_window_lease() as lease:
+                if not self.can_run_window():
+                    return False
                 if self.rebind or not self._bound:
                     self.executor.interaction.on_run()  # OK 只替普通任务调用；不调就不会绑定游戏窗口
                 native = self.acquire_input()
