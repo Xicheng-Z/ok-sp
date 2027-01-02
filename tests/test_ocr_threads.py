@@ -29,8 +29,14 @@ class OcrThreadsTest(unittest.TestCase):
                     self.assertEqual(compile_for('CPU'), dict(
                         config, INFERENCE_NUM_THREADS=expected, INFERENCE_PRECISION_HINT='f32'))
             self.assertEqual(config, {'CPU_RUNTIME_CACHE_CAPACITY': '16'})
-            config['INFERENCE_PRECISION_HINT'] = 'bf16'             # 已指定的精度不改
-            self.assertEqual(compile_for('CPU')['INFERENCE_PRECISION_HINT'], 'bf16')
+            # 线程和精度各自补缺，已指定的不改。
+            config['INFERENCE_NUM_THREADS'] = 7
+            self.assertEqual(compile_for('CPU'), dict(config, INFERENCE_PRECISION_HINT='f32'))
+            config['INFERENCE_PRECISION_HINT'] = 'bf16'
+            self.assertEqual(compile_for('CPU'), config)
+            del config['INFERENCE_NUM_THREADS']
+            with patch.object(ocr_threads.os, 'cpu_count', return_value=6):
+                self.assertEqual(compile_for('CPU'), dict(config, INFERENCE_NUM_THREADS=3))
 
     def test_executor_installs_once_before_load(self):
         events = []
