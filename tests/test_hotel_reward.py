@@ -79,13 +79,13 @@ class ClaimOnceTests(TestCase):
                 self.config[special.CFG_REWARD_MULT] = name
                 self.pressed.clear()
                 # 弹窗淡入时先漏读一帧；按下前再核对一帧；点击后旧数字还会留一两帧，领取期间也可能恢复 1 点。
-                self.assertEqual(self.claim({}, *[offer()]*4, energy(179), {}, energy(180-cost), GOT, GOT), (cost, ''))
+                self.assertEqual(self.claim({}, *[offer()]*3, energy(179), {}, energy(180-cost), GOT, GOT), (cost, ''))
                 self.assertEqual(self.pressed, [('hotel_'+name, (x, 760))])
                 self.assertFalse(self.journal.has_pending())
 
     def test_changed_cap_is_not_a_deduction(self):
         with self.assertRaisesRegex(RuntimeError, '结果不明') as error:
-            self.claim(*[offer()]*4, {'energy': '119/350'}, GOT, GOT)
+            self.claim(*[offer()]*3, {'energy': '119/350'}, GOT, GOT)
         self.assertEqual(str(error.exception.__cause__), '精力上限前后不一致')
         self.assertEqual(self.frames, 80)
         self.assertEqual(len(self.pressed), 1)
@@ -101,7 +101,7 @@ class ClaimOnceTests(TestCase):
         ):
             with self.subTest(after=after):
                 self.pressed.clear()
-                self.assertEqual(self.claim(*[offer()]*4, *after), (60, ''))
+                self.assertEqual(self.claim(*[offer()]*3, *after), (60, ''))
                 self.assertEqual(self.frames, len(after))
                 self.assertEqual(len(self.pressed), 1)
                 self.assertFalse(self.journal.has_pending())
@@ -124,7 +124,7 @@ class ClaimOnceTests(TestCase):
             with self.subTest(blocked=name):
                 self.pressed.clear()
                 with self.assertRaisesRegex(RuntimeError, '结果不明，已保留记录，不重试') as error:
-                    self.claim(*[offer()]*4, *after, last=last)
+                    self.claim(*[offer()]*3, *after, last=last)
                 self.assertEqual(str(error.exception.__cause__), '未读到精力扣减')
                 self.assertEqual(self.frames, 80)
                 self.assertEqual(len(self.pressed), 1)
@@ -140,7 +140,7 @@ class ClaimOnceTests(TestCase):
         for after in recovered:
             with self.subTest(recovered=after):
                 self.pressed.clear()
-                self.assertEqual(self.claim(*[offer()]*4, *after), (60, ''))
+                self.assertEqual(self.claim(*[offer()]*3, *after), (60, ''))
                 self.assertEqual(self.frames, len(after))
                 self.assertEqual(len(self.pressed), 1)
                 self.assertFalse(self.journal.has_pending())
@@ -158,7 +158,7 @@ class ClaimOnceTests(TestCase):
             with self.subTest(name):
                 self.pressed.clear()
                 with self.assertRaisesRegex(RuntimeError, '结果不明，已保留记录，不重试') as error:
-                    self.claim(*[offer()]*4, *after, last=last)
+                    self.claim(*[offer()]*3, *after, last=last)
                 self.assertEqual(str(error.exception.__cause__), cause)
                 self.assertEqual(self.frames, 80)
                 self.assertEqual(len(self.pressed), 1)
@@ -169,7 +169,7 @@ class ClaimOnceTests(TestCase):
         reason = special.MODALS['客房寻珍']
         self.native.click_client.side_effect = RuntimeError(reason)
         with self.assertRaisesRegex(RuntimeError, reason):
-            self.claim(*[offer()]*4)
+            self.claim(*[offer()]*3)
         self.assertTrue(self.journal.has_pending())
 
     def test_receipt_confirms_even_if_the_deduction_was_missed(self):
@@ -178,46 +178,46 @@ class ClaimOnceTests(TestCase):
                       [energy(119) | GOT, GOT], [energy(59), energy(59), energy(119), GOT, GOT], [GOT, energy(59) | GOT, GOT]):
             with self.subTest(after=after):
                 self.pressed.clear()
-                self.assertEqual(self.claim(*[offer()]*4, *after), (60, ''))
+                self.assertEqual(self.claim(*[offer()]*3, *after), (60, ''))
                 self.assertEqual(self.frames, len(after))
                 self.assertEqual(len(self.pressed), 1)
                 self.assertFalse(self.journal.has_pending())
             next_round(self.journal)
 
     def test_slow_reader_catches_the_receipt_before_timeout(self):
-        self.assertEqual(self.claim(*[offer()]*4, *[{}]*37, GOT, GOT, seconds=.25), (60, ''))
+        self.assertEqual(self.claim(*[offer()]*3, *[{}]*37, GOT, GOT, seconds=.25), (60, ''))
         self.assertEqual(len(self.pressed), 1)
         self.assertFalse(self.journal.has_pending())
 
     def test_popup_that_changes_after_the_check_gets_no_click(self):
-        """三帧核对过以后、真正按下之前，弹窗关了或内容变了：一次都不按，也不留操作回执。"""
+        """两张核对过以后、真正按下之前，弹窗关了或内容变了：一次都不按，也不留操作回执。"""
         for name, now in (('弹窗关了', {}), ('换成别的弹窗', offer(title='客房寻珍')), ('费用变了', offer(price='x80')),
                           ('按钮变了', offer(button='')), ('精力少了', offer(119)), ('精力多出不止 1 点', offer(181))):
             with self.subTest(name):
                 self.native.click_client.reset_mock()
-                spent, reason = self.claim(*[offer()]*3, now, last={})
-                self.assertEqual((spent, self.pressed, self.native.click_client.call_count), (0, [], 1))
+                spent, reason = self.claim(*[offer()]*2, now, last={})
+                self.assertEqual((spent, self.pressed, self.native.click_client.call_count), (None, [], 1))
                 self.assertIn('没有核对上，未领取', reason)
                 self.assertFalse(self.journal.has_pending())
 
     def test_one_point_of_recovery_before_the_click_is_fine(self):
-        self.assertEqual(self.claim(*[offer(179)]*3, offer(180), energy(180), energy(120), last=GOT), (60, ''))
+        self.assertEqual(self.claim(*[offer(179)]*2, offer(180), energy(180), energy(120), last=GOT), (60, ''))
         self.assertEqual(len(self.pressed), 1)
 
     def test_a_frame_misread_at_the_last_moment_only_starts_the_check_again(self):
-        ready = [offer()]*3
+        ready = [offer()]*2
         self.assertEqual(self.claim(*ready, offer(price=''), *ready, offer(), energy(119), last=GOT), (60, ''))
         self.assertEqual((len(self.pressed), self.native.click_client.call_count), (1, 2))
         self.pressed.clear()
         spent, reason = self.claim(*[*ready, {}]*3, last=offer())     # 一直在变：三次以后停下
-        self.assertEqual((spent, self.pressed), (0, []))
+        self.assertEqual((spent, self.pressed), (None, []))
         self.assertIn('一直在变，没有点击', reason)
         self.assertFalse(self.journal.has_pending())
 
     def test_record_that_cannot_be_withdrawn_stops_the_claim(self):
         with patch.object(self.journal, 'withdraw_unsent', return_value=False), \
              self.assertRaisesRegex(RuntimeError, '记录未能撤回'):
-            self.claim(*[offer()]*3, last={})
+            self.claim(*[offer()]*2, last={})
         self.assertEqual(self.pressed, [])
         self.assertTrue(self.journal.has_pending())
 
@@ -226,9 +226,10 @@ class ClaimOnceTests(TestCase):
                         {'title': '客房寻珍'}, {'body': '确认购买'}):
             with self.subTest(changes):
                 spent, reason = self.claim(last=offer(**changes))
-                self.assertEqual(spent, 0)
+                self.assertIsNone(spent)
                 self.assertIn('没有核对上，未领取', reason)
-        self.assertEqual(self.claim(last={**offer(), 'energy': '179'})[0], 0)  # 读不出精力
+                self.assertIn(reason, reward.UNREAD)
+        self.assertIsNone(self.claim(last={**offer(), 'energy': '179'})[0])  # 读不出精力
         self.native.click_client.assert_not_called()
         self.assertFalse(self.journal.has_pending())
 
@@ -252,13 +253,13 @@ class ClaimOnceTests(TestCase):
 
     def test_fallback_rechecks_single_offer_and_uses_its_price_only(self):
         self.config.update({special.CFG_REWARD_MULT: DOUBLE, special.CFG_SINGLE_FALLBACK: True})
-        self.assertEqual(self.claim(*[offer(65)]*7, energy(5), GOT, GOT), (60, ''))
+        self.assertEqual(self.claim(*[offer(65)]*5, energy(5), GOT, GOT), (60, ''))
         self.assertEqual(self.pressed, [('hotel_'+SINGLE, (1007, 760))])
         self.assertFalse(self.journal.has_pending())
 
     def test_fallback_does_not_guess_if_single_price_is_missing(self):
         self.config.update({special.CFG_REWARD_MULT: DOUBLE, special.CFG_SINGLE_FALLBACK: True})
-        self.assertEqual(self.claim(last=offer(65, price=''))[0], 0)
+        self.assertEqual(self.claim(last=offer(65, price='')), (None, reward.UNREAD[0]))
         self.native.click_client.assert_not_called()
 
     def test_retry_after_changed_frame_needs_a_fresh_double_quote(self):
@@ -266,44 +267,69 @@ class ClaimOnceTests(TestCase):
         missing = offer(65)
         del missing[reward.BUTTONS[DOUBLE][1]]
         # 首次提交前画面变化；再读只看得见单倍价格，不能沿用上一次的降档决定。
-        self.assertEqual(self.claim(*[offer(65)]*6, {}, *[missing]*4, energy(5), GOT, GOT)[0], 0)
+        self.assertEqual(self.claim(*[offer(65)]*4, {}, *[missing]*4, energy(5), GOT, GOT), (None, reward.UNREAD[0]))
         self.assertFalse(self.pressed)
         self.assertFalse(self.journal.has_pending())
 
     def test_fallback_rechecks_double_when_energy_recovers_to_120(self):
         self.config.update({special.CFG_REWARD_MULT: DOUBLE, special.CFG_SINGLE_FALLBACK: True})
-        for before in (3, 6):
+        for before in (2, 3, 4):
             with self.subTest(frames_before_recovery=before):
                 self.pressed.clear()
                 pages = [offer(119)]*before + [offer(120)]*(11-before)
                 self.assertEqual(self.claim(*pages, energy(0), GOT, GOT), (120, ''))
                 self.assertEqual(self.pressed, [('hotel_'+DOUBLE, (1355, 760))])
 
+    def test_unread_frames_between_the_checks_do_not_lose_the_chest(self):
+        """精力、单倍报价漏读一张接着看，连着两张一致就够；每四张漏一张也领得到。"""
+        self.config.update({special.CFG_REWARD_MULT: DOUBLE, special.CFG_SINGLE_FALLBACK: True})
+        good, no_energy, no_price = offer(65), {**offer(65), 'energy': ''}, offer(65, price='')
+        for name, pages in (
+                ('单倍报价漏读一张', [good, good, good, no_price, good, good]),
+                ('精力漏读一张', [good, no_energy, good, good, good, good]),
+                ('按下前漏读一张', [good]*4 + [no_price] + [good]*4),
+                ('每四张漏一张', [good, good, good, no_price, good, good])):
+            with self.subTest(name):
+                self.pressed.clear()
+                self.assertEqual(self.claim(*pages, good, energy(5), GOT, GOT), (60, ''))
+                self.assertEqual(self.pressed, [('hotel_'+SINGLE, (1007, 760))])
+                self.assertFalse(self.journal.has_pending())
+
+    def test_stop_or_lost_focus_while_looking_again_is_not_an_unread_chest(self):
+        from src.daily_flow.window_retry import WindowTemporarilyBlocked
+        self.config.update({special.CFG_REWARD_MULT: DOUBLE, special.CFG_SINGLE_FALLBACK: True})
+        for stop in (RuntimeError('已按 F10 停止'), WindowTemporarilyBlocked('窗口失焦')):
+            with self.subTest(str(stop)), patch.object(reward, 'read_offer', side_effect=[None, stop]), \
+                 self.assertRaises(type(stop)) as raised:
+                self.claim()
+            self.assertIs(raised.exception, stop)
+        self.assertEqual((self.pressed, self.journal.has_pending()), ([], False))
+
     def test_contradictory_energy_before_the_single_claim_starts_the_check_again(self):
         """降档前两次核对的精力对不上，还没有点击：从双倍重新核对，不按先读到的低余额降档，也不直接停。"""
         self.config.update({special.CFG_REWARD_MULT: DOUBLE, special.CFG_SINGLE_FALLBACK: True})
         for name, second, after, cost in (
-                ('先漏读百位', [offer(165)]*3, [*[offer(165)]*4, energy(45)], 120),
-                ('前后都不够双倍', [offer(95)]*3, [*[offer(95)]*7, energy(35)], 60),
-                ('上限读得不一样', [{**offer(65), 'energy': '65/210'}]*3, [*[offer(65)]*7, energy(5)], 60)):
+                ('先漏读百位', [offer(165)]*2, [*[offer(165)]*3, energy(45)], 120),
+                ('前后都不够双倍', [offer(95)]*2, [*[offer(95)]*5, energy(35)], 60),
+                ('上限读得不一样', [{**offer(65), 'energy': '65/210'}]*2, [*[offer(65)]*5, energy(5)], 60)):
             with self.subTest(name):
                 self.pressed.clear()
-                self.assertEqual(self.claim(*[offer(65)]*3, *second, *after, GOT, GOT), (cost, ''))
+                self.assertEqual(self.claim(*[offer(65)]*2, *second, *after, GOT, GOT), (cost, ''))
                 self.assertEqual(self.pressed, [('hotel_'+DOUBLE, (1355, 760)) if cost == 120 else
                                                 ('hotel_'+SINGLE, (1007, 760))])
                 self.assertFalse(self.journal.has_pending())
         self.pressed.clear()
-        cost, reason = self.claim(*([offer(65)]*3 + [offer(95)]*3)*reward.TRIES, last=offer(65))
-        self.assertEqual((cost, '没有点击，未领取' in reason), (0, True))     # 一直对不上就放手，次数有上限
+        self.assertEqual(self.claim(*([offer(65)]*2 + [offer(95)]*2)*reward.TRIES, last=offer(65)),
+                         (None, reward.UNREAD[1]))      # 一直对不上就放手，次数有上限
         self.assertFalse(self.pressed)
 
     def test_fallback_keeps_double_while_energy_can_pay_it(self):
         """精力够双倍时只按双倍，一帧读低不降档；余额不够单倍也不点。"""
         self.config.update({special.CFG_REWARD_MULT: DOUBLE, special.CFG_SINGLE_FALLBACK: True})
-        for amount, before in ((120, []), (179, [offer(79)]), (179, [offer(79), offer(79)])):
+        for amount, before in ((120, []), (179, [offer(79)]), (179, [offer(79), {}, offer(79)])):
             with self.subTest(amount=amount, before=len(before)):
                 self.pressed.clear()
-                self.assertEqual(self.claim(*before, *[offer(amount)]*4, energy(amount-120), GOT, GOT), (120, ''))
+                self.assertEqual(self.claim(*before, *[offer(amount)]*3, energy(amount-120), GOT, GOT), (120, ''))
                 self.assertEqual(self.pressed, [('hotel_'+DOUBLE, (1355, 760))])
         self.pressed.clear()
         self.assertEqual(self.claim(last=offer(59)), (None, '精力 59 不够双倍领取的 120，未领取住宿激励'))
@@ -312,10 +338,10 @@ class ClaimOnceTests(TestCase):
     def test_unclear_single_fallback_is_never_resent(self):
         self.config.update({special.CFG_REWARD_MULT: DOUBLE, special.CFG_SINGLE_FALLBACK: True})
         with self.assertRaisesRegex(RuntimeError, '结果不明，已保留记录，不重试'):
-            self.claim(*[offer(65)]*7, last=offer(65))
+            self.claim(*[offer(65)]*5, last=offer(65))
         self.assertEqual(self.pressed, [('hotel_'+SINGLE, (1007, 760))])
         with self.assertRaises(PendingOperationError):
-            self.claim(*[offer(65)]*7, energy(5), GOT, GOT)
+            self.claim(*[offer(65)]*5, energy(5), GOT, GOT)
         self.assertEqual(len(self.pressed), 1)
 
     def test_claim_switched_off_blocks_single_fallback_even_before_the_press(self):
@@ -358,6 +384,15 @@ class ClaimOnceTests(TestCase):
                     self.assertEqual(reward.decline(NS(sleep=lambda s: None), native, lambda: None, lambda: None), closed)
                 self.assertEqual(clicks, [('hotel_放弃', (620, 760))]*min(lost+1, 3))
 
+    def test_one_unread_title_does_not_count_as_closed(self):
+        """弹窗还开着，只是标题隔一张漏读一次：不能当作已经关掉。"""
+        seen, clicks = iter([False, True]*12), []
+        native = NS(click_client=lambda label, point, guard: clicks.append(label))
+        with patch.object(reward, 'popup', side_effect=lambda *a: next(seen)), \
+             patch.object(reward, '_text', return_value='放弃'):
+            self.assertFalse(reward.decline(NS(sleep=lambda s: None), native, lambda: None, lambda: None))
+        self.assertEqual(clicks, ['hotel_放弃']*3)
+
     def test_focus_lost_after_claim_cannot_resubmit(self):
         from src.daily_flow.window_retry import WindowTemporarilyBlocked
 
@@ -367,14 +402,14 @@ class ClaimOnceTests(TestCase):
 
         self.native.click_client.side_effect = interrupted
         with self.assertRaisesRegex(RuntimeError, '结果不明，已保留记录，不重试'):
-            self.claim(*[offer()] * 4)
+            self.claim(*[offer()] * 3)
         self.assertTrue(self.journal.has_pending())
         with self.assertRaises(RuntimeError):
-            self.claim(*[offer()] * 4)
+            self.claim(*[offer()] * 3)
         self.assertEqual(len(self.pressed), 1)
 
     def test_unclear_result_keeps_the_record_and_is_never_resent(self):
-        ready = [offer()]*4
+        ready = [offer()]*3
         for after, last, frames, cause in (
                 ([], offer(), 80, '未读到精力扣减'),
                 ([energy(59), {}, energy(59)], energy(59), 4, '精力变为 59，与费用不符'),
@@ -403,7 +438,7 @@ class ClaimOnceTests(TestCase):
             self.fail('设置已变化，不应继续点击')
         self.native.click_client.side_effect = click
         with self.assertRaisesRegex(RuntimeError, '结果不明'):
-            self.claim(*[offer()]*3, energy(119), last=GOT)
+            self.claim(*[offer()]*2, energy(119), last=GOT)
 
 
 def after_popup(result):
@@ -529,7 +564,8 @@ class RoundTests(TestCase):
         def chest(frame, task):
             return ('领取宝箱奖励', 'f') if frame[0] == 'chest' else None
         case.near = {'住宿激励': ('chest',)}
-        self.receipt, self.claims = HotelRound(), after_popup(claimed)
+        self.receipt = HotelRound()
+        self.claims = claimed if isinstance(claimed, Mock) else after_popup(claimed)
         config = {special.CFG_FOUR_FLOOR: True, special.CFG_CLAIM_REWARD: claim}
         scenes = [scene('door', (4, 12), 'I')]*walk_in + [scene('start', room, 'I')] + [
             scene(kind, room if where else None, 'I' if where else None) for kind, where in after]
@@ -686,7 +722,9 @@ class RoundTests(TestCase):
         with patch.object(hotel.hotel_free, 'collect', collect):
             self.leave_checkout((), collect_free=True)
 
-    def leave_checkout(self, gift, collect_free=False):
+            self.leave_checkout((), claimed=(None, reward.UNREAD[0]), collect_free=True)     # 没认清的宝箱不连累免费奖励
+
+    def leave_checkout(self, gift, claimed=(60, ''), collect_free=False):
         scene, room, case = flows.scene, (12, 12), flows.HotelFlowTests()
         receipt, real = HotelRound(collect_free=collect_free), hotel.run_hotel
         with patch.object(hotel, 'run_hotel', lambda *a: real(*a, receipt)), \
@@ -698,15 +736,18 @@ class RoundTests(TestCase):
              patch.object(special, 'summary_exit', side_effect=lambda f, *a: f[0] == 'end' and special.SUMMARY_EXIT), \
              patch.object(special, 'blank_overlay_action', side_effect=lambda f, *a: f[0] == 'gift' and special.BLANK_CONTINUE), \
              patch.object(hotel.hotel_reward, 'popup', side_effect=lambda f, *a: f[0] == 'popup'), \
-             patch.object(hotel.hotel_reward, 'claim_once', after_popup((60, ''))):
+             patch.object(hotel.hotel_reward, 'claim_once', after_popup(claimed)), \
+             patch.object(hotel.hotel_reward, 'decline', self.decline):
             message, actions = case.simulate(
                 [scene('start', room, 'I'), scene('battle'), scene('chest', room, 'I'), scene('popup')]
                 + [scene('check', room, 'I'), *gift, scene('end'), scene('unknown'), scene('register')],
                 config={special.CFG_CLAIM_REWARD: True})
-        self.assertEqual(message, '旅馆已完成，没认出旅馆大厅，未领免费奖励。住宿激励已领取 1 次。' if collect_free else
+        paid, reason = claimed
+        end = '住宿激励已领取 1 次。' if paid else reason+'。'
+        self.assertEqual(message, '旅馆已完成，没认出旅馆大厅，未领免费奖励。'+end if collect_free else
                          '已点击退房结算页退出，住宿激励已领取 1 次，未重新挑战。')
         self.assertEqual(actions, ['f', 'combat', 'f', 'f'] + ['hotel_点击空白处关闭']*len(gift) + ['hotel_退出退房结算'])
-        self.assertEqual((receipt.won, receipt.claimed, receipt.complete), ({room}, {room: 60}, True))
+        self.assertEqual((receipt.won, receipt.claimed, receipt.complete), ({room}, {room: paid} if paid else {}, True))
 
     def test_battle_timeout_is_not_a_win(self):
         message, actions = self.play([('battle', None)]*4 + [('unknown', 1)]*60, battle=hotel_fight.HUD_TIMEOUT)
@@ -731,10 +772,30 @@ class RoundTests(TestCase):
         self.assertIn(short, message)
         self.assertEqual((actions[-1], self.receipt.left), ('f', False))
 
+    def test_unread_offer_gives_up_only_the_chest(self):
+        """真的核对和关弹窗都走一遍：一直读不清就点「放弃」，不点领取，接着退出，这一局照常算打完。"""
+        pages = [('battle', None), ('chest', 1), *[('popup', None)]*4, ('seen', 1), *self.QUIT]
+        self.decline = Mock(side_effect=reward.decline)
+        with patch.object(reward, 'read_offer', return_value=None), \
+             patch.object(reward, '_text', side_effect=lambda f, t, box: '放弃' if f[0] == 'popup' else ''):
+            message, actions = self.play(pages, claimed=Mock(side_effect=reward.claim_once))
+        self.assertEqual(message, f'四层速刷完成：{reward.UNREAD[0]}，已退出结算页。')
+        self.assertEqual(actions, ['w', 'f', 'combat', 'f', 'hotel_放弃', 'esc', 'hotel_退出战斗', 'hotel_确认退出战斗',
+                                   'hotel_四层速刷退出'])
+        self.assertEqual((self.receipt.claimed, self.receipt.unread, self.receipt.complete), ({}, {(5, 12)}, True))
+        self.decline = Mock(return_value=True)
+        for reason in reward.UNREAD:
+            message, _ = self.play(pages, claimed=(None, reason))
+            self.assertIn(reason, failure.known_cause(message).reason)
+            self.assertIs(failure.known_cause(message).kind, failure.Kind.FINISHED)
+        self.decline = Mock(return_value=False)     # 弹窗关不掉，就停在弹窗前
+        message, actions = self.play(pages, claimed=(None, reward.UNREAD[0]))
+        self.assertEqual((message, actions[-1], self.receipt.complete), (reward.UNREAD[0], 'f', False))
+
     def test_refused_or_unclear_claim_stops_the_round(self):
         pages = [('battle', None), ('chest', 1), ('popup', None), ('seen', 1), *self.QUIT]
-        message, actions = self.play(pages, claimed=(0, '住宿激励的倍率、费用或精力没有核对上，未领取，请手动处理'))
-        self.assertIn('没有核对上', message)
+        message, actions = self.play(pages, claimed=(0, '上笔消费未确认，未领取住宿激励'))
+        self.assertIn('上笔消费未确认', message)
         self.assertEqual((actions[-1], self.receipt.complete), ('f', False))
         self.decline.assert_not_called()
         with self.assertRaisesRegex(RuntimeError, '结果不明'):

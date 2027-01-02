@@ -478,9 +478,10 @@ class HotelTests(RunCase):
             ('未找到旅馆的新提示。', '原因未确定'), (RuntimeError('旅馆任务达到总超时'), '等待超时'),
             ('已点击退房结算页退出，住宿激励已领取 2 次，未重新挑战。', '已结束'),
             ('已点击退房结算页退出，住宿激励已领取 1 次，未重新挑战。精力 11 不够单倍领取的 60，未领取住宿激励。', '已结束'),
-            ('住宿激励的倍率、费用或精力没有核对上，未领取，请手动处理', '未提交'),
-            ('住宿激励单倍费用或余额没有核对上，未领取，请手动处理', '未提交'),
-            ('点领取前弹窗、费用或精力一直在变，没有点击，未领取，请手动处理', '未提交'),
+            ('宝箱的倍率、费用或精力没有核对上，未领取住宿激励', '未提交'),
+            ('点领取前弹窗、费用或精力一直在变，没有点击，未领取住宿激励', '未提交'),
+            ('四层速刷完成：宝箱的倍率、费用或精力没有核对上，未领取住宿激励，已退出。', '已结束'),
+            ('已点击退房结算页退出，住宿激励已领取 1 次，未重新挑战。宝箱的倍率、费用或精力没有核对上，未领取住宿激励。', '已结束'),
             ('精力 19 不够单倍领取的 60，未领取住宿激励', '未提交'),
             ('没有走到开启战斗的沙漏旁（换了几个地方环视，都没看到要找的标记），已停在本局。', '运行停止'),
             ('没有走到随机事件旁（走过 3 趟都没成功），已停在本局。', '运行停止'),
@@ -609,7 +610,7 @@ class HotelTests(RunCase):
         offer = hotel_reward.Offer(79, 240, 60, point)
         with patch.object(module, 'run_hotel', lambda task, native, lease, journal, receipt: hotel_reward.claim_once(
                 task, native, journal, lambda: None, lambda: None)), \
-             patch.object(hotel_reward, 'read_offer', side_effect=[offer]*3 + [None, RuntimeError('旅馆任务达到总超时')]):
+             patch.object(hotel_reward, 'read_offer', side_effect=[offer]*2 + [None, RuntimeError('旅馆任务达到总超时')]):
             line = self.finish(task, RuntimeError)
         self.assertIn('等待超时', line)
         self.assertNotIn('住宿激励', line)

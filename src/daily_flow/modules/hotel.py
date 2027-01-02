@@ -1316,7 +1316,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     if receipt.complete and receipt.collect_free:
                         note = hotel_free.collect(task, native, journal, lambda: sample()[0], guard)
                         chest = f'住宿激励已领取 {len(receipt.claimed)} 次。' if receipt.claimed else ''
-                        return f'旅馆已完成，{note}。{chest}'
+                        return f'旅馆已完成，{note}。{chest}' + (receipt.short and receipt.short+'。')
                     return leaving
                 if step_time() > leave_deadline:
                     return stop('已点击退出结算，未确认回到旅馆或大世界，本局不计入完成。')
@@ -1790,6 +1790,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
                         task, native, journal, lambda: sample(window_guard)[0], window_guard)
                     if spent is None and hotel_reward.decline(task, native, lambda: sample(window_guard)[0], window_guard):
                         reward_done, receipt.short = True, problem
+                        if problem in hotel_reward.UNREAD:
+                            receipt.unread.add(run.room)
                         changed = step_time()
                         task.info_set('旅馆奖励', problem+'，继续往下走')
                         continue

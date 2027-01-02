@@ -669,7 +669,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
             clicks.append(label)
 
         def chest(native, lease, journal):
-            pages = iter([page]*3 + [GOT, GOT])
+            pages = iter([page]*2 + [GOT, GOT])
             cost, note = reward.claim_once(hotel, SimpleNamespace(click_client=click), journal,
                                            lambda: next(pages, {}), lease.assert_valid)
             costs.append(cost)
@@ -681,7 +681,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
         self.assertFalse(costs)
         self.assertFalse((self.tmp / 'daily-resume.json').exists())
         for limit, multiple, page, expected in (
-                (120, SINGLE, offer(180, price=''), 0), (60, DOUBLE, offer(180), None),
+                (120, SINGLE, offer(180, price=''), None), (60, DOUBLE, offer(180), None),
                 (60, SINGLE, offer(180), 60), (120, DOUBLE, offer(180), 120),
                 (0, SINGLE, offer(180), None), (None, SINGLE, offer(180), 60)):
             with self.subTest(limit=limit, multiple=multiple, expected=expected):

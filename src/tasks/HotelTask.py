@@ -187,7 +187,7 @@ class HotelTask(CombatTask):
         total = max(1, min(99, int(self.config.get(CFG_RUN_COUNT, 1) or 1)))
         timeout = int(self.config['总超时（秒）'])
         last_result = ''
-        completed = 0
+        completed = missed = misses = 0     # misses：连着几轮一个宝箱都没领、还有没认清的
         perks_failed = False
         try:
             for idx in range(1, total + 1):
@@ -202,9 +202,14 @@ class HotelTask(CombatTask):
                 if not receipt.complete:  # 没打赢、没按设置领完或没确认退出，都停在本局，不开下一轮
                     return last_result if total == 1 else f'第 {idx}/{total} 轮中止：{last_result}'
                 completed += 1
+                missed += len(receipt.unread)
+                misses = misses+1 if receipt.unread and not receipt.claimed else 0
                 if idx < total:
+                    if misses == 2:
+                        return f'已完成 {completed}/{total} 轮旅馆（末轮：{last_result}）；连着两轮没认清宝箱，不再开下一轮。'
                     self.sleep(2.5)
-            return last_result if total == 1 else f'已完成 {completed}/{total} 轮旅馆（末轮：{last_result}）。'
+            note = f'；共 {missed} 个宝箱没认清，未领取' if missed else ''
+            return last_result if total == 1 else f'已完成 {completed}/{total} 轮旅馆（末轮：{last_result}）{note}。'
         finally:
             self._hotel_deadline = None
 

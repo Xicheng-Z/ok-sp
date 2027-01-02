@@ -10,7 +10,8 @@ class HotelRound:
     won: set = field(default_factory=set)        # 战后回到选门提示或通关结算的宝箱房
     claimed: dict = field(default_factory=dict)  # 房号 → 已核验扣掉的精力
     skipped: set = field(default_factory=set)    # 没开领奖，或确认房里没有宝箱，或接手时末房已经打完
-    short: str = ''                              # 精力不够、放弃了宝箱的说明；这一局不算按设置完成
+    unread: set = field(default_factory=set)     # 倍率、费用或精力一直没认清，没有点击就放弃的宝箱；这一局照常算打完
+    short: str = ''                              # 放弃了宝箱的说明；因为精力不够时，这一局不算按设置完成
     left: bool = False                           # 退出结算后已回到旅馆页面或大世界
     collect_free: bool = False
     between_rounds: bool = False
@@ -19,7 +20,7 @@ class HotelRound:
     @property
     def complete(self):
         return self.left and bool(self.won) and all(
-            room in self.claimed or room in self.skipped for room in self.won)
+            room in self.claimed or room in self.skipped or room in self.unread for room in self.won)
 
 
 class HotelProgress:

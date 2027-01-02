@@ -16,7 +16,7 @@ class SharedHotelTests(TestCase):
         self.assertTrue(shared.begin('training', 60, balance=239, authorized=60))
         self.assertTrue(shared.confirm_charge('training', 60, verified=True))
         with patch.object(reward_budget, 'shared_resource', return_value=shared):
-            self.assertEqual(self.claim(*[sim.offer()]*4, sim.GOT, sim.GOT), (60, ''))
+            self.assertEqual(self.claim(*[sim.offer()]*3, sim.GOT, sim.GOT), (60, ''))
             self.assertEqual(shared.spent, 120)
             self.pressed.clear()
             cost, note = self.claim(*[sim.offer(119)]*3)
@@ -30,7 +30,7 @@ class SharedHotelTests(TestCase):
         self.config[sim.special.CFG_REWARD_MULT] = sim.DOUBLE
         with patch.object(reward_budget, 'shared_resource', return_value=shared):
             self.assertIsNone(self.claim(*[sim.offer()]*3)[0])
-            self.assertEqual(self.claim(*[sim.offer(180)]*3, {})[0], 0)
+            self.assertEqual(self.claim(*[sim.offer(180)]*2, {}), (None, sim.reward.UNREAD[0]))
         self.assertFalse(self.pressed)
         self.assertFalse(self.journal.has_pending())
         self.assertIsNone(shared.pending)
