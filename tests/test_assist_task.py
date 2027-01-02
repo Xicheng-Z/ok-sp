@@ -500,12 +500,6 @@ class AssistTests(unittest.TestCase):
                 self.assertFalse(task.run())
             self.assertEqual(task.engaged, 0)
 
-            # SKIP 模式：有跳过按钮且同时有 F 选项时，因不按 F 且鼠标卡住，也不空转接手
-            state.update({'in_story': True, 'in_control': False, 'option': (.95, (1150, 600))})
-            for _ in range(4):
-                self.assertFalse(task.run())
-            self.assertEqual(task.engaged, 0)
-
             # 大世界自由态或无 auto_button 时，即使 F 选项高分也不触发
             state.update({'in_story': False, 'in_control': True, 'auto': ('off', (1735, 78)),
                           'option': (.95, (1150, 600))})
@@ -524,10 +518,15 @@ class AssistTests(unittest.TestCase):
             self.assertEqual((task.engaged, passed_waiting), (1, [100]))
             self.assertTrue(task.yield_on_press)
 
+            # 有跳过按钮也有 F 选项：点不动鼠标不妨碍按 F，照样接手
+            state.update({'in_story': True})
+            self.assertEqual((task.run(), task.run()), (False, True))
+            self.assertEqual((task.engaged, passed_waiting), (2, [100, 100]))
+
             # 出现 QTE：首帧即可接手
             state.update({'in_story': True, 'in_control': False, 'option': (0., None), 'qte': (600, 720)})
             self.assertTrue(task.run())
-            self.assertEqual((task.engaged, passed_waiting), (2, [100, 100]))
+            self.assertEqual((task.engaged, passed_waiting), (3, [100, 100, 100]))
 
 
 class AutoPlayTests(unittest.TestCase):
@@ -604,8 +603,10 @@ class AutoPlayTests(unittest.TestCase):
         self.assertEqual(self.clicks([(True, 'on')]*5 + [(False, 'off')]*40), [])
 
     def _run_story_frames(self, frames_spec, mode=None, step=.05, waiting_tick=None, summary_point=None,
-                          qte_at=None, move_at=None, key_updates_tick=False, f10_at=None, takeover_at=None):
+                          qte_at=None, move_at=None, key_updates_tick=False, f10_at=None, takeover_at=None,
+                          option_text='我知道了', queued=False):
         """每帧 (in_story, in_control, (opt_score, opt_point), 可选的自动播放状态)。帧号从 1 开始。"""
+        from src.daily_flow.modules import bounty_ui
         from src.tasks import StoryTask as story_task
 
         class Over(Exception):
@@ -644,8 +645,20 @@ class AutoPlayTests(unittest.TestCase):
                 actions.append((round(now[0], 3), 'F10'))
                 raise RuntimeError('按下 F10，停止本次前台操作')
 
-        task = SimpleNamespace(config={story_task.MODE: mode or story_task.SKIP}, executor=None, next_frame=next_frame,
-                               info_set=lambda *a: None, sleep=lambda s: None, notification=lambda *a, **k: None)
+        def words(_frame, _task, area):
+            point = current[0][2][1]
+            if area[0] != 1000 or not point:
+                return []
+            self.reads.append(index)
+            text = option_text(len(self.reads)) if callable(option_text) else option_text
+            return [(text, (point[0] + 200, point[1]))] if text else []
+
+        self.reads, self.status, self.notices = [], [], []
+        executor = SimpleNamespace(onetime_tasks=[SimpleNamespace(enabled=True)]) if queued else None
+        task = SimpleNamespace(config={story_task.MODE: mode or story_task.SKIP}, executor=executor,
+                               next_frame=next_frame, sleep=lambda s: None,
+                               info_set=lambda key, value: self.status.append(value),
+                               notification=lambda text, **k: self.notices.append(text))
         task._skips, task._stuck_tick = None, waiting_tick
         task.run_loop = story_task.StoryTask.run_loop.__get__(task)
         self.loop_task, self.actions = task, actions
@@ -667,44 +680,39 @@ class AutoPlayTests(unittest.TestCase):
                     current[0][3] if len(current[0]) > 3 else 'off', (1735, 78))), \
                 patch.object(story_task.story, 'in_control', lambda f: current[0][1]), \
                 patch.object(story_task.story, 'option_key', lambda f: current[0][2]), \
+                patch.object(bounty_ui, 'read', words), \
                 patch.object(story_task.story, 'summary_skip', lambda f, t: summary_point):
             gate.return_value.accept = lambda frame, *a, **k: frame
             listener.return_value.__enter__.return_value = player
             with suppress(Over):
                 module.StoryAssist.engage(task, native, SimpleNamespace(assert_valid=lambda: None))
+        self.frames_used = index
         return actions
 
-    def test_skip_mode_prefers_skip_button_over_option_key(self):
-        """SKIP 模式下同时存在跳过按钮和 F 选项时，直接点跳过（不按 F）。"""
-        frames = [
-            (True, False, (.95, (1150, 600))),
-            (True, False, (.95, (1150, 600))),
-        ]
-        actions = self._run_story_frames(frames, step=.05)
-        self.assertEqual([name for _, name in actions], ['story_skip'])
-
-    def test_auto_mode_prefers_option_key_even_with_skip_button(self):
-        """AUTO 模式下同时存在跳过按钮和 F 选项时，依然优先按 F（不点 auto）。"""
+    def test_option_key_comes_before_skip_and_auto_buttons(self):
+        """跳过按钮和 F 选项同时出现，两种模式都先按 F，也不看能不能操作人物。选项消失后才点按钮。"""
         from src.tasks import StoryTask as story_task
-        frames = [
-            (True, False, (.95, (1150, 600))),
-            (True, False, (.95, (1150, 600))),
-        ]
-        actions = self._run_story_frames(frames, mode=story_task.AUTO, step=.05)
-        self.assertEqual([name for _, name in actions], ['key_f'])
+        for mode, button in ((story_task.SKIP, 'story_skip'), (story_task.AUTO, 'story_auto')):
+            for control in (False, True):
+                with self.subTest(mode=mode, control=control):
+                    frames = [(True, control, (.95, (1150, 600)))] * 4 + [(True, control, (0., None))] * 2
+                    actions = self._run_story_frames(frames, mode=mode, step=.05)
+                    self.assertEqual([name for _, name in actions], ['key_f', button])
 
-    def test_skip_cooldown_does_not_block_option_key_when_skip_button_absent(self):
-        """SKIP 模式下点完跳过后的 0.35s 冷却期内，跳过按钮消失并弹出 F 选项时立即按 F。"""
-        frames = [
-            (True, False, (0., None)),
-            (True, False, (0., None)),            # t=0.10 点击 story_skip，quiet_until=0.45
-            (False, False, (.95, (1150, 600))),   # t=0.15 冷却期内无跳过按钮且出现选项
-            (False, False, (.95, (1150, 600))),   # t=0.20 连续两帧确认
-            (False, False, (.95, (1150, 600))),   # t=0.25 按下前复核
-        ]
-        actions = self._run_story_frames(frames, step=.05)
-        self.assertEqual([name for _, name in actions], ['story_skip', 'key_f'])
-        self.assertLess(actions[1][0] - actions[0][0], .35)
+    def test_skip_cooldown_does_not_block_option_key(self):
+        """SKIP 模式下点完跳过后的 0.35s 冷却期内弹出 F 选项，不管跳过按钮还在不在都立即按 F。"""
+        for in_story in (False, True):
+            with self.subTest(in_story=in_story):
+                frames = [
+                    (True, False, (0., None)),
+                    (True, False, (0., None)),              # t=0.10 点击 story_skip，quiet_until=0.45
+                    (in_story, False, (.95, (1150, 600))),  # t=0.15 冷却期内出现选项
+                    (in_story, False, (.95, (1150, 600))),  # t=0.20 连续两帧确认
+                    (in_story, False, (.95, (1150, 600))),  # t=0.25 没有跳过按钮时按下前复核
+                ]
+                actions = self._run_story_frames(frames, step=.05)
+                self.assertEqual([name for _, name in actions], ['story_skip', 'key_f'])
+                self.assertLess(actions[1][0] - actions[0][0], .35)
 
     def test_sliding_option_without_skip_button_is_not_preempted_by_confirm(self):
         """无跳过按钮时 F 选项处于滑动入场动画，坐标差 > 4px 不应回落点别的按钮。"""
@@ -727,12 +735,83 @@ class AutoPlayTests(unittest.TestCase):
                 self.assertEqual(self._run_story_frames([option] * 3), [(.15, 'key_f')])
         unknown = (False, False, badge, None)
         self.assertEqual(self._run_story_frames([unknown] * 4), [])
-        for invalid in (unknown, (False, True, badge), (False, False, (0., None)), (True, False, badge)):
+        for invalid in (unknown, (False, True, badge), (False, False, (0., None))):
             for index in range(3):
                 with self.subTest(invalid=invalid, index=index):
                     frames = [option] * 3
                     frames[index] = invalid
                     self.assertEqual(self._run_story_frames(frames), [])
+        for index in range(3):  # 跳过按钮中途出现，选项没动，照样按一次
+            with self.subTest(skip_at=index):
+                frames = [option] * 3
+                frames[index] = (True, False, badge)
+                self.assertEqual([name for _, name in self._run_story_frames(frames)], ['key_f'])
+
+    def test_shop_and_cost_options_without_skip_button_are_left_to_the_player(self):
+        """没有跳过按钮的普通对白可能是商店或付费。读到这类字样或一直读不清就不按，看几次后说明原因，不每帧重读。"""
+        from src.tasks import StoryTask as story_task
+        option = (False, False, (.95, (1150, 600)))
+        for text in ('支付1000', '我想看看商品', '购买', '确认', ''):
+            for mode in (story_task.SKIP, story_task.AUTO):
+                with self.subTest(text=text, mode=mode):
+                    self.assertEqual(self._run_story_frames([option] * 200, mode=mode, option_text=text), [])
+                    self.assertEqual(len(self.reads), story_task.OPTION_TRIES)
+                    self.assertIn('请自己选', self.status[-1])
+                    self.assertEqual(self.notices, [])
+        # 只有一次没读清：再看一遍就按
+        actions = self._run_story_frames([option] * 30, option_text=lambda count: '问线索' if count > 1 else '')
+        self.assertEqual(actions[0][1], 'key_f')
+        self.assertGreater(actions[0][0], .8)
+
+    def test_swallowed_option_key_is_pressed_again_a_limited_number_of_times(self):
+        """按 F 被游戏吞掉：还是同一个选项就隔一会儿再按，几次都没反应才停手说明，不报错也不退出。"""
+        from src.tasks import StoryTask as story_task
+        badge, gone = (.95, (1150, 600)), (False, False, (0., None), None)
+        for in_story in (False, True):
+            option = (in_story, False, badge)
+            with self.subTest(in_story=in_story):  # 只吞一次：补按后选项消失，不再按
+                actions = self._run_story_frames([option] * 24 + [gone] * 10)
+                self.assertEqual([name for _, name in actions], ['key_f'] * 2)
+                self.assertGreaterEqual(actions[1][0] - actions[0][0], story_task.OPTION_GAP)
+                self.assertEqual(self.notices, [])
+        # 一直没反应：中间偶尔漏认一张也算同一个选项，次数有上限
+        option = (False, False, badge)
+        stuck = [gone if i % 30 == 29 else option for i in range(300)]
+        self.assertEqual([name for _, name in self._run_story_frames(stuck)], ['key_f'] * story_task.OPTION_TRIES)
+        self.assertEqual(self.frames_used, 301)  # 一直看到画面用完，没有提前退出
+        self.assertIn('请自己选', self.status[-1])
+        self.assertEqual(len(self.notices), 1)
+        # 选项真的消失后再出现是下一个，重新计数
+        actions = self._run_story_frames(stuck + [gone] * 15 + [option] * 4)
+        self.assertEqual(len(actions), story_task.OPTION_TRIES + 1)
+        # 有跳过按钮：按 F 没反应就改点跳过
+        actions = self._run_story_frames([(True, False, badge)] * 120)
+        self.assertEqual([name for _, name in actions][:story_task.OPTION_TRIES + 1],
+                         ['key_f'] * story_task.OPTION_TRIES + ['story_skip'])
+        self.assertNotIn(story_task.OPTION_STUCK, self.notices)
+
+    def test_one_unrecognised_frame_only_delays_the_option_key(self):
+        """第二张或按下前那张没认出 F、自动播放按钮：不退出，接着看，认准后按一次。"""
+        option = (False, False, (.95, (1150, 600)))
+        for missed in ((False, False, (0., None)), (False, False, (.95, (1150, 600)), None)):
+            for index in (1, 2):
+                with self.subTest(missed=missed, index=index):
+                    frames = [option] * 7
+                    frames[index] = missed
+                    actions = self._run_story_frames(frames)
+                    self.assertEqual(actions, [(round((index + 4) * .05, 3), 'key_f')])
+
+    def test_story_waiting_for_the_player_lets_a_queued_task_start(self):
+        """等玩家动鼠标或自己选时，有普通任务在排队就交出去，不能让一键日常一直等。没有卡住时照常处理剧情。"""
+        skip, option = (True, False, (0., None)), (False, False, (.95, (1150, 600)))
+        for frames, kwargs in (([skip] * 300, {}), ([option] * 300, {}), ([option] * 300, {'option_text': '购买'})):
+            with self.subTest(frames=frames[0], **kwargs):
+                self._run_story_frames(frames, **kwargs)
+                self.assertEqual(self.frames_used, 301)
+                self._run_story_frames(frames, queued=True, **kwargs)
+                self.assertLess(self.frames_used, 130)
+        actions = self._run_story_frames([option] * 3 + [skip] * 2, queued=True)
+        self.assertEqual([name for _, name in actions], ['key_f', 'story_skip'])
 
     def test_waiting_survives_missing_icon_option_qte_confirm_and_skip(self):
         skip = (True, False, (0., None))
@@ -769,6 +848,16 @@ class AutoPlayTests(unittest.TestCase):
         summary = (False, False, (0., None), None)
         actions = self._run_story_frames([option] * 5 + [summary] * 4, summary_point=(1250, 845))
         self.assertEqual(actions, [(.15, 'key_f'), (.35, 'story_confirm')])
+
+    def test_late_summary_after_third_skip_is_still_confirmed(self):
+        """第三次点跳过后确认框才弹出：点击其实有效，接着点「跳过剧情」，不等玩家动鼠标。"""
+        skip = (True, False, (0., None))
+        for control in (False, True):
+            with self.subTest(control=control):
+                summary = (False, control, (0., None), None)
+                actions = self._run_story_frames([skip] * 6 + [summary] * 3, step=.5, summary_point=(1250, 845))
+                self.assertEqual([name for _, name in actions], ['story_skip'] * 3 + ['story_confirm'])
+                self.assertIsNone(self.loop_task._stuck_tick)
 
     def test_three_failed_clicks_keep_waiting_when_loop_yields_to_assist(self):
         skip = (True, False, (0., None))
@@ -1092,6 +1181,7 @@ class StoryNudgeTests(unittest.TestCase):
                 with (patch.object(module.story, 'skip_button', return_value=(1., (1840, 78))) as button,
                       patch.object(module.story, 'in_control', return_value=False),
                       patch.object(module.story, 'auto_button', return_value=(None, None)),
+                      patch.object(module.story, 'option_key', return_value=(0., None)),
                       patch.object(module.story, 'summary_skip', return_value=(1254, 844)),
                       patch.object(module.qte, 'find', return_value=None)):
                     self.assertEqual(module.StoryAssist.seen(task, True), moved)

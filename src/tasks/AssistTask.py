@@ -360,7 +360,7 @@ class StoryAssist(Assist, StoryTask):
             return False
         if control is None and not in_story:
             control = story.in_control(frame)
-        if frame is not None and option_point(frame, mode, in_story, control) is not None:
+        if frame is not None and option_point(frame, in_story, control) is not None:
             return True
         if mode != SKIP or self._stuck_tick is not None or control:
             return False
