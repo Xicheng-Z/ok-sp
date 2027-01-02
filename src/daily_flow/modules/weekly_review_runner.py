@@ -1892,7 +1892,7 @@ class WeeklyReviewModule:
                 raise
             reason = str(error)
             if not isinstance(error, RuntimeError):
-                if not actions:
+                if not (actions or start.possible):
                     raise
                 logging.getLogger(__name__).exception('重案回顾开战后出错')
                 reason = f'{type(error).__name__}: {error}'
@@ -1903,11 +1903,11 @@ class WeeklyReviewModule:
                 return self._result(ModuleStatus.UNCERTAIN,
                                     f'已点击「开始战斗」：{reason}；结果不明，未再发送输入，需人工核对。',
                                     home=False, actions=actions)
+            if start.possible:  # 可能已经按下去了，不管被什么打断，都不知道开没开打
+                return self._result(ModuleStatus.UNCERTAIN,
+                                    f'点击「开始战斗」时被打断，未确认有没有开打：{reason.rstrip("。")}；'
+                                    '不自动重试，需人工核对。', home=False)
             if INTERRUPTIONS.resumable():
-                if start.possible:
-                    return self._result(ModuleStatus.UNCERTAIN,
-                                        f'点击「开始战斗」时被弹窗或失焦打断，未确认有没有开打：{error}；'
-                                        '不自动重试，需人工核对。', home=False)
                 # 还没开打：编排器等窗口恢复后会重进，从停着的那一页退回大世界再走一遍。
                 self.opened = tuple(opened)
                 reason = reason.rstrip('。') + '；这一场还没开打，没有消耗精力和次数'
