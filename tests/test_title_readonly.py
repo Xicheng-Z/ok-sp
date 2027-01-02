@@ -1,4 +1,5 @@
 """本机与子会话共用标题识别。冷启动验证不创建真实窗口或输入驱动。"""
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -189,47 +190,89 @@ class UpdateRestartPromptTests(unittest.TestCase):
         for pkg in ('cv2', 'numpy', 'onnxocr', 'openvino', 'ok'):
             if find_spec(pkg) is None:
                 self.skipTest(f'需要 {pkg}')
-        import cv2
-        import numpy as np
-        from ok.task.task import BaseTask
-        from onnxocr.onnx_paddleocr import ONNXPaddleOcr
-        from src.ocr_threads import install
-        from src.resolution import normalize_frame
-        from src.title_readonly import update_restart_prompt
-
-        install()           # 与正式运行用同一套线程和精度设置
         fixture = Path(__file__).resolve().parent / 'fixtures' / 'update_restart_dialog.png'
         self.assertTrue(fixture.is_file(), f'缺少真实弹窗裁剪图：{fixture}')
-        crop = cv2.imdecode(np.fromfile(fixture, dtype=np.uint8), cv2.IMREAD_COLOR)
-        self.assertEqual(crop.shape, (280, 640, 3))
 
-        ocr_engine = ONNXPaddleOcr(use_angle_cls=False, use_gpu=False, use_npu=False, use_openvino=True)
-        for predictor in (ocr_engine.text_detector, ocr_engine.text_recognizer):
-            self.assertEqual(predictor.session.get_property('INFERENCE_PRECISION_HINT').get_type_name(), 'f32')
-        executor = SimpleNamespace(
-            current_task=None, current_job=None, trigger_tasks=[], paused=False, debug=False,
-            blocked_by_pause=lambda: False,
-            config={'ocr': {'default': {'lib': 'onnxocr'}}},
-            ocr_po_translation=None, feature_set=None, text_fix={},
-            ocr_lib=lambda name='default': ocr_engine,
+        # 放到子进程里跑：OpenVINO 原生崩溃（如 0xc000001d）时只算这一条失败并留下退出码与处理器型号，不带崩整组测试进程。
+        code = """
+import json, os, sys
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, os.getcwd())
+import openvino
+cpu = openvino.Core().get_property('CPU', 'FULL_DEVICE_NAME')
+print(cpu, file=sys.stderr, flush=True)
+
+import cv2
+import numpy as np
+from ok.task.task import BaseTask
+from onnxocr.onnx_paddleocr import ONNXPaddleOcr
+from src.ocr_threads import install
+from src.resolution import normalize_frame
+from src.title_readonly import update_restart_prompt
+
+install()           # 与正式运行用同一套线程和精度设置
+crop = cv2.imdecode(np.fromfile(Path(sys.argv[1]), dtype=np.uint8), cv2.IMREAD_COLOR)
+assert crop is not None and crop.shape == (280, 640, 3), getattr(crop, 'shape', None)
+
+ocr_engine = ONNXPaddleOcr(use_angle_cls=False, use_gpu=False, use_npu=False, use_openvino=True)
+precisions = [
+    predictor.session.get_property('INFERENCE_PRECISION_HINT').get_type_name()
+    for predictor in (ocr_engine.text_detector, ocr_engine.text_recognizer)
+]
+executor = SimpleNamespace(
+    current_task=None, current_job=None, trigger_tasks=[], paused=False, debug=False,
+    blocked_by_pause=lambda: False,
+    config={'ocr': {'default': {'lib': 'onnxocr'}}},
+    ocr_po_translation=None, feature_set=None, text_fix={},
+    ocr_lib=lambda name='default': ocr_engine,
+)
+task = object.__new__(BaseTask)
+task._executor = executor
+task.ocr_default_threshold = 0.8
+
+# 真实 1280×720 截图裁出的弹窗按原位置贴回（模拟常规暗背景与纯黑背景），归一化到 1920×1080 后均可识别。
+points = {}
+for bg in (12, 0):
+    canvas = np.full((720, 1280, 3), bg, dtype=np.uint8)
+    canvas[232:512, 320:960] = crop
+    point = update_restart_prompt(normalize_frame(canvas), task)
+    points[str(bg)] = list(point) if point is not None else None
+
+# 遮住正文中的关键词后，真实 OCR 画面也不能误判。
+altered = np.full((720, 1280, 3), 12, dtype=np.uint8)
+altered[232:512, 320:960] = crop
+altered[340:375, 535:745] = 18
+altered_point = update_restart_prompt(normalize_frame(altered), task)
+
+print('OKSP_OCR_RESULT=' + json.dumps({
+    'cpu': cpu,
+    'precisions': precisions,
+    'points': points,
+    'altered': list(altered_point) if altered_point is not None else None,
+}, ensure_ascii=False), flush=True)
+"""
+        result = subprocess.run(
+            [sys.executable, '-B', '-X', 'utf8', '-X', 'faulthandler', '-c', code, str(fixture)],
+            cwd=Path(__file__).resolve().parents[1],
+            capture_output=True, encoding='utf-8', errors='replace', timeout=60,
         )
-        task = object.__new__(BaseTask)
-        task._executor = executor
-        task.ocr_default_threshold = 0.8
-
-        # 真实 1280×720 截图裁出的弹窗按原位置贴回（模拟常规暗背景与纯黑背景），归一化到 1920×1080 后均可识别。
+        if result.returncode:
+            code_text = (f'{result.returncode} (0x{result.returncode & 0xFFFFFFFF:08x})'
+                         if result.returncode < 0 or result.returncode > 0xFFFF else str(result.returncode))
+            self.fail(f'真实 OCR 测试子进程退出码 {code_text}，{result.stderr}\n{result.stdout}')
+        prefix = 'OKSP_OCR_RESULT='
+        payload_line = next((line[len(prefix):] for line in reversed(result.stdout.splitlines())
+                             if line.startswith(prefix)), None)
+        self.assertIsNotNone(payload_line, f'未读到子进程 OCR 结果：{result.stderr}\n{result.stdout}')
+        data = json.loads(payload_line)
+        self.assertEqual(data['precisions'], ['f32', 'f32'])
         for bg in (12, 0):
             with self.subTest(bg=bg):
-                canvas = np.full((720, 1280, 3), bg, dtype=np.uint8)
-                canvas[232:512, 320:960] = crop
-                frame = normalize_frame(canvas)
-                point = update_restart_prompt(frame, task)
+                point = data['points'][str(bg)]
                 self.assertIsNotNone(point)
                 self.assertLessEqual(abs(point[0] - 963), 10)
                 self.assertLessEqual(abs(point[1] - 713), 10)
-
-        # 遮住正文中的关键词后，真实 OCR 画面也不能误判。
-        altered = np.full((720, 1280, 3), 12, dtype=np.uint8)
-        altered[232:512, 320:960] = crop
-        altered[340:375, 535:745] = 18
-        self.assertIsNone(update_restart_prompt(normalize_frame(altered), task))
+        self.assertIsNone(data['altered'])
+        print(data['cpu'].strip(), end=' ')       # 检查日志里留下处理器型号，崩溃只在个别型号上出现
