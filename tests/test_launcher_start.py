@@ -1512,6 +1512,8 @@ class DriverNoticeTest(LauncherCase):
             '和「开始游戏」同在一页': lambda text, *buttons: [
                 box(box(text, own_label(offscreen=True)), box(self.item('发现新版本', 50020), *buttons))],
             '都直接挂在窗口下': lambda *items: [*items],
+            '都挂在窗口下，「开始游戏」也没了': lambda *items: (
+                self.world.windows[MAIN].tree.children.remove(self.button), [*items])[1],
             '「前往更新」在另一个弹窗': lambda text, ignore, update: [box(text, ignore), box(update)],
             '文字在另一个弹窗': lambda text, ignore, update: [box(text, update), box(ignore)],
         }

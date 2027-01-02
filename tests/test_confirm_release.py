@@ -77,7 +77,7 @@ class ConfirmTests(unittest.TestCase):
         Path('README.md').write_text(
             '  <img alt="v1.0.1 正式版" src="https://img.shields.io/badge/stable-v1.0.1-238636">\n'
             '### OK-SP v1.0.1 正式版\n'
-            f'[下载 Windows x64 便携包]({prefix}/download/v1.0.1/ok-sp-win32-Windows-full-v1.0.1.zip)\n'
+            f'[下载 Windows x64 本地版]({prefix}/download/v1.0.1/ok-sp-win32-Windows-full-v1.0.1.zip)\n'
             f'[安装包与更新说明]({prefix}/tag/v1.0.1)\n', encoding='utf-8', newline='\n')
         Path('CHANGELOG.md').write_text('# 发布记录\n\n## v1.0.1\n\n- 上次说明\n', encoding='utf-8', newline='\n')
         self.git('add', '.')

@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QAbstractButton, QApplication, QWidget, QPushButto
 from src.daily_flow import consumption_plan as cp
 from src.daily_flow import plain, reward_budget
 from src.daily_flow.modules import energy_refill
-from src.look import glass
+from src.look import glass, style
 from src.look.controls import (
     Cast, Drawn, Field, Roll, CENTER, LEFT, Segments, blend, font, gradient, lines, short, solid, symbol, tone, wide,
 )
@@ -229,8 +229,8 @@ class Item(Tile):
         p.setPen(Qt.NoPen)
         p.setBrush(glass.color((0, 0, 0), .22))
         p.drawEllipse(QPointF(0, 1.4), 11, 11)
-        gold = tone('track_on') if kind != 'look' or glass.dark() else tone('warning')
-        p.setBrush({'ok': glass.color((.247, .616, .420)), 'none': QColor('#7d8494')}.get(kind, gold))
+        gold = tone('track_on') if kind != 'look' or style.is_dark() else tone('warning')
+        p.setBrush({'ok': tone('badge_ok'), 'none': tone('badge_none')}.get(kind, gold))
         p.drawEllipse(QPointF(0, 0), 10.4, 10.4)
         if kind == 'ok':
             symbol(p, 'tick', QColor('#ffffff'), 12, 0, 0, d)

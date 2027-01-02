@@ -594,7 +594,7 @@ class GalleryTests(unittest.TestCase):
         self.assertFalse(clear.isVisible())
 
     def test_sheet_shade_follows_rounded_page_through_resize_and_dismiss(self):
-        from src.look import glass
+        from src.look import style
         self.page.details(works(1)[0])
         sheet = self.gallery.sheet
 
@@ -602,7 +602,7 @@ class GalleryTests(unittest.TestCase):
             self.assertEqual(sheet.geometry(), self.page.rect())
             image = self.transparent_image(sheet)
             d = image.devicePixelRatio()
-            r = glass.KIND['panel'][0]
+            r = style.radius('panel')
             for x in (0, image.width()-1):
                 for y in (0, image.height()-1):
                     dx, dy = -1 if x else 1, -1 if y else 1
@@ -1048,13 +1048,13 @@ class GalleryTests(unittest.TestCase):
     def test_open_sheet_and_cards_follow_all_colors_without_motion(self):
         from ok.ui.qt.kit import theme
         from ok.ui.qt.kit.theme import contrast_ratio
-        from src.look import glass, style
+        from src.look import style
         from src.look.controls import tone
         p = self.page
-        old, mode = glass.state['set'], theme.mode
+        old, mode = style.preset(), theme.mode
         self.addCleanup(theme.set_theme, mode)
         self.addCleanup(style.fill)
-        self.addCleanup(glass.state.update, set=old)
+        self.addCleanup(style.state.update, preset=old)
         with patch.object(self.clock, 'still', True):
             p.populate(works(1), '目录')
             item, card = p.rows[0]
@@ -1063,8 +1063,8 @@ class GalleryTests(unittest.TestCase):
             sheet = self.gallery.sheet
             self.assertEqual(sheet.grow.x, 1)
             colors = set()
-            for _, base, dark in glass.SETS:
-                glass.state['set'] = base
+            for _, base, dark in style.PRESETS:
+                style.state['preset'] = base
                 style.fill()
                 theme.set_theme('dark' if dark else 'light')
                 theme._refresh()

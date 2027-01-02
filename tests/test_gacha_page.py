@@ -43,7 +43,9 @@ class GachaPageTests(unittest.TestCase):
     def page(self, importer=None, width=1200):
         from src.gacha import page
         shown = page.GachaPage(self.store, importer)
+        self.addCleanup(lambda: self.app.sendPostedEvents(None, 52))
         self.addCleanup(shown.deleteLater)
+        self.addCleanup(shown.hide)
         shown.resize(width, 800)
         shown.show()
         self.settle()
@@ -586,6 +588,37 @@ class NewLookTests(GachaPageTests):
         cls.addClassCleanup(lambda: look._undo and look.uninstall())
         if not look.install():
             raise AssertionError('新界面没有装上')
+
+
+class GachaFallbackTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_paint_primitives_fall_back_without_new_look(self):
+        from PySide6.QtCore import QRectF, Qt
+        from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter
+        from src import look
+        from src.gacha import paint
+        if look._undo:
+            look.uninstall()
+        self.assertFalse(paint.fresh())
+        veil = paint.paint('veil')
+        self.assertTrue(veil.isValid())
+        self.assertEqual(paint.radius('mobile_card', 21), 21)
+        self.assertEqual(paint.radius('mobile_code', 18), 18)
+        self.assertEqual(paint.radius('mobile_zoom', 16), 16)
+        grad = paint.slope(QRectF(0, 0, 40, 40))
+        self.assertIsInstance(grad, QLinearGradient)
+        image = QImage(80, 80, QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(Qt.GlobalColor.transparent)
+        with QPainter(image) as painter:
+            paint.frosted_pane(painter, QRectF(8, 8, 64, 64), 1.0,
+                               lambda p: p.fillRect(QRectF(0, 0, 80, 80), QColor('#123456')),
+                               kind='card', corner=16)
+        self.assertGreater(image.pixelColor(40, 40).alpha(), 0)
 
 
 if __name__ == '__main__':
