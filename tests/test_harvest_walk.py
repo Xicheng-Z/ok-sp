@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 from src.daily_flow.camera_turn import check_run
 from src.daily_flow.modules import harvest_walk as hw
+from src.daily_flow.modules.world_tracking import Tracking
 from tests.test_gather_walk import World
 
 
@@ -160,6 +161,31 @@ class WalkTest(TestCase):
                 self.assertFalse(w.held)
                 self.assertEqual(w.keys, [('w',)])
 
+    def test_interrupted_walk_cannot_join_a_return_leg_across_the_wall(self):
+        for event in (hw.Event.COMBAT, hw.Event.MENU):
+            with self.subTest(event=event), patch.object(hw, 'PlayerInput') as person:
+                city = City()
+                person.return_value.__enter__.return_value.acting.return_value = False
+                cues = [event, None]
+
+                def capture():
+                    if city.keys and cues:
+                        city.point = (2., .4)
+                        return cues.pop(0)
+                    return list(city.sample())
+
+                def tracking():
+                    return Tracking(capture, tuple, lambda _, pose: pose, clock=lambda: city.now)
+
+                with patch.object(hw, 'monotonic', lambda: city.now), patch.object(hw, 'sleep', city.sleep):
+                    walker = hw.Walker(city, city, SimpleNamespace(assert_valid=Mock()), city.sample,
+                                       city.say, tracking=tracking)
+                    with self.assertRaisesRegex(RuntimeError, '定位丢失'):
+                        walker.follow([(0, 0), (0, 6), (2, 6), (2, 0)], (2, 0), .8)
+                self.assertEqual(city.keys, [('w',)])
+                self.assertFalse(city.held)
+                self.assertLess(city.now, 3.)
+
     def test_lose_single_frame(self):
         w = City()
         seen = []
@@ -209,6 +235,32 @@ class SharedDetourTest(TestCase):
             walker = hw.Walker(city, city, lease or SimpleNamespace(assert_valid=Mock()), sample or city.sample,
                                city.say, frame, on_plan)
             return walker.follow(points, target, 1.1) if points else walker.go(target, 1.1)
+
+    def test_one_off_leg_frame_invalidates_first_recovery_fix(self):
+        city = City()
+        samples = [None, (.8, .4, 0.), (1.1, .4, 0.), (.4, .4, 0.), (.1, .4, 0.)]
+        held = []
+
+        def sample():
+            if city.keys and samples:
+                held.append(city.held)
+                return samples.pop(0)
+            return city.sample()
+
+        self.assertTrue(self.walk(city, target=(0, 8), points=[(0, 0), (0, 8)], sample=sample))
+        self.assertEqual(held, [True, False, False, False, False])
+
+    def test_pause_invalidates_bypass_and_reloads_local_map_without_resetting_budget(self):
+        with patch.object(hw.street_map, 'read', side_effect=[self.grid(), None]) as read:
+            path = hw._Path((0, 25), object)
+            self.assertNotEqual(path.steer((0, 0, 0), 0), (0, 25))
+            path.attempt = 1
+            path.escape = (3., 5.)
+            path.pause()
+            self.assertFalse(path.plan)
+            self.assertEqual(path.steer((0, 0, 0), .2), (0, 25))
+            self.assertEqual(path.attempt, 1)
+            self.assertEqual(read.call_count, 2)
 
     def test_drawn_path_is_not_brought_back_by_position_jitter(self):
         """直走过一次后，定位在 3 米线上来回，没有重新认小地图就不再画旧路。"""
