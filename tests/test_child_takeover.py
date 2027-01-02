@@ -3,6 +3,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -67,6 +68,299 @@ class LiveTakeover(unittest.TestCase):
             self.assertTrue(t.read_backup()[0]['done'])
             dest=t.archive_conflicts()
             self.assertTrue((dest/'pending.json').is_file())
+
+    def prepare_split_link(self):
+        t = self.t
+        folder = self.root / 'Startup'
+        folder.mkdir()
+        self.local = self.root / 'LocalAppData'
+        self.local.mkdir()
+        item = folder / 'Example.lnk'
+        item.write_bytes(bytes.fromhex('4c0000000114020000000000c000000000000046') + b'test')
+        row = ['启动文件夹', item.name, 'Demo.exe']
+        self.enterContext(patch.object(t, 'link', return_value=item))
+        self.enterContext(patch.object(t, '_local_folder', return_value=self.local))
+        fingerprint = t.guard.fingerprint(item)
+        other = SimpleNamespace(stat=lambda: SimpleNamespace(st_dev=fingerprint['volume'] + 1))
+        with patch.object(t, 'ROOT', other), patch.object(t, 'check_link', return_value=fingerprint):
+            entries = t.prepare([row])
+        return item, entries
+
+    def test_split_volume_preserves_identity_and_recovers_from_journal(self):
+        t = self.t
+        item, entries = self.prepare_split_link()
+        before = t.guard.fingerprint(item)
+        t.apply(entries)
+        entry = t.read_backup()[0]
+        self.assertIn('local_hold', entry)
+        parked = t.held(0, entry)
+        self.assertEqual(parked.parent, self.local)
+        self.assertNotEqual(parked.parent, t.ROOT)
+        self.assertEqual(t.guard.fingerprint(parked), before)
+        self.assertFalse(item.exists())
+        self.assertTrue(t.restore())
+        self.assertFalse(parked.exists())
+        self.assertEqual(t.guard.fingerprint(item), before)
+        self.assertFalse(t.journal_path().exists())
+
+    def test_split_volume_user_change_keeps_both_files_and_archives_location(self):
+        from ok.child_session import protocol
+        t = self.t
+        item, entries = self.prepare_split_link()
+        original = item.read_bytes()
+        before = t.guard.fingerprint(item)
+        t.apply(entries)
+        entry = t.read_backup()[0]
+        parked = t.held(0, entry)
+        self.assertEqual(t.guard.fingerprint(parked), before)
+        item.write_bytes(b'user change')
+        self.assertFalse(t.restore())
+        dest = t.archive_conflicts()
+        info = protocol.read_json(dest / 'held-0.json')
+        self.assertEqual(item.read_bytes(), b'user change')
+        self.assertTrue(parked.exists())
+        self.assertEqual(t.guard.fingerprint(parked), before)
+        self.assertFalse((dest / parked.name).exists())
+        self.assertEqual(Path(info['backup']).read_bytes(), original)
+        self.assertEqual(info['original'], str(item))
+
+    def test_split_volume_rejects_startup_as_parking_directory(self):
+        t = self.t
+        item, entries = self.prepare_split_link()
+        with patch.object(t, '_local_folder', return_value=item.parent):
+            with self.assertRaises(t.ShortcutVolumeError):
+                t.held(0, entries[0])
+        self.assertTrue(item.exists())
+
+    def test_split_volume_rejects_wrong_volume_or_unreadable_parking_folder(self):
+        t = self.t
+        item, entries = self.prepare_split_link()
+        parked = t.held(0, entries[0])
+        wrong_volume = dict(entries[0], fingerprint=dict(entries[0]['fingerprint'],
+                                                           volume=entries[0]['fingerprint']['volume'] + 1))
+        with patch.object(t, '_local_folder', return_value=self.local):
+            with self.assertRaises(t.ShortcutVolumeError):
+                t.held(0, wrong_volume)
+        not_a_folder = self.root / 'not-a-directory'
+        not_a_folder.write_text('x')
+        with patch.object(t, '_local_folder', return_value=not_a_folder):
+            with self.assertRaises(t.ShortcutVolumeError):
+                t.held(0, entries[0])
+        for error in (PermissionError('denied'), RuntimeError('shell unavailable')):
+            with self.subTest(error=type(error).__name__), patch.object(t, '_local_folder', side_effect=error):
+                with self.assertRaises(t.ShortcutVolumeError):
+                    t.held(0, entries[0])
+        self.assertTrue(item.exists())
+        self.assertFalse(parked.exists())
+
+    def test_split_volume_prepare_failure_reports_entry_and_page_names_it(self):
+        from ok.child_session import protocol
+        t = self.t
+        folder = self.root / 'Startup'
+        folder.mkdir()
+        item = folder / 'Example.lnk'
+        item.write_bytes(bytes.fromhex('4c0000000114020000000000c000000000000046') + b'test')
+        row = ['启动文件夹', item.name, 'Demo.exe']
+        real = t.guard.fingerprint(item)
+        # 模拟 ROOT 在另一卷；暂存候选却落在启动文件夹内，必须在准备阶段安全停止。
+        fingerprint = dict(real, volume=real['volume'] + 1)
+        token = 'c' * 32
+        t.guard.save(t.ROOT / (token + '.request'), [row])
+        with patch.object(t, 'link', return_value=item), \
+                patch.object(t, 'check_link', return_value=fingerprint), \
+                patch.object(t, '_local_folder', return_value=folder), \
+                patch.object(t.isolation, 'TAKEOVER', True), patch.object(t, 'selected', return_value=[row]), \
+                patch('win32api.OpenProcess'):
+            with self.assertRaises(t.ShortcutVolumeError):
+                t.supervise(123, token)
+        self.assertEqual(protocol.read_json(t.ROOT / 'failed.json'),
+                         {'reason': 'shortcut_volume', 'type': '启动文件夹', 'name': item.name})
+        self.assertTrue(item.exists())
+        self.assertFalse(t.journal_path().exists())
+        process = SimpleNamespace(poll=lambda: 1)
+        with self.assertRaisesRegex(RuntimeError, item.name) as caught:
+            t.wait_for_ready(process, token, None)
+        self.assertIn('本地应用数据目录', str(caught.exception))
+
+    def test_split_volume_parking_permission_failure_preserves_source_and_names_entry(self):
+        from ok.child_session import protocol
+        t = self.t
+        item, entries = self.prepare_split_link()
+        before = item.read_bytes()
+        parked = t.held(0, entries[0])
+        real_rename = Path.rename
+        def deny(source, destination):
+            if Path(source) == item and Path(destination) == parked:
+                raise PermissionError('parking directory denied')
+            return real_rename(source, destination)
+        with patch.object(Path, 'rename', deny):
+            with self.assertRaises(PermissionError):
+                t.apply(entries)
+        self.assertEqual(item.read_bytes(), before)
+        self.assertFalse(parked.exists())
+        self.assertEqual(protocol.read_json(t.ROOT / 'failed.json'), {'name': item.name, 'type': '启动文件夹'})
+        with self.assertRaisesRegex(RuntimeError, item.name) as caught:
+            t.wait_for_ready(SimpleNamespace(poll=lambda: 1), 'd' * 32, None)
+        self.assertIn('权限', str(caught.exception))
+        self.assertTrue(t.journal_path().exists())
+        self.assertTrue(t.restore())
+        self.assertFalse(t.journal_path().exists())
+        self.assertEqual(item.read_bytes(), before)
+
+    def test_split_volume_user_edit_after_prepare_blocks_apply_without_overwrite(self):
+        from ok.child_session import protocol
+        t = self.t
+        item, entries = self.prepare_split_link()
+        parked = t.held(0, entries[0])
+        edited = item.read_bytes() + b'user edit'
+        item.write_bytes(edited)
+        with self.assertRaisesRegex(ValueError, '快捷方式发生变化'):
+            t.apply(entries)
+        self.assertEqual(item.read_bytes(), edited)
+        self.assertFalse(parked.exists())
+        self.assertEqual(protocol.read_json(t.ROOT / 'failed.json'), {'name': item.name, 'type': '启动文件夹'})
+        self.assertTrue(t.restore())
+        self.assertFalse(t.journal_path().exists())
+        self.assertEqual(item.read_bytes(), edited)
+
+    def test_split_volume_worker_interrupted_after_rename_recovers_from_journal(self):
+        t = self.t
+        item, entries = self.prepare_split_link()
+        before = t.guard.fingerprint(item)
+        parked = t.held(0, entries[0])
+        real_rename = Path.rename
+        def killed(source, destination):
+            result = real_rename(source, destination)
+            if Path(source) == item and Path(destination) == parked:
+                raise SystemExit('worker interrupted after rename')
+            return result
+        with patch.object(Path, 'rename', killed):
+            with self.assertRaises(SystemExit):
+                t.apply(entries)
+        pending = t.read_backup()
+        self.assertEqual(len(pending), 1)
+        self.assertIn('local_hold', pending[0])
+        self.assertTrue(pending[0]['intent'])
+        self.assertNotIn('started', pending[0])
+        self.assertFalse(item.exists())
+        self.assertEqual(t.guard.fingerprint(parked), before)
+        self.assertTrue(t.journal_path().exists())
+        self.assertTrue(t.restore())
+        self.assertFalse(parked.exists())
+        self.assertFalse(t.journal_path().exists())
+        self.assertEqual(t.guard.fingerprint(item), before)
+
+    def test_split_volume_restore_interrupted_after_rename_is_idempotent(self):
+        t = self.t
+        item, entries = self.prepare_split_link()
+        before = t.guard.fingerprint(item)
+        parked = t.held(0, entries[0])
+        t.apply(entries)
+        real_rename = Path.rename
+        def killed(source, destination):
+            result = real_rename(source, destination)
+            if Path(source) == parked and Path(destination) == item:
+                raise SystemExit('worker interrupted during restore')
+            return result
+        with patch.object(Path, 'rename', killed):
+            with self.assertRaises(SystemExit):
+                t.restore()
+        self.assertEqual(t.guard.fingerprint(item), before)
+        self.assertFalse(parked.exists())
+        self.assertTrue(t.journal_path().exists())
+        self.assertTrue(t.restore())
+        self.assertFalse(t.journal_path().exists())
+        self.assertEqual(t.guard.fingerprint(item), before)
+
+    def test_split_volume_restore_permission_failure_keeps_journal_for_retry(self):
+        from ok.child_session import protocol
+        t = self.t
+        item, entries = self.prepare_split_link()
+        before = t.guard.fingerprint(item)
+        parked = t.held(0, entries[0])
+        t.apply(entries)
+        real_rename = Path.rename
+        def deny(source, destination):
+            if Path(source) == parked and Path(destination) == item:
+                raise PermissionError('startup folder denied')
+            return real_rename(source, destination)
+        with patch.object(Path, 'rename', deny):
+            self.assertFalse(t.restore())
+        self.assertEqual(protocol.read_json(t.ROOT / 'result.json'), {'conflicts': [item.name]})
+        self.assertTrue(t.journal_path().exists())
+        self.assertTrue(parked.exists())
+        self.assertFalse(item.exists())
+        self.assertTrue(t.restore())
+        self.assertFalse(t.journal_path().exists())
+        self.assertFalse(parked.exists())
+        self.assertEqual(t.guard.fingerprint(item), before)
+
+    def test_split_volume_conflict_archive_retry_reuses_directory_and_keeps_local_backup(self):
+        from ok.child_session import protocol
+        t = self.t
+        item, entries = self.prepare_split_link()
+        t.apply(entries)
+        entry = t.read_backup()[0]
+        parked = t.held(0, entry)
+        before = t.guard.fingerprint(parked)
+        original = parked.read_bytes()
+        user_new = b'user replacement'
+        item.write_bytes(user_new)
+        self.assertFalse(t.restore())
+        self.assertTrue(parked.exists())
+        real_rename = Path.rename
+        attempts = []
+        def locked(source, destination):
+            if Path(source) == t.journal_path():
+                attempts.append(1)
+                if len(attempts) == 1:
+                    raise PermissionError('journal locked')
+            return real_rename(source, destination)
+        with patch.object(Path, 'rename', locked):
+            with self.assertRaises(PermissionError):
+                t.archive_conflicts()
+        dirs = list(t.ROOT.glob('conflict-*'))
+        self.assertEqual(len(dirs), 1)
+        dest = dirs[0]
+        pointer = dest / 'held-0.json'
+        self.assertTrue(pointer.is_file())
+        self.assertTrue(t.journal_path().exists())
+        self.assertEqual(t.guard.fingerprint(parked), before)
+        self.assertEqual(item.read_bytes(), user_new)
+        self.assertEqual(t.archive_conflicts(), dest)
+        self.assertEqual(list(t.ROOT.glob('conflict-*')), [dest])
+        self.assertFalse(t.journal_path().exists())
+        self.assertTrue((dest / 'pending.json').is_file())
+        self.assertEqual(protocol.read_json(dest / 'pending.json')['version'], 2)
+        self.assertEqual(protocol.read_json(pointer), {'backup': str(parked), 'original': str(item)})
+        self.assertTrue(parked.exists())
+        self.assertEqual(t.guard.fingerprint(parked), before)
+        self.assertEqual(parked.read_bytes(), original)
+        self.assertEqual(item.read_bytes(), user_new)
+
+    def test_legacy_same_volume_shortcut_journal_without_local_hold_still_restores(self):
+        from ok.child_session import protocol
+        t = self.t
+        for version in (1, 2):
+            with self.subTest(version=version):
+                folder = self.root / f'Startup{version}'
+                folder.mkdir()
+                item = folder / 'Legacy.lnk'
+                item.write_bytes(bytes.fromhex('4c0000000114020000000000c000000000000046') + b'legacy')
+                row = ['启动文件夹', item.name, 'Demo.exe']
+                before = t.guard.fingerprint(item)
+                entry = dict(row=row, path=str(item), fingerprint=before, started=True)
+                parked = t.held(0, entry)
+                self.assertEqual(parked, t.ROOT / 'held-0.lnk')
+                item.rename(parked)
+                t.backup([entry])
+                old = protocol.read_json(t.journal_path())
+                t.guard.save(t.journal_path(), dict(old, version=version))
+                with patch.object(t, 'link', return_value=item):
+                    self.assertTrue(t.restore())
+                self.assertFalse(t.journal_path().exists())
+                self.assertFalse(parked.exists())
+                self.assertEqual(t.guard.fingerprint(item), before)
 
     def test_normal_authorized_shortcut_restored_after_disconnect(self):
         from ok.child_session import win_api
