@@ -370,7 +370,7 @@ class DailyCheckpointRuntimeLogicTests(unittest.TestCase):
         base_extras = {
             'extra_coffee': {'领取次数': 0},
             'extra_hotel': {
-                '刷取次数': 1, '自动领取宝箱奖励': False, '领奖倍率': '单倍领取',
+                '刷取次数': 1, '自动领取宝箱奖励': False, '领奖倍率': '单倍领取', '精力不足双倍时改领单倍': True,
                 '四层速刷': False, '自动点会员特权': True,
             },
             'extra_idle': {'消耗模式': '部分', '部分领取次数': 1},
@@ -419,6 +419,7 @@ class DailyCheckpointRuntimeLogicTests(unittest.TestCase):
             ('咖啡领取次数变更', base_cfg, {**base_extras, 'extra_coffee': {'领取次数': 2}}),
             ('旅馆自动领取宝箱切换', base_cfg, {**base_extras, 'extra_hotel': {**base_extras['extra_hotel'], '自动领取宝箱奖励': True}}),
             ('旅馆领奖倍率变更', base_cfg, {**base_extras, 'extra_hotel': {**base_extras['extra_hotel'], '领奖倍率': '双倍领取'}}),
+            ('旅馆改领单倍切换', base_cfg, {**base_extras, 'extra_hotel': {**base_extras['extra_hotel'], '精力不足双倍时改领单倍': False}}),
             ('旅馆刷取次数变更', base_cfg, {**base_extras, 'extra_hotel': {**base_extras['extra_hotel'], '刷取次数': 3}}),
             ('旅馆四层速刷切换', base_cfg, {**base_extras, 'extra_hotel': {**base_extras['extra_hotel'], '四层速刷': True}}),
             ('旅馆自动点会员特权切换', base_cfg, {**base_extras, 'extra_hotel': {**base_extras['extra_hotel'], '自动点会员特权': False}}),
@@ -1700,6 +1701,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
                 ('咖啡领取次数', lambda: coffee2.config.__setitem__('领取次数', 2), lambda: coffee2.config.__setitem__('领取次数', 0)),
                 ('旅馆自动领宝箱', lambda: hotel2.config.__setitem__('自动领取宝箱奖励', True), lambda: hotel2.config.__setitem__('自动领取宝箱奖励', False)),
                 ('旅馆领奖倍率', lambda: hotel2.config.__setitem__('领奖倍率', '双倍领取'), lambda: hotel2.config.__setitem__('领奖倍率', '单倍领取')),
+                ('旅馆改领单倍', lambda: hotel2.config.__setitem__('精力不足双倍时改领单倍', False), lambda: hotel2.config.__setitem__('精力不足双倍时改领单倍', True)),
                 ('旅馆自动点会员特权', lambda: hotel2.config.__setitem__('自动点会员特权', False), lambda: hotel2.config.__setitem__('自动点会员特权', True)),
             )
             for label, apply_change, revert_change in mutations:

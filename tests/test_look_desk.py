@@ -747,6 +747,12 @@ class DeskTests(unittest.TestCase):
         self.assertIn(field, d.cards.body.fields)
         self.assertTrue(field.control.isChecked())
         self.assertIn('领奖倍率', [f.key for f in d.cards.body.fields])
+        self.assertNotIn('精力不足双倍时改领单倍', [f.key for f in d.cards.body.fields])
+        self.hotel.config['领奖倍率'] = '双倍领取'
+        d.cards.body.edited('领奖倍率')
+        clock.settle()
+        fallback = next(f for f in d.cards.body.fields if f.key == '精力不足双倍时改领单倍')
+        self.assertTrue(fallback.control.isChecked())
         self.daily.config['邮件'] = False
         self.pick(self.daily)
         clock.settle()

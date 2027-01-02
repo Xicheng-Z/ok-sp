@@ -218,6 +218,8 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual((config[vine.RETRY_OPTION], config['当前关为末关'], config['末关额外次数']), (3, False, 0))
         hotel = make('HotelTask').default_config
         self.assertEqual((hotel['旅馆自动选人'], hotel['旅馆智能选卡']), (True, True))
+        self.assertEqual((hotel['自动领取宝箱奖励'], hotel['领奖倍率'], hotel['精力不足双倍时改领单倍']),
+                         (False, '单倍领取', True))
 
     def test_arrange_rejects_unclassified_or_duplicated_keys(self):
         def task():
@@ -742,6 +744,18 @@ class SavedConfigTests(unittest.TestCase):
         task = self.load('HotelTask')
         self.assertIs(task.config[key], True)
         self.assertIn(key, task.advanced_keys)
+        task.config[key] = False
+        self.assertIs(self.load('HotelTask').config[key], False)
+
+    def test_hotel_single_fallback_default_on_keeps_saved_off_and_never_turns_claiming_on(self):
+        key = '精力不足双倍时改领单倍'
+        for claim, multiple in ((True, '双倍领取'), (False, '双倍领取'), (False, '单倍领取')):
+            self.write('HotelTask', {'自动领取宝箱奖励': claim, '领奖倍率': multiple})      # 升级前存的设置没有这一项
+            task = self.load('HotelTask')
+            self.assertIs(task.config[key], True)
+            self.assertIn(key, task.advanced_keys)
+            self.assertEqual((task.config['自动领取宝箱奖励'], task.config['领奖倍率'], task.will_claim),
+                             (claim, multiple, claim))
         task.config[key] = False
         self.assertIs(self.load('HotelTask').config[key], False)
 

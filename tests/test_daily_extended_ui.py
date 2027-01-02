@@ -142,6 +142,15 @@ class SheetAdaptationTests(unittest.TestCase):
             daily({cp.TRAIN_MODE_KEY: cp.MODE_ALL}), [AUTO, cp.EDIT_TRAIN_PLAN_KEY]), [AUTO, cp.EDIT_TRAIN_PLAN_KEY])
         self.assertEqual(extended.sheet_field_keys(daily({cp.TRAIN_MODE_KEY: cp.MODE_ALL}), [AUTO]), [AUTO])
 
+    def test_hotel_shows_single_fallback_only_for_double_claims(self):
+        keys = ['自动领取宝箱奖励', '领奖倍率', '精力不足双倍时改领单倍']
+        HotelTask = type('HotelTask', (), {})
+        for claim, multiple, count in ((True, '双倍领取', 3), (True, '单倍领取', 2), (False, '双倍领取', 1)):
+            with self.subTest(claim=claim, multiple=multiple):
+                task = HotelTask()
+                task.config = {'自动领取宝箱奖励': claim, '领奖倍率': multiple, '精力不足双倍时改领单倍': True}
+                self.assertEqual(extended.sheet_field_keys(task, keys), keys[:count])
+
     def test_legacy_mode_offers_the_category_and_its_dungeon(self):
         """旧版预算照手选的副本打：看不到也改不了的话，玩家不知道它会去打哪个。"""
         picked = {tr.TARGET: '行装整顿', '行装整顿': '请选择副本', '日常筹备': tr.EXERCISE}

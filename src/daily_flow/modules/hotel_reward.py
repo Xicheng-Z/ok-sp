@@ -138,11 +138,11 @@ def claim_once(task, native, journal, read, guard):
             previous = offer
             multiple = special.REWARD_MULT_SINGLE
             offer = quote()
-            if (offer is None or offer.cap != previous.cap
-                    or offer.energy not in (previous.energy, previous.energy + 1)):
+            if offer is None:
                 return 0, '住宿激励单倍费用或余额没有核对上，未领取，请手动处理'
-            if offer.energy >= previous.cost:
-                continue  # 精力刚恢复到足够双倍，从头复核。
+            if (offer.cap != previous.cap or offer.energy not in (previous.energy, previous.energy + 1)
+                    or offer.energy >= previous.cost):
+                continue  # 两次读数矛盾，或精力刚恢复到足够双倍：还没有点击，从头复核。
         left = offer.energy-offer.cost
         if left < 0:
             return None, f'精力 {offer.energy} 不够{multiple}的 {offer.cost}，未领取住宿激励'

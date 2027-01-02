@@ -786,6 +786,51 @@ class HotelHandoffTests(unittest.TestCase):
                 self.assertIs(failure.known_cause(result).kind, failure.Kind.FINISHED)
                 self.assertEqual('不再开下一轮' in result, rounds < 3)
 
+    @unittest.skipUnless(HAS_OK, '需要 OK')
+    def test_single_fallback_counts_only_when_the_known_balance_cannot_pay_double(self):
+        """共享额度只剩 60～119：精力还够双倍时到宝箱处不会降档，不再多打一轮；精力也不够双倍时再打一轮领单倍。"""
+        from src.tasks import HotelTask as module
+        from src.daily_flow.modules import hotel_special as special
+        for limit, before, fallback, paid in (
+                (180, 240, True, [120]),            # 领完还有 120，额度剩 60
+                (239, 300, True, [120]),
+                (180, 239, True, [120, 60]),        # 领完剩 119，额度剩 60
+                (200, 190, True, [120, 60]),
+                (200, 190, False, [120]),           # 关掉后仍按双倍判断
+                (180, 170, True, [120]),            # 领完剩 50，连单倍也不够
+                (300, 310, True, [120, 120, 60]),   # 额度够双倍时照常开下一轮
+                (100, None, True, [0])):            # 没核实过余额，不当作精力不足
+            with self.subTest(limit=limit, before=before, fallback=fallback):
+                task = module.HotelTask(executor=MagicMock(), app=None)
+                task.config = {**task.default_config, module.CFG_RUN_COUNT: 3, special.CFG_CLAIM_REWARD: True,
+                               special.CFG_REWARD_MULT: special.REWARD_MULT_DOUBLE, special.CFG_SINGLE_FALLBACK: fallback}
+                task.sleep = Mock()
+                task.within = shared = owner(0, energy=limit)
+                budget, left, played = shared.shared_budget.energy, [before], []
+
+                def run(task, native, lease, journal, receipt):
+                    receipt.left = True
+                    receipt.won.add((5, 12))
+                    if left[0] is None:
+                        receipt.skipped.add((5, 12))
+                        played.append(0)
+                        return '四层速刷完成：已按设置处理奖励，已退出。'
+                    cost = 60 if fallback and 60 <= left[0] < 120 else 120
+                    if why := budget.exhausted(cost, left[0]):
+                        played.append(why)
+                        return f'四层速刷完成：{why}，未领取住宿激励，已退出。'
+                    token = str(len(played))
+                    self.assertTrue(budget.begin(token, cost, balance=left[0], authorized=cost))
+                    self.assertTrue(budget.confirm_charge(token, cost, verified=True))
+                    left[0] -= cost
+                    receipt.claimed[(5, 12)] = cost
+                    played.append(cost)
+                    return '四层速刷完成：已按设置处理奖励，已退出。'
+                with patch.object(module, 'run_hotel', run):
+                    result = task.run_flow(None, None, None)
+                self.assertEqual(played, paid)
+                self.assertIs(failure.known_cause(result).kind, failure.Kind.FINISHED)
+
 
 @unittest.skipIf(street.hunt is None, '需要 NumPy 与 OpenCV')
 class StreetHandoffTests(street.Records):

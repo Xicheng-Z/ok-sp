@@ -44,8 +44,11 @@ def _spending(config, others):
             warnings.append(f'速清空闲行程 · {mode}，每次消耗 20 点。')
         elif name == '希尔伯特旅馆' and settings.get('自动领取宝箱奖励'):
             mode = '四层速刷' if settings.get('四层速刷') else '完整挑战'
+            multiple = settings.get('领奖倍率')
+            if multiple == '双倍领取' and settings.get('精力不足双倍时改领单倍') is True:
+                multiple += '，精力不够时领单倍'
             warnings.append(f"旅馆 · {mode} {settings.get('刷取次数', 1)} 轮，自动领取宝箱"
-                            f"（{settings.get('领奖倍率')}），消耗精力。")
+                            f"（{multiple}），消耗精力。")
         elif settings.get('领取次数'):
             warnings.append(f"{name}按本机设置领取 {settings['领取次数']} 次，消耗空闲行程。")
     return tuple(warnings)
@@ -91,7 +94,8 @@ def review(task, data):
     if merged.get(training.training_options.AUTO) and not merged.get(training.ALLOW):
         lines.append(('历练授权', '本机未允许消耗精力，保持关闭。'))
     # 预览文案只展示部分参数。相同的人数也可能换了名单，确认前仍要拦住。
-    keys = ('领取次数', '消耗模式', '部分领取次数', '自动领取宝箱奖励', '领奖倍率', '刷取次数', '四层速刷')
+    keys = ('领取次数', '消耗模式', '部分领取次数', '自动领取宝箱奖励', '领奖倍率', '精力不足双倍时改领单倍',
+            '刷取次数', '四层速刷')
     local = (gift_plan.settings(merged) if merged.get(gift_plan.ENABLED) else None,
              {name: tuple(other.config.get(k) for k in keys) for name, other in others.items()
               if merged.get(name) and other is not None})

@@ -279,6 +279,62 @@ class ClaimOnceTests(TestCase):
                 self.assertEqual(self.claim(*pages, energy(0), GOT, GOT), (120, ''))
                 self.assertEqual(self.pressed, [('hotel_'+DOUBLE, (1355, 760))])
 
+    def test_contradictory_energy_before_the_single_claim_starts_the_check_again(self):
+        """降档前两次核对的精力对不上，还没有点击：从双倍重新核对，不按先读到的低余额降档，也不直接停。"""
+        self.config.update({special.CFG_REWARD_MULT: DOUBLE, special.CFG_SINGLE_FALLBACK: True})
+        for name, second, after, cost in (
+                ('先漏读百位', [offer(165)]*3, [*[offer(165)]*4, energy(45)], 120),
+                ('前后都不够双倍', [offer(95)]*3, [*[offer(95)]*7, energy(35)], 60),
+                ('上限读得不一样', [{**offer(65), 'energy': '65/210'}]*3, [*[offer(65)]*7, energy(5)], 60)):
+            with self.subTest(name):
+                self.pressed.clear()
+                self.assertEqual(self.claim(*[offer(65)]*3, *second, *after, GOT, GOT), (cost, ''))
+                self.assertEqual(self.pressed, [('hotel_'+DOUBLE, (1355, 760)) if cost == 120 else
+                                                ('hotel_'+SINGLE, (1007, 760))])
+                self.assertFalse(self.journal.has_pending())
+        self.pressed.clear()
+        cost, reason = self.claim(*([offer(65)]*3 + [offer(95)]*3)*reward.TRIES, last=offer(65))
+        self.assertEqual((cost, '没有点击，未领取' in reason), (0, True))     # 一直对不上就放手，次数有上限
+        self.assertFalse(self.pressed)
+
+    def test_fallback_keeps_double_while_energy_can_pay_it(self):
+        """精力够双倍时只按双倍，一帧读低不降档；余额不够单倍也不点。"""
+        self.config.update({special.CFG_REWARD_MULT: DOUBLE, special.CFG_SINGLE_FALLBACK: True})
+        for amount, before in ((120, []), (179, [offer(79)]), (179, [offer(79), offer(79)])):
+            with self.subTest(amount=amount, before=len(before)):
+                self.pressed.clear()
+                self.assertEqual(self.claim(*before, *[offer(amount)]*4, energy(amount-120), GOT, GOT), (120, ''))
+                self.assertEqual(self.pressed, [('hotel_'+DOUBLE, (1355, 760))])
+        self.pressed.clear()
+        self.assertEqual(self.claim(last=offer(59)), (None, '精力 59 不够双倍领取的 120，未领取住宿激励'))
+        self.assertFalse(self.pressed)
+
+    def test_unclear_single_fallback_is_never_resent(self):
+        self.config.update({special.CFG_REWARD_MULT: DOUBLE, special.CFG_SINGLE_FALLBACK: True})
+        with self.assertRaisesRegex(RuntimeError, '结果不明，已保留记录，不重试'):
+            self.claim(*[offer(65)]*7, last=offer(65))
+        self.assertEqual(self.pressed, [('hotel_'+SINGLE, (1007, 760))])
+        with self.assertRaises(PendingOperationError):
+            self.claim(*[offer(65)]*7, energy(5), GOT, GOT)
+        self.assertEqual(len(self.pressed), 1)
+
+    def test_claim_switched_off_blocks_single_fallback_even_before_the_press(self):
+        self.config.update({special.CFG_CLAIM_REWARD: False, special.CFG_REWARD_MULT: DOUBLE,
+                            special.CFG_SINGLE_FALLBACK: True})
+        with self.assertRaisesRegex(RuntimeError, '领奖设置已变化'):
+            self.claim(last=offer(65))
+        for key in (special.CFG_CLAIM_REWARD, special.CFG_SINGLE_FALLBACK):     # 光标落稳前关掉
+            self.config.update({special.CFG_CLAIM_REWARD: True, special.CFG_SINGLE_FALLBACK: True})
+
+            def click(label, point, guard):
+                self.config[key] = False
+                self.click(label, point, guard)
+            self.native.click_client.side_effect = click
+            with self.subTest(key), self.assertRaisesRegex(RuntimeError, '结果不明'):
+                self.claim(last=offer(65))
+            next_round(self.journal)
+        self.assertFalse(self.pressed)
+
     def test_fallback_respects_shared_reserve(self):
         self.config.update({special.CFG_REWARD_MULT: DOUBLE, special.CFG_SINGLE_FALLBACK: True})
         budget = reward.reward_budget.ResourceBudget(120, 10)

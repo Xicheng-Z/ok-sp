@@ -192,7 +192,7 @@ class ResumePreviewLogicTests(unittest.TestCase):
         }
         extras_cfg = {
             'extra_hotel': {
-                '刷取次数': 1, '自动领取宝箱奖励': False, '领奖倍率': '单倍领取',
+                '刷取次数': 1, '自动领取宝箱奖励': False, '领奖倍率': '单倍领取', '精力不足双倍时改领单倍': True,
                 '四层速刷': False, '自动点会员特权': True,
             },
             'extra_coffee': {'领取次数': 0},

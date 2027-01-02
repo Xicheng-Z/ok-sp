@@ -52,7 +52,7 @@ class HotelTask(CombatTask):
         self.default_config[CFG_PERKS] = True
         self.config_type[CFG_RUN_COUNT] = {'min': 1, 'max': 99}
         self.default_config[hotel_special.CFG_CLAIM_REWARD] = False
-        self.default_config[hotel_special.CFG_SINGLE_FALLBACK] = False
+        self.default_config[hotel_special.CFG_SINGLE_FALLBACK] = True
         self.default_config[hotel_special.CFG_REWARD_MULT] = hotel_special.REWARD_MULT_SINGLE
         self.config_type[hotel_special.CFG_REWARD_MULT] = {
             'type': 'drop_down',
@@ -87,7 +87,7 @@ class HotelTask(CombatTask):
                 CFG_FREE: '最后一轮退房后只领每周报酬和积分兑换，会员特权单独设置。',
                 CFG_RUN_COUNT: '连续刷取次数（1~99），1 只刷一轮；中途停机则终止。',
                 hotel_special.CFG_CLAIM_REWARD: '开启后按领奖倍率领取 5/12、12/12 宝箱（消耗精力）。',
-                hotel_special.CFG_SINGLE_FALLBACK: '只在已确认精力为 60 至 119 时改为单倍，仍受共享额度和预留限制。',
+                hotel_special.CFG_SINGLE_FALLBACK: '默认开启。精力只够单倍（60～119）时改领单倍，关掉则不领。',
                 hotel_special.CFG_REWARD_MULT: '自动领奖倍率：单倍 60 精力，双倍 120 精力。',
                 hotel_special.CFG_FOUR_FLOOR: '开启后在第四层精英房（5/12）自动结束本局。',
                 hotel_roster.CFG_LINEUP: '按 1~4 号位填写角色名，留空则自动选人。',
@@ -136,6 +136,10 @@ class HotelTask(CombatTask):
                 CFG_RUN_COUNT: '打赢、按设置处理完宝箱并确认退出后，才算一轮并开始下一局；否则停在本局。',
                 hotel_special.CFG_CLAIM_REWARD: '开启后在 5/12 与 12/12 自动靠近紫色宝箱「住宿激励」按 F 并按「领奖倍率」领取（消耗精力）；关闭时 5/12 仅借紫箱定位后跳过、12/12 直接找退房离店门。',
                 hotel_special.CFG_REWARD_MULT: '开启自动领取宝箱奖励时生效：单倍领取消耗 60 精力，双倍领取消耗 120 精力。',
+                hotel_special.CFG_SINGLE_FALLBACK: (
+                    '只在开启自动领取宝箱奖励、领奖倍率选双倍时生效。连续核对到精力在 60～119 之间，'
+                    '再核对单倍的价格和按钮后才改领。精力够 120 时仍领双倍；共享额度或预留不够时不领。'
+                ),
                 hotel_special.CFG_FOUR_FLOOR: '开启后在第四层打完精英房（5/12）自动结束：开了领奖则领完再退，没开直接退出。',
             })
 
@@ -167,11 +171,16 @@ class HotelTask(CombatTask):
         return selected
 
     def shared_short(self):
-        """要领奖而共享精力额度已不够一箱时的原因：不为领不了的奖励再开一轮。"""
+        """要领奖而共享精力额度已不够一箱时的原因：不为领不了的奖励再开一轮。
+
+        改领单倍只看精力，不看额度。上次核实的余额够双倍、连单倍也不够，或没有核实过时，仍按双倍判断。"""
         shared = shared_resource(self, 'energy') if self.will_claim else None
         multiple = self.config.get(hotel_special.CFG_REWARD_MULT, hotel_special.REWARD_MULT_SINGLE)
-        if multiple == hotel_special.REWARD_MULT_DOUBLE and self.config.get(hotel_special.CFG_SINGLE_FALLBACK) is True:
-            multiple = hotel_special.REWARD_MULT_SINGLE
+        single, double = hotel_special.REWARD_MULT_SINGLE, hotel_special.REWARD_MULT_DOUBLE
+        left = shared.settled_balance if shared is not None else None
+        if (multiple == double and self.config.get(hotel_special.CFG_SINGLE_FALLBACK) is True
+                and left is not None and BUTTONS[single][0] <= left < BUTTONS[double][0]):
+            multiple = single
         return shared.exhausted(BUTTONS[multiple][0]) if shared is not None and multiple in BUTTONS else ''
 
     def run_flow(self, native, lease, journal):
