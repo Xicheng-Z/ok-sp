@@ -16,6 +16,7 @@ from src.daily_flow.ocr import read_region_words as _read
 CLAIM = ('核对住宿激励', 'reward_claim')
 TRIES = 3   # 按下前画面变了可以重新核对几次；按下以后不重发
 LOOKS = 14  # 每次核对最多看几张，隔 0.18 秒一张，约 2.5 秒。漏读的不算，接着看
+CLOSE_LOOKS = 40    # 关弹窗最多看几张，约 7 秒。点三次后还留着余量等旅馆画面
 # 一直没认清、没有点击就放弃宝箱的原因。只放弃这一个，旅馆接着走
 UNREAD = ('宝箱的倍率、费用或精力没有核对上，未领取住宿激励', '点领取前弹窗、费用或精力一直在变，没有点击，未领取住宿激励')
 BODY, GIVE_UP, RECEIVED = (760, 520, 1160, 575), (560, 730, 680, 790), (890, 208, 1030, 262)
@@ -76,18 +77,47 @@ def read_offer(frame, task, multiple):
     return None if left is None else Offer(*left, cost, ((button[0]+button[2])//2, (button[1]+button[3])//2))
 
 
-def decline(task, native, read, guard):
-    """领不了时点「放弃」关掉弹窗。没反应就再点，最多三次；连着两张都没有弹窗才算关掉，返回 True。"""
+def _ours(frame, task):
+    """确实是住宿激励弹窗，「放弃」也还在：标题、正文和按钮三处都对上。"""
+    return popup(frame, task) and _text(frame, task, BODY) == '消耗精力获得住宿激励' and _text(frame, task, GIVE_UP) == '放弃'
+
+
+def decline(task, native, read, guard, back):
+    """领不了时点「放弃」关掉弹窗。没反应就再点，最多三次；连着两张都看到 back 认得的旅馆房间才算关掉，返回 True。
+    只点核对过的住宿激励弹窗，换成别的页面或认不清就只看不点，到头返回 False。"""
     x, y, r, b = GIVE_UP
-    for _ in range(3):
-        if _text(read(), task, GIVE_UP) == '放弃':
-            native.click_client('hotel_放弃', ((x+r)//2, (y+b)//2), guard)
-        gone = 0
-        for _ in range(8):
-            task.sleep(.18)
-            gone = 0 if popup(read(), task) else gone+1
+
+    def still():
+        """光标落稳后、按下前换新画面再核对一遍。"""
+        guard()
+        if getattr(native, 'point', None) is not None:
+            if not _ours(read(), task):
+                raise _Changed
+            guard()
+
+    sent = gone = wait = 0
+    online = recoveries()
+    for _ in range(CLOSE_LOOKS):
+        frame = read()
+        if online != recoveries():      # 断线前后的画面不算连续
+            gone, online = 0, recoveries()
+        wait -= 1
+        if _ours(frame, task):
+            gone = 0
+            if wait <= 0 and sent < 3:
+                try:
+                    native.click_client('hotel_放弃', ((x+r)//2, (y+b)//2), still)
+                    sent, wait = sent+1, 8
+                except _Changed:    # 没有按下，接着看
+                    pass
+        else:
+            # 标题、正文、按钮都不在，还要读到旅馆的房号，才不会把漏读或别的页面当成已经关掉。
+            away = not (popup(frame, task) or _text(frame, task, BODY) == '消耗精力获得住宿激励'
+                        or _text(frame, task, GIVE_UP) == '放弃')
+            gone = gone+1 if away and back(frame) else 0
             if gone == 2:
                 return True
+        task.sleep(.18)
     return False
 
 

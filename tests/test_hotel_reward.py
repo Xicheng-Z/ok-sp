@@ -374,24 +374,65 @@ class ClaimOnceTests(TestCase):
         self.assertEqual(self.claim(last=offer(119)), (None, '精力 119 不够双倍领取的 120，未领取住宿激励'))
         self.native.click_client.assert_not_called()
 
+    OURS = {special.MODAL_TITLE: '住宿激励', reward.BODY: '消耗精力获得住宿激励', reward.GIVE_UP: '放弃'}
+    ROOM = {'room': True}
+
+    def give_up(self, pages, hover=None, epochs=None):
+        """pages(点过几次, 第几张) 给出这张画面上的字。hover：光标落稳后换成的画面。返回（算不算关掉，点了哪里，看了几张）。"""
+        clicks, looks = [], []
+
+        def read():
+            looks.append(1)
+            return hover if native.point and hover is not None else pages(len(clicks), len(looks))
+
+        def click(label, point, check):
+            native.point = None
+            check()
+            native.point = point
+            try:
+                check()
+            finally:
+                native.point = None
+            clicks.append((label, point))
+        native = NS(click_client=click, point=None)
+        with patch.object(reward, 'popup', side_effect=lambda f, t: f.get(special.MODAL_TITLE) == '住宿激励'), \
+             patch.object(reward, '_text', side_effect=lambda f, t, box: f.get(box, '')), \
+             patch.object(reward, 'recoveries', side_effect=lambda: epochs(len(looks)) if epochs else 0):
+            closed = reward.decline(NS(sleep=lambda s: None), native, read, lambda: None, lambda f: f.get('room', False))
+        return closed, clicks, len(looks)
+
     def test_giving_up_repeats_a_lost_click_and_never_touches_another_button(self):
         for lost, closed in ((0, True), (2, True), (3, False)):
             with self.subTest(lost=lost):
-                clicks = []
-                native = NS(click_client=lambda label, point, guard: (guard(), clicks.append((label, point))))
-                with patch.object(reward, 'popup', side_effect=lambda *a: len(clicks) <= lost), \
-                     patch.object(reward, '_text', side_effect=lambda f, t, box: '放弃' if len(clicks) <= lost else ''):
-                    self.assertEqual(reward.decline(NS(sleep=lambda s: None), native, lambda: None, lambda: None), closed)
-                self.assertEqual(clicks, [('hotel_放弃', (620, 760))]*min(lost+1, 3))
+                result = self.give_up(lambda clicks, look: self.OURS if clicks <= lost else self.ROOM)
+                self.assertEqual(result[:2], (closed, [('hotel_放弃', (620, 760))]*min(lost+1, 3)))
 
     def test_one_unread_title_does_not_count_as_closed(self):
-        """弹窗还开着，只是标题隔一张漏读一次：不能当作已经关掉。"""
-        seen, clicks = iter([False, True]*12), []
-        native = NS(click_client=lambda label, point, guard: clicks.append(label))
-        with patch.object(reward, 'popup', side_effect=lambda *a: next(seen)), \
-             patch.object(reward, '_text', return_value='放弃'):
-            self.assertFalse(reward.decline(NS(sleep=lambda s: None), native, lambda: None, lambda: None))
-        self.assertEqual(clicks, ['hotel_放弃']*3)
+        """弹窗还开着，标题隔一张漏读一次，哪怕背后的房号读得到：不能当作已经关掉。"""
+        blurred = {**self.OURS, **self.ROOM, special.MODAL_TITLE: ''}
+        for page in (blurred, {**self.ROOM, reward.BODY: '消耗精力获得住宿激励'}):
+            self.assertEqual(self.give_up(lambda clicks, look: page if look % 2 else self.OURS)[0], False)
+        self.assertEqual(self.give_up(lambda clicks, look: blurred), (False, [], reward.CLOSE_LOOKS))
+
+    def test_another_page_with_a_give_up_button_is_never_clicked(self):
+        """弹窗换成了别的、也写着「放弃」的页面：一开始就是，或光标移过去时才换的，都不点。"""
+        for other in ({reward.GIVE_UP: '放弃'}, {special.MODAL_TITLE: '放弃挑战', reward.GIVE_UP: '放弃'},
+                      {**self.OURS, reward.BODY: '放弃后本局奖励不再保留'}):
+            with self.subTest(other):
+                self.assertEqual(self.give_up(lambda clicks, look: other)[:2], (False, []))
+                self.assertEqual(self.give_up(lambda clicks, look: self.OURS if look == 1 else other, hover=other)[:2],
+                                 (False, []))
+
+    def test_unknown_pages_are_not_a_closed_popup(self):
+        """什么都认不出的画面看多少张都不算关掉；读到旅馆的房号才算，断线前后的两张也不算连着。"""
+        self.assertEqual(self.give_up(lambda clicks, look: {} if clicks else self.OURS)[0], False)
+        self.assertEqual(self.give_up(lambda clicks, look: self.OURS if not clicks else {} if look < 20 else self.ROOM)[0], True)
+        room = [3, 5, 6]
+        for epochs, looks in ((None, 6), (lambda look: int(look >= 6), 7)):
+            closed, _, seen = self.give_up(
+                lambda clicks, look: self.ROOM if look in room or look > 6 else {} if clicks else self.OURS, epochs=epochs)
+            self.assertEqual((closed, seen), (True, looks))
+
 
     def test_focus_lost_after_claim_cannot_resubmit(self):
         from src.daily_flow.window_retry import WindowTemporarilyBlocked
@@ -777,7 +818,7 @@ class RoundTests(TestCase):
         pages = [('battle', None), ('chest', 1), *[('popup', None)]*4, ('seen', 1), *self.QUIT]
         self.decline = Mock(side_effect=reward.decline)
         with patch.object(reward, 'read_offer', return_value=None), \
-             patch.object(reward, '_text', side_effect=lambda f, t, box: '放弃' if f[0] == 'popup' else ''):
+             patch.object(reward, '_text', side_effect=lambda f, t, box: ClaimOnceTests.OURS.get(box, '') if f[0] == 'popup' else ''):
             message, actions = self.play(pages, claimed=Mock(side_effect=reward.claim_once))
         self.assertEqual(message, f'四层速刷完成：{reward.UNREAD[0]}，已退出结算页。')
         self.assertEqual(actions, ['w', 'f', 'combat', 'f', 'hotel_放弃', 'esc', 'hotel_退出战斗', 'hotel_确认退出战斗',

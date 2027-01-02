@@ -1788,7 +1788,10 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 if target == 'reward_claim':
                     spent, problem = hotel_reward.claim_once(
                         task, native, journal, lambda: sample(window_guard)[0], window_guard)
-                    if spent is None and hotel_reward.decline(task, native, lambda: sample(window_guard)[0], window_guard):
+                    if spent is None and hotel_reward.decline(
+                            task, native, lambda: sample(window_guard)[0], window_guard,
+                            lambda frame: (hotel_door.read_progress(frame, task) == run.room
+                                           or hotel_special.reward_hud_visible(frame, task))):
                         reward_done, receipt.short = True, problem
                         if problem in hotel_reward.UNREAD:
                             receipt.unread.add(run.room)
