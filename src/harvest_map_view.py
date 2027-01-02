@@ -158,13 +158,11 @@ class MaterialMap(QDialog):
         QListWidget::item:hover{background:#223a49}
         """)
         if position_only:
-            from src.daily_flow.modules.exploration.resources import (
-                DEFAULT_COORD_VERSION, MapResourceManager, load_resource_ground,
-            )
-            data = MapResourceManager().load_active(expected_coord_version=DEFAULT_COORD_VERSION)
-            if data.manifest.map_id != 'main' or data.grid.units_per_px != 39.0625:
-                raise ValueError('当前地图与大世界定位比例不匹配，请切回内置地图。')
-            g = load_resource_ground(data)
+            from src.daily_flow.modules import live_map_resource
+            data = live_map_resource.load()
+            self.resource_id = data.resource_id
+            self.resource_stale = False
+            g = data.ground
             self.points, self.ports = [], []
             self.center = (g.shape[1] / 2, g.shape[0] / 2)
             self.focus = None
@@ -238,8 +236,8 @@ class MaterialMap(QDialog):
         if position_only:
             self.sidebar.hide()
             clues.hide()
-            from src.live_point_bar import PointBar
-            self.point_bar = PointBar(self, data.grid, tip)
+            from src.live_point_bar import build_point_bar
+            self.point_bar = build_point_bar(self, data.grid, tip)
             outer.insertWidget(1, self.point_bar)
             self.canvas.setMouseTracking(True)
             self.details = (legend, tip, self.title, self.point_bar)
@@ -304,12 +302,29 @@ class MaterialMap(QDialog):
         self.zoom=min(3,(122 if self.compact else 180)*self.unit/self.reach)
         self.canvas.update()
 
+    def position_resource_current(self):
+        """资源切换后旧位置窗口失效，重开时使用新的坐标系。"""
+        from src.daily_flow.modules import live_map_resource
+        if self.resource_stale or live_map_resource.active_id() != self.resource_id:
+            self.resource_stale = True
+            self.stop.set()
+            self.latest = self.pose = None
+            self.track = self.points = ()
+            self.point_bar.setEnabled(False)
+            self.locate.setEnabled(False)
+            self.status.setText('地图已切换，请重新打开')
+            self.caption = '请重新打开实时位置地图'
+            self.canvas.update()
+            return False
+        return True
+
     def live(self):
         if not self.isVisible():
             return
         if self.position_only:
             # 录制坐标基于完整采集底图，不能直接投影到裁剪后的定位图。
-            self.show_location()
+            if self.position_resource_current():
+                self.show_location()
             return
         material=harvest_overlay.recording_material
         if not material:
@@ -689,7 +704,8 @@ def open_map(task, material, reach, automatic=False, *, position_only=False):
     try:
         old=harvest_overlay.external_map
         if (old is not None and old.material == material and old.reach == reach
-                and getattr(old, 'position_only', False) == position_only):
+                and getattr(old, 'position_only', False) == position_only
+                and (not position_only or old.position_resource_current())):
             old.showNormal()
             old.raise_()
             return old

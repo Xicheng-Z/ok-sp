@@ -816,12 +816,13 @@ class Singles(Helpers):
         if 'hunt' in self.runs:
             rows.append(('更多刷怪设置', lambda: self.desk.page.select_task(self.runs['hunt'].task)))
         if 'gather' in self.runs:
-            rows.append(('实时位置地图', self.position_map))
             rows.append(('更多采集设置', lambda: self.desk.page.select_task(self.runs['gather'].task)))
         if self.shop:
             rows.append(('跑图顺序', lambda: self.desk.page.select_task(self.shop)))
         if 'hunt' in self.runs:
             rows.append(('找回自带的路', self.restore))
+        if 'gather' in self.runs:
+            rows.append(('实时位置地图', self.position_map))
         self.menu(self.desk.dots, rows)
 
     def position_map(self):

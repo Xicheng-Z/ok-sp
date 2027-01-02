@@ -132,8 +132,27 @@ class MapTrailTests(TestCase):
         a, b = (2010, 2050), (2210, 2050)
         first = list(grid.map_to_world(*a))
         second = list(grid.map_to_world(*b))
+        from src.daily_flow.modules import gather_route, gather_routes, harvest_lines
+        routes = root / 'routes'
+        routes.mkdir()
+        self.enterContext(patch.object(gather_route, 'ROOT', routes))
+        trajectory = {'version': 1, 'origin': {}, 'points': [[0, 0], [1, 0], [2, 0]], 'checks': []}
+        gather_route.store(1, '轨迹', trajectory)
+        route = gather_route.folder(1) / '轨迹.json'
+        selected = root / gather_routes.FILE
+        book = gather_routes.Routes(selected)
+        book.saved['样本巡逻'] = {
+            '巡逻点': next(iter(gather_routes.SPOT)), '日期': '2027-01-02 00:00:00',
+            '轨迹': [{'位置': [0, y]} for y in range(0, 25, 2)],
+        }
+        book.save()
+        planned = root / 'harvest_lines.json'
+        planned.write_bytes(b'{"combos":{}}')
+        self.enterContext(patch.object(harvest_lines, 'SOURCE', planned))
+        originals = {path: path.read_bytes() for path in (route, selected, planned)}
         source = root / 'input.json'
         source.write_bytes(layer.encode({'花': [first, first], '果': [second]}))
+        source_raw = source.read_bytes()
         with patch.object(self.view.QFileDialog, 'getOpenFileName', return_value=(str(source), '')):
             m.point_bar.import_points()
         self.assertEqual(m.points, (a, b))
@@ -145,11 +164,66 @@ class MapTrailTests(TestCase):
         self.assertIn('78 米', m.caption)
         m.point_bar.box.setCurrentIndex(3)
         self.assertFalse(m.points)
+        self.assertEqual({path: path.read_bytes() for path in originals}, originals)
+        self.assertEqual(gather_route.load(1, '轨迹'), trajectory)
+        self.assertEqual(gather_routes.Routes(selected).saved, book.saved)
+        self.assertEqual(source.read_bytes(), source_raw)
         m.close()
         source.unlink()
         reopened = self.view.open_position_map(self.task)
         self.addCleanup(reopened.close)
         self.assertEqual(reopened.points, (a, b))
+
+    def test_position_map_reloads_grid_after_active_map_changes(self):
+        from tempfile import TemporaryDirectory
+        from src.daily_flow.modules.exploration import resources
+        from src.daily_flow.modules import live_material_points as layer
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(resources, '_DEFAULT_STORE', root / 'maps'))
+        self.enterContext(patch.object(layer, 'STORE', root / 'points.json'))
+        self.enterContext(patch.object(layer.atlas_points, 'ROOT', root / 'missing'))
+        self.enterContext(patch.object(self.view.Thread, 'start'))
+        manager = resources.MapResourceManager()
+        built = manager.load_active()
+        world = built.grid.map_to_world(2010, 2050)
+        layer.STORE.write_bytes(layer.encode({'花': [list(world)]}))
+        first = self.view.open_position_map(self.task)
+        self.addCleanup(first.close)
+        first.live_timer.stop()
+        self.observe(first, [(2010, 2050, 12)])
+        self.assertEqual(first.points, ((2010, 2050),))
+        self.assertIsNotNone(first.pose)
+
+        source = resources.write_synthetic_resource_pack(root / 'incoming', center_world=world)
+        local = manager.import_pack(source)
+        first.live()
+        self.assertIsNone(first.pose)
+        self.assertFalse(first.track)
+        self.assertTrue(first.stop.is_set())
+        second = self.view.open_position_map(self.task)
+        self.addCleanup(second.close)
+        second.live_timer.stop()
+        self.assertIsNot(first, second)
+        self.assertEqual(second.ground.shape, (256, 256))
+        self.assertEqual(second.points, (local.grid.world_to_map(*world),))
+        self.assertIsNone(second.pose)
+        self.assertFalse(second.track)
+
+        self.observe(second, [(128, 128, 24)])
+        self.assertIsNotNone(second.pose)
+        manager.set_active(built.manifest.resource_id)
+        # Reopen before the timer can observe the switch.
+        third = self.view.open_position_map(self.task)
+        self.assertTrue(second.stop.is_set())
+        self.assertIsNone(second.pose)
+        self.assertFalse(second.track)
+        self.addCleanup(third.close)
+        third.live_timer.stop()
+        self.assertIsNot(second, third)
+        self.assertEqual(third.ground.shape, (4096, 5120))
+        self.assertEqual(third.points, ((2010, 2050),))
+        self.assertIsNone(third.pose)
+        self.assertFalse(third.track)
 
     def test_position_map_reports_invalid_resource_without_starting_capture(self):
         from src.daily_flow.modules.exploration import resources

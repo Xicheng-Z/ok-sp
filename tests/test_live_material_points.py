@@ -20,9 +20,12 @@ class PointsTests(TestCase):
         x, y = self.xy
         outside = list(self.grid.map_to_world(-10, 20))
         catalog = {'样本': [dict(x=x, y=y, u=1, v=2), dict(x=outside[0], y=outside[1])]}
+        from copy import deepcopy
+        original = deepcopy(catalog)
         with (patch.object(layer.atlas_points, 'ROOT', self.root),
               patch.object(layer.harvest_materials, 'materials', return_value=catalog)):
             self.assertEqual(layer.load(self.grid), {'样本': ((400, 800),)})
+        self.assertEqual(catalog, original)
         self.assertFalse(layer.STORE.exists())
 
     def test_bad_document_never_replaces_previous_points(self):
@@ -32,6 +35,8 @@ class PointsTests(TestCase):
         for raw in (b'{}', b'[]', b'{' * (layer.LIMIT + 1), original.replace(b'20261218', b'20001218'),
                     original.replace(b'"materials":', b'"materials":{},"materials":'),
                     layer.encode({'<img>': [self.xy]}), layer.encode({'果': [[True, 3]]}),
+                    layer.encode({'C:/Users/private': [self.xy]}), layer.encode({'x' * 49: [self.xy]}),
+                    layer.encode({'果': [[123456789, 3]]}).replace(b'123456789', b'NaN'),
                     layer.encode({'果': [list(self.grid.map_to_world(-2, 3))]})):
             source.write_bytes(raw)
             with self.assertRaises(ValueError):

@@ -317,6 +317,14 @@ class RouteClicks(TestCase):
         self.assertIn(area, tile.choices)
         self.assertEqual(len(self.h.route_rows()), 15)
 
+    def test_position_map_keeps_existing_route_menu_entries(self):
+        self.routes()
+        self.tap(self.desk.dots)
+        with patch('src.harvest_map_view.open_position_map') as open_map:
+            self.item(6)
+            open_map.assert_called_once_with(self.g)
+        self.started.assert_not_called()
+
     def test_workshop(self):
         from tests.test_workshop_community_routes import shared
         from src.workshop_routes import identity
