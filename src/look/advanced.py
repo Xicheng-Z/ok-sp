@@ -31,6 +31,7 @@ ACTIONS = {
     prefs.ATTACK: '普攻', prefs.SKILL: '技能 E', prefs.ULTIMATE: '大招 Q',
     prefs.PARRY: '格挡', prefs.DODGE: '闪避', prefs.FINISH: '追击 F',
 }
+BUDGET_KEYS = frozenset((reward_budget.ENABLED, *reward_budget.MAXIMUM))
 
 
 def global_settings(name):
@@ -89,17 +90,34 @@ class Actions(Field):
         self.changed.emit(self.key)
 
 
+class BudgetField(Field):
+    """共享预算在日常运行或排队中禁止修改，写入前沿用首页锁复查。"""
+
+    def __init__(self, task, key, locked, *, name=None, text=None, parent=None):
+        self._locked = locked
+        super().__init__(task, key, 'line', name=name, text=text, parent=parent)
+        self.setEnabled(not locked())
+
+    def _write(self, value):
+        if self._locked():
+            self.refresh()
+            self.setEnabled(False)
+            return
+        super()._write(value)
+
+
 class Group(QWidget):
     """The same Field widgets used on task cards, sharing a single background."""
 
-    def __init__(self, task, keys, edited, parent):
+    def __init__(self, task, keys, edited, parent, locked=None):
         super().__init__(parent)
         self.fields = []
         self.note = None
-        self.add_fields(task, keys, edited)
+        self.add_fields(task, keys, edited, locked=locked)
 
-    def add_fields(self, task, keys, edited):
+    def add_fields(self, task, keys, edited, locked=None):
         """同一块玻璃里可以放不同任务的设置，各自写回原配置。"""
+        guard = locked or (lambda: False)
         for key in keys:
             if key == prefs.ATTACK:
                 field = Actions(task, self)
@@ -108,7 +126,10 @@ class Group(QWidget):
                 if type(task).__name__ == 'DailyUnifiedTask':
                     name = DAILY_NAMES.get(key, name)
                 note = BUDGET_NOTE if key == reward_budget.ENABLED else None
-                field = Field(task, key, 'line', name=name, text=note, parent=self)
+                if key in BUDGET_KEYS:
+                    field = BudgetField(task, key, guard, name=name, text=note, parent=self)
+                else:
+                    field = Field(task, key, 'line', name=name, text=note, parent=self)
                 if note:
                     field.control.setAccessibleDescription(note)
                     self.note = Label(note, 'secondary')
@@ -184,6 +205,17 @@ class Advanced(QWidget):
     def showEvent(self, event):
         self.open()
 
+    def _budget_locked(self, task):
+        dock = getattr(self.win, 'dock', None)
+        get_desk = getattr(dock, 'desk', None)
+        desk = get_desk() if callable(get_desk) else None
+        if desk and desk.locked():
+            return True
+        if task is None or not hasattr(task, 'executor'):
+            return False
+        from src.daily_preset_dialog import busy
+        return bool(busy(task) or getattr(task.executor, 'onetime_task_queue', None))
+
     def open(self, index=0, *, keep_scroll=False):
         previous = self.scroll.verticalScrollBar().value() if keep_scroll else 0
         category, tasks = '系统', {}
@@ -203,14 +235,17 @@ class Advanced(QWidget):
             def edited(key, t=task):
                 self.edited(t, key)
 
+            def locked(t=task):
+                return self._budget_locked(t)
+
             if title in groups:
-                groups[title].add_fields(task, visible, edited)
+                groups[title].add_fields(task, visible, edited, locked=locked)
                 continue
             heading = Label(title, 'section')
             heading.setFont(font(14, 600))
             heading.setContentsMargins(6, 8, 0, 0)
             column.addWidget(heading)
-            groups[title] = Group(task, visible, edited, body)
+            groups[title] = Group(task, visible, edited, body, locked=locked)
             column.addWidget(groups[title])
         column.addStretch()
         old = self.scroll.takeWidget()

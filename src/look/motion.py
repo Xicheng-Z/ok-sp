@@ -150,6 +150,11 @@ class Spring:
         for call in self.heard:
             call()
 
+    def stop(self):
+        self.v = 0.
+        clock.moving.pop(self, None)
+        self.heard.clear()
+
     def step(self, dt):
         """按解析解走一步，掉帧也不会发散。返回是否停稳。"""
         period, z = self.feel

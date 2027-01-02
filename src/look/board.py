@@ -707,13 +707,15 @@ class Board(Sliding):
             if self.focus not in line:
                 self.focus = line[0]
             elif event.modifiers() & Qt.AltModifier and not self.running:
-                own, back = self.mates(self.focus), self.keep()
-                start = own.index(self.focus)
-                to = int(cut(start + step, 0, len(own) - 1))
-                if to != start:
-                    self.shift(own, start, to)
-                    self.place()
-                    self.told(self.focus, back)
+                if not self.fixed(self.focus):
+                    own, back = self.mates(self.focus), self.keep()
+                    if self.focus in own:
+                        start = own.index(self.focus)
+                        to = int(cut(start + step, 0, len(own) - 1))
+                        if to != start:
+                            self.shift(own, start, to)
+                            self.place()
+                            self.told(self.focus, back)
             else:
                 self.focus = line[int(cut(line.index(self.focus) + step, 0, len(line) - 1))]
             self.reveal(self.focus)
@@ -776,6 +778,8 @@ class More(QWidget):
         super().__init__(parent)
         self.text, self.mark, self.px = text, mark, px
         self.over, self.held = Spring(0, LIGHT, .004, [self.update]), Spring(1, LIGHT, .001, [self.update])
+        over, held = self.over, self.held
+        self.destroyed.connect(lambda *_: (over.stop(), held.stop()))
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.TabFocus)
         self.setAccessibleName(text)

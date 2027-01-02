@@ -3,6 +3,7 @@
 启动、停止、读写设置都用框架原来的函数，这里只管样子和操作。框架自带的列表和详情仍在，只是藏起来。
 """
 from collections.abc import Callable
+from copy import deepcopy
 from itertools import groupby
 from typing import NamedTuple
 
@@ -23,6 +24,7 @@ from src.look.desk_meta import (
     regular,
     short,
     shown,
+    spec,
     task_advanced_keys,
     task_advanced_label,
     task_advanced_sections,
@@ -331,6 +333,7 @@ class Sheet(QWidget):
 
     def close_now(self):
         self.ready, self.tile.hide = False, 0.
+        self.grow.stop()
         self.owner.update()
         QApplication.instance().removeEventFilter(self)
         if self.desk.sheet is self:
@@ -721,6 +724,13 @@ class CardsBody(Panel):
         elif key == cp.TRAIN_MODE_KEY and self.task.config[key] == cp.MODE_NONE:
             self.task.config[cp.ALLOW] = False
         limit_weekly_counts(self, key)
+        came = getattr(self.desk, 'came', None)
+        if came is not None:
+            came.edited(key)
+        if key in cp.WEEK_COUNT_KEYS.values():
+            for field in self.fields:
+                if isinstance(field, weekly.Allocation):
+                    field.refresh_plan()
         from src import daily_extended_ui as extended
         if [f.key for f in self.fields if f.reveal.to] != weekly.grouped(extended.sheet_field_keys(self.task, shown(self.task, self.keys)), self.task.config):
             self.build()
@@ -1332,12 +1342,13 @@ class Desk(QWidget):
         """「…」：不常用的几样，从按钮里长出来。"""
         if self.shelf and hasattr(self.shelf, 'more'):
             return self.shelf.more()
+        target = self.came.task if self.came else self.task
         rows = [('使用说明', self.explain)] if getattr(self.task, 'instructions', None) else []
         if self.daily and self.came is None and not base.task_active(self.task):
             rows += [('恢复预览', self.open_resume_preview)]
             if getattr(og.my_app, 'last', None):
                 rows += [('详细结果', og.my_app.show_last)]
-        if self.task and self.task.default_config:
+        if target and target.default_config:
             rows += [('恢复默认', self.restore)]
         self.menu = Menu(self.dots, [name for name, _ in rows], -1, lambda i: rows[i][1]())
         self.menu.popup()
@@ -1759,19 +1770,56 @@ class Desk(QWidget):
             from src.daily_resume_dialog import show_resume_preview
             show_resume_preview(self)
 
+    def _card_reset_keys(self, tile):
+        """同任务子卡片只重置属于该卡的配置键（含子项与高级项），不影响整套日常。"""
+        from src.daily_flow import consumption_plan as cp
+        from src.daily_flow.modules import training_options
+        task = tile.task
+        seeds = list(tile.settings())
+        for _, group in task_advanced_sections(task, tile.key):
+            seeds.extend(group)
+        if tile.key == cp.AUTO:
+            seeds.extend((cp.TRAIN_MODE_KEY, cp.ALLOW, cp.GOAL, cp.RATE_KEY,
+                          cp.TRAIN_COUNT_PLAN_KEY, cp.TRAIN_ALL_PLAN_KEY, training_options.TARGET))
+        elif tile.key == daily_order.KEYS['weekly_review']:
+            seeds.append(cp.WEEK_MODE_KEY)
+        keys, seen_keys, queue = [], set(), list(seeds)
+        while queue:
+            key = queue.pop(0)
+            if key in seen_keys or key == ADVANCED:
+                continue
+            seen_keys.add(key)
+            if key in task.default_config:
+                keys.append(key)
+            subs = spec(task, key).get('sub_configs') or {}
+            for more in subs.values():
+                queue.extend([more] if isinstance(more, str) else (more or ()))
+        return keys
+
     def restore(self):
-        task = self.task
-        if task is None or base.task_active(task):
+        tile = self.came
+        task = tile.task if tile else self.task
+        if task is None or base.task_active(task) or (tile and self.locked()):
             return
-        before = dict(task.config)
-        task.config.reset_to_default()
+        if tile and task is self.task:
+            keys = self._card_reset_keys(tile)
+            before = {key: deepcopy(task.config.get(key)) for key in keys if key in task.config}
+            for key in keys:
+                task.config[key] = deepcopy(task.default_config[key])
+        else:
+            before = {key: deepcopy(value) for key, value in task.config.items()}
+            task.config.reset_to_default()
 
         def back():
             for key, value in before.items():
                 if key != ADVANCED and task.config.get(key) != value:
-                    task.config[key] = value
+                    task.config[key] = deepcopy(value)
             self.reload()
+            if self.cards and tile:
+                self.edited(self.cards.body)
         self.reload()
+        if self.cards and tile:
+            self.edited(self.cards.body)
         if self.board:
             self.hint('已恢复默认设置', back)
 
