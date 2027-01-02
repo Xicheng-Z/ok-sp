@@ -1934,6 +1934,77 @@ class ChildSessionRuntimeTests(unittest.TestCase):
             connect.assert_not_called()
             self.assertEqual(notice.call_count, 3)
 
+    def test_rdp_failure_uses_native_cleanup_and_persistent_page_hint(self):
+        from src import child_session_diagnostics as diag
+        self.save_host_hooks()
+        rt.install()
+        from ok.ui.qt.child_session import child_session_tab as ui
+        page = ui.ChildSessionTab
+        for saved in (True, False):
+            tab = SimpleNamespace(
+                _starting=True, _logged_in=False, _cancelling=False, _disposed=False,
+                _launch_generation=1, _rdp_started=10, _used_saved_password=saved, _tried_passwordless=not saved,
+                _release_startup_guard=Mock(), _release_audio=Mock(), refresh=Mock(),
+                _clear_error_toast=Mock(), forget_password=Mock(), info_label=Mock(),
+                device_manager=Mock(), view=SimpleNamespace(is_connected=False))
+            with (patch.object(ui, 'show_toast') as toast,
+                  patch.object(ui.win_api, 'is_elevated', return_value=False),
+                  patch.object(diag, '_service_state', return_value='running'),
+                  patch.object(diag, 'time', SimpleNamespace(monotonic=lambda: 26)),
+                  patch('ok.util.logger.Logger.get_logger') as logger,
+                  patch.object(page.__base__, '_apply_status'),
+                  patch.object(rt, 'maybe_auto_start_child_game')):
+                page._on_disconnected(tab, 516)
+                toast.assert_not_called()
+                tab._release_startup_guard.assert_called_once()
+                tab._release_audio.assert_called_once()
+                tab.refresh.assert_called_once()
+                self.assertFalse(tab._starting)
+                self.assertFalse(tab._ok_user_connect)
+                message = logger.return_value.warning.call_args.args[0]
+                for part in ('reason=516', 'category=transport', 'elapsed_ms=16000',
+                             'host_elevated=False', 'TermService=running', f'saved_credentials={saved}'):
+                    self.assertIn(part, message)
+                for _ in range(2):
+                    page._apply_status(tab, {})
+                    hint = tab.info_label.setText.call_args.args[0]
+                    self.assertIn('516', hint)
+                    self.assertIn('以管理员身份运行', hint)
+                    self.assertNotIn('密码', hint)
+                tab._starting = True
+                tab._tried_passwordless = not saved
+                page._on_disconnected(tab, 2055)
+                toast.assert_called_once()
+                self.assertIn('PIN', tab._rdp_hint)
+                with patch.object(page.__base__, '_on_login_complete'):
+                    page._on_login_complete(tab)
+                self.assertFalse(tab._rdp_hint)
+
+    def test_rdp_diagnostics_skip_stop_cancel_and_logged_in_disconnect(self):
+        self.save_host_hooks()
+        rt.install()
+        from ok.ui.qt.child_session.child_session_tab import ChildSessionTab as page
+        for starting, logged_in, cancelling, reason in (
+                (False, False, False, 516), (True, True, False, 2308),
+                (True, False, True, 516), (True, False, False, 1)):
+            tab = SimpleNamespace(_starting=starting, _logged_in=logged_in, _cancelling=cancelling,
+                                  _disposed=False)
+            with (patch.object(page.__base__, '_on_disconnected') as native,
+                  patch('src.child_session_diagnostics.connection_failure') as diagnose):
+                page._on_disconnected(tab, reason)
+                native.assert_called_once_with(tab, reason)
+                diagnose.assert_not_called()
+
+    def test_rdp_failure_categories(self):
+        from src.child_session_diagnostics import _advice
+        for code, phrase in ((516, '已提权'), (264, '超时'), (2308, '中断'), (260, 'localhost'),
+                             (6919, '证书'), (518, '内存'), (2056, '授权'), (3335, '锁定'),
+                             (4615, '更改密码'), (5639, '策略'), (6151, '域连接'),
+                             (8455, 'PIN'), (99999, '日志')):
+            self.assertIn(phrase, _advice(code, True, 'running')[1])
+        self.assertIn('已停止', _advice(516, False, 'stopped')[1])
+        self.assertIn('以管理员身份运行', _advice(516, False, 'unknown')[1])
+
     def test_child_session_startup_is_manual_not_automatic(self):
         self.save_host_hooks()
         rt.install()
