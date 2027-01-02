@@ -7,9 +7,11 @@ def start():
     """主窗口显示后调用一次。没打开总开关时，不开线程、不监听端口。"""
     global _service
     if _service is None:
+        import atexit
         from ok import og
         from src.phone.service import PhoneService
         _service = PhoneService(og.exit_event)
+        atexit.register(_service.see_out)
         _service.apply()
     return _service
 
@@ -31,7 +33,7 @@ def build_page():
             self.power = Switch(service.on)
             self.power.setAccessibleName('打开')
             self.power.toggled.connect(lambda on: (service.set_on(on), self.refresh()))
-            group.add_row(SettingRow('打开', '用手机或浏览器看进度、停下的原因和游戏画面。只能看，不能操作。关着的时候谁也连不上。', self.power))
+            group.add_row(SettingRow('打开', '用手机或浏览器看进度和游戏画面，开始和停止任务。关着的时候谁也连不上。', self.power))
             self.state_row = group.add_row(SettingRow('地址', '正在打开…'))
             self.state = self.state_row.description_label
             self.state.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -59,11 +61,12 @@ def build_page():
             super().hideEvent(event)
 
         def browse(self):
-            if service.server is None:
+            server = service.server  # 后台可能正在换一个，只看这一次的
+            if server is None:
                 return
             if not service.pairing.current_code():  # 多半是第一次打开，顺手把配对码亮出来
                 service.pairing.new_code()
-            QDesktopServices.openUrl(QUrl(service.server.urls[0][1]))  # 这台电脑自己的地址排在最前面
+            QDesktopServices.openUrl(QUrl(server.urls[0][1]))  # 这台电脑自己的地址排在最前面
             self.refresh()
 
         def refresh(self):

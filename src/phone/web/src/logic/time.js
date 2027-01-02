@@ -3,8 +3,19 @@ const pad = n => String(n).padStart(2, '0');
 
 /** How far the clock of this device is behind the PC's, in ms. They can differ by minutes. */
 export const clockOffset = (pcTime, receivedAt) => Date.parse(pcTime) - receivedAt;
+/** The PC's day at a moment. like: any time the PC wrote, for its offset. */
+export function dayAt(now, like) {
+  const [, sign, hours, minutes] = /([+-])(\d\d):(\d\d)$/.exec(like) ?? [0, '+', 0, 0];
+  return new Date(now + (sign === '-' ? -1 : 1) * (hours * 60 + Number(minutes)) * 60000).toISOString().slice(0, 10);
+}
 export const clockTime = iso => iso.slice(11, 19);
-export const dayAndTime = (iso, today) => iso.slice(0, 10) === today ? `今天 ${iso.slice(11, 16)}` : `${Number(iso.slice(5, 7))}月${Number(iso.slice(8, 10))}日 ${iso.slice(11, 16)}`;
+export const hourMinute = iso => iso.slice(11, 16);
+const dayNumber = iso => Date.parse(`${iso.slice(0, 10)}T00:00:00Z`) / 86400000;
+export function dayName(iso, today) {
+  const ago = dayNumber(today) - dayNumber(iso);
+  return ago === 0 ? '今天' : ago === 1 ? '昨天' : `${Number(iso.slice(5, 7))}月${Number(iso.slice(8, 10))}日`;
+}
+export const dayAndTime = (iso, today) => `${dayName(iso, today)} ${hourMinute(iso)}`;
 
 /** When a picture was taken. During a pause the last one stays for long, so with now its age is said too. */
 export function takenAt(iso, now = 0) {

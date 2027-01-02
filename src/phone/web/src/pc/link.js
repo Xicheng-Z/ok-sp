@@ -3,19 +3,19 @@ const KEPT = 'oksp-paired', DEVICE = 'oksp-device';
 const NEWS_MS = 40000, LOOK_MS = 15000, RETRY_MS = 4000, QUICK_MS = 300;
 const SILENT = '电脑没有回答。请确认它开着，Tailscale 和 ok-sp 都在运行，ok-sp 的「手机远程」是打开的。';
 
-let paired = null; // For a browser that keeps nothing.
+let paired = null, kept = true; // For a browser that keeps nothing. kept: it took the last one.
 function read(name, unavailable = null) {
   let raw;
   try { raw = localStorage.getItem(name); } catch { return unavailable; }
   // A readable empty or malformed entry must not restore a pairing from this tab.
   try { return JSON.parse(raw); } catch { return null; }
 }
-const write = (name, value) => { try { value === null ? localStorage.removeItem(name) : localStorage.setItem(name, JSON.stringify(value)); } catch { /* It lasts until the page is closed. */ } };
+const write = (name, value) => { try { value === null ? localStorage.removeItem(name) : localStorage.setItem(name, JSON.stringify(value)); return true; } catch { return false; /* It lasts until the page is closed. */ } };
 export function current() {
-  paired = read(KEPT, paired);
+  if (kept) paired = read(KEPT, paired);
   return paired;
 }
-const keep = value => { paired = value; write(KEPT, value); };
+const keep = value => { paired = value; kept = write(KEPT, value); };
 
 export function onPairingChange(refresh) {
   addEventListener('storage', event => {
@@ -62,11 +62,16 @@ export async function leave() {
   if ((reply.ok || reply.forgotten) && current()?.key === key) keep(null);
   return reply;
 }
-/** null: this browser has been paired again since, so the picture is not for the pairing it has now. */
-export async function picture() {
-  const key = current()?.key, reply = await call('GET', '/v1/picture', null, LOOK_MS);
+/** null: this browser has been paired again since, so the answer is not for the pairing it has now. */
+async function see(path) {
+  const key = current()?.key, reply = await call('GET', path, null, LOOK_MS);
   return current()?.key === key ? reply : null;
 }
+/** The game now, or with the id of a run: where it stopped. */
+export const picture = (run = '') => see(`/v1/picture?run=${encodeURIComponent(run)}`);
+export const runs = () => see('/v1/runs');
+/** Has the PC do something: run and cancel (with the id of a task), stop, pause, resume. */
+export const command = (cmd, id) => call('POST', '/v1/command', { cmd, id }, LOOK_MS);
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 

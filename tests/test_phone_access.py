@@ -1,4 +1,4 @@
-"""手机远程谁能进来、能看到什么：配对码、密钥、地址、来源。只在本机开一个临时端口，不碰游戏。"""
+"""手机远程谁能进来、能看到和能做什么：配对码、密钥、地址、来源。只在本机开一个临时端口，不碰游戏。"""
 import importlib.util
 import json
 import shutil
@@ -75,9 +75,15 @@ class Backend:
     name, feed = '电脑', Feed()
 
     def __init__(self):
-        self.pictures, self.refuses = 0, ''
+        self.pictures, self.refuses, self.asked, self.runs = 0, '', [], NS(list=[{'id': 'a'}])
 
-    def picture(self):
+    def act(self, command, allowed=None):
+        self.asked.append(command)
+        if self.refuses:
+            raise ValueError(self.refuses)
+        return {}
+
+    def picture(self, _run=''):
         self.pictures += 1
         self.meanwhile()
         if self.refuses:
@@ -114,18 +120,19 @@ class ServerTests(unittest.TestCase):
         return json.loads(body)['key']
 
     def test_nothing_is_told_without_a_key(self):
-        for method, path in (('GET', '/v1/state'), ('GET', '/v1/picture'), ('POST', '/v1/leave')):
+        for method, path in (('GET', '/v1/state'), ('GET', '/v1/picture'), ('GET', '/v1/runs'), ('POST', '/v1/command'), ('POST', '/v1/leave')):
             for key in (None, 'f' * 64):
                 status, body, _ = self.ask(method, path, {}, key)
                 self.assertEqual(status, 401)
                 self.assertTrue(json.loads(body)['forgotten'])
-        self.assertFalse(self.backend.pictures)
+        self.assertFalse(self.backend.pictures or self.backend.asked)
 
     def test_a_paired_device_sees_until_it_leaves(self):
         key = self.paired()
         self.assertEqual(json.loads(self.ask('GET', '/v1/state?after=', key=key)[1])['snapshot']['pc']['name'], '电脑')
         self.assertNotIn('snapshot', json.loads(self.ask('GET', '/v1/state?after=1.1', key=key)[1]))
         self.assertTrue(json.loads(self.ask('GET', '/v1/picture', key=key)[1])['image'])
+        self.assertEqual(json.loads(self.ask('GET', '/v1/runs', key=key)[1])['runs'], [{'id': 'a'}])
         self.backend.refuses = '没能遮住 UID，这张画面不发。'
         self.assertEqual(json.loads(self.ask('GET', '/v1/picture', key=key)[1]), {'ok': False, 'error': self.backend.refuses})
         self.ask('POST', '/v1/leave', {}, key)
@@ -148,6 +155,22 @@ class ServerTests(unittest.TestCase):
         self.assertNotIn('snapshot', json.loads(body))
         self.assertLess(time.monotonic() - began, 2)
 
+    def test_a_device_removed_before_its_command_has_come_is_not_obeyed(self):
+        key, body = self.paired(), json.dumps({'cmd': 'stop'}).encode()
+        line = HTTPConnection('127.0.0.1', self.server.port, timeout=10)
+        self.addCleanup(line.close)
+        line.putrequest('POST', '/v1/command')
+        line.putheader('Authorization', f'Bearer {key}')
+        line.putheader('Content-Length', str(len(body)))
+        found, once = self.pairing.find, threading.Event()
+        self.pairing.find = lambda one: (found(one), once.set())[0]
+        line.endheaders(body[:4])
+        self.assertTrue(once.wait(5))  # 已经认出它了，还在等请求的后半截
+        self.pairing.remove(found(key)['id'])
+        line.send(body[4:])
+        self.assertEqual(line.getresponse().status, 401)
+        self.assertEqual(self.backend.asked, [])
+
     def test_a_device_removed_while_its_picture_is_taken_gets_none(self):
         for self.backend.refuses in ('', '这一帧没能遮住 UID'):  # 没取成的原因也不告诉它
             key, before = self.paired(), self.backend.pictures
@@ -158,18 +181,23 @@ class ServerTests(unittest.TestCase):
             self.assertNotIn('image', json.loads(body))
             self.assertNotIn(self.backend.refuses or 'image', body.decode())
 
-    def test_there_is_nothing_to_operate_the_pc_with(self):
+    def test_there_is_one_way_to_have_something_done(self):
         key = self.paired()
-        for method, path in (('POST', '/v1/command'), ('POST', '/v1/state'), ('POST', '/v1/picture'), ('PUT', '/v1/state'), ('DELETE', '/v1/leave')):
+        for method, path in (('GET', '/v1/command'), ('POST', '/v1/state'), ('POST', '/v1/runs'), ('PUT', '/v1/command'), ('DELETE', '/v1/runs')):
             self.assertEqual(self.ask(method, path, {'cmd': 'run'}, key)[0], 404, (method, path))
-        self.assertFalse(self.backend.pictures)
+        self.assertFalse(self.backend.asked)
+        self.assertEqual(json.loads(self.ask('POST', '/v1/command', {'cmd': 'stop'}, key)[1]), {'ok': True})
+        self.backend.refuses = '请先在电脑上确认一次。'
+        self.assertEqual(json.loads(self.ask('POST', '/v1/command', {'cmd': 'run'}, key)[1]), {'ok': False, 'error': self.backend.refuses})
+        self.assertEqual(self.backend.asked, [{'cmd': 'stop'}, {'cmd': 'run'}])
 
     def test_other_pages_and_borrowed_names_are_refused(self):
         key = self.paired()
         for headers in ({'Origin': 'https://example.com'}, {'Origin': f'http://127.0.0.1:{self.server.port + 1}'}, {'Origin': 'null'}, {'Host': 'example.com'},
                         {'Host': f'example.com:{self.server.port}'}):
             self.assertEqual(self.ask('GET', '/v1/picture', key=key, **headers)[0], 403, headers)
-        self.assertFalse(self.backend.pictures)
+            self.assertEqual(self.ask('POST', '/v1/command', {'cmd': 'run'}, key, **headers)[0], 403, headers)
+        self.assertFalse(self.backend.pictures or self.backend.asked)
         self.assertEqual(self.ask('GET', '/v1/picture', key=key, Origin=f'http://{self.host}')[0], 200)
 
     def test_strange_bodies_and_paths_do_no_harm(self):
@@ -197,9 +225,71 @@ class ServerTests(unittest.TestCase):
         self.addCleanup(again.close)
         self.assertEqual(again.port, port)
 
+    def test_a_command_waiting_for_the_lock_is_rechecked_before_it_runs(self):
+        from src.phone.server import FORGOTTEN, PhoneServer
+        from src.phone.service import ON, PhoneService
 
-if __name__ == '__main__':
-    unittest.main()
+        def ask_on(port, key, body):
+            line = HTTPConnection('127.0.0.1', port, timeout=10)
+            try:
+                content = json.dumps(body).encode()
+                line.putrequest('POST', '/v1/command')
+                line.putheader('Authorization', f'Bearer {key}')
+                line.putheader('Content-Length', str(len(content)))
+                line.endheaders(content)
+                reply = line.getresponse()
+                return reply.status, json.loads(reply.read())
+            finally:
+                line.close()
+
+        cases = (
+            ('removed', {'cmd': 'run', 'id': 'HotelTask'}, lambda srv, svc, pairing, key: pairing.remove(pairing.find(key)['id'])),
+            ('stopped', {'cmd': 'stop'}, lambda srv, svc, pairing, key: srv.stop()),
+            ('switched_off', {'cmd': 'cancel', 'id': 'HotelTask'}, lambda srv, svc, pairing, key: svc.config.__setitem__(ON, False)),
+            ('exiting', {'cmd': 'pause'}, lambda srv, svc, pairing, key: svc.exit_event.set()),
+            ('still_valid', {'cmd': 'resume'}, lambda srv, svc, pairing, key: None),
+        )
+        for label, command, happen in cases:
+            with self.subTest(label):
+                ran, entered = [], threading.Event()
+                service = PhoneService.__new__(PhoneService)
+                vars(service).update(name='电脑', config={ON: True}, exit_event=threading.Event(),
+                                     _acting=threading.Lock(), feed=Feed(), runs=NS(list=[]))
+                service._task = lambda task_id: task_id
+                for action in ('run', 'cancel', 'stop', 'pause', 'resume'):
+                    setattr(service, '_do_' + action, lambda *_args, name=action: ran.append(name))
+                real_act = service.act
+                service.act = lambda cmd, allowed=None, act=real_act, seen=entered: (seen.set(), act(cmd, allowed))[1]
+                pairing = Pairing({})
+                server = PhoneServer(service, pairing, [(addresses.LOCAL, '127.0.0.1')], 0)
+                try:
+                    key = pairing.pair(pairing.new_code(), '平板')[0]
+                    answer = []
+                    service._acting.acquire()
+                    held = True
+                    try:
+                        worker = threading.Thread(target=lambda: answer.append(ask_on(server.port, key, command)))
+                        worker.start()
+                        self.assertTrue(entered.wait(5))
+                        happen(server, service, pairing, key)
+                        service._acting.release()
+                        held = False
+                        worker.join(5)
+                        self.assertFalse(worker.is_alive())
+                    finally:
+                        if held:
+                            service._acting.release()
+                finally:
+                    server.close()
+                status, data = answer[0]
+                if label == 'removed':
+                    self.assertEqual((status, data, ran), (*FORGOTTEN, []))
+                elif label == 'still_valid':
+                    self.assertEqual((status, data, ran), (200, {'ok': True}, ['resume']))
+                else:
+                    self.assertEqual((status, data.get('ok'), 'forgotten' in data, ran), (200, False, False, []))
+                    self.assertTrue(data.get('error'))
+
 
 @unittest.skipUnless(shutil.which('node'), '需要 Node.js')
 class PageTests(unittest.TestCase):
@@ -211,4 +301,8 @@ class PageTests(unittest.TestCase):
             run = subprocess.run([shutil.which('node'), str(Path(__file__).with_name('phone_web.mjs')), folder],
                                  capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertIn('pass 7', run.stdout)
+        self.assertIn('pass 12', run.stdout)
+
+
+if __name__ == '__main__':
+    unittest.main()
