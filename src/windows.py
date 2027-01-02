@@ -644,7 +644,7 @@ def live_size_fine():
 
 
 HANDOVER_SECONDS = 10.0  # 启动初期的临时窗口关掉后，最多等这么久看正式的游戏窗口出不出来
-AFTER_PLAY_SECONDS = 60.0  # 点击「开始游戏」后至少再等这么久，只会延长一次
+AFTER_PLAY_SECONDS = 60.0  # 点击「开始游戏」后至少再等这么久。点掉驱动提示时再延长一次，都只有一次
 HINT_SECONDS = {'missing': 15.0, 'running': 30.0}  # 持续多久才提示，默认 5 秒；打开启动器和加载游戏本身较慢
 
 
@@ -837,7 +837,8 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False, con
             controller._oksp_last_play = time.monotonic()
             deadline = max(deadline, time.monotonic() + AFTER_PLAY_SECONDS)
             notify({'invoked': '已点击官方启动器「开始游戏」，等待游戏窗口。',
-                    'uncertain': '无法确认「开始游戏」的回执，未重复点击。请检查官方启动器。'}[result])
+                    'uncertain': '无法确认「开始游戏」的回执，未重复点击。请检查官方启动器。',
+                    'ignored': '已在启动器的显卡驱动提示上点了「忽略」，等待游戏窗口。'}[result])
         reason = play.reason
         if play.hint and play.hint[0] == 'closed':
             raise RuntimeError(reason)
