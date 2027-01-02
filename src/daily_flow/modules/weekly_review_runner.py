@@ -172,6 +172,7 @@ CANCEL_POINT = (788, 640)   # 进场前的提示上的「取消」
 WAIT_FRAMES = 40
 CANCEL_LOOKS = 25            # 点「取消」后看这么多张（至少 2 秒多）还是原来的提示，才当作没点上
 START_FRAMES = 30
+OWNER_LOOKS = 6             # 读账号最多看几张，要连着两张一致
 CARD_TARGET_FRAMES = 6       # 已在重案回顾卡片页时，确认目标副本卡片可见（防切页动画单帧漏读第二张卡）
 RECHECK_FRAMES = 20          # 点之前那一眼对不上时，最多再看几张
 RECHECK_SECONDS = 2.5        # 领奖面板还没显示全，或点之前对不上时，最多再看这么久
@@ -463,22 +464,26 @@ def _claim_result_visible(task, frame):
 
 
 def _weekly_owner(task, native, capture, ledger) -> str:
-    """只使用绑定客户端和两张新画面一致的 UID，不读取历史抽卡账号。"""
+    """只使用绑定客户端和连着两张新画面一致的 UID，不读取历史抽卡账号。刚切页时偶尔读不到，再看几张。"""
     client = client_edition(getattr(getattr(native, 'identity', None), 'path', None))
     if not client:
         return ''
     first = None
-    for _ in range(2):
+    for _ in range(OWNER_LOOKS):
         frame = capture()
         try:
             number = ocr.uid(frame, task)
         except (AttributeError, TypeError, ValueError, IndexError, OSError):
             return ''
-        if not isinstance(number, str) or not re.fullmatch('[0-9]{6,24}', number) or (first and first != number):
-            return ''
+        if not isinstance(number, str) or not re.fullmatch('[0-9]{6,24}', number):
+            first = None
+            task.sleep(.1)
+            continue
+        if first is not None:
+            mark = account_mark(ledger, first, create=True) if first == number else None
+            return f'{client}:{mark}' if mark else ''
         first = number
-    mark = account_mark(ledger, first, create=True)
-    return f'{client}:{mark}' if mark else ''
+    return ''
 
 
 def current_weekly_owner(task, lease, gateway, ledger) -> str:
@@ -1589,13 +1594,14 @@ class WeeklyReviewModule:
 
             # ---- 1. 确认起点：只接受大世界；在主菜单，或失焦恢复后停在本轮打开过的页面时，先按 Esc 回大世界 ----
             simple = getattr(task, '_daily_simple_confirmed', False)
-            state = wait_state(lambda value: value in (WORLD, MENU_PAGE) or value in opened, limit=START_FRAMES)
-            if state is None and (simple or SETTINGS not in opened):
-                return self._result(ModuleStatus.FAILED,
-                                    '周本只支持从大世界（或主菜单）开始：未确认起点，未发送输入。',
-                                    home=False)
-            if state not in (None, WORLD) and not escape_to_world():
-                return self._not_back(ModuleStatus.FAILED, '按 Esc 后未确认回到大世界，已停止。')
+            if simple or SETTINGS not in opened:    # 检查简化模式时失焦的，直接接着检查，第 2 步自己认大世界、主菜单和设置页
+                state = wait_state(lambda value: value in (WORLD, MENU_PAGE) or value in opened, limit=START_FRAMES)
+                if state is None:
+                    return self._result(ModuleStatus.FAILED,
+                                        '周本只支持从大世界（或主菜单）开始：未确认起点，未发送输入。',
+                                        home=False)
+                if state != WORLD and not escape_to_world():
+                    return self._not_back(ModuleStatus.FAILED, '按 Esc 后未确认回到大世界，已停止。')
             opened.clear()
 
             # ---- 2. 简化模式：与历练相同的确认步骤；未确认时不进入周本 ----
@@ -1606,16 +1612,18 @@ class WeeklyReviewModule:
                     return self._result(ModuleStatus.NOT_AUTHORIZED,
                                         '缺少简化模式准备入口，未执行周本。', home=True)
                 prep_error = None
+                opened.add(SETTINGS)
                 try:
                     prepare(lease, gateway.journal)
                 except RuntimeError as error:
+                    if INTERRUPTIONS.resumable() and not gateway.journal.has_pending():
+                        raise           # 失焦和后面几步一样处理
                     prep_error = str(error)
+                opened.clear()
                 if prep_error is not None:
                     if gateway.journal.has_pending():
                         return self._result(ModuleStatus.UNCERTAIN,
                                             f'简化模式准备后存在未确认操作：{prep_error}', home=False)
-                    if INTERRUPTIONS.resumable():
-                        self.opened = (SETTINGS,)
                     return self._result(ModuleStatus.FAILED,
                                         f'简化模式准备失败：{prep_error}', home=False)
                 prepared = True

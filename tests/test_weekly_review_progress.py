@@ -106,6 +106,16 @@ class WeeklyProgressTests(fixtures._FakeGameCase):
         self.assertTrue(result.returned_home)
         self.assertEqual((result.verified_actions, self.battles, self.game.claim_clicks), (1, [A], 1))
 
+    def test_account_needs_two_equal_looks_in_a_row(self):
+        """刚切页时偶尔读不到 UID，接着看；没有连着两张一致就不认。"""
+        a, b = '12345678', '12345679'
+        for seen, known in (((a, a), True), ((None, a, a), True), ((a, None, a, a), True),
+                            ((a, b, b, b), False), ((a, None) * 3, False), ((None,) * 6, False)):
+            with self.subTest(seen=seen):
+                self.uid.side_effect = seen
+                owner = runner._weekly_owner(self.task, self.native, self.task.next_frame, self.ledger)
+                self.assertEqual(owner.startswith('cn:'), known)
+
     def test_plan_continues_after_first_claim_on_every_known_install(self):
         self.task.config[reward_budget.ENERGY_LIMIT] = 180
         for root, client in (('E:/TapTap/PC Games/754910/taptap/Game/Silver Palace Tap', 'cn'),

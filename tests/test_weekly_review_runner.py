@@ -1186,10 +1186,11 @@ class WeeklyOrchestratorTests(_FakeGameCase):
         self.addCleanup(INTERRUPTIONS.clear)
         self.task._daily_simple_confirmed = False
         self.task.wait_window_ready = Mock(return_value=True)
-        pages = []
+        pages, asked = [], []
 
         def prepare(*_):
             pages.append(self.game.state)
+            asked.append(self.clock[0])
             if len(pages) == 1:
                 self.game.state = 'settings'
                 raise blocked('所选窗口不在前台，已停止输入。')
@@ -1199,6 +1200,7 @@ class WeeklyOrchestratorTests(_FakeGameCase):
                 patch.object(runner.combat, 'run_combat', return_value='战斗画面消失') as fight:
             self._daily()
         self.assertEqual(pages, ['world', 'settings'])
+        self.assertEqual(asked[0], asked[1])    # 切回来就接着检查，不先等着认大世界
         fight.assert_called_once()
 
     def test_pages_the_player_opened_are_left_alone(self):
