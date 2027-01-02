@@ -2662,3 +2662,73 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(self.hotel.config['总超时（秒）'], hotel_timeout)
         self.assertIs(self.hotel.config[CFG_AUTO_REFRESH], False)
         self.assertNotIn(gift.ANY, hotel_saved)
+
+    def test_fast_adjacent_sheet_switch_skips_static_snapshot_and_clears_closing_sheet(self):
+        from PySide6.QtCore import Qt
+
+        board = self.desk.board
+        picked = sorted((t for t in board.tiles if board.picked(t)), key=lambda t: (t.slot[1], t.slot[0]))
+        t0, t1 = picked[0], picked[1]
+        self.desk.open_sheet(board, t0, 1.0)
+        clock.settle()
+        s0 = self.desk.sheet
+        self.assertIsNotNone(s0)
+
+        self.desk.open_sheet(board, t1, 1.0)
+        s1 = self.desk.sheet
+        self.assertIsNotNone(s1)
+        self.assertIsNot(s0, s1)
+        self.assertTrue(s0.isVisible())
+        self.assertIn(s0.grow, clock.moving)
+        self.assertTrue(s0.geometry().intersects(s1.geometry()))
+        self.assertIsNone(s1.back)
+        self.assertIsNone(s0.back)
+        self.assertFalse(s0.testAttribute(Qt.WA_OpaquePaintEvent))
+        self.assertFalse(s1.testAttribute(Qt.WA_OpaquePaintEvent))
+
+        clock.settle()
+        self.assertIs(self.desk.sheet, s1)
+        self.assertFalse(s0.isVisible())
+
+        s1.turn(False)
+        self.assertIsNotNone(s1.back)
+        clock.settle()
+        self.assertIsNone(self.desk.sheet)
+
+    def test_sheet_more_button_aligns_with_bottom_action_buttons(self):
+        tile = next(t for t in self.desk.board.tiles if t.key == '自动重案回顾')
+        self.desk.open_sheet(self.desk.board, tile, 1.0)
+        clock.settle()
+        sh = self.desk.sheet
+        self.assertIsNotNone(sh)
+        self.assertIsNotNone(sh.all)
+        self.assertIsNotNone(sh.plan_toggle)
+        self.assertIsNotNone(sh.once)
+        self.assertEqual(sh.all.x(), sh.plan_toggle.x())
+        self.assertEqual(sh.all.geometry().right(), sh.once.geometry().right())
+        self.desk.close_sheet(True)
+        clock.settle()
+
+    def test_unfold_grow_cards_transition_includes_dots_button(self):
+        tile = next(t for t in self.desk.board.tiles if t.key == '自动重案回顾')
+        self.desk.open_sheet(self.desk.board, tile, 1.0)
+        clock.settle()
+        sh = self.desk.sheet
+        self.assertIsNotNone(sh)
+
+        sh.whole()
+        self.assertTrue(self.desk.stage.isVisible())
+        self.assertLess(self.desk.dots.x(), self.desk.back.x())
+
+        clock.step(0.25)
+        frame = self.desk.stage.grab().toImage()
+        ground = self.desk.stage.ground.toImage()
+        dr = self.desk.dots.geometry()
+        dpr = frame.devicePixelRatio()
+        dots_diff = sum(
+            frame.pixelColor(x, y) != ground.pixelColor(x, y)
+            for x in range(round(dr.left() * dpr), round(dr.right() * dpr) + 1, 2)
+            for y in range(round(dr.top() * dpr), round(dr.bottom() * dpr) + 1, 2)
+        )
+        self.assertGreater(dots_diff, 0)
+        clock.settle()
