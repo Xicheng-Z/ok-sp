@@ -167,10 +167,13 @@ class StoryTask(BaseSPTask):
                     return skips
                 if key_point is not None:
                     if now - option_seen > OPTION_GONE or not _same_point(key_point, option_at):
-                        option_tries, option_at, option_told = 0, key_point, False
+                        option_tries, option_at, option_told, option_note = 0, key_point, False, ''
                     option_seen = now
-                # 试够次数还是同一个选项：有跳过或自动按钮就改用按钮，没有就留给玩家选。
+                # 试够次数还是同一个选项：受阻（商店/消费或看不清）时始终留给玩家；
+                # 仅按 F 没反应且有跳过/自动按钮时才改用按钮，没有就留给玩家选。
                 option_left = key_point is not None and option_tries >= OPTION_TRIES and now >= option_quiet_until
+                option_blocked = option_note == OPTION_BLOCKED and (
+                    key_point is not None or (option_at is not None and now - option_seen <= OPTION_GONE))
                 if option_left and not option_told:
                     option_told = True
                     self.info_set('状态', option_note)
@@ -208,6 +211,9 @@ class StoryTask(BaseSPTask):
                     # 选项不受点击冷却阻塞。滑动入场或按键冷却中也不回落点别的按钮。
                     if now >= option_quiet_until:
                         target = ('option', key_point)
+                elif option_blocked:
+                    # 受阻的选项（商店/消费或文字不清）保持人工选择，不回落去点其他按钮。
+                    pass
                 elif self._waiting_move is not None and (in_story or waiting_action != 'skip'):
                     # 跳过按钮没了就往下看：可能是最后一次点击其实有效，确认框晚一点才弹出。
                     pending = None
@@ -232,20 +238,22 @@ class StoryTask(BaseSPTask):
                 if action == 'confirm' and self._waiting_move is not None:
                     self._waiting_move, tries, notified = None, 0, False
                 if action == 'option':
-                    if not in_story:
-                        pending = None
-                        # 没有跳过按钮的普通对白可能通向商店或付费，和自动悬赏用同一套判断。没读清就隔一会儿再看。
-                        if talk_blocked(frame, self, point):
-                            option_tries, option_note = option_tries + 1, OPTION_BLOCKED
-                            option_quiet_until = monotonic() + OPTION_GAP
-                            continue
-                        # 读字要花时间，按下前再取新帧。选项移位或剧情证据丢失都作废。
-                        latest = next_picture()
-                        guard()
-                        if (gate.resumed or qte.unfinished(latest) or qte.find(latest)
-                                or not _same_point(point, option_point(
-                                    latest, story.skip_button(latest)[0] >= story.SKIP_SCORE))):
-                            continue
+                    pending = None
+                    # 无论是否有跳过按钮，按下前统一取新帧，核对同一选项及商店/消费/可读性。
+                    latest = next_picture()
+                    guard()
+                    if gate.resumed or qte.unfinished(latest) or qte.find(latest):
+                        continue
+                    latest_in_story = story.skip_button(latest)[0] >= story.SKIP_SCORE
+                    latest_point = option_point(latest, latest_in_story)
+                    if not _same_point(point, latest_point):
+                        continue
+                    if talk_blocked(latest, self, latest_point):
+                        option_tries, option_note = option_tries + 1, OPTION_BLOCKED
+                        option_seen = monotonic()
+                        option_quiet_until = option_seen + OPTION_GAP
+                        continue
+                    guard()
                     try:
                         native.activity_keys(('f',), .06, guard)
                     except RuntimeError as error:
@@ -272,8 +280,9 @@ class StoryTask(BaseSPTask):
                 # 点完给游戏一点时间换画面，避免对同一个按钮连点。
                 if action == 'option':
                     option_tries += 1
-                    option_note = '按 F 没反应，改点「跳过」' if in_story and mode == SKIP else OPTION_STUCK
-                    option_quiet_until = monotonic() + OPTION_GAP
+                    option_note = '按 F 没反应，改点「跳过」' if latest_in_story and mode == SKIP else OPTION_STUCK
+                    option_seen = monotonic()
+                    option_quiet_until = option_seen + OPTION_GAP
                 else:
                     quiet_until = monotonic() + {'skip': .35, 'confirm': .5, 'auto': 2}[action]
                 if action == 'auto':

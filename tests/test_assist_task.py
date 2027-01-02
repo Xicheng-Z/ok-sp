@@ -650,7 +650,12 @@ class AutoPlayTests(unittest.TestCase):
             if area[0] != 1000 or not point:
                 return []
             self.reads.append(index)
-            text = option_text(len(self.reads)) if callable(option_text) else option_text
+            if isinstance(option_text, dict):
+                text = option_text.get(index, '')
+            elif callable(option_text):
+                text = option_text(len(self.reads))
+            else:
+                text = option_text
             return [(text, (point[0] + 200, point[1]))] if text else []
 
         self.reads, self.status, self.notices = [], [], []
@@ -762,6 +767,44 @@ class AutoPlayTests(unittest.TestCase):
         actions = self._run_story_frames([option] * 30, option_text=lambda count: '问线索' if count > 1 else '')
         self.assertEqual(actions[0][1], 'key_f')
         self.assertGreater(actions[0][0], .8)
+
+    def test_same_point_text_changing_to_paid_or_unreadable_on_fresh_frame_blocks_option_key(self):
+        """前两帧同坐标为安全文案，按下前新帧变为付费词或看不清：必须拦截不按 F，也不绕过点其他按钮。"""
+        from src.tasks import StoryTask as story_task
+        badge = (.95, (1150, 600))
+        for in_story in (False, True):
+            for mode in (story_task.SKIP, story_task.AUTO):
+                for fresh_text in ('支付1000', ''):
+                    with self.subTest(in_story=in_story, mode=mode, fresh_text=fresh_text):
+                        frames = [(in_story, False, badge)] * 3
+                        texts = {1: '我知道了', 2: '我知道了', 3: fresh_text}
+                        actions = self._run_story_frames(frames, mode=mode, option_text=texts)
+                        self.assertEqual(actions, [])
+                        self.assertEqual(self.reads, [3])
+
+    def test_skip_button_with_paid_or_unreadable_option_never_presses_f_or_falls_back(self):
+        """跳过按钮与付费/看不清的 F 选项同时存在时：拦截不按 F，用完次数也不改点跳过、自动或确认按钮。"""
+        from src.tasks import StoryTask as story_task
+        option = (True, False, (.95, (1150, 600)))
+        for text in ('支付1000', '我想看看商品', '购买', '确认', ''):
+            for mode in (story_task.SKIP, story_task.AUTO):
+                with self.subTest(text=text, mode=mode):
+                    actions = self._run_story_frames(
+                        [option] * 200, mode=mode, option_text=text, summary_point=(1250, 845))
+                    self.assertEqual(actions, [])
+                    self.assertEqual(len(self.reads), story_task.OPTION_TRIES)
+                    self.assertEqual(self.status[-1], story_task.OPTION_BLOCKED)
+                    self.assertEqual(self.notices, [])
+        # 无跳过按钮、阅读不清且用完重试次数时，同样保持人工选择，不回落去点确认按钮
+        unreadable = (False, False, (.95, (1150, 600)))
+        self.assertEqual(
+            self._run_story_frames([unreadable] * 200, mode=story_task.SKIP, option_text='',
+                                   summary_point=(1250, 845)), [])
+        self.assertEqual(len(self.reads), story_task.OPTION_TRIES)
+        self.assertEqual(self.status[-1], story_task.OPTION_BLOCKED)
+        # 受阻期间偶发单帧漏认选项，也不趁机点击跳过按钮
+        flicker = [(True, False, (0., None)) if i % 40 == 39 else option for i in range(200)]
+        self.assertEqual(self._run_story_frames(flicker, mode=story_task.SKIP, option_text='支付1000'), [])
 
     def test_swallowed_option_key_is_pressed_again_a_limited_number_of_times(self):
         """按 F 被游戏吞掉：还是同一个选项就隔一会儿再按，几次都没反应才停手说明，不报错也不退出。"""
@@ -880,7 +923,8 @@ class AutoPlayTests(unittest.TestCase):
             (True, False, (0., None)),
             (True, False, (0., None)),           # 只有按钮：不点
             (True, False, (.95, (1150, 600))),
-            (True, False, (.95, (1150, 600))),   # AUTO 模式出现 F 选项：正常按 F
+            (True, False, (.95, (1150, 600))),
+            (True, False, (.95, (1150, 600))),   # AUTO 模式出现 F 选项：两帧确认 + 新帧核对后按 F
             (True, False, (0., None)),
             (True, False, (0., None)),           # 选项消失后仍不点 auto
         ]
