@@ -3,7 +3,7 @@ from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock, patch
 
-from src.daily_flow import consumption_plan as cp, extras
+from src.daily_flow import battle_mode, consumption_plan as cp, extras
 from src.daily_flow.actions import ActionGateway, WindowLeaseManager
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.orchestrator import DailyOrchestrator
@@ -209,6 +209,27 @@ class SkipOnlyTrainingTests(unittest.TestCase):
                         report, extra = self.run_daily(make(), tail=[COFFEE])
                     self.assertEqual((self.fights, self.escapes, self.followed, extra), (1, 0, [], False))
                     self.assertEqual(self.page, 'reward')
+                    self.assertTrue(report.round_stopped)
+
+    def test_player_takeover_before_the_fight_or_on_the_way_back_stops_the_round(self):
+        """开战前检查操作模式时，或者没领到奖退回途中，玩家按了键：不按 Esc，后面也不做。"""
+        pressed = TakenOver('检测到手动按键或鼠标操作，停止子会话输入')
+
+        def while_leaving(receipt):
+            self.native.check.side_effect = [pressed, *[None] * 99]
+            return RuntimeError(MISSED)
+
+        by_budget, _, all_energy = self.modules()
+        for name, make, config in (by_budget, all_energy):      # 次数消耗不在这里检查操作模式
+            for preparing in (True, False):
+                with self.subTest(name=name, preparing=preparing):
+                    self.reset()
+                    self.task.config.update(config)
+                    self.task._daily_simple_confirmed = not preparing
+                    self.task.prepare_daily = Mock(side_effect=pressed)
+                    with patch.object(battle_mode, 'available', return_value=True), self.fight(while_leaving, 'world'):
+                        report, _ = self.run_daily(make())
+                    self.assertEqual((self.fights, self.escapes, self.followed), (int(not preparing), 0, []))
                     self.assertTrue(report.round_stopped)
 
     @staticmethod

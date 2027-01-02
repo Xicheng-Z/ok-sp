@@ -234,6 +234,8 @@ class _Training:
             with task_input(task) as native:
                 training_return.back(task, native, lease, gateway, None, settings=lambda: None, after_fight=True)
         except RuntimeError as error:
+            if isinstance(error, TakenOver) and INTERRUPTIONS.hard_stop is None:
+                hard_stop(str(error))
             task.info_set('历练返回', str(error))
 
 
@@ -277,6 +279,8 @@ class DailyTraining(_Training):
                 task._training_gateway = gateway
                 prepare(lease, gateway.journal)
                 simple = getattr(task, '_daily_simple_confirmed', False)
+            except TakenOver as error:
+                return self._stopped(result, gateway, error)
             except RuntimeError as error:
                 if INTERRUPTIONS.hard_stop is not None:
                     raise
@@ -403,6 +407,8 @@ class DailyTrainingAll(_Training):
                     return result(ModuleStatus.NOT_AUTHORIZED, '缺少简化模式准备入口')
                 try:
                     prepare(lease, gateway.journal)
+                except TakenOver:
+                    raise
                 except RuntimeError as error:
                     task.info_set('历练停止', f'{type(error).__name__}: {error}')
                     return result(ModuleStatus.FAILED, f'操作模式检查失败：{error}')
