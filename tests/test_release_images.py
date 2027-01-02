@@ -100,6 +100,54 @@ class ReleaseImageTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '无效路径'):
                 test_images.restore(self.root)
 
+    def test_stage_records_last_modifying_commit_not_head(self):
+        (self.root / 'README.md').write_text('unrelated change\n', encoding='utf-8')
+        self.git('add', 'README.md')
+        self.git('commit', '-qm', 'unrelated')
+        head = self.git('rev-parse', 'HEAD')
+        self.assertNotEqual(head, self.base)
+        test_images.stage(self.root)
+        entries = json.loads((self.root / test_images.INDEX).read_text(encoding='utf-8'))
+        self.assertEqual(entries[FIXTURE]['commit'], self.base)
+        self.assertEqual(entries[CLASSIC]['commit'], self.base)
+        self.git('commit', '-qm', 'release')
+        with tempfile.TemporaryDirectory() as temp:
+            checkout = Path(temp) / 'checkout'
+            self.git('clone', '-q', '--no-local', str(self.root), str(checkout))
+            test_images.restore(checkout.resolve())
+            self.assertEqual((checkout / FIXTURE).read_bytes(), b'vine')
+
+    def test_stage_handles_uppercase_and_bmp_and_rejects_bad_test_image_names(self):
+        upper = 'tests/fixtures/vine/UPPER.PNG'
+        bmp = 'tests/classic/board.bmp'
+        for path, data in ((upper, b'upper-png'), (bmp, b'bmp-data')):
+            target = self.root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        self.git('add', '.')
+        self.git('commit', '-qm', 'add uppercase and bmp')
+        added = self.git('rev-parse', 'HEAD')
+        test_images.stage(self.root)
+        tracked = self.git('ls-files').splitlines()
+        self.assertNotIn(upper, tracked)
+        self.assertNotIn(bmp, tracked)
+        entries = json.loads((self.root / test_images.INDEX).read_text(encoding='utf-8'))
+        self.assertEqual(entries[upper]['commit'], added)
+        self.assertEqual(entries[bmp]['commit'], added)
+        self.git('commit', '-qm', 'release')
+        with tempfile.TemporaryDirectory() as temp:
+            checkout = Path(temp) / 'checkout'
+            self.git('clone', '-q', '--no-local', str(self.root), str(checkout))
+            test_images.restore(checkout.resolve())
+            self.assertEqual((checkout / upper).read_bytes(), b'upper-png')
+            self.assertEqual((checkout / bmp).read_bytes(), b'bmp-data')
+        bad = self.root / 'tests/fixtures/vine/bad name.PNG'
+        bad.write_bytes(b'bad')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'bad test image name')
+        with self.assertRaisesRegex(ValueError, '命名规范'):
+            test_images.stage(self.root)
+
     def test_no_privacy_exception_and_images_only_restored_for_testing(self):
         for path in (FIXTURE, CLASSIC):
             self.assertTrue(verify_release.private_reason(verify_release.WORKING + path))

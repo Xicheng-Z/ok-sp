@@ -23,6 +23,13 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZipFile
 
+try:
+    from tools.test_images import IMAGE as TEST_IMAGE_RE
+    from tools.test_images import IMAGE_EXT
+except ImportError:
+    from test_images import IMAGE as TEST_IMAGE_RE
+    from test_images import IMAGE_EXT
+
 
 TEMPLATE_MANIFEST = '3e1559b25f65b1825189032c589bfdd7504927f5f73fe067cd273c82e3af33eb'
 
@@ -55,7 +62,6 @@ IMAGES = {'assets/ok-sp.png', 'assets/gacha/mpcode.png', 'docs/daily-ui.png', 'd
 MAP_DIR = 'assets/exploration/map/'
 MAP_MANIFEST = 'be43c0a70371070cc68c1dd296044969fbe078dbfbbd4332a78c31e9fabb88e2'
 MAP_TILES = {f'tiles/tile_{1001 + 20 * row + col}.png' for row in range(4) for col in range(5)}
-IMAGE_EXT = ('.png', '.jpg', '.jpeg', '.jfif', '.bmp', '.webp', '.gif', '.tif', '.tiff', '.heic', '.heif', '.avif')
 ARCHIVE_EXT = ('.zip', '.7z', '.rar', '.tar', '.gz', '.tgz', '.bz2', '.xz')
 MEDIA_EXT = ('.mp4', '.mkv', '.avi', '.mov', '.webm', '.flv', '.dmp')
 LOG_RE = re.compile(r'\.log(\.\d+)?$')
@@ -906,10 +912,32 @@ def preflight(root, version, channel=None):
         names = {p.relative_to(folder).as_posix() for p in folder.rglob('*') if p.is_file()}
         return check_map(names, lambda name: (folder / name).read_bytes())
 
+    def images():
+        if (root / '.git').exists():
+            raw = subprocess.check_output(['git', '-C', str(root), 'ls-files', '-z'])
+            paths = [item.decode('utf-8', 'surrogateescape') for item in raw.split(b'\0') if item]
+        else:
+            paths = [p.relative_to(root).as_posix() for p in root.rglob('*') if p.is_file()]
+        disallowed = []
+        pending_test = []
+        for rel in paths:
+            if not rel.lower().endswith(IMAGE_EXT) or exempt_image(rel):
+                continue
+            if TEST_IMAGE_RE.fullmatch(rel):
+                pending_test.append(rel)
+            else:
+                disallowed.append(rel)
+        if disallowed:
+            return [f'存在未授权或无法分离的图片 {_few(disallowed)}']
+        if pending_test:
+            return f'无违规图片（{len(pending_test)} 张测试图待分离）'
+        return '无未授权图片'
+
     report.run('内置灰度底图', maps)
     report.run('通用模板', templates)
     report.run('旅馆角色图', lambda: f'{len(list((root/"assets/chars").rglob("*.png")))} 张'
                if any((root/'assets/chars').rglob('*.png')) else ['缺少旅馆角色识别图'])
+    report.run('未授权图片', images)
     return report
 
 

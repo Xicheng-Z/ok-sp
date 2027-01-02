@@ -170,3 +170,41 @@ class ConfirmTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             cloud.confirm(self.event)
         self.assertFalse(self.writes)
+
+    def test_confirm_succeeds_after_syncing_main_when_test_images_unchanged(self):
+        from tools import test_images
+
+        self.git('checkout', '-q', '-B', 'main', self.base)
+        Path(test_images.INDEX).write_text('{}\n', encoding='utf-8')
+        fixture = Path('tests/fixtures/sample.png')
+        fixture.parent.mkdir(parents=True, exist_ok=True)
+        fixture.write_bytes(b'sample-image')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'test: add sample fixture (#4)')
+        m1 = self.git('rev-parse', 'HEAD')
+        self.git('update-ref', release.MAIN, m1)
+
+        self.git('checkout', '-qb', BRANCH)
+        release.prepare(VERSION, self.root, write=True)
+        test_images.stage(self.root)
+        self.git('add', release.CONFIG, release.STABLE_TAGS, 'README.md', 'CHANGELOG.md')
+        self.git('commit', '-qm', 'version with staged test image')
+        fixture.unlink()
+
+        self.git('checkout', '-q', 'main')
+        Path('src/other.py').write_text('VALUE = 1\n', encoding='utf-8')
+        self.git('add', 'src/other.py')
+        self.git('commit', '-qm', 'fix: unrelated change (#5)')
+        m2 = self.git('rev-parse', 'HEAD')
+        self.git('update-ref', release.MAIN, m2)
+
+        self.git('checkout', '-q', BRANCH)
+        self.git('merge', '-q', '--no-edit', 'main')
+        self.base = m2
+        self.head = self.git('rev-parse', 'HEAD')
+        self.tree = self.git('rev-parse', 'HEAD^{tree}')
+        self.git('update-ref', 'refs/remotes/origin/' + BRANCH, self.head)
+        self.git('checkout', '-q', '--detach', self.base)
+        self.event = event(self.base, self.head)
+
+        self.assertEqual(cloud.confirm(self.event), (VERSION, 'd' * 40))

@@ -60,6 +60,22 @@ class PrepareTests(unittest.TestCase):
         self.assertIn('自动战斗：格挡（#7）；战斗（#9）', text)
         self.assertNotIn('临时提交', text)
 
+    def test_draft_keeps_pr_subjects_with_trailing_unverified_tag(self):
+        text = release.draft(
+            NEW,
+            [
+                'fix(daily): 周本与历练重读证据不得跨重连拼接 (#1010) [未实机]',
+                'fix(launcher): 游戏更新完成后自动点确认 (#960) (#970) [未实机]',
+                'fix(hotel): 旅馆修复 (#8)',
+                '临时提交',
+            ],
+        )
+        self.assertIn('周本与历练重读证据不得跨重连拼接（#1010）[未实机]', text)
+        self.assertIn('游戏更新完成后自动点确认（#970）[未实机]', text)
+        self.assertNotIn('#960', text)
+        self.assertIn('旅馆修复（#8）', text)
+        self.assertNotIn('临时提交', text)
+
     def test_blank_version_advances_the_patch_even_after_nine(self):
         self.assertEqual(release.next_patch(self.root), NEW)
         (self.root / release.STABLE_TAGS).write_text('# 正式版\nv1.2.3-beta.1\n', encoding='utf-8')

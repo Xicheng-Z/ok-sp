@@ -10,7 +10,9 @@ import urllib.request
 from pathlib import Path
 
 INDEX = 'tools/test-images.json'
-IMAGE = re.compile(r'tests/(?:fixtures|classic)/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.(?:png|jpg|jpeg|webp)')
+IMAGE_EXT = ('.png', '.jpg', '.jpeg', '.jfif', '.bmp', '.webp', '.gif', '.tif', '.tiff', '.heic', '.heif', '.avif')
+_EXT_PATTERN = '|'.join(ext.lstrip('.') for ext in IMAGE_EXT)
+IMAGE = re.compile(rf'tests/(?:fixtures|classic)/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.(?:(?i:{_EXT_PATTERN}))')
 LIMIT = 8 * 1024 * 1024
 
 
@@ -45,13 +47,18 @@ def stage(root):
         metadata, raw = item.split(b'\t', 1)
         path = raw.decode('utf-8')
         if not IMAGE.fullmatch(path):
+            if path.lower().endswith(IMAGE_EXT):
+                raise ValueError(f'测试图路径不符合命名规范 {path}')
             continue
         if not metadata.startswith(b'100644 blob ') or (root / path).resolve() != root / path:
             raise ValueError(f'测试图不是普通文件 {path}')
-        data = _git(root, 'cat-file', 'blob', f'{commit}:{path}')
+        image_commit = _git(root, 'rev-list', '-n', '1', commit, '--', path).decode().strip()
+        if not re.fullmatch('[0-9a-f]{40}', image_commit):
+            raise ValueError(f'无法确定测试图最后变更提交 {path}')
+        data = _git(root, 'cat-file', 'blob', f'{image_commit}:{path}')
         if not 0 < len(data) <= LIMIT or (root / path).read_bytes() != data:
             raise ValueError(f'测试图大小异常或检出内容不一致 {path}')
-        entries[path] = {'commit': commit, 'sha256': hashlib.sha256(data).hexdigest()}
+        entries[path] = {'commit': image_commit, 'sha256': hashlib.sha256(data).hexdigest()}
         images.append(path)
     if not images:
         return
@@ -60,7 +67,7 @@ def stage(root):
     _git(root, 'rm', '--cached', '--', *images)
     (root / INDEX).write_text(json.dumps(entries, indent=2, sort_keys=True) + '\n', encoding='utf-8', newline='\n')
     _git(root, 'add', '--', INDEX)
-    print(f'已分离 {len(images)} 张测试图片，原件保留于 {commit}。')
+    print(f'已分离 {len(images)} 张测试图片，原件保留于各自最后变更提交。')
 
 
 def _fetch(commit, path):

@@ -58,15 +58,15 @@ def previous_version(version):
 def draft(version, subjects):
     groups = {name: [] for name in (*GROUPS, '其他')}
     for subject in subjects:
-        match = re.fullmatch(r'(.+) \(#([0-9]+)\)', subject)
+        match = re.fullmatch(r'(.+) \(#([0-9]+)\)(?:\s*(\[[^\[\]]+\]))?', subject)
         if not match:
             continue
-        title, pr = match.groups()
+        title, pr, note = match.groups()
         group = next((k for k, pattern in GROUPS.items() if re.search(pattern, title, re.I)), '其他')
         title = re.sub(r'^[a-z]+(?:\([^)]*\))?!?:\s*', '', title)
         # 标题中还可能有任务卡号或其他分支的 PR 号，只保留合并时的尾号。
         title = re.sub(r'[（(]?[#＃][0-9]+[）)]?', '', title).strip()
-        groups[group].append(f'{title}（#{pr}）')
+        groups[group].append(f'{title}（#{pr}）{note or ""}')
     rows = [f'- {name}：' + '；'.join(items) for name, items in groups.items() if items]
     if not rows:
         raise ValueError('上一正式版之后找不到已合入的 PR')

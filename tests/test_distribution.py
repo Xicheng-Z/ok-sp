@@ -765,6 +765,25 @@ class ReleaseCheckTests(TestCase):
                                           encoding='utf8')
         self.assertFails(self.verify.preflight(repo, 'v0.0.40', 'stable'), 'MCP 关闭')
 
+    def test_preflight_checks_unapproved_and_invalid_test_images(self):
+        fix = self.fixture(version='v0.0.40')
+        repo = self.root/'preflight-images'
+        for path, data in fix.source.items():
+            (repo/path).parent.mkdir(parents=True, exist_ok=True)
+            (repo/path).write_bytes(data)
+        with patch.object(self.verify, 'TEMPLATE_MANIFEST', fix.manifest_digest):
+            for valid in ('tests/fixtures/vine/UPPER.PNG', 'tests/classic/board.bmp'):
+                (repo/valid).parent.mkdir(parents=True, exist_ok=True)
+                (repo/valid).write_bytes(b'img')
+            self.assertTrue(self.verify.preflight(repo, 'v0.0.40', 'stable').ok)
+            for bad in ('docs/shot.bmp', 'src/EXTRA.PNG', 'tests/fixtures/bad name.png'):
+                target = repo/bad
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(b'bad')
+                with self.subTest(bad=bad):
+                    self.assertOnlyFails(self.verify.preflight(repo, 'v0.0.40', 'stable'), '未授权图片', bad)
+                target.unlink()
+
 
 class ReleaseCheckHardeningTests(TestCase):
     """#150 独立审查后补的反例：路径别名、包根与解释器目录、损坏包、包名写法和清单细节。"""
@@ -900,9 +919,10 @@ class ReleaseCheckHardeningTests(TestCase):
             link.unlink()
 
     def test_corrupt_packages_are_reported_not_crashed(self):
-        import io, json
+        import io
+        import json
         from contextlib import redirect_stdout, redirect_stderr
-        from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
+        from zipfile import ZipFile, ZIP_DEFLATED
         fix = self.fixture()
         path = fix.write_zip(self.root/'good.zip')
         out = io.BytesIO()
@@ -1046,7 +1066,8 @@ class ReleaseCheckHardeningTests(TestCase):
         self.assertIn('不能进入稳定通道', out.getvalue())
 
     def test_build_portable_prints_chinese_summary_on_a_legacy_console(self):
-        import io, sys
+        import io
+        import sys
         sys.path.insert(0, str(ROOT/'tools'))
         self.addCleanup(sys.path.remove, str(ROOT/'tools'))
         import build_portable
