@@ -383,7 +383,7 @@ class WeeklyPlanModuleTests(unittest.TestCase):
             ('cross_client', {'cn': (cn_tz, 5)}, [sunday, sunday, sunday], 'global:owner_a', '客户端/账号'),
             ('unknown_owner', {'cn': (cn_tz, 5)}, [sunday, sunday, sunday], '', '客户端/账号'),
             ('cross_week', {'cn': (cn_tz, 5)}, [sunday, sunday, monday_after_reset], 'cn:owner_a', '跨周'),
-            ('unknown_week_rule', {}, [sunday, sunday, sunday], 'cn:owner_a', '周次未知'),
+            ('missing_last_remaining', {}, [sunday, sunday, sunday], 'cn:owner_a', '缺少上一场剩余次数记录'),
         )
         for label, resets, times, resumed_owner, expected_note in cases:
             with self.subTest(case=label):
@@ -430,6 +430,126 @@ class WeeklyPlanModuleTests(unittest.TestCase):
                 self.assertEqual([call[1] for call in FakeSingle.calls], [D0, D1])
                 self.assertEqual((report.action_count, report.verified_count), (1, 1))
                 self.assertIn(expected_note, report.modules[0].note)
+
+    def test_resume_with_empty_server_resets_uses_detail_remaining_to_complete_delta(self):
+        """SERVER_RESETS 为空（生产默认）时，同客户端/同账号且详情页剩余次数与上一场一致则只补差额。"""
+        from unittest.mock import patch
+        from src.daily_flow.actions import ActionGateway, WindowLeaseManager
+        from src.daily_flow.journal import ActionJournal
+        from src.daily_flow.orchestrator import DailyOrchestrator
+        from src.daily_flow.window_retry import INTERRUPTIONS
+
+        self.task.config = {**config(2, 0), '自动执行授权': True, '重案回顾（每周）': True}
+        self.task.wait_window_ready = lambda lease, gateway: True
+        seen_expected = []
+
+        class RemainingFakeSingle(FakeSingle):
+            def run(self, task, lease, gateway, *, keep_menu=False):
+                seen_expected.append(self.expected_remaining)
+                outcome = FakeSingle.script.pop(0)
+                if callable(outcome):
+                    outcome = outcome(self, task)
+                return outcome
+
+        wpr.weekly_review_runner.WeeklyReviewModule = RemainingFakeSingle
+
+        def first_ok(single, _task):
+            single.run_progress = ('cn:owner', {D0: 1})
+            single.remaining_after = 2
+            single.dungeon_claims = 1
+            return result(ModuleStatus.COMPLETED)
+
+        def second_unfocused(_single, _task):
+            INTERRUPTIONS.blocked = '窗口失焦'
+            return result(ModuleStatus.FAILED, actions=0, verified=0, home=False, note='窗口失焦')
+
+        def second_ok(single, _task):
+            single.run_progress = ('cn:owner', {D0: 2})
+            single.remaining_after = 1
+            single.dungeon_claims = 2
+            return result(ModuleStatus.COMPLETED)
+
+        FakeSingle.script = [first_ok, second_unfocused, second_ok,
+                             lambda *_: self.fail('失焦恢复后不应多领第 3 场')]
+        module = wpr.WeeklyPlanModule(((D0, 2),), ledger=self.ledger)
+        journal = ActionJournal(self.ledger.path.with_name('pending-empty-reset.json'))
+        gateway = ActionGateway(self.task, journal)
+        try:
+            with patch.dict(weekly_review.SERVER_RESETS, {}, clear=True), \
+                    patch.object(wpr.weekly_review_runner, 'current_weekly_owner', return_value='cn:owner'):
+                report = DailyOrchestrator(
+                    self.task, [module], gateway,
+                    config=self.task.config, lease_manager=WindowLeaseManager(),
+                ).run()
+        finally:
+            INTERRUPTIONS.clear()
+
+        self.assertEqual(report.overall_status, 'completed')
+        self.assertEqual(len(FakeSingle.calls), 3)
+        self.assertEqual((report.action_count, report.verified_count), (2, 2))
+        self.assertEqual(seen_expected, [None, None, 2])
+
+    def test_resume_with_empty_server_resets_stops_when_detail_remaining_mismatch_or_unreadable(self):
+        """SERVER_RESETS 为空时，恢复后详情页剩余次数对不上或读不到立即安全停止，不沿用旧进度。"""
+        from unittest.mock import patch
+        from src.daily_flow.actions import ActionGateway, WindowLeaseManager
+        from src.daily_flow.journal import ActionJournal
+        from src.daily_flow.orchestrator import DailyOrchestrator
+        from src.daily_flow.window_retry import INTERRUPTIONS
+
+        for case, resumed_result, expected_status in (
+            ('mismatch_reset_3',
+             result(ModuleStatus.NOT_AUTHORIZED, actions=0, verified=0, home=True,
+                    note='周本恢复后详情页剩余次数为 3/3，与上一场领奖后记录的 2/3 不一致，已暂停（未沿用旧进度）。'),
+             'partial'),
+            ('unreadable_detail',
+             result(ModuleStatus.FAILED, actions=0, verified=0, home=True,
+                    note='点击副本卡片后未确认周本详情页'),
+             'failed'),
+        ):
+            with self.subTest(case=case):
+                FakeSingle.calls = []
+                seen_expected = []
+
+                class RemainingFakeSingle(FakeSingle):
+                    def run(self, task, lease, gateway, *, keep_menu=False):
+                        seen_expected.append(self.expected_remaining)
+                        outcome = FakeSingle.script.pop(0)
+                        if callable(outcome):
+                            outcome = outcome(self, task)
+                        return outcome
+
+                wpr.weekly_review_runner.WeeklyReviewModule = RemainingFakeSingle
+                self.task.config = {**config(2, 0), '自动执行授权': True, '重案回顾（每周）': True}
+                self.task.wait_window_ready = lambda lease, gateway: True
+
+                def first_ok(single, _task):
+                    single.run_progress = ('cn:owner', {D0: 1})
+                    single.remaining_after = 2
+                    single.dungeon_claims = 1
+                    return result(ModuleStatus.COMPLETED)
+
+                def second_unfocused(_single, _task):
+                    INTERRUPTIONS.blocked = '窗口失焦'
+                    return result(ModuleStatus.FAILED, actions=0, verified=0, home=False, note='窗口失焦')
+
+                FakeSingle.script = [first_ok, second_unfocused, resumed_result]
+                module = wpr.WeeklyPlanModule(((D0, 2),), ledger=self.ledger)
+                journal = ActionJournal(self.ledger.path.with_name(f'pending-{case}.json'))
+                gateway = ActionGateway(self.task, journal)
+                try:
+                    with patch.dict(weekly_review.SERVER_RESETS, {}, clear=True), \
+                            patch.object(wpr.weekly_review_runner, 'current_weekly_owner', return_value='cn:owner'):
+                        report = DailyOrchestrator(
+                            self.task, [module], gateway,
+                            config=self.task.config, lease_manager=WindowLeaseManager(),
+                        ).run()
+                finally:
+                    INTERRUPTIONS.clear()
+
+                self.assertEqual(report.overall_status, expected_status)
+                self.assertEqual((report.action_count, report.verified_count), (1, 1))
+                self.assertEqual(seen_expected, [None, None, 2])
 
 
 if __name__ == '__main__':

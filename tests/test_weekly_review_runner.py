@@ -2412,6 +2412,26 @@ class WeeklySharedBudgetTests(_FakeGameCase):
                 self.assertIsNone(self.shared.pending)
                 self.assertFalse(self.journal.has_pending())
 
+    def test_expected_remaining_mismatch_on_detail_page_stops_without_battle(self):
+        """恢复核对本轮证据：详情页剩余次数与上一场领奖后不一致时，不开战直接退回大世界。"""
+        for actual in (3, 1):
+            with self.subTest(actual=actual):
+                self.game.state = 'world'
+                self.game.remaining = actual
+                self.native.calls.clear()
+                self.module.expected_remaining = 2
+                battle = self._battle()
+                with patch.object(runner.combat, 'run_combat', battle):
+                    with acquire_window_lease() as lease:
+                        result = self.module.run(self.task, lease, self.gateway)
+                self.assertIs(result.status, ModuleStatus.NOT_AUTHORIZED)
+                self.assertIs(result.returned_home, True)
+                self.assertIn(f'{actual}/3', result.note)
+                self.assertIn('2/3', result.note)
+                battle.assert_not_called()
+                self.assertNotIn('weekly_enter', [c[1] for c in self.native.calls if c[0] == 'click'])
+                self.assertEqual(self.game.state, 'world')
+
 
 
     def test_panel_records_the_real_cap_and_confirms_overflow_energy(self):

@@ -544,6 +544,7 @@ class WeeklyReviewModule:
         self.claim_authorizer = None
         self.plan_count = None
         self.run_progress: tuple[str, dict[str, int]] | None = None
+        self.expected_remaining: int | None = None
         self.remaining_after = None
         self.dungeon_claims = 0
 
@@ -1728,6 +1729,14 @@ class WeeklyReviewModule:
             observed_at = weekly_review.local_now()
 
             self.remaining_after = view.remaining
+            if self.expected_remaining is not None and view.remaining != self.expected_remaining:
+                home = escape_to_world()
+                return self._result(
+                    ModuleStatus.NOT_AUTHORIZED if home else ModuleStatus.NOT_RETURNED,
+                    f'周本恢复后详情页剩余次数为 {view.remaining}/{view.limit}，与上一场领奖后记录的 '
+                    f'{self.expected_remaining}/{view.limit} 不一致，已暂停（未沿用旧进度）。',
+                    home=home,
+                )
             try:
                 counts = ledger.observe(view, now=observed_at, run_progress=self.run_progress)
             except (OSError, ValueError) as error:

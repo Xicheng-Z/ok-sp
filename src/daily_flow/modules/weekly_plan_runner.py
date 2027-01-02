@@ -38,6 +38,7 @@ class WeeklyPlanModule:
         self._owner = ''
         self._client = ''
         self._week_key: str | None = None
+        self._last_remaining: int | None = None
 
     def _result(self, status, note, *, home=True, actions=0, verified=0):
         return ModuleResult(self.module_id, status, self.title, self.evidence_level,
@@ -79,18 +80,14 @@ class WeeklyPlanModule:
         task._weekly_owner = ''
         self.ledger.owner = ''
         completed_total = sum(self._claimed.values())
+        need_detail_check = False
         if completed_total:
-            # 恢复重进：在跳过任何副本或继续执行前，必须核对原轮次的客户端、账号与周次。
+            # 恢复重进：在跳过任何副本或继续执行前，必须核对原轮次的客户端与账号；
+            # 已登记周次刷新规则时核对同周次，未登记时改由本轮详情页剩余次数与上一场领奖后严格一致作证。
             if not self._owner or not self._client:
                 return self._result(
                     ModuleStatus.PARTIAL,
                     '周本恢复前未绑定原轮次客户端或账号，已停止（未沿用旧进度）。',
-                )
-            current_week = weekly_review.week_key(weekly_review.local_now(), server=self._client)
-            if self._week_key is None or current_week is None or current_week != self._week_key:
-                return self._result(
-                    ModuleStatus.PARTIAL,
-                    '周本恢复前周次未知或已跨周，已停止（未沿用上一轮进度）。',
                 )
             try:
                 current_owner = weekly_review_runner.current_weekly_owner(task, lease, gateway, self.ledger)
@@ -108,6 +105,21 @@ class WeeklyPlanModule:
                     ModuleStatus.PARTIAL,
                     '周本恢复前检测到客户端/账号未知或已变化，已停止（未沿用旧进度）。',
                 )
+            current_week = weekly_review.week_key(weekly_review.local_now(), server=self._client)
+            if self._week_key is not None or current_week is not None:
+                if self._week_key is None or current_week is None or current_week != self._week_key:
+                    return self._result(
+                        ModuleStatus.PARTIAL,
+                        '周本恢复前周次未知或已跨周，已停止（未沿用上一轮进度）。',
+                    )
+            else:
+                has_remaining_work = any(count > self._claimed.get(d, 0) for d, count in self.entries)
+                if self._last_remaining is None or not has_remaining_work:
+                    return self._result(
+                        ModuleStatus.PARTIAL,
+                        '周本恢复前缺少上一场剩余次数记录，无法核对本轮进度，已停止（未沿用旧进度）。',
+                    )
+                need_detail_check = True
             self.ledger.owner = current_owner
             task._weekly_owner = current_owner
         run_progress = self._run_progress
@@ -142,6 +154,7 @@ class WeeklyPlanModule:
                 # 本轮 entries 重核授权；中期改次数/模式/关日常开关立即停手。
                 single.plan_count = count
                 single.run_progress = run_progress
+                single.expected_remaining = self._last_remaining if need_detail_check else None
                 single.remaining_after = None
                 single.dungeon_claims = 0
                 single.claim_authorizer = lambda current: self._claim_authorized(current, started)
@@ -149,11 +162,27 @@ class WeeklyPlanModule:
                 actions += result.actions
                 verified += result.verified_actions
                 if result.status is ModuleStatus.SKIPPED_COOLDOWN:
+                    if need_detail_check and single.remaining_after != self._last_remaining:
+                        return self._result(
+                            ModuleStatus.PARTIAL,
+                            '\n'.join([*notes, '周本恢复后详情页剩余次数与上一场领奖后不一致，已暂停（未沿用旧进度）。']),
+                            home=bool(result.returned_home),
+                            actions=actions, verified=verified,
+                        )
+                    need_detail_check = False
                     if single.remaining_after == 0:
                         available = self._available = completed_total
                     notes.append(result.note)
                     break
                 if result.status is ModuleStatus.SKIPPED_NO_WORK:
+                    if need_detail_check and single.remaining_after != self._last_remaining:
+                        return self._result(
+                            ModuleStatus.PARTIAL,
+                            '\n'.join([*notes, '周本恢复后未能核对详情页剩余次数与上一场领奖后一致，已暂停（未沿用旧进度）。']),
+                            home=bool(result.returned_home),
+                            actions=actions, verified=verified,
+                        )
+                    need_detail_check = False
                     budget_note = result.note       # 精力不够，另一个副本也一样领不到：到此收尾，不算失败
                     break
                 if result.status is not ModuleStatus.COMPLETED:
@@ -164,6 +193,7 @@ class WeeklyPlanModule:
                                            actions=actions, verified=verified)
                     stopped.navigation_only = result.navigation_only
                     return stopped
+                need_detail_check = False
                 self._claimed[dungeon] = self._claimed.get(dungeon, 0) + 1
                 completed_total = sum(self._claimed.values())
                 run_progress = self._run_progress = single.run_progress
@@ -176,6 +206,7 @@ class WeeklyPlanModule:
                         self._client = bound.partition(':')[0]
                         self._week_key = weekly_review.week_key(started, server=self._client)
                 if single.remaining_after is not None:
+                    self._last_remaining = single.remaining_after
                     available = self._available = min(available, completed_total + single.remaining_after)
                 notes.append(f'第 {completed_total} 场 · {dungeon}：{result.note}')
                 if completed_total == available:
@@ -195,6 +226,12 @@ class WeeklyPlanModule:
                 break
         if budget_note:
             notes.append(budget_note)
+        if need_detail_check:
+            return self._result(
+                ModuleStatus.PARTIAL,
+                '\n'.join([*notes, '周本恢复后未核对详情页剩余次数，已停止（未沿用旧进度）。']),
+                actions=actions, verified=verified,
+            )
         planned = min(available, sum(count for _, count in remaining))
         if completed_total == 0:
             if any(weekly_review.PLAN_DONE in note or '用尽' in note or '为 0' in note for note in notes):
