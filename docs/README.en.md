@@ -1,69 +1,39 @@
-<p align="center"><img src="../assets/ok-sp.png" width="160" height="160" alt="ok-sp"></p>
+<p align="center"><img src="../assets/ok-sp.png" width="128" height="128" alt="ok-sp"></p>
 <h1 align="center">ok-sp</h1>
-<p align="center">QQ group <strong>698130590</strong></p>
-<p align="center">A visual daily assistant for Silver Palace on Windows, built with <a href="https://github.com/ok-oldking/ok-script">ok-script</a>.</p>
-<p align="center"><strong>English</strong> · <a href="../README.md">简体中文</a></p>
+<p align="center">A daily assistant for Silver Palace (Simplified Chinese PC client) on Windows, built with <a href="https://github.com/ok-oldking/ok-script">ok-script</a></p>
+<p align="center"><strong>English</strong> · <a href="../README.md">简体中文</a> · QQ group <strong>698130590</strong></p>
 
-This unofficial project is for study only. Use it at your own risk. Check the game rules and the scope of your authorization before use. Automated input may result in account penalties.
+![The daily page: today's tasks on top, tasks that are not added yet below](daily-ui.png)
 
-Choose a Windows x64 package from [GitHub Releases](https://github.com/Xicheng-Z/ok-sp/releases/latest) or use the [portable ZIP mirrors and checksum](../README.md#下载与更新). The standard installer uses the PyAppify version manager. The `-http-update.exe` installer and portable ZIP use GitHub release packages through the app's About page. Use a separate directory when changing formats.
+## Download
 
-## Running a daily session
+- [Latest release](https://github.com/Xicheng-Z/ok-sp/releases/latest): take the Windows x64 `-full-` ZIP, extract all of it and run the top-level `ok-sp.exe`. There are also two installers. `-http-update.exe` updates from the app's About page, the other one comes with the PyAppify launcher and updates there. Use a separate folder when you switch between them.
+- [Net-disk mirrors and checksum](../README.md#下载与更新) for the same ZIP.
+- [OK-Manager](ok-manager.en.md) can install ok-sp and keep it up to date.
 
-1. Use the Simplified Chinese PC client at 1920 × 1080. Any 16:9 client from 1280 × 720 to 3840 × 2160 is accepted, for example 1366 × 768; sizes other than 1920 × 1080 are checked offline only. At any other size or ratio, for example 1920 × 1200, starting from the app shows a notice above the game that says what to change. While **分辨率不对时自动改** is on in the 高级 settings, the app resizes the window itself, to the largest of 3840 × 2160, 2560 × 1440 and 1920 × 1080 that fits the screen, or to a smaller 16:9 size on small screens. A command-line start (`-t`) does not resize; it stops and says what to do. A supported size is changed only if you pass `--resize`. Leave one game window open in the world or on the Esc menu.
-2. Download the Windows x64 `-full-` ZIP from [GitHub Releases](https://github.com/Xicheng-Z/ok-sp/releases/latest), extract it and run the top-level `ok-sp.exe`. A module that needs a missing template cannot claim rewards.
-3. Select **日常** (Daily) on the left. Click the cards you want to run and drag them to change their order, then click **运行** (Run) in the upper right. To run a single task, click **清空** (Clear) first, then the ▶ on its card. Keep the game in the foreground.
-4. Check the result and the local report in `reports/daily/`. Unconfirmed claims are skipped for the rest of the run.
+## Quick start
 
-![Daily tasks in the 晴空渐变 theme, with the task list on the left and selectable cards on the right](daily-ui.png)
+1. Open ok-sp. Set the game to Simplified Chinese in a 16:9 window, 1920 × 1080 recommended. 1280 × 720 to 3840 × 2160 is accepted.
+2. On **日常** (Daily), click the icon on the left of each card you want, then click **运行** (Run). If the game is not open, ok-sp opens the official launcher. Signing in and updating are up to you.
+3. Keep the game in front and leave the mouse and keyboard alone. **Press F10 to stop.**
 
-*This screenshot shows the development build. Click the arrow on a task card to edit its settings. To use the same background, open 外观 (Appearance) in the upper right of the window and choose 晴空渐变 (Sky Gradient).*
+> This is an unofficial project. It reads the screen and sends mouse and keyboard input. Automated input may break the game rules and may result in account penalties. Use it at your own risk.
 
-Run `ok-sp.exe --tools` for diagnostics. PyAppify uses GitHub Releases for updates. See the [test record](../TEST-RESULT.txt) and [third-party notices](../THIRD_PARTY.md) for the verification scope and license details.
+## Features
 
-## Installing and updating with OK-Manager
+The left column of the screenshot, from top to bottom:
 
-[OK-Manager](https://github.com/ok-oldking/ok-manager/releases/latest) is a separate upstream app. It lists this project from **v0.1.57**. Labels below are from OK-Manager v0.1.59's English UI strings and have not been walked through on a real PC. The full Chinese guide is in [ok-manager.md](ok-manager.md).
+- **日常 Daily**: collects estate income, mail and rewards. You can add gifts, training, weekly cases, the hotel, bounties and mini games, choose the order, save several plans and run one every day. Only free rewards are on by default.
+- **辅助 Assist**: fights, skips story scenes and fast-travels from the map while you play. It lets go as soon as you take over.
+- **打轴 Rotation**: shows the next move of a skill rotation during a fight, or plays it for you.
+- **路线 Routes**: farms monster and gathering materials, or replays a route you recorded.
+- **抽卡 Gacha**: reads your pull history and shows how far you are from a guarantee. Records stay on your PC.
+- **工坊 Workshop**: rotations, routes and plugins shared by other players. Plugins run code with the app's permissions, so install only what you trust.
+- **手机远程 Phone**: progress and the game picture in a phone browser.
+- **子会话 Child session** (experimental): runs the game in a separate Windows session, so your mouse and keyboard stay free.
 
-1. **Check the version** under **About** → **Version**. From v0.1.51 to v0.1.56, the catalog entry **OK-SP (Silver Palace)** (Chinese UI: 「OK-SP（白银之城助手）」) is Els00Qan's project, not this one. Older versions do not list Silver Palace. To update OK-Manager itself, click **Check for Updates** in **About**, then **Update & Restart**; installed projects and settings are kept. You can also download the `-setup.exe` file from its latest release.
-2. **Add the project.** On **Projects**, click **Add Project** → **Built-in project…** and choose **Silver Palace ok-sp (Xicheng-Z)**. Two projects are named ok-sp, so check the author in brackets. This one is Xicheng-Z; **Silver Palace ok-sp (Els00Qan)** is a different project, and so is **Silver Palace ok-spa (yiboTvT)**.
-3. **Check for an existing installation.** Choose **Use Existing Local Install** with the original folder to retain your settings.
-4. **Choose a source.** These are the three common choices; OK-Manager may also list net-disk or local Git options. **Download from GitHub** is free and installs stable releases only. **Download from MirrorChyan** needs a CDK and uses the `stable` channel. If ok-sp is already on your PC, choose **Use Existing Local Install** and select the folder with `ok-sp.exe`. Nothing is downloaded, online updates still work, and your settings stay in that folder.
-5. **Open the app once.** Click **Open UI** to finish first-run setup and check that it connects to the game window.
-6. **Turn on updates.** Expand the project card (tooltip "Show or hide project options") and tick **Update before run**. OK-Manager then checks for and installs updates before manual and queued runs. Turn on **In queue** to add it to the queue. To update by hand, click **Check All Updates** on **Projects**; when updates are found the button changes to **Update All (N)**, and a second click installs them. You can also click **Update** on the card when a new version is available.
+The detailed guides are in Chinese: [使用说明](guide.md).
 
-| What to update | Where |
-| --- | --- |
-| OK-Manager itself | **About** → **Check for Updates** → **Update & Restart**; installed projects and settings are kept |
-| ok-sp in OK-Manager | **Update before run** or **Update** on the card; **Check All Updates** → **Update All (N)** on **Projects** |
-| ok-sp run without OK-Manager | ok-sp's own About page |
+## Contributors and license
 
-Updating OK-Manager does not update ok-sp, and updating ok-sp does not update OK-Manager.
-
-If there is no **Update before run** option, check in this order: the OK-Manager version; whether ok-sp was added as a **Custom script…** (custom scripts are not updated; add it again as a built-in project, preferring **Use Existing Local Install** with the original folder as in step 3); whether the card is the Xicheng-Z project; and whether an existing local install should be added with **Use Existing Local Install**.
-
-- You never need to delete an old folder or extract a new package over it.
-- GitHub and MirrorChyan install into a new folder. Your existing settings stay in the original folder.
-- To take an old card off the list:
-  - Built-in card: **Uninstall** → **Keep files**. This removes only OK-Manager's settings and queue settings for it and keeps every file in the install folder.
-  - Custom-script card: the button is **Remove**. It takes the script off the list and keeps the file.
-  - **Never choose Delete files**, especially for a card added with **Use Existing Local Install**. It permanently deletes the original folder, including its settings.
-
-OK-Manager does not show beta builds. Current beta tags are named `vX.Y.Z-beta.N` and are marked Pre-release and titled 「测试版」 on GitHub (the older v0.0.19 to v0.0.24 prereleases have no `-beta` suffix). OK-Manager's GitHub source sets `includePrereleases: false` and its MirrorChyan source uses the `stable` channel, so the newest version it shows is the [latest stable release](https://github.com/Xicheng-Z/ok-sp/releases/latest). To try a beta:
-
-1. Install the beta in its own folder.
-2. Download `ok-sp-win32-Windows-full-vX.Y.Z-beta.N.zip` from a Pre-release on [Releases](https://github.com/Xicheng-Z/ok-sp/releases). A manual install needs only this ZIP; the other assets on the page (the update index, checksums and sometimes task recordings) do not need to be installed. To verify the download, use `SHA256SUMS.txt` on the same page.
-3. Extract it with its internal paths into a new empty folder, not into OK-Manager's install folder or an existing ok-sp folder. The ZIP has its own `ok-sp` folder, so you get:
-
-   ```text
-   <new folder>\ok-sp\ok-sp.exe   start here
-   <new folder>\ok-sp\data\       program files, Python and settings; do not start anything in here
-   ```
-
-4. Close the running ok-sp, then start `<new folder>\ok-sp\ok-sp.exe`.
-
-Keep the beta separate from the stable release. Start the beta manually and leave it out of OK-Manager.
-
-## Contributors
-
-Thanks to everyone who contributed code, improved the docs, tested the app or reported issues. [Meet the contributors](../README.md#贡献者) · [View contributions on GitHub](https://github.com/Xicheng-Z/ok-sp/graphs/contributors)
+[Meet the contributors](../README.md#贡献者). Original code is licensed under [AGPL-3.0](../LICENSE). See the [third-party notices](../THIRD_PARTY.md) for everything else.
