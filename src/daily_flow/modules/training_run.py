@@ -552,7 +552,7 @@ def estimate(config, *, daily=False):
             if not plan.ok:
                 return CostEstimate(reason=plan.error or plan.text)
             if config.get(ALLOW) is not True:
-                return CostEstimate(reason='未授权消耗精力（「允许消耗精力领奖」未开启）', summary=plan.text)
+                return CostEstimate(reason='未授权消耗精力（「允许消耗精力领奖」未开启）')
             reserve = config.get(RESERVE, 0)
             if mode == consumption.MODE_COUNT:
                 rate = config.get(consumption.RATE_KEY, consumption.RATE_AUTO)
@@ -561,10 +561,10 @@ def estimate(config, *, daily=False):
                 planned = sum(budget for _, budget in entries)
                 runs = sum(count for _, count in plan.allocations)
                 return CostEstimate(rate, unit, runs, planned, runs, planned,
-                                    reserve=reserve, daily=True, summary=plan.text)
+                                    reason=plan.text, reserve=reserve, daily=True, summary=plan.text)
             return CostEstimate(consumption.RATE_AUTO, consumption.DAILY_UNIT, None, None,
                                 max_energy=consumption.MAX_DAILY_BUDGET,
-                                reserve=reserve, daily=True, summary=plan.text)
+                                reason=plan.text, reserve=reserve, daily=True, summary=plan.text)
     target = training_options.selected(config, daily=daily)
     if daily and target == OFF:
         return CostEstimate(reason='历练未启用')

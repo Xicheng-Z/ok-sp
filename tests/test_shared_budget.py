@@ -246,6 +246,15 @@ class DailyLedgerTests(unittest.TestCase):
         }
         self.assertIn('预计最多消耗 150', energy_line(train_count))
         self.assertIn('预计最多消耗 120', energy_line({**train_count, rb.ENERGY_LIMIT: 120}))
+        count_est = tr.estimate(train_count, daily=True)
+        self.assertIn('次数消耗', count_est.reason)
+        self.assertIn('预计 90 精力', count_est.text())
+        self.assertEqual((count_est.cost, count_est.max_energy), (30, 90))
+        unauth_count = tr.estimate({**train_count, tr.ALLOW: False}, daily=True)
+        self.assertEqual(unauth_count.max_energy, 0)
+        self.assertIn('未授权', unauth_count.reason)
+        self.assertIn('不消耗精力', unauth_count.text())
+        self.assertIn('预计最多消耗 60', energy_line({**train_count, tr.ALLOW: False}))
 
         # 新历练全部消耗：已授权时按 30 步长封顶；未授权时历练贡献 0，仅计周本 60。
         train_all = {
@@ -255,9 +264,14 @@ class DailyLedgerTests(unittest.TestCase):
             cp.TRAIN_MODE_KEY: cp.MODE_ALL,
             cp.TRAIN_ALL_PLAN_KEY: cp.training_all_to_config(['实战锻炼']),
         }
+        all_est = tr.estimate(train_all, daily=True)
+        self.assertIn('全部消耗', all_est.reason)
+        self.assertIn('全部消耗', all_est.text())
+        self.assertEqual(all_est.cost, 30)
         self.assertIn('预计最多消耗 100', energy_line(train_all))
         self.assertIn('预计最多消耗 90', energy_line({**train_all, module.WEEKLY_TOGGLE: False}))
         self.assertIn('预计最多消耗 60', energy_line({**train_all, tr.ALLOW: False}))
+        self.assertIn('预计最多消耗 0', energy_line({**train_all, tr.ALLOW: False, module.WEEKLY_TOGGLE: False}))
 
         # 兼容 #999 旅馆刷到精力用完（刷取次数 0）+ 周本合算并按共享上限封顶。
         hotel = type('HotelTask', (), {
