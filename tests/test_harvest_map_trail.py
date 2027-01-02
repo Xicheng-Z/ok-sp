@@ -83,6 +83,45 @@ class MapTrailTests(TestCase):
         pixel = image.pixelColor((m.canvas.xy(point) * image.devicePixelRatio()).toPoint())
         return pixel.green()>180 and pixel.green()>pixel.red()+60 and pixel.blue()>140
 
+    def test_position_map_uses_bundled_ground_without_catalog_or_recording_coordinates(self):
+        from tempfile import TemporaryDirectory
+        from src.daily_flow.modules.exploration import resources
+        store = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(resources, '_DEFAULT_STORE', store))
+        with (patch.object(self.view.Thread, 'start'), patch.object(self.h.pack, 'load_pack', side_effect=AssertionError),
+              patch.object(self.h.atlas_points, 'selectable', side_effect=AssertionError)):
+            m = self.view.open_position_map(self.task)
+            self.addCleanup(m.close)
+            self.assertIs(self.view.open_position_map(self.task), m)
+        m.live_timer.stop()
+        self.assertEqual(m.ground.shape, (4096, 5120))
+        self.assertTrue(m.sidebar.isHidden())
+        self.assertFalse(m.points or m.ports)
+        self.assertFalse(m.canvas.grab().isNull())
+        poses = [(2010, 2050, 12), (2012, 2050, 13), None]
+        captures = self.observe(m, poses)
+        self.assertEqual([c[0] for c in captures], poses)
+        self.assertEqual(m.center, poses[1][:2])
+        self.assertIsNone(m.pose)
+        m.switch_size()
+        m.switch_size()
+        self.assertTrue(m.sidebar.isHidden())
+        overlay.recording_material = 'other'
+        overlay.recording_session = NS()
+        m.live()
+        self.assertFalse(m.active)
+        self.assertFalse(m.track)
+        m.close()
+        self.assertIsNone(overlay.external_map)
+
+    def test_position_map_reports_invalid_resource_without_starting_capture(self):
+        from src.daily_flow.modules.exploration import resources
+        with (patch.object(resources.MapResourceManager, 'load_active', side_effect=ValueError('地图损坏')),
+              patch.object(self.view.QMessageBox, 'warning') as warning, patch.object(self.view.Thread, 'start') as start):
+            self.assertIsNone(self.view.open_position_map(self.task))
+            warning.assert_called_once()
+            start.assert_not_called()
+
     def test_paint_projects_edge_markers_but_skips_distant_points_after_pan(self):
         owner = NS(center=(100, 100), zoom=2, selected='near', focus=(100, 100), unit=1, reach=50)
         edge, far = (185, 100), (100, 300)

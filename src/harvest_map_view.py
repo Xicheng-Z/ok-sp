@@ -41,11 +41,12 @@ class Canvas(QWidget):
         p.fillRect(self.rect(),QColor('#15252e'))
         p.drawImage(QRectF(self.rect()),m.image,QRectF(x-w/2/m.zoom,y-hgt/2/m.zoom,w/m.zoom,hgt/m.zoom))
         p.fillRect(self.rect(),QColor(10,32,45,108))
-        center = self.xy(m.focus)
-        radius = m.reach/m.unit*m.zoom
-        p.setPen(QPen(QColor('#6ddbcc'),1.4,Qt.DashLine))
-        p.setBrush(QColor(43,215,186,22))
-        p.drawEllipse(center,radius,radius)
+        if not getattr(m, 'position_only', False):
+            center = self.xy(m.focus)
+            radius = m.reach/m.unit*m.zoom
+            p.setPen(QPen(QColor('#6ddbcc'),1.4,Qt.DashLine))
+            p.setBrush(QColor(43,215,186,22))
+            p.drawEllipse(center,radius,radius)
         harvest_overlay.paint_trail(p,self.xy,m.track)
         self.paint_points(p)
         if m.pose:
@@ -126,7 +127,7 @@ class Canvas(QWidget):
 
 
 class MaterialMap(QDialog):
-    def __init__(self, task, material, reach, parent=None):
+    def __init__(self, task, material, reach, parent=None, *, position_only=False):
         super().__init__(parent)
         self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus |
                             Qt.WindowMinimizeButtonHint | Qt.WindowMaximizeButtonHint | Qt.WindowCloseButtonHint)
@@ -140,7 +141,8 @@ class MaterialMap(QDialog):
         self.active=False
         self.from_recording=False
         self.compact=False
-        self.setWindowTitle('OK-SP · 采集地图')
+        self.position_only = position_only
+        self.setWindowTitle('OK-SP · 实时位置地图' if position_only else 'OK-SP · 采集地图')
         self.resize(960,640)
         self.setStyleSheet("""
         QDialog,QWidget#rail{background:#101c26}
@@ -151,12 +153,27 @@ class MaterialMap(QDialog):
         QListWidget::item:selected{background:#1d494d;color:#85f4de}
         QListWidget::item:hover{background:#223a49}
         """)
-        self.map_pack = data = h.pack.load_pack(h.atlas_points.ROOT)
-        self.unit=data.grid.units_per_px/100
-        g=self.ground=h.pack.load_ground(data)
-        self.image=QImage(g.data,g.shape[1],g.shape[0],g.strides[0],QImage.Format_Grayscale8)
-        self.points=_markers(material)
-        self.ports=[(key,data.grid.world_to_map(t['x'],t['y'])) for key,t in h.atlas_points.selectable().items()]
+        if position_only:
+            from src.daily_flow.modules.exploration.resources import (
+                DEFAULT_COORD_VERSION, MapResourceManager, load_resource_ground,
+            )
+            data = MapResourceManager().load_active(expected_coord_version=DEFAULT_COORD_VERSION)
+            if data.manifest.map_id != 'main' or data.grid.units_per_px != 39.0625:
+                raise ValueError('当前地图与大世界定位比例不匹配，请切回内置地图。')
+            g = load_resource_ground(data)
+            self.points, self.ports = [], []
+            self.center = (g.shape[1] / 2, g.shape[0] / 2)
+            self.focus = None
+            self.zoom = .16
+        else:
+            self.map_pack = data = h.pack.load_pack(h.atlas_points.ROOT)
+            g = h.pack.load_ground(data)
+            self.points = _markers(material)
+            self.ports = [(key, data.grid.world_to_map(t['x'], t['y']))
+                          for key, t in h.atlas_points.selectable().items()]
+        self.ground = g
+        self.unit = data.grid.units_per_px / 100
+        self.image = QImage(g.data, g.shape[1], g.shape[0], g.strides[0], QImage.Format_Grayscale8)
         self.pose=None
         self.job=None
         outer=QVBoxLayout(self)
@@ -214,6 +231,15 @@ class MaterialMap(QDialog):
         tip.setWordWrap(True)
         tip.setStyleSheet('background:#1a3541;color:#bfe7ec;border-radius:6px;padding:10px;font-size:13px')
         self.details=(self.sidebar,legend,tip,self.title,clues)
+        if position_only:
+            self.sidebar.hide()
+            clues.hide()
+            self.details = (legend, tip, self.title)
+            title.setText('实时位置地图')
+            self.status.setText('等待游戏画面')
+            legend.setText('▲ 人物与朝向　━ 已走轨迹　·　滚轮缩放，拖动浏览，点击「跟随人物」回到当前位置')
+            tip.setText('只显示位置和轨迹，不含采集点。请保持大世界小地图可见，定位中断时会隐藏箭头。')
+            self.caption = '等待大世界小地图'
         outer.addWidget(tip)
         self.live_timer=QTimer(self)
         self.live_timer.timeout.connect(self.live)
@@ -273,6 +299,10 @@ class MaterialMap(QDialog):
 
     def live(self):
         if not self.isVisible():
+            return
+        if self.position_only:
+            # 录制坐标基于完整采集底图，不能直接投影到裁剪后的定位图。
+            self.show_location()
             return
         material=harvest_overlay.recording_material
         if not material:
@@ -375,7 +405,7 @@ class MaterialMap(QDialog):
                 previous=locator=None
                 trail.clear()
                 self.latest=None
-            if session is not None and harvest_overlay.recording_snapshot():
+            if session is not None and (self.position_only or harvest_overlay.recording_snapshot()):
                 # 录制使用自己的轨迹；不把录制前后两次预览串在一起。
                 locator=None
                 trail.clear()
@@ -418,11 +448,24 @@ class MaterialMap(QDialog):
         self.locate.setEnabled(True)
         if self.pose and self.follow:
             self.list.setCurrentRow(-1)
-            self.focus_on(None,self.pose,reset=False)
+            if self.position_only:
+                if self.focus is None:
+                    self.zoom = 1.
+                self.center = self.pose[:2]
+                self.focus = self.center
+            else:
+                self.focus_on(None,self.pose,reset=False)
         if self.pose:
             text='实时跟随' if self.follow else '浏览地图'
         else:
             text='定位中' if last and monotonic()-last[0]<1.2 else '等待游戏画面'
+        if self.position_only:
+            if harvest_overlay.recording_session is not None:
+                text = '录制中，暂停定位'
+            self.status.setText(text)
+            self.caption = '实时定位' if self.pose else '请保持大世界小地图可见'
+            self.canvas.update()
+            return
         self.status.setText(text+'  ·  '+str(sum(dist(p,self.pose[:2])*self.unit<=self.reach for p in self.points))+' 点' if self.pose else text)
         if waiting:
             self.caption=getattr(harvest_overlay.recording_session,'map_status','等待手动传送')
@@ -620,18 +663,26 @@ class ClueMap(QDialog):
         self.refresh(prefer=key)
 
 
-def open_map(task, material, reach, automatic=False):
+def open_position_map(task):
+    if harvest_overlay.recording_session is not None:
+        QMessageBox.information(QApplication.activeWindow(), '实时位置地图', '请先结束当前录制。')
+        return
+    return open_map(task, '实时位置地图', 80, position_only=True)
+
+
+def open_map(task, material, reach, automatic=False, *, position_only=False):
     parent=QApplication.activeWindow()
     if not material or material=='请选择材料':
         QMessageBox.information(parent,'采集地图','请先选择一种采集材料。')
         return
     try:
         old=harvest_overlay.external_map
-        if old is not None and old.material==material and old.reach==reach:
+        if (old is not None and old.material == material and old.reach == reach
+                and getattr(old, 'position_only', False) == position_only):
             old.showNormal()
             old.raise_()
             return old
-        dialog=MaterialMap(task,material,reach)
+        dialog = MaterialMap(task, material, reach, position_only=position_only)
         if old is not None:
             old.close()
     except (OSError,RuntimeError,KeyError,ValueError,IndexError,StopIteration) as exc:
