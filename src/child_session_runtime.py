@@ -2572,6 +2572,9 @@ def install():
                 dm.set_capture(CHILD_SESSION)
             return child_selected(dm) and getattr(dm, "_ok_switch_failed", False) is not True
 
+        _rdp_hint = ''
+        _rdp_started = None
+
         def start_session(self, ask_password=False):
             from src import child_startup_isolation as isolation
             if getattr(self, '_takeover', None) or getattr(self, '_preparing', False):
@@ -2618,7 +2621,11 @@ def install():
                 return
             self._ok_user_connect = True
             try:
+                self._rdp_hint = ''
+                self._rdp_started = None
                 result = NativeTab.start_session(self, ask_password)
+                if self._starting:
+                    self._rdp_started = time.monotonic()
                 if getattr(self, '_takeover', None) and not self._starting and not self.view.is_connected:
                     self._cancel_takeover()
             except BaseException:
@@ -2644,6 +2651,8 @@ def install():
                 self._check_cancel()
             self.device_manager._ok_child_tab = self  # 连接或启动游戏期间拒绝切换
             result = NativeTab._apply_status(self, status)
+            if self._rdp_hint and not self._starting and not self.view.is_connected:
+                self.info_label.setText(self._rdp_hint)
             if cancelling:
                 return result
             try:
@@ -2671,6 +2680,8 @@ def install():
         def stop_session(self):
             pending = self._takeover and self._starting and not self.view.is_connected
             NativeTab.stop_session(self)
+            if not self._starting:
+                self._rdp_started = None
             if pending and self._takeover and not self._starting:
                 self._cancel_takeover()
 
@@ -2711,6 +2722,8 @@ def install():
             return NativeTab._on_connected(self)
 
         def _on_login_complete(self):
+            self._rdp_started = None
+            self._rdp_hint = ''
             if not self._cancelling:
                 return NativeTab._on_login_complete(self)
 
@@ -2725,6 +2738,10 @@ def install():
 
         def _on_disconnected(self, reason):
             clear_consent(self)
+            started = getattr(self, '_rdp_started', None)
+            self._rdp_started = None
+            failed = (reason not in (0, 1, 2, 3) and (self._starting or started is not None)
+                      and not self._logged_in and not self._cancelling and not self._disposed)
             if getattr(self, '_msix_trial', None) is not None:
                 self._msix_trial.release()
                 return
@@ -2733,6 +2750,13 @@ def install():
                     self._check_cancel()
                 else:
                     self._end_takeover()
+            if failed:
+                from src.child_session_diagnostics import connection_failure
+                self._rdp_hint, handled = connection_failure(reason, self._used_saved_password, started)
+                if handled:
+                    # 3.0.26 按 _starting 推断密码出错。已确认的连接错误只在页面提示，
+                    # 仍交给原生回调释放启动保护、音频并刷新状态。
+                    self._starting = False
             return NativeTab._on_disconnected(self, reason)
 
     def clear_consent(tab):
