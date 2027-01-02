@@ -1512,14 +1512,15 @@ class DriverNoticeTest(LauncherCase):
             '和「开始游戏」同在一页': lambda text, *buttons: [
                 box(box(text, own_label(offscreen=True)), box(self.item('发现新版本', 50020), *buttons))],
             '都直接挂在窗口下': lambda *items: [*items],
-            '都挂在窗口下，「开始游戏」也没了': lambda *items: (
-                self.world.windows[MAIN].tree.children.remove(self.button), [*items])[1],
+            '都挂在窗口下，「开始游戏」也没了': lambda *items: [*items],
             '「前往更新」在另一个弹窗': lambda text, ignore, update: [box(text, ignore), box(update)],
             '文字在另一个弹窗': lambda text, ignore, update: [box(text, update), box(ignore)],
         }
         for name, layout in layouts.items():
             with self.subTest(name):
                 self.notice(text='显卡驱动设置', layout=layout, timeout=20)
+                if '也没了' in name:
+                    self.on_show = lambda: self.world.windows[MAIN].tree.children.remove(self.button)
                 self.assert_not_ignored('已点击「开始游戏」，但没有出现游戏窗口', '但同一个弹窗里没看到')
 
     def test_error_after_the_press_never_clicks_again(self):
