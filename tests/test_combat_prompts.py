@@ -290,7 +290,7 @@ class PackagedTemplateTests(unittest.TestCase):
         with patch.object(combat.fight_icon, 'cleared', new=lambda frame: True):
             self.assertEqual(hotel_fight.RoomPlayer().step(frame, task, hit)['page'], 'unknown')
         self.assertEqual(combat.Player().step(frame, task, hit)['page'], 'unknown')
-        resolution.normalize_frame(frame)
+        resolution.normalize_frame(frame.copy())
         self.assertEqual(hotel_fight.RoomPlayer().step(frame, task, hit)['page'], 'unknown')
 
     def test_prompts_on_blue_and_red_backgrounds_at_full_and_fade_in_scale(self):
