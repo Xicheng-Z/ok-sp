@@ -34,6 +34,28 @@ class Page(TestCase):
         self.task.log_info = Mock()
         self.files = gather_routes.Routes(self.task.route_file)
 
+    def test_missing_map_offers_patrol_without_starting_until_a_spot_is_chosen(self):
+        from src.look.shelf import Road
+        owner = Mock()
+        owner.active.return_value = None
+        tile = NS(owner=owner, task=self.task, switch=Mock())
+        tile.patrol_menu = lambda task: Road.patrol_menu(tile, task)
+        with patch.object(self.task, 'setup_map', side_effect=[False, True, True]) as setup:
+            Road.materials(tile)
+            setup.assert_called_once_with(offer_patrol=True)
+            owner.menu.assert_not_called()
+            owner.active.return_value = object()
+            Road.materials(tile)
+            owner.menu.assert_not_called()
+            owner.active.return_value = None
+            Road.materials(tile)
+        owner.record.assert_not_called()
+        rows = owner.menu.call_args.args[1]
+        starts = self.task.record_starts()
+        self.assertEqual([name for name, _ in rows], list(starts.values()))
+        rows[0][1]()
+        owner.record.assert_called_once_with(self.task, next(iter(starts)))
+
     def test_legacy_names_do_not_rewrite_files_or_selections(self):
         old = f'{SPOTS[1]} 2026-12-27 12:34:56'
         self.files.saved[old] = road(SPOTS[1])

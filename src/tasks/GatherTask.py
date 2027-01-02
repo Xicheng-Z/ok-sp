@@ -424,10 +424,10 @@ class GatherTask(page.RouteActions, CombatTask):
         self.config_description[JSON_PICK] = (
             f'为当前材料勾选本地/社区 JSON 路线（可多选）；当前材料已勾选 {picked} 条。')
 
-    def setup_map(self):
+    def setup_map(self, *, offer_patrol=False):
         from PySide6.QtWidgets import QApplication
         from src.gather_map_setup import open_setup
-        open_setup(QApplication.activeWindow(), self)
+        return open_setup(QApplication.activeWindow(), self, offer_patrol=offer_patrol)
 
     def choose_community_route(self, material, key):
         """只在用户点选后配置该条路线，不启动任务，不改变其他材料的勾选。"""

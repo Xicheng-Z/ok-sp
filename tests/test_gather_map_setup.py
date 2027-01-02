@@ -43,8 +43,8 @@ class SetupTests(unittest.TestCase):
         self.enterContext(patch.object(harvest_overlay, 'external_map', None))
         self.enterContext(patch.object(harvest_overlay, 'recording_session', None))
 
-    def show(self):
-        dialog = setup._dialog(None, self.task)
+    def show(self, **kwargs):
+        dialog = setup._dialog(None, self.task, **kwargs)
         self.addCleanup(dialog.deleteLater)
         self.addCleanup(dialog.hide)
         dialog.show()
@@ -75,6 +75,19 @@ class SetupTests(unittest.TestCase):
         self.assertIn('测试版本', summaries[0])
         self.install.assert_not_called()
 
+    def test_patrol_only_offered_from_materials_after_missing_check(self):
+        dialog = self.show(offer_patrol=True)
+        self.finish(dialog)
+        self.assertFalse(dialog.patrol.isVisible())
+        self.status.side_effect = resources.GatherResourceError('missing', '模拟缺失')
+        dialog.check.click()
+        self.assertFalse(dialog.patrol.isVisible())
+        self.finish(dialog)
+        self.assertTrue(dialog.patrol.isVisible())
+        dialog.patrol.click()
+        self.assertEqual(dialog.result(), 1)
+        self.install.assert_not_called()
+
     def test_first_import_requires_new_consent_and_finishes_off_gui_thread(self):
         main = get_ident()
 
@@ -91,6 +104,7 @@ class SetupTests(unittest.TestCase):
         dialog = self.show()
         self.finish(dialog)
         self.assertIn('尚未安装', dialog.summary.text())
+        self.assertFalse(dialog.patrol.isVisible())
         self.assertFalse(dialog.replace.isVisible())
         dialog.pick.click()
         dialog.apply.click()

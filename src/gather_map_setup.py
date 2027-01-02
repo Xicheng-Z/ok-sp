@@ -42,7 +42,7 @@ def _work(task, source, replace):
         return None, 'unavailable', '无法读取地图资料，请检查文件和访问权限。'
 
 
-def _dialog(parent, task):
+def _dialog(parent, task, *, offer_patrol=False):
     from PySide6.QtCore import Qt, QTimer
     from PySide6.QtWidgets import (
         QCheckBox, QDialog, QFileDialog, QHBoxLayout, QLineEdit, QProgressBar, QVBoxLayout,
@@ -98,6 +98,10 @@ def _dialog(parent, task):
             self.progress.setFixedHeight(5)
             layout.addWidget(self.progress)
             buttons = QHBoxLayout()
+            self.patrol = Button('选择巡逻起点')
+            self.patrol.setAutoDefault(False)
+            self.patrol.clicked.connect(self.accept)
+            buttons.addWidget(self.patrol)
             buttons.addStretch()
             self.dismiss = Button('关闭')
             self.dismiss.clicked.connect(self.reject)
@@ -113,6 +117,7 @@ def _dialog(parent, task):
             idle = self.pending is None
             ready = idle and self.installed is not None
             selected = ready and bool(self.source.text())
+            self.patrol.setVisible(offer_patrol and ready and self.installed is False)
             self.check.setEnabled(idle)
             self.pick.setEnabled(ready)
             self.consent.setEnabled(selected)
@@ -187,7 +192,9 @@ def _dialog(parent, task):
             elif not self.importing and code == 'missing':
                 self.installed = False
                 self.summary.setText('尚未安装地图资料')
-                self.message.setText('录制和使用社区采集路线前，需要先导入一次。')
+                self.message.setText(
+                    '按材料找路和社区路线需要地图。没有资料也可以录制巡逻路线，选定起点后开始录制，按 F10 保存。'
+                    if offer_patrol else '录制和使用社区采集路线前，需要先导入一次。')
             elif code in ('busy', 'unsafe', 'unavailable', 'exists', 'restore'):
                 self.installed = None
                 self.summary.setText('请重新检查地图资料')
@@ -209,8 +216,8 @@ def _dialog(parent, task):
     return Setup()
 
 
-def open_setup(parent, task):
+def open_setup(parent, task, *, offer_patrol=False):
     from PySide6.QtCore import Qt
-    dialog = _dialog(parent, task)
+    dialog = _dialog(parent, task, offer_patrol=offer_patrol)
     dialog.setAttribute(Qt.WA_DeleteOnClose)
-    dialog.exec()
+    return bool(dialog.exec()) and offer_patrol

@@ -469,7 +469,9 @@ class Road(Helper):
         self.owner.desk.close_sheet(True)
         names = self.task.config_type[MATERIAL]['options'][1:]
         if not names:
-            return self.task.setup_map()
+            if self.task.setup_map(offer_patrol=True) and not self.owner.active():
+                self.patrol_menu(self.task)
+            return
 
         def run(name):
             if self.owner.active():
@@ -639,6 +641,10 @@ class Road(Helper):
             field.selectAll()
             field.setFocus()
 
+    def patrol_menu(self, task):
+        self.owner.menu(self.switch, [(name, lambda k=k: self.owner.record(task, k))
+                                      for k, name in task.record_starts().items()])
+
     def act(self):
         self.owner.attempt(self, self.start)
 
@@ -653,8 +659,7 @@ class Road(Helper):
             if self.selected == 'hunt':
                 owner.record(task)
             else:
-                owner.menu(self.switch, [(name, lambda k=k: owner.record(task, k))
-                                         for k, name in task.record_starts().items()])
+                self.patrol_menu(task)
         elif self.selected:
             self.task.run_only(self.areas.get(self.selected, self.selected), desk)
         elif self.key == 'gather':
