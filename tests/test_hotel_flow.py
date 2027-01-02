@@ -50,7 +50,7 @@ class HotelFlowTests(unittest.TestCase):
                  evidence=lambda f, *a: f[1:], on_battle=lambda *a, **kw: None, on_check=lambda now: None,
                  receipt=None, prompt_fn=None, simple=True, card_names=None, auto_simple=True, home_error=None,
                  journal=None, on_input=lambda target: None, executor=None, hwnd=17, pid=21, started=1, match=None, stamp=None,
-                 live_window=None, hotel_deadline=None):
+                 live_window=None, hotel_deadline=None, renew_tier=None):
         """动作里的 'w' 表示走了一趟门。走门和认门都是替身，真的那两份各有自己的测试。"""
         frames = iter(frame for stage in scenes for frame in [stage] * count)
         now = [0]
@@ -230,7 +230,7 @@ class HotelFlowTests(unittest.TestCase):
             patch.object(hotel.fight_icon, 'cleared', new=lambda f: f[0] == 'done'),
             patch.object(hotel.hotel_entry, 'entry_action', side_effect=lambda f, t, hit, level=None:
                          entries.get(f[0]) or plate(f, t, level or wanted)),
-            patch.object(hotel.hotel_entry, 'renew_tier', new=lambda f, t: 'I'),
+            patch.object(hotel.hotel_entry, 'renew_tier', new=renew_tier or (lambda f, t: 'I')),
             patch.object(hotel.hotel_entry, 'lobby_level', side_effect=plate),
             patch.object(hotel.hotel_entry, 'room_start', side_effect=lambda f,*a: f[0]=='start'),
             patch.object(hotel.hotel_entry, 'outside_run', side_effect=lambda f,*a: f[0] in ('home','lobby','tier','register')),
@@ -355,7 +355,7 @@ class HotelFlowTests(unittest.TestCase):
                 self.assertEqual(actions, expected)
                 self.assertEqual(message, said or message)
 
-    def test_settlement_stops_on_first_picture_even_while_walking_or_reentering(self):
+    def test_settlement_stops_after_three_confirm_frames_even_while_walking_or_reentering(self):
         self.addCleanup(INTERRUPTIONS.clear)
         class Box(np.ndarray):
             def __getitem__(self, key):
@@ -369,9 +369,45 @@ class HotelFlowTests(unittest.TestCase):
             with self.subTest(frames=len(before)):
                 INTERRUPTIONS.clear()
                 with self.assertRaisesRegex(RuntimeError, '这是终止结算确认，未提交，请手动处理'):
-                    self.renew(before + [box] + [scene('paid')]*3)
-                self.assertEqual(len(self.taken), len(before)+1)
+                    self.renew(before + [box]*3 + [scene('paid')]*3)
+                self.assertEqual(len(self.taken), len(before)+3)
                 self.assertEqual(INTERRUPTIONS.hard_stop, hotel.hotel_special.MODALS['客房寻珍'])
+
+    def test_settlement_false_positive_recovers_in_flow_and_before_click_without_reclick(self):
+        """单帧或两帧误认「客房寻珍」：主循环、重进、点击前均不硬停且恢复继续，点击前不沿用旧目标也不重复点击。"""
+        self.addCleanup(INTERRUPTIONS.clear)
+        class Box(np.ndarray):
+            def __getitem__(self, key):
+                return scene('box')[key] if key in (0, 1) or key == slice(1, None) else np.asarray(self)[key]
+        self.ocr = lambda **kw: [SimpleNamespace(name='客房寻珍')]
+        box = np.zeros((1080, 1920, 3), np.uint8).view(Box)
+        box[731:796, 970:1300] = 230
+        door = scene('door', (2, 12), 'I')
+
+        for false_frames in (1, 2):
+            with self.subTest(stage='主循环', false_frames=false_frames):
+                INTERRUPTIONS.clear()
+                msg, actions = self.simulate([box]*false_frames + [scene('start', (2, 12), 'I')]*5 + [scene('paid')]*3, count=1)
+                self.assertEqual(msg, '非免费，停止')
+                self.assertEqual(actions, ['f'])
+                self.assertIsNone(INTERRUPTIONS.hard_stop)
+
+            with self.subTest(stage='点击前复核', false_frames=false_frames):
+                INTERRUPTIONS.clear()
+                # 前 3 帧 register 完成三帧核对进入 click_client，before_click 取到 box 后放弃点击，恢复后重新核对再点一次。
+                pages = [scene('register')]*3 + [box]*false_frames + [scene('register')]*5 + [scene('start', (1, 12), 'I')]*5 + [scene('paid')]*3
+                msg, actions = self.simulate(pages, count=1, auto_simple=False)
+                self.assertEqual(msg, '非免费，停止')
+                self.assertEqual(actions.count('hotel_登记入住难度I'), 1)
+                self.assertIsNone(INTERRUPTIONS.hard_stop)
+
+            with self.subTest(stage='走门中途', false_frames=false_frames):
+                INTERRUPTIONS.clear()
+                pages = [door]*4 + [box]*false_frames + [door]*6 + [scene('start', (3, 12), 'I')]*5 + [scene('paid')]*3
+                msg, actions = self.simulate(pages, count=1)
+                self.assertEqual(msg, '非免费，停止')
+                self.assertIn('f', actions)
+                self.assertIsNone(INTERRUPTIONS.hard_stop)
 
     def test_a_level_that_does_not_open_is_said_at_once(self):
         message, actions = self.simulate([scene('lobby')]*900, count=1)
@@ -634,6 +670,53 @@ class HotelFlowTests(unittest.TestCase):
         msg, actions = self.simulate([scene('renew')]*2 + [scene('menu')]*5, count=1)
         self.assertEqual(actions, ['hotel_打开待办事项'])
         self.assertIn('未能回到原来的旅馆页面', msg)
+
+    def test_mode_check_return_tolerates_single_level_or_tier_misread_without_reclick(self):
+        """简化模式归来：单帧层级/难度漏读或错读等待恢复，不重复点击；一直漏读到时限才停；连续确认不符才停。"""
+        for glitch in (None, '摩登时代'):
+            with self.subTest(glitch=glitch):
+                # 第 1 次是离开检查简化模式前记录原层级，第 2 次是回来后第 3 帧复核时单帧漏读/错读。
+                reads = iter(('辉煌岁月', glitch, '辉煌岁月', '辉煌岁月', '辉煌岁月', '辉煌岁月'))
+                def level_of(f, t):
+                    if f[0] == 'renew':
+                        return next(reads, '辉煌岁月')
+                    return None
+                pages = [scene('renew')]*2 + [scene('menu')]*5 + [scene('renew')]*12 + [scene('battle')]*5 + [scene('paid')]*3
+                with patch.object(hotel.hotel_entry, 'page_level', new=level_of):
+                    _, actions = self.simulate(pages, count=1)
+                self.assertEqual(actions.count('hotel_续订客房'), 1)
+                self.assertIn('combat', actions)
+
+        with self.subTest('一直漏读层级到时限才停'):
+            before_check = [True]
+            def missing_after_return(f, t):
+                if f[0] == 'menu':
+                    before_check[0] = False
+                return '辉煌岁月' if before_check[0] and f[0] == 'renew' else None
+            pages = [scene('renew')]*2 + [scene('menu')]*5 + [scene('renew')]*400
+            with patch.object(hotel.hotel_entry, 'page_level', new=missing_after_return):
+                msg, actions = self.simulate(pages, count=1)
+            self.assertEqual(msg, hotel.NO_RETURN)
+            self.assertNotIn('hotel_续订客房', actions)
+            self.assertNotIn('hotel_登记入住难度I', actions)
+            self.assertGreaterEqual(self.ended_at, 30.)
+
+        with self.subTest('续订归来难度单帧错读恢复，连续错读停止'):
+            tiers = iter(('I', 'II', 'I', 'I', 'I', 'I'))
+            def tier_glitch(f, t):
+                return next(tiers, 'I') if f[0] == 'renew' else None
+            pages = [scene('renew')]*2 + [scene('menu')]*5 + [scene('renew')]*12 + [scene('battle')]*5 + [scene('paid')]*3
+            with patch.object(hotel.hotel_entry, 'page_level', new=lambda f, t: '辉煌岁月' if f[0] == 'renew' else None):
+                _, actions = self.simulate(pages, count=1, renew_tier=tier_glitch)
+            self.assertEqual(actions.count('hotel_续订客房'), 1)
+
+            tiers_bad = iter(('I', 'II', 'II', 'II', 'II'))
+            with patch.object(hotel.hotel_entry, 'page_level', new=lambda f, t: '辉煌岁月' if f[0] == 'renew' else None):
+                msg, actions = self.simulate(
+                    [scene('renew')]*2 + [scene('menu')]*5 + [scene('renew')]*10 + [scene('paid')]*3,
+                    count=1, renew_tier=lambda f, t: next(tiers_bad, 'II') if f[0] == 'renew' else None)
+            self.assertEqual(msg, hotel.NO_RETURN)
+            self.assertNotIn('hotel_续订客房', actions)
 
     def test_mode_check_cannot_reach_world(self):
         for error in ('没有退回大世界', '没有认出能退回大世界的画面', '退了几页还没有回到大世界'):

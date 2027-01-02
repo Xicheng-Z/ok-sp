@@ -7,16 +7,17 @@
 from collections import deque
 from functools import lru_cache
 from pathlib import Path
+from time import perf_counter
 from typing import NamedTuple
 
 import cv2
 import numpy as np
 
-from src.daily_flow.reconnect import monotonic
+from src.daily_flow.reconnect import task_clock
 from src.daily_flow.modules.hotel_door import counter
 from src.daily_flow.modules.hotel_gate import Gates
 from src.daily_flow.modules.hotel_walk import GATE, Door, Look
-from src.daily_flow.key_vision import F_TEMPLATE as KEY, f_prompt
+from src.daily_flow.key_vision import F_TEMPLATE as KEY, _f_key, f_prompt, key_inside
 
 ASSETS = Path(__file__).resolve().parents[3]/'assets/templates'
 MARKS = 'sheets/hotel_marks.png'                       # 每行一种标记，字高 48，名字中心在 (132, 140)
@@ -211,16 +212,26 @@ def _person(mark):
     return size > 20 and (540-mark.y)*slant < 25*size-280
 
 
-def _key(frame):
+def _key(frame, *, small=False):
     """粗看有没有 F 键。"""
     gray = cv2.cvtColor(frame[505:585, 925:965, :3], cv2.COLOR_BGR2GRAY)
-    return _match(gray, _picture(KEY)[3:29, 4:30])[0] > .6
+    cap = _picture(KEY)[3:29, 4:30]
+    if small:
+        cap = cv2.resize(cap, None, fx=.9, fy=.9, interpolation=cv2.INTER_CUBIC)
+    return _match(gray, cap)[0] > .6
 
 
-def _mask_prompt_text(white, frame, left, top):
+def small_checkout_key(frame):
+    """末房退房提示也有小一成的 F。只比提示行的键帽内部，沿用通用 F 的分数门槛。"""
+    return (isinstance(frame, np.ndarray) and frame.shape[:2] == (1080, 1920)
+            and _key(frame, small=True)
+            and key_inside(frame, _f_key(), (920, 540, 970, 585), slice(5, 27), slice(6, 28), .9))
+
+
+def _mask_prompt_text(white, frame, left, top, *, checkout=False):
     """Ignore the text beside F, using coordinates relative to this crop."""
     area = white[max(0, 520-top):max(0, 600-top), max(0, 1020-left):max(0, 1340-left)]
-    if area.size and _key(frame):
+    if area.size and (_key(frame) or checkout and _key(frame, small=True)):
         area[:] = 0
 
 
@@ -235,6 +246,18 @@ def _row(kind):
     return SHOP if kind == '补给商店' else KIND.index(kind)
 
 
+def checkout_in_corner(frame):
+    """被左上角进度遮住的退房标记只提示转动视角，不能据此走路或按 F。"""
+    if (not isinstance(frame, np.ndarray) or frame.dtype != np.uint8
+            or frame.shape not in ((1080, 1920, 3), (1080, 1920, 4))):
+        return False
+    row = _row('退房离店')
+    # 名字可能被进度数字完全盖住，另核对同一行模板里的离店箭头。
+    corner = _white(frame[100:345, :330])
+    marks, _ = _search(corner, ((row, HEAD), (row, TAIL), (row, ICON)), SIZES)
+    return any(0 <= m.x < corner.shape[1] and 0 <= m.y < corner.shape[0] for m in marks)
+
+
 class DoorEyes:
     """每次取一张新画面。不带 door 时站着认全部门标；带 door 时只找这一扇，先看它该在的地方。
 
@@ -243,8 +266,10 @@ class DoorEyes:
     shop 说这间是不是补给房，不知道时为 None，看画面判断。
     """
 
-    def __init__(self, capture, task, kind=None, clock=monotonic, ahead=None, shop=None):
-        self.capture, self.task, self.kind, self.clock, self.ahead = capture, task, kind, clock, ahead
+    def __init__(self, capture, task, kind=None, clock=None, ahead=None, shop=None):
+        self.capture, self.task, self.kind, self.ahead = capture, task, kind, ahead
+        # Windows Python 3.12 的 monotonic 可能每 15.6 ms 才变一次，跟踪时两张新帧会落在同一刻。
+        self.clock = task_clock(perf_counter) if clock is None else clock
         self.bottom = TOP if kind else 552  # 远门的名字贴近第 540 行，再留一行小字
         self.count = 0
         self.number = None                  # 开始时左上角的房间号
@@ -280,8 +305,9 @@ class DoorEyes:
         onward = not here and self.ahead is not None and self.ahead(frame)
         if not here and not onward and self.ahead:        # 图没比上时读字：读得出房号，又不是下一间的，就还在这间房
             here = counter(frame, self.task) is not None
+        prompt = self.kind is not None and (_prompt(frame) or self.kind == '退房离店' and small_checkout_key(frame))
         return Look(now, self.count, here or onward, doors, door is None, self._still(frame, now), gates, saw, frame,
-                    prompt=self.kind is not None and _prompt(frame), next=onward, fresh=self.fresh)
+                    prompt=prompt, next=onward, fresh=self.fresh)
 
     def fresh(self):
         """等转完后再取新画面，只核对房号，不找门标。碰到门口的光以后，房号已经是下一间的也行。"""
@@ -306,7 +332,7 @@ class DoorEyes:
             # 大厅里仰着看，远处的名字会落在画面中线以下。和上半部重叠一行字，免得从中间切断。
             start = TOP-60
             lower = _white(frame[start:LOW_BOTTOM])
-            _mask_prompt_text(lower, frame, 0, start)
+            _mask_prompt_text(lower, frame, 0, start, checkout=self.kind == '退房离店')
             marks, scores = _search(_ink(lower) if ink else lower, words, sizes)
             saw = map(max, saw, scores)
             marks = [m._replace(y=m.y+start) for m in marks]

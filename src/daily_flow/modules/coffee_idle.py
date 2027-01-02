@@ -17,7 +17,14 @@ FAST_TAP_SECONDS = .07
 FAST_TAP_INTERVAL = .10
 MAX_LEAVE_CLICKS = 4
 LEAVE_RETRY_SECONDS = .35
+LAST_STAGE_WAIT_SECONDS = 5
+FINISH_RECHECK_MISSES = 5
+FINISH_WAIT_SECONDS = 6.0
 REGEN = 2       # 从领奖前读数到点「跳过」只有几秒，与历练相同，最多容许恢复 2 点
+
+
+class _FinishRecheckMiss(Exception):
+    """收尾无消费按钮悬停复核不符：本次未点击，放弃旧目标重新确认。"""
 
 
 def _same_balance(now, energy, spare):
@@ -47,9 +54,11 @@ def finish(task, native, journal, read_frame, matcher, guard, *, skip_energy=Non
         frame = read_frame()
         return check(frame, task, matcher(frame))
 
-    def stable(check):
+    def stable(check, *, budget=None, deadline=None):
         previous = None
-        for _ in range(24):
+        checks = budget if budget is not None else [24]
+        while checks[0] > 0 and (deadline is None or monotonic() < deadline):
+            checks[0] -= 1
             before = recoveries()
             current = observe(check)
             if before == recoveries() and current and current == previous:
@@ -61,20 +70,32 @@ def finish(task, native, journal, read_frame, matcher, guard, *, skip_energy=Non
         def verify():
             guard()
             if getattr(native, 'point', None) is not None and observe(check) != point:
-                raise RuntimeError('咖啡结算或结束提示已变化，停止点击')
+                raise _FinishRecheckMiss
             guard()
 
         journal.assert_clear()
         native.click_client(action, point, verify)
 
+    def confirm_and_click(action, check):
+        budget, deadline, misses = [24], monotonic() + FINISH_WAIT_SECONDS, 0
+        while misses < FINISH_RECHECK_MISSES and budget[0] > 0 and monotonic() < deadline:
+            point = stable(check, budget=budget, deadline=deadline)
+            if not point:
+                return False
+            try:
+                click(action, check, point)
+                return True
+            except _FinishRecheckMiss:
+                misses += 1
+                task.sleep(.12)
+        return False
+
     if skip_energy is not None:
         def skip(frame, task, hit):
             return skip_point(frame, task, hit, skip_energy, spare=spare)
 
-        point = stable(skip)
-        if not point:
+        if not confirm_and_click('activity_result', skip):
             return '未确认跳过并退出'
-        click('activity_result', skip, point)
         task.info_set('当前操作', '跳过并退出')
 
     def listing(frame, task, hit):
@@ -87,10 +108,21 @@ def finish(task, native, journal, read_frame, matcher, guard, *, skip_energy=Non
                 and first_gift(frame, task, lambda key, *box: hit('coffee_' + key, *box)))
 
     # 首通的关点过「跳过」还有一页奖励，点「退出」才回列表。领完奖的页面也是这两个按钮，不重复点。
-    arrived = stable(lambda *seen: listing(*seen) or skip_energy is not None and gift(*seen))
-    if arrived and arrived is not True:
-        click('activity_result', gift, arrived)
-        arrived = stable(listing)
+    budget, deadline, misses = [24], monotonic() + FINISH_WAIT_SECONDS, 0
+    arrived = None
+    while misses < FINISH_RECHECK_MISSES and budget[0] > 0 and monotonic() < deadline:
+        arrived = stable(lambda *seen: listing(*seen) or skip_energy is not None and gift(*seen),
+                         budget=budget, deadline=deadline)
+        if not arrived or arrived is True:
+            break
+        try:
+            click('activity_result', gift, arrived)
+            arrived = stable(listing)
+            break
+        except _FinishRecheckMiss:
+            arrived = None
+            misses += 1
+            task.sleep(.12)
     if not arrived:
         return '未确认营业列表'
     journal.assert_clear()
@@ -103,10 +135,8 @@ def finish(task, native, journal, read_frame, matcher, guard, *, skip_energy=Non
         if state.get('page') == 'workshop_exit':
             return state['click']
 
-    point = stable(workshop_exit)
-    if not point:
+    if not confirm_and_click('activity_workshop_exit', workshop_exit):
         return '未确认退出提示'
-    click('activity_workshop_exit', workshop_exit, point)
     task.info_set('当前操作', '已点击「退出」')
     return '已点击「退出」'
 
@@ -148,6 +178,12 @@ class IdlePlayer(Player):
         self._next_key_tries = 0
         self._next_key_at = 0.0
         self.leave_clicks = 0
+        self._last_locked_since = None
+
+    def resume_after_pause(self, seconds):
+        super().resume_after_pause(seconds)
+        if self._last_locked_since is not None:
+            self._last_locked_since += seconds
 
     def _delivery(self, frame, task):
         income = _income(frame, task)
@@ -181,6 +217,8 @@ class IdlePlayer(Player):
 
     def after_click(self, state, task):
         page = state.get('page')
+        if page in ('list', 'select', 'campaign_exit'):
+            self._last_locked_since = None
         if page == 'campaign_exit':
             self.failed = True
             self.ending = 'failed'
@@ -256,7 +294,22 @@ class IdlePlayer(Player):
             # 速清只刷固定 20 行程奖励的「理论与实践」，不能沿用列表里别的已选关卡。
             wanted = coffee_business.business(
                 frame, task, lambda key, *args: hit('coffee_' + key, *args), coffee_business.DAILY)
-            if wanted.get('page') in ('list', 'select', 'stuck'):
+            locked_why = '未确认「理论与实践」已解锁'
+            last_locked = (
+                (wanted.get('page') == 'transition' and wanted.get('why') == locked_why)
+                or (wanted.get('page') == 'stuck' and wanted.get('label') == locked_why)
+            )
+            if last_locked:
+                # 父类 super().step() 每次看到列表会重置自身 blocked；独立计时确保淡入等待不被重置，也不因闪烁无限延期。
+                if self._last_locked_since is None:
+                    self._last_locked_since = seen
+                if seen - self._last_locked_since >= LAST_STAGE_WAIT_SECONDS:
+                    state = {'page': 'stuck', 'label': locked_why}
+                else:
+                    state = {'page': 'transition'}
+                page = state['page']
+            elif wanted.get('page') in ('list', 'select', 'stuck'):
+                # 单帧亮起不重置计时，只有真正进入下一步（after_click / 进入制作页）才重置。
                 state = wanted
                 page = state['page']
             elif (wanted.get('page') == 'transition' or page == 'select'
@@ -266,6 +319,7 @@ class IdlePlayer(Player):
         if page in ('unknown', 'transition') and self.cup_step == 'beans':
             self.cup_step = 'transition'
         if page in ('beans', 'extras', 'brew', 'foam'):
+            self._last_locked_since = None
             cards = state.get('cards')
             if self._next_key_page and self._next_key_page[0] != page:
                 self._next_key_page = None
@@ -311,6 +365,7 @@ class IdlePlayer(Player):
         elif page == 'result':
             # 正常结束或结算后重开都由通用流程处理；不要把它算成下一杯。
             self.cup_step = None
+            self._last_locked_since = None
         if page in ('beans', 'extras', 'brew', 'foam', 'result') and page != getattr(self, '_reported_page', None):
             self._reported_page = page
             if callable(getattr(task, 'info_set', None)):

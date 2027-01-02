@@ -111,8 +111,9 @@ def offer(frame, task):
     # 买不起时也写着「可激活」，但价格是红字，按钮是黑底。
     if (frame[911:948, 1641:1708, :3].min(axis=2) > 150).sum() < 20:
         return None
-    for x in (1460, 1680):
-        wing = frame[970:1003, x:x+100, :3]
+    # 右端的金色装饰偏暗，只检查按钮主体。
+    for left, right in ((1460, 1560), (1680, 1740)):
+        wing = frame[970:1003, left:right, :3]
         if (cv2.inRange(wing, (118, 175, 205), (255, 255, 255)) > 0).mean() < .8:
             return None
     stamps, price = balance(frame, task), _number(frame, task, PRICE)

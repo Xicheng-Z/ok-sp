@@ -7,6 +7,8 @@ from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.loading import Loading, loading_percent
 from src.daily_flow.modules import training_goal, training_nav, training_return, training_run
+from src.daily_flow.modules.training_entry import TrainingSkip
+from src.daily_flow.reconnect import monotonic
 from src.daily_flow.window_retry import INTERRUPTIONS
 from src.resolution import supported_size
 
@@ -41,8 +43,11 @@ def _back_in_world(task, native, lease, gateway):
     return False
 
 
+SETTLED_SECONDS = 5.    # 结算后回到历练列表，最多花这么久读清余额
+
+
 def _settled_balance(task, native, lease, gateway, target, last, settings, shared, reserve):
-    """末组结算已核验。只导航至历练列表，不进副本、不补药。"""
+    """末组结算已核验。只导航至历练列表，不进副本、不补药。读不清或对不上返回 None，由调用处放弃追加。"""
     expected = last.energy_before - last.charged
     epoch = training_run.recoveries()
 
@@ -62,16 +67,27 @@ def _settled_balance(task, native, lease, gateway, target, last, settings, share
     def sample():
         return session.sample(leaving=True)
 
-    training_nav.prepare(task, native, lease, gateway.journal, sample, session.guard)
-    previous = None
-    for index in range(6):
+    try:
+        training_nav.prepare(task, native, lease, gateway.journal, sample, session.guard)
+    except TrainingSkip:
+        check()
+        return None
+    until, previous = monotonic()+SETTLED_SECONDS, None
+    for index in range(40):
         if index:
+            if monotonic() >= until:
+                break
             task.sleep(.12)
         view = sample()
         check()
+        if monotonic() >= until:    # 取帧太慢，看到的已经旧了
+            break
         if view.page not in ('prep', 'scroll', 'list'):
-            raise RuntimeError('结算后未确认历练列表，未追加历练')
-        if (view == previous and type(view.energy) is int and view.energy >= 0
+            previous = None         # 单帧没认出来，接着看
+            continue
+        if (previous is not None and (view.page, view.energy, view.energy_cap)
+                == (previous.page, previous.energy, previous.energy_cap)
+                and type(view.energy) is int and view.energy >= 0
                 and view.energy_cap == last.energy_cap
                 and training_run.regenerated(expected, view.energy)):
             last.energy_after = view.energy
@@ -79,7 +95,7 @@ def _settled_balance(task, native, lease, gateway, target, last, settings, share
             task.info_set('历练结算复读', f'{target} 结算后实读 {view.energy}，可用 {usable}')
             return usable
         previous = view
-    raise RuntimeError('结算后精力未读清、上限变化或扣费不符，未追加历练')
+    return None
 
 
 def _first_skip(result, error, page, goal):
@@ -469,7 +485,10 @@ class DailyTrainingAll(_Training):
                     continue
                 previous_remaining = _settled_balance(
                     task, native, lease, gateway, target, last, back_guard, shared, original_reserve)
-                if previous_remaining < 30:
+                if previous_remaining is None:
+                    messages.append('结算后精力没读清或和扣费对不上，没有追加历练')
+                    task.info_set('历练停止', messages[-1])
+                if previous_remaining is None or previous_remaining < 30:
                     if training_return.back(task, native, lease, gateway, target,
                                             keep_menu=False, home_only=False, settings=back_guard) != 'world':
                         return result(ModuleStatus.NOT_RETURNED, '已复读结算余额，未确认回到大世界')

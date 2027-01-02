@@ -284,12 +284,24 @@ class Host:
                 self.log.append(('up', code))
                 self.down.discard(ord(code.upper()))
             return NS(press=press, release=release), key
-        self.window, self.driver = NS(hwnd=HWND, visible_monitors=[]), object.__new__(live.LiveInput)
-        vars(self.driver).update(
-            target=HWND, size=(1920, 1080), point=None, hwnd_window=self.window, check=lambda: None, move=move,
-            capture=NS(get_abs_cords=lambda x, y: desktop.to_screen(HWND, (x, y))), _key_controller=controller,
-            click=lambda **_: self.log.append(('click', self.driver.point)))
-        self.window.visible_monitors.append(self.driver)
+
+        def initialize(driver, capture, window, keep_on_top):
+            # 与 PynputInteraction 一样，只保留绑定，不替 LiveInput 登记。
+            driver.capture, driver.hwnd_window = capture, window
+
+        self.window = NS(hwnd=HWND, top_hwnd=HWND, top_offset_x=0, top_offset_y=0, visible_monitors=[])
+        self.capture = live.WindowsGraphicsCaptureMethod()
+        self.capture.hwnd_window = self.window
+        self.capture.get_abs_cords = lambda x, y: desktop.to_screen(HWND, (x, y))
+        live._selected = live.Window.identify(HWND)
+        live.LOCK = NS(exists=lambda: False)
+        live.integrity = lambda pid: 0
+        live._advanced_enabled = lambda option: False
+        live.PynputInteraction.__init__ = initialize
+        live.LiveInput.check = lambda self: None
+        self.driver = live.LiveInput(self.capture)
+        self.driver.move, self.driver._key_controller = move, controller
+        self.driver.click = lambda **_: self.log.append(('click', self.driver.point))
 
 
 class Child:
@@ -317,6 +329,27 @@ class BusyTests(unittest.TestCase):
 
     def setUp(self):
         self.enterContext(patch.object(rt, '_f10_pressed', return_value=False))
+
+    def test_foreground_driver_handles_visibility_and_cancels_until_destroyed(self):
+        game = Game(hands=Host())
+        self.assertEqual(game.window.visible_monitors, [game.driver])
+        for visible in (False, True):
+            for monitor in game.window.visible_monitors:
+                monitor.on_visible(visible)
+        self.assertIs(mode_prompt._driver(game.task), game.driver)
+        self.assertFalse(game.play(1))
+        self.assertEqual(game.hands.log, ANSWER)
+        game.driver.on_destroy()
+        self.assertEqual(game.window.visible_monitors, [])
+        self.assertIsNone(mode_prompt._driver(game.task))
+
+    def test_failed_construction_leaves_only_the_existing_driver(self):
+        host = Host()
+        driver = type(host.driver)
+        with patch.object(driver, 'check', side_effect=RuntimeError('窗口变化')):
+            with self.assertRaisesRegex(RuntimeError, '窗口变化'):
+                driver(host.capture)
+        self.assertEqual(host.window.visible_monitors, [host.driver])
 
     def test_a_box_during_a_walk_waits_until_the_key_is_up(self):
         """按着 W 走路时每张画面都由走路的判断看。弹窗先原样交给它，松开以后才点「取消」。"""

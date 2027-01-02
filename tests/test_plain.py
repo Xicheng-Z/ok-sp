@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from src.daily_flow import consumption_plan as cp, daily_order, plain
+from src.daily_flow import consumption_plan as cp, daily_order, plain, reward_budget
 from src.daily_flow.contracts import ModuleResult, ModuleStatus
 from src.daily_flow.report import DailyReport
 
@@ -17,6 +17,39 @@ FIRST, SECOND = cp.WEEK_COUNT_KEYS.values()
 
 
 class Choices(unittest.TestCase):
+    def test_training_card_matches_reserve_used_for_available_energy(self):
+        target = cp.TRAIN_TARGETS[0]
+        config = {TRAIN: True, cp.ALLOW: True, cp.TRAIN_ALL_PLAN_KEY: cp.training_all_to_config([target]),
+                  cp.TRAIN_COUNT_PLAN_KEY: cp.training_count_to_config([(target, 120)]),
+                  reward_budget.ENERGY_LIMIT: 180}
+        task = SimpleNamespace(config=config)
+        for mode in (cp.MODE_ALL, cp.MODE_COUNT):
+            for goal in (False, True):
+                for own, enabled, shared, available, prefix in (
+                        (60, False, 90, 60, '保留 60 精力'),
+                        (0, True, 30, 90, '共享预留 30'),
+                        (60, True, 30, 60, '留60，共享预留30'),
+                        (30, True, 60, 60, '留30，共享预留60'),
+                        (240, True, 240, 0, '留240，共享预留240'),
+                        (0, True, 0, 120, ''),
+                        (0, False, 60, 120, '')):
+                    with self.subTest(mode=mode, goal=goal, own=own, enabled=enabled, shared=shared):
+                        config.update({cp.TRAIN_MODE_KEY: mode, cp.GOAL: goal, cp.RESERVE: own,
+                                       reward_budget.ENABLED: enabled, reward_budget.ENERGY_RESERVE: shared})
+                        plan = cp.training_plan(config, energy=120)
+                        self.assertIn(f'可用 {available}。', plan.text)
+                        self.assertEqual(plan.allocations, (('按培养目标' if goal else target, (available + 59) // 60),))
+                        text = plain.summary(task, TRAIN)
+                        if prefix:
+                            self.assertTrue(text.startswith(prefix), text)
+                            self.assertNotIn('全部花完', text)
+                            if mode == cp.MODE_COUNT:
+                                self.assertIn('最多', text)
+                        else:
+                            self.assertNotIn('留', text)
+                        if not enabled:
+                            self.assertNotIn('共享', text)
+
     def test_native_config_can_refuse_a_write(self):
         class RefuseMode(dict):
             def __setitem__(self, key, value):

@@ -16,6 +16,8 @@ from src.windows import _start_game_device
 
 
 class LauncherTask(BaseSPTask):
+    connected_start = None
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = '启动白银之城'
@@ -36,11 +38,13 @@ class LauncherTask(BaseSPTask):
             and hasattr(interaction, 'background_input')
         )
 
-    def _enter(self, *, restarted=False):
+    def _enter(self, *, restarted=False, probe=None):
         # 冷启动时，框架首次调用 on_run 后才会绑定游戏的交互对象。
         interaction = self.executor.interaction
         interaction.on_run()
         kwargs = {'already_running': self.already_running}
+        if probe is not None:
+            kwargs['probe'] = probe
         if restarted:
             kwargs['allow_update_restart'] = False
         if self._wants_background(interaction):
@@ -50,6 +54,10 @@ class LauncherTask(BaseSPTask):
         if not window.is_foreground():
             window.bring_to_front()
         return enter_game(interaction, self, **kwargs)
+
+    def confirm_connected(self, connection):
+        """在与正常登录相同的置前和输入检查之后，只读确认一张新帧。"""
+        return self._enter(probe=connection)
 
     def _task_stopped(self, controller):
         if not self.enabled or self.paused or getattr(self.executor, 'paused', False):
@@ -69,10 +77,14 @@ class LauncherTask(BaseSPTask):
         # 子会话已由 OK 的 start_device 连接，不能再次启动宿主游戏。
         if child_selected(getattr(og, 'device_manager', None)):
             return
+        connection, self.connected_start = self.connected_start, None
         controller = self._app.start_controller
         try:
-            if not _start_game_device(controller, task=self):
+            options = {'connection': connection} if connection is not None else {}
+            if not _start_game_device(controller, task=self, **options):
                 raise TaskDisabledException('游戏启动已取消或超时')
+            if connection is not None and connection.confirmed:
+                return
             result = self._enter()
             if not isinstance(result, UpdateRestart):
                 return

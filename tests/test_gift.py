@@ -965,13 +965,13 @@ class GiveTests(GiveGame, unittest.TestCase):
 
 @unittest.skipIf(np is None, '需要 NumPy 和 OpenCV')
 class GiftModuleTests(unittest.TestCase):
-    def run_module(self, pending=False, effect=None, given=None, refused=None, **config):
+    def run_module(self, pending=False, effect=None, given=None, refused=None, journal=None, **config):
         window = SimpleNamespace(visible_monitors=[])
         native = SimpleNamespace(hwnd_window=window)
         window.visible_monitors.append(native)
         task = SimpleNamespace(config=config, executor=SimpleNamespace(
             interaction=SimpleNamespace(foreground_input=lambda: native)))
-        gateway = SimpleNamespace(journal=Mock(has_pending=lambda: pending, assert_clear=Mock()))
+        gateway = SimpleNamespace(journal=journal or Mock(has_pending=lambda: pending, assert_clear=Mock()))
         with patch.object(gift, 'GiftRun') as cls:
             cls.return_value.given, cls.return_value.bought, cls.return_value.actions = given or {}, {}, len(given or {})
             cls.return_value.refused, cls.return_value.summary.return_value = refused or {}, '已送'
@@ -991,6 +991,20 @@ class GiftModuleTests(unittest.TestCase):
         why = '点了「赠送」后回到大世界，没看到剩余次数'
         result = self.run_module(effect=RuntimeError(why), given={'甲': 1}, pending=True)[0]
         self.assertEqual((result.status, result.note), (ModuleStatus.UNCERTAIN, '每日送礼没看清结果，本轮跳过。'))
+
+    def test_unclear_purchase_is_told_apart_from_unclear_giving(self):
+        """#1015：买东西会花古董币，结论要能提醒；送背包里的不算付费。"""
+        from src.daily_flow.contracts import ActionPlan
+        from src.daily_flow.journal import ActionJournal
+        for action, note in (('gift_buy', '每日送礼购买没看清结果，本轮跳过。'), ('gift_send', '每日送礼没看清结果，本轮跳过。')):
+            with self.subTest(action):
+                journal = ActionJournal().for_module('gift')    # 编排器交给送礼的就是分项回执
+
+                def stop():     # 运行途中写下回执，随后没看清
+                    journal.begin(ActionPlan('gift', action, 'gift_shop', action, '', mutating=True))
+                    raise RuntimeError('停')
+
+                self.assertEqual(self.run_module(effect=stop, journal=journal)[0].note, note)
 
     def test_leave_waits_for_menu_then_world_without_reading_companions(self):
         task = Mock()

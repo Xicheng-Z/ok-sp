@@ -114,6 +114,12 @@ class DoorWait:
         self.pressed = 0.
         self.outside = 0
         self.reenter_room = self.phase = None
+        self.wrong_level = None
+        self.wrong_level_frames = 0
+
+    def clear_level_mismatch(self):
+        self.wrong_level = None
+        self.wrong_level_frames = 0
 
     def walked(self, action):
         # 只读不到房号还不算换房。再见原房号就接着走，读到下一间或开打才算。
@@ -175,6 +181,7 @@ class DoorWait:
         self.reenters += 1
         self.reenter_room = room
         self.phase = 'pause'
+        self.clear_level_mismatch()
         return f'{reason}，准备保留进度并续订重进（第 {self.reenters}/{MAX_ROOM_REENTERS} 次）'
 
     def click(self, now, button, phase):
@@ -208,7 +215,12 @@ class DoorWait:
         elapsed = now-self.last_action
         shown = hotel_entry.page_level(frame, task)
         if shown not in (None, home):
-            return stop(f'保留的是「{home}」的进度，打开的却是「{shown}」，没有续订。')
+            self.wrong_level_frames = self.wrong_level_frames + 1 if shown == self.wrong_level else 1
+            self.wrong_level = shown
+            if self.wrong_level_frames >= 2:
+                return stop(f'保留的是「{home}」的进度，打开的却是「{shown}」，没有续订。')
+            return Decision(.18)
+        self.clear_level_mismatch()
         if self.phase == 'saved':
             renew = hotel_entry.renew_action(frame, task, expected=expected)
             if renew and elapsed >= .6:
@@ -225,6 +237,7 @@ class DoorWait:
                                          or hotel_entry.start_waiting(frame, task, True)
                                          or hotel_special.event_waiting(frame, task)):
                 self.phase = self.reenter_room = None
+                self.clear_level_mismatch()
                 self.run.door_walked = self.run.passed = False
                 self.passes = 0
                 return Decision(.25, status=f'已重新进入 {raw[0]}/{raw[1]}，重新开始寻路', resume=True)

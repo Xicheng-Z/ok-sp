@@ -11,7 +11,7 @@ from src.daily import DONE, UNKNOWN, Item, Observation
 from src.daily_flow.contracts import ModuleResult, ModuleStatus
 from src.daily_flow.daily_catalog import EXTRAS, WEEKLY_FULL
 from src.daily_flow.failure import (GLOBAL_PENDING_ACTION, NO_RECORD_DAILY, PENDING_ACTION, PENDING_KINDS, RETURN_HOME, SETTINGS,
-                                    TOTAL_TIMEOUT, UNCLEAR_ACTION, Failure, Kind, ResultView, note_cause, redact,
+                                    TOTAL_TIMEOUT, UNCLEAR_ACTION, Cause, Failure, Kind, ResultView, note_cause, redact,
                                     safe_note, stop_cause, with_claims)
 from src.daily_flow.journal import classify_block
 from src.daily_flow.reward_result import MISSED_REWARD
@@ -140,17 +140,16 @@ def _unverified_receipts(module: ModuleResult) -> bool:
     return bool(submitted - verified)
 
 
-def _interruption(report: 'DailyReport', title: str) -> tuple[Kind, str] | None:
+def _interruption(report: 'DailyReport', title: str) -> Cause | None:
     """编排器停止整轮时写下的手动停止或窗口打断。只认它自己的固定句式和本项名称。"""
     head = f'「{title}」'
     for note in report.notes:
         if note.startswith(head + '：') and note.endswith('，停止整轮自动输入。'):
-            cause = stop_cause(note[len(head) + 1:-len('，停止整轮自动输入。')])
-            return cause.kind, cause.reason
+            return stop_cause(note[len(head) + 1:-len('，停止整轮自动输入。')])
         if note == head + '多次被窗口遮挡或失焦打断，停止整轮自动输入。':
-            return Kind.FOCUS, '窗口多次被遮挡或不在前台'
+            return Cause(Kind.FOCUS, '窗口多次被遮挡或不在前台')
         if note == head + '被打断后窗口未恢复，停止后续自动输入。':
-            return Kind.FOCUS, '窗口被打断后，在等待时限内没有恢复'
+            return Cause(Kind.FOCUS, '窗口被打断后，在等待时限内没有恢复')
     return None
 
 
@@ -175,12 +174,12 @@ def module_failure(report: 'DailyReport', module: ModuleResult) -> Failure:
         if cause is not None and cause.kind is Kind.TIMEOUT:
             return made(Kind.TIMEOUT, '整轮达到总超时，本项未开始', TOTAL_TIMEOUT)
         return made(Kind.NOT_RUN, display_reason(module), SETTINGS if '设置无效' in note else '')
-    if (stop is not None and stop[0] is Kind.UNCLEAR and status is not ModuleStatus.UNCERTAIN
+    if (stop is not None and stop.kind is Kind.UNCLEAR and status is not ModuleStatus.UNCERTAIN
             and not _unverified_receipts(module) and not classify_block(note).kind):
-        return made(*stop, UNCLEAR_ACTION)
+        return made(stop.kind, stop.reason, stop.action or UNCLEAR_ACTION)
     if status is ModuleStatus.UNCERTAIN:
         if stop is not None:
-            first = first or f'{stop[0].value}：{stop[1]}'
+            first = first or f'{stop.kind.value}：{stop.reason}'
         elif cause is not None:
             first = first or f'{cause.kind.value}：{cause.reason}'
         # 只有模块自己写明已发出时才说「已提交」；记录仍在但无法证明发出时写「提交结果不明」。
@@ -188,14 +187,17 @@ def module_failure(report: 'DailyReport', module: ModuleResult) -> Failure:
             return made(Kind.NOT_SUBMITTED, '没有点击领取，本轮跳过', PENDING_ACTION, first=first, pending=True)
         if '已发出领取，结果未核验' in note or note.startswith('漫游领取后'):
             return made(Kind.SUBMITTED, '领取已发出，未核验到账', first=first, pending=True)
-        return made(Kind.UNCLEAR, '领取结果不明，无法确认是否已发出', first=first, pending=True)
+        # 送礼只有购买会花古董币，送背包里的不算付费。
+        return made(Kind.UNCLEAR, '领取结果不明，无法确认是否已发出', first=first, pending=True,
+                    charged=True if '购买没看清结果' in note else None)
     doubt = (cause.kind is Kind.UNCLEAR if cause else bool(classify_block(note).kind)) or _unverified_receipts(module)
     if doubt:  # 状态说没有留下记录，但回执没有核验或记录异常：不能说没有提交
-        known = stop or (cause and cause.kind is not Kind.UNCLEAR and (cause.kind, cause.reason))
+        known = (stop.kind, stop.reason) if stop is not None else (
+            cause and cause.kind is not Kind.UNCLEAR and (cause.kind, cause.reason))
         return made(Kind.UNCLEAR, '无法确认刚才的操作是否已发出', NO_RECORD_DAILY,
                     first=first or (f'{known[0].value}：{known[1]}' if known else ''), pending=True)
     if stop is not None:
-        return made(stop[0], stop[1])
+        return made(stop.kind, stop.reason, stop.action)
     if cause is not None:
         step = f'{title}（{cause.step}）' if cause.step else title
         action = getattr(module, 'child_suggestion', '') or cause.action
@@ -233,20 +235,20 @@ def _halted(report: 'DailyReport') -> Failure | None:
         stop = _interruption(report, name)
         action, pending = '', item.pending
         if stop is None and f'{name} 未确认返回主界面，停止后续自动模块。' in report.notes:
-            stop, action = (Kind.UNRECOGNIZED, '未确认返回主界面'), RETURN_HOME
+            stop, action = Cause(Kind.UNRECOGNIZED, '未确认返回主界面'), RETURN_HOME
         elif stop is None and f'{name} 结果不明，停止后续自动输入。' in report.notes:
-            stop, pending = (Kind.UNCLEAR, '结果不明'), True
+            stop, pending = Cause(Kind.UNCLEAR, '结果不明'), True
         elif stop is None and f'超过总超时，未开始「{name}」。' in report.notes:
-            stop, action = (Kind.TIMEOUT, '整轮达到总超时'), TOTAL_TIMEOUT
+            stop, action = Cause(Kind.TIMEOUT, '整轮达到总超时'), TOTAL_TIMEOUT
         elif stop is None:
             continue
-        elif stop[0] is Kind.UNRECOGNIZED:
-            action = RETURN_HOME
+        else:
+            action = stop.action or (RETURN_HOME if stop.kind is Kind.UNRECOGNIZED else '')
         if item.quiet or item.kind is Kind.NOT_RUN or item.kind is Kind.PARTIAL:  # 本项自身没有失败，但整轮停在这里
             if item.kind is Kind.NOT_RUN and action == TOTAL_TIMEOUT:
                 return replace(item, kind=Kind.TIMEOUT, reason='整轮达到总超时，本项未开始', action=TOTAL_TIMEOUT)
             said = item.reason if item.kind is Kind.VERIFIED else status_label(module)[1]
-            return replace(item, kind=stop[0], reason=f'{stop[1]}（{said}）', action=action, pending=pending)
+            return replace(item, kind=stop.kind, reason=f'{stop.reason}（{said}）', action=action, pending=pending)
         return item
     return None
 

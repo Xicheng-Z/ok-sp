@@ -1,5 +1,6 @@
 """沿一段已核实的探索轨迹短步跟随（#190）。默认只向已绑定的后台驱动请求方向键。
 
+每步走向哪里由公共导航 world_nav 给出（#878），这里负责取帧、定位、按键和全部停止检查。
 地图像素、角度沿用 route 和 locate。半径、时长和反馈容差是合成测试初值。
 每步先交还全部方向键再取帧。显式校正镜头时可在持观察键期间取帧。到达不表示已交互。
 """
@@ -14,11 +15,16 @@ from src.daily_flow.modules.exploration.geo import angle_diff
 from src.daily_flow.modules.exploration.route import (
     DEFAULT_MAX_STEP_PX, GROUND_FLOOR, MapResourceRef, Route, RouteStop, is_traversable,
 )
+from src.daily_flow.modules.world_nav import ARRIVED, BLOCKED, LOOK, Fix, Nav, Result
 
 # 仅使用 LiveInput.run 支持的方向组合。背向斜线依照当前相对方向选后退或侧移。
 DIRECTIONS = {'w': 0, 'wd': 45, 'd': 90, 's': 180, 'a': -90, 'wa': -45}
 RADIUS = 2.
 MAX_DRIFT = 3.
+# 导航换到下一段前，离那段路不能超过 drift 的一半。取两倍半径，起点偏 RADIUS 以内都能出发。
+# 只用于选方向，偏离超过 MAX_DRIFT 仍立即停下。
+NAV_DRIFT = 2*RADIUS
+LONG_STEP = 3.  # 导航给的步长至少这么多像素才按长步，靠近路边时只短按
 MAX_STEP = 10.
 
 
@@ -106,6 +112,9 @@ def walk_segment(task, native, lease, route, segment_id, tracker, inspect, *,
                 or native.size != (1920, 1080) or tracker.matcher.spec.scale != 1.368
                 or tracker.matcher.spec.rotates is not True):
             raise ValueError('只允许在已标定的后台观察点校正镜头')
+    # 定位时间用 time()，导航跟它走。真正的时限仍由 guard 按 monotonic() 检查。
+    nav = Nav(points[-1].xy, route.resource, RADIUS, time()+timeout, route=[p.xy for p in points],
+              drift=NAV_DRIFT, max_step=MAX_STEP)
     front = _foreground()
     gate = FrameGate()
     executor = task.executor
@@ -226,64 +235,77 @@ def walk_segment(task, native, lease, route, segment_id, tracker, inspect, *,
         if any(dist(f.position, points[0].xy) > RADIUS for f in pair):
             raise RuntimeError('未在已确认的路段起点')
         steps = 0
-        for a, b in zip(points, points[1:]):
-            goal = b.xy
-            stalled = 0
-            last_direction = None
-            while (distance := dist(fix.position, goal)) > RADIUS:
-                if target_seen:
-                    raise RuntimeError('已出现交互提示，不再移动')
-                if steps >= max_steps:
-                    raise RuntimeError('已达探索步数上限')
-                bearing = _bearing(fix.position, goal)
-                relative = bearing - fix.camera_heading
-                key = min(DIRECTIONS, key=lambda k: angle_diff(relative, DIRECTIONS[k]))
-                direction = fix.camera_heading + DIRECTIONS[key]
-                if last_direction is not None and angle_diff(last_direction, direction) >= 135:
-                    raise RuntimeError('同一路标出现往返，已停止探索')
+        index = stalled = 0
+        before = last_direction = pressed = None
+        while True:
+            # 起步和重新锁定后要两张画面对得上。locate 已取到稳定的一对，不再另等。前一张按拍下的时刻算新旧。
+            for f in pair if before is None or fix.epoch != before.epoch else (fix,):
+                step = nav.decide(time() if f is fix else f.stamp,
+                                  Fix(f.stamp, f.position, f.camera_heading, route.resource, f.epoch), pressed=pressed)
+                pressed = None
+            if isinstance(step, Result) and step.status != ARRIVED:
+                raise RuntimeError(f'{"路段受阻" if step.status == BLOCKED else "导航中止"}，已停止探索：{step.reason}')
+            if step == LOOK and nav.index < len(points)-1:
+                raise RuntimeError('导航未能确认位置，已停止探索')
+            if isinstance(step, Result) or step == LOOK:
+                break       # 是否真的到了，由下方双帧终点校验决定
+            if nav.index != index:
+                index, stalled, last_direction = nav.index, 0, None
+            a, goal = points[index-1].xy, points[index].xy
+            distance = dist(fix.position, goal)
+            if target_seen:
+                raise RuntimeError('已出现交互提示，不再移动')
+            if steps >= max_steps:
+                raise RuntimeError('已达探索步数上限')
+            relative = step.heading - fix.camera_heading
+            key = min(DIRECTIONS, key=lambda k: angle_diff(relative, DIRECTIONS[k]))
+            direction = fix.camera_heading + DIRECTIONS[key]
+            if last_direction is not None and angle_diff(last_direction, direction) >= 135:
+                raise RuntimeError('同一路标出现往返，已停止探索')
 
-                def check_step():
-                    guard()
-                    current(fix)
+            def check_step():
+                guard()
+                current(fix)
 
-                check_step()
-                duration = .12 if distance > 6. else .07
-                # 预留短按全程和驱动检查时间。不能等到按下之后才发现这帧快过期了。
-                now = time()
-                if duration > .07 and not tracker.is_current(fix, now + duration + .02):
-                    duration = .07
-                if not tracker.is_current(fix, now + duration + .02):
-                    raise RuntimeError('定位剩余时间不足，未移动')
-                if deadline-monotonic() < duration:
-                    raise RuntimeError('探索剩余时间不足，未移动')
-                # 原驱动 run -> hold_keys 按键前注册独立松键，异常时也先释放。
-                # 持键期间只做非阻塞检查，不在 release_when 取帧或做识别。
-                native.run(tuple(key), duration, check_step, lambda: False)
-                steps += 1
-                before = fix
+            check_step()
+            duration = .12 if distance > 6. and step.distance >= LONG_STEP else .07
+            # 预留短按全程和驱动检查时间。不能等到按下之后才发现这帧快过期了。
+            now = time()
+            if duration > .07 and not tracker.is_current(fix, now + duration + .02):
+                duration = .07
+            if not tracker.is_current(fix, now + duration + .02):
+                raise RuntimeError('定位剩余时间不足，未移动')
+            if deadline-monotonic() < duration:
+                raise RuntimeError('探索剩余时间不足，未移动')
+            # 原驱动 run -> hold_keys 按键前注册独立松键，异常时也先释放。
+            # 持键期间只做非阻塞检查，不在 release_when 取帧或做识别。
+            native.run(tuple(key), duration, check_step, lambda: False)
+            steps += 1
+            pressed = direction, duration
+            before = fix
 
-                def check_motion(observed):
-                    moved = dist(before.position, observed.position)
-                    if moved > MAX_STEP or _deviation(a.xy, goal, observed.position) > MAX_DRIFT:
-                        raise RuntimeError('探索位置跳变或偏离路段')
-                    if angle_diff(before.camera_heading, observed.camera_heading) > 20.:
-                        raise RuntimeError('探索时镜头方向变化过大')
-                    if moved >= 1. and angle_diff(_bearing(before.position, observed.position), direction) > 55.:
-                        raise RuntimeError('实际位移与按键方向不符')
+            def check_motion(observed):
+                moved = dist(before.position, observed.position)
+                if moved > MAX_STEP or _deviation(a, goal, observed.position) > MAX_DRIFT:
+                    raise RuntimeError('探索位置跳变或偏离路段')
+                if angle_diff(before.camera_heading, observed.camera_heading) > 20.:
+                    raise RuntimeError('探索时镜头方向变化过大')
+                if moved >= 1. and angle_diff(_bearing(before.position, observed.position), direction) > 55.:
+                    raise RuntimeError('实际位移与按键方向不符')
 
-                # 教堂北区实测松键后约 0.1 秒仍像原地，随后才显示大部分位移。
-                # 先在松键状态下等惯性减弱，再开始取新帧。等待期间保持接管、失焦与 F10 检查。
-                for _ in range(28):
-                    guard()
-                    sleep(.025)
-                pair, target = locate(check_motion)
-                fix = pair[-1]
-                left = dist(fix.position, goal)
-                stalled = stalled + 1 if distance-left < .5 else 0
-                # 末步可能只前进零点几像素就进圈。先交给下方双帧终点校验，不补走一步。
-                if stalled >= 2 and (b is not points[-1] or left > RADIUS):
-                    raise RuntimeError('连续两步未接近路标，可能受阻')
-                last_direction = direction
+            # 教堂北区实测松键后约 0.1 秒仍像原地，随后才显示大部分位移。
+            # 先在松键状态下等惯性减弱，再开始取新帧。等待期间保持接管、失焦与 F10 检查。
+            for _ in range(28):
+                guard()
+                sleep(.025)
+            pair, target = locate(check_motion)
+            fix = pair[-1]
+            left = dist(fix.position, goal)
+            stalled = stalled + 1 if distance-left < .5 else 0
+            # 末步可能只前进零点几像素就进圈。先交给下方双帧终点校验，不补走一步。
+            if stalled >= 2 and (index < len(points)-1 or left > RADIUS):
+                raise RuntimeError('连续两步未接近路标，可能受阻')
+            last_direction = direction
         guard()
         current(fix)
 

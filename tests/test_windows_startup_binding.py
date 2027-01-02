@@ -97,6 +97,7 @@ class GameDeviceStartTest(unittest.TestCase):
         self.visible = self.enterContext(patch.object(windows, '_visible_game', return_value=self.game))
         self.enterContext(patch.object(windows, '_game_exited', return_value=False))
         self.identify = self.enterContext(patch.object(live.Window, 'identify', return_value=self.target))
+        self.capture_ready = windows._capture_ready
         self.wgc = self.enterContext(patch.object(windows, '_capture_ready', return_value=True))
         self.dispatch = self.enterContext(patch.object(windows.os, 'startfile'))
         self.request = self.enterContext(patch('src.game_start.request_start', return_value='已请求启动'))
@@ -278,6 +279,238 @@ class GameDeviceStartTest(unittest.TestCase):
         self.request.assert_not_called()
         self.dispatch.assert_not_called()
         self.ctrl.check_device_error.assert_called_once_with()
+
+    def connected_start(self, *, background=False):
+        from ok.core.start_controller import StartController
+        from ok.device.capture_methods.windows_graphics import WindowsGraphicsCaptureMethod
+        from src.tasks.BaseSPTask import BaseSPTask
+        from src.tasks.LauncherTask import LauncherTask
+
+        self.order = []
+        self.target = replace(self.target, path='C:/Game/' + GAME_EXE)
+        self.identify.return_value = self.target
+        self.visible.return_value = (*self.game[:3], self.target.path)
+        dm = self.manager
+        window = dm.hwnd_window
+        window.exists = True
+        window.exe_full_path = self.target.path
+        window.capture_target_signature = (42, 42, 1280, 720)
+        window.is_foreground = lambda: 'front' in self.order
+        window.bring_to_front = lambda: self.order.append('front')
+        capture = dm.capture_method = Mock(spec=WindowsGraphicsCaptureMethod, get_frame=dm.capture_method.get_frame)
+        capture.connected.return_value = True
+        self.wgc.side_effect = self.capture_ready
+        capture.capture_hwnd = 42
+        capture.hwnd_window = window
+        capture.capture_target_signature = window.capture_target_signature
+        capture.get_frame_for_probe = Mock(side_effect=lambda timeout: self.order.append('frame') or capture.get_frame())
+        self.driver = Mock(identity=self.target, size=self.target.size, hwnd_window=window)
+        window.visible_monitors = [self.driver]
+        interaction = dm.interaction = Mock(capture=capture, hwnd_window=window)
+        interaction.post_enabled.return_value = False
+        interaction.foreground_input.side_effect = lambda: self.order.append('foreground') or self.driver
+        interaction.background_input.side_effect = lambda: self.order.append('background') or self.driver
+        dm.win_interaction_class = type(interaction)
+        dm._active_capture = lambda: 'WGC'
+        dm.get_preferred_capture = lambda: 'WGC'
+        self.enterContext(patch.object(og, 'exit_event', None, create=True))
+        windows._maybe_auto_connect()
+        ctrl = StartController.__new__(StartController)
+        ctrl.__dict__.update(vars(self.ctrl))
+        ctrl.check_auto_hdr = ctrl._start_gpu_driver_post_processing_check = Mock()
+        ctrl.start_device = Mock(return_value=True)
+        self.enterContext(patch('ok.core.start_controller.communicate'))
+        app = SimpleNamespace(config={'oksp_start_from_ui': True, 'child_session': True}, start_controller=ctrl)
+        self.enterContext(patch('src.windows.install_launcher_closer'))
+        windows.install_game_start(app)
+        executor = Mock(lock=threading.Lock(), exit_event=ctrl.exit_event, paused=False, current_task=None, exclusive_owner=None,
+                        interaction=interaction, method=capture, onetime_task_queue=[])
+        self.enterContext(patch.object(og, 'executor', executor))
+        launcher = LauncherTask(executor, app)
+        selected = BaseSPTask(executor, app)
+        selected.wants_background = lambda: background
+        executor.onetime_tasks = [launcher, selected]
+        executor.get_all_tasks.return_value = executor.onetime_tasks
+        executor.enqueue_onetime_task.side_effect = executor.onetime_task_queue.append
+        self.screen = self.enterContext(patch('src.title_readonly.title_screen', return_value=('game', ())))
+        self.card = self.enterContext(patch('src.monthly_card.MonthlyCard.target', return_value=None))
+        self.update = self.enterContext(patch('src.title_readonly.update_restart_prompt', return_value=None))
+        self.reconnect = self.enterContext(patch('src.daily_flow.reconnect.is_reconnecting', return_value=False))
+        self.loading = self.enterContext(patch('src.startup_resize.resize_page', return_value='other'))
+        self.enterContext(patch('src.game_start._global_install', return_value=True))
+        launcher.main_page = Mock(return_value='reward_home')
+        launcher.sleep = Mock()
+        self.launcher, self.selected, self.controller = launcher, selected, ctrl
+
+    def queue_connected(self):
+        self.launcher._enabled = self.selected._enabled = False
+        self.launcher.executor.onetime_task_queue.clear()
+        self.manager.do_refresh.reset_mock()
+        self.now = 0.
+        self.assertTrue(self.controller.do_start(self.selected))
+        self.assertEqual(self.launcher.executor.onetime_task_queue, [self.launcher, self.selected])
+
+    def test_connected_start_preserves_capture_and_activates_before_confirmation(self):
+        self.connected_start()
+        self.queue_connected()
+        self.manager.do_refresh.assert_not_called()
+        self.launcher.run()
+        self.assertEqual(self.order, ['frame', 'front', 'foreground', 'frame'])
+        self.assertEqual(self.now, 0)
+        self.manager.capture_method.close.assert_not_called()
+        self.launcher.sleep.assert_not_called()
+        self.launcher.main_page.assert_called_once()
+        self.manager.do_refresh.assert_not_called()
+        self.ctrl.check_device_error.assert_called_once()
+
+    def test_connected_background_does_not_activate(self):
+        self.connected_start(background=True)
+        self.queue_connected()
+        self.launcher.run()
+        self.assertEqual(self.order, ['frame', 'background', 'frame'])
+        self.driver.on_destroy.assert_called_once()
+
+    def test_connected_confirmation_is_exclusive_and_stops_on_takeover(self):
+        from ok.task.exceptions import TaskDisabledException
+        from src.daily_flow.window_lease import default_lease_manager
+        from src.daily_flow.window_retry import hard_stop, INTERRUPTIONS
+
+        self.connected_start()
+        self.queue_connected()
+        lease = default_lease_manager()
+
+        def takeover():
+            self.assertTrue(lease.held)
+            raise hard_stop('用户接管')
+
+        self.addCleanup(INTERRUPTIONS.clear)
+        self.driver.check.side_effect = takeover
+        with patch.object(windows, '_log'), self.assertRaises(TaskDisabledException):
+            self.launcher.run()
+        self.assertFalse(lease.held)
+        self.launcher.main_page.assert_not_called()
+        self.launcher.executor.pause.assert_called_once()
+        self.assertFalse(self.selected.enabled)
+
+    def test_connected_only_skips_refresh_on_start_thread(self):
+        self.connected_start()
+        refresh = self.manager.do_refresh
+
+        def concurrent_refresh():
+            other = threading.Thread(target=self.manager.do_refresh, args=(True,))
+            other.start()
+            other.join(2)
+            self.assertFalse(other.is_alive())
+
+        self.controller.check_auto_hdr = concurrent_refresh
+        self.queue_connected()
+        self.assertIs(self.manager.do_refresh, refresh)
+        refresh.assert_called_once_with(True)
+        self.assertIsNotNone(self.launcher.connected_start)
+
+    def test_connected_rejects_changed_or_unavailable_window_before_queue(self):
+        self.connected_start()
+        dm = self.manager
+        for change in (dict(pid=89), dict(started=2.), dict(path='other.exe'), dict(hwnd=43),
+                       dict(size=(1920, 1080)), dict(size=(800, 600))):
+            with self.subTest(change=change), patch.object(live.Window, 'identify', return_value=replace(self.target, **change)):
+                self.queue_connected()
+                dm.do_refresh.assert_called_once_with(True)
+                self.assertIsNone(self.launcher.connected_start)
+        for obj, attr, value in (
+                (live.Window, 'identify', Mock(side_effect=RuntimeError('最小化'))),
+                (windows, '_visible_game', lambda: None),
+                (dm.hwnd_window, 'pos_valid', False),
+                (dm.hwnd_window, 'width', 1920),
+                (dm.hwnd_window, 'exe_full_path', 'other.exe'),
+                (dm.capture_method, 'capture_hwnd', 0),
+                (dm.capture_method, 'capture_hwnd', 43),
+                (dm.capture_method, 'capture_target_signature', tuple([42, 42, 1280, 720])),
+                (dm.capture_method, 'get_frame_for_probe', lambda timeout: None),
+                (dm.capture_method, 'get_frame_for_probe', lambda timeout: np.zeros((50, 80, 3), np.uint8)),
+                (dm.capture_method, '_oksp_binding', None),
+                (dm, '_ok_switch_seq', 1),
+                (dm, 'in_child_session', True),
+                (dm.capture_method, 'connected', lambda: False)):
+            with self.subTest(attr=attr), patch.object(obj, attr, value, create=True):
+                self.queue_connected()
+                dm.do_refresh.assert_called_once_with(True)
+                self.assertIsNone(self.launcher.connected_start)
+        with patch('src.startup_resize.requested_size', return_value=(1920, 1080)):
+            self.queue_connected()
+            dm.do_refresh.assert_called_once_with(True)
+
+    def test_connected_child_session_only_runs_native_child_start(self):
+        self.connected_start()
+        self.manager.child_session_config = {'enabled': True}
+        self.manager._active_capture = lambda: 'ChildSession'
+        self.queue_connected()
+        self.launcher.run()
+        self.manager.do_refresh.assert_called_once_with(True)
+        self.assertFalse(self.controller.start_exe)
+        self.assertEqual(self.order, [])
+        self.visible.assert_not_called()
+
+    def test_connected_unconfirmed_frame_refreshes_and_runs_normal_login(self):
+        from src.launcher import enter_game
+
+        self.connected_start()
+        for detector, result in (
+                (self.screen, ('title', ())), (self.screen, ('unreadable', ())),
+                (self.screen, ('other', ())), (self.screen, ('failed', ())),
+                (self.launcher.main_page, None), (self.card, ('claim', (1, 1))),
+                (self.reconnect, True), (self.update, (1, 1)), (self.loading, 'loading')):
+            with self.subTest(result=result):
+                self.queue_connected()
+                detector.side_effect = [result]
+                with patch('src.tasks.LauncherTask.enter_game') as login:
+                    login.side_effect = lambda *a, **kw: enter_game(*a, **kw) if 'probe' in kw else None
+                    self.launcher.run()
+                    login.assert_called_with(self.manager.interaction, self.launcher, already_running=True)
+                detector.side_effect = None
+                self.manager.do_refresh.assert_called_once_with(True)
+                self.assertGreaterEqual(self.now, .4)
+
+    def test_connected_repeated_probe_cannot_skip_global_waits(self):
+        self.connected_start()
+        frame = self.manager.capture_method.get_frame()
+        self.manager.capture_method.get_frame_for_probe = lambda timeout: frame
+        self.queue_connected()
+        self.launcher.executor._last_frame_time = 0
+
+        def fresh():
+            self.launcher.executor._last_frame_time += 1
+            return frame.copy()
+
+        self.launcher.next_frame = fresh
+        self.launcher.run()
+        self.manager.do_refresh.assert_called_once_with(True)
+        self.assertEqual([c.args for c in self.launcher.sleep.call_args_list], [(.5,), (.5,)])
+
+    def test_connected_capture_changed_in_queue_forces_full_start(self):
+        self.connected_start()
+        self.queue_connected()
+        self.manager.capture_method.capture_target_signature = tuple([42, 42, 1280, 720])
+        with patch('src.tasks.LauncherTask.enter_game') as login:
+            self.launcher.run()
+            login.assert_called_once_with(self.manager.interaction, self.launcher, already_running=True)
+        self.manager.do_refresh.assert_called_once_with(True)
+        self.assertGreaterEqual(self.now, .4)
+
+    def test_connected_short_f10_during_confirmation_stops_queue(self):
+        from ok.task.exceptions import TaskDisabledException
+        self.connected_start()
+        self.queue_connected()
+
+        def tap(*args):
+            self.listener.call_args.kwargs['win32_event_filter'](0x100, SimpleNamespace(vkCode=0x79))
+            return 'reward_home'
+
+        self.launcher.main_page.side_effect = tap
+        with self.assertRaises(TaskDisabledException):
+            self.launcher.run()
+        self.launcher.executor.pause.assert_called_once()
+        self.assertFalse(self.selected.enabled)
 
     def test_same_client_reconnects_after_wgc_gap_and_resize(self):
         self.visible.side_effect = lambda: None if self.now == .75 else self.game

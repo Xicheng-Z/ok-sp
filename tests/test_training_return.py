@@ -101,13 +101,23 @@ class ReturnTests(TestCase):
 
     def test_no_blind_escape_or_repeated_map_input(self):
         for states, expected in (([None]*48, []), ([('map', None)]*53, ['esc']),
-                                 ([('map', None)]*2+[None], [])):
+                                 ([('map', None)]*2+[None]*60, [])):
             self.inputs.clear()
             result = self.run_daily(states)
             self.assertEqual(result.status, ModuleStatus.NOT_RETURNED)
             self.assertEqual(self.inputs, expected)
-            if len(states) == 3:
+            if states[0] and not expected:
                 self.assertIn('最后确认：地图', note_cause(result.note).reason)
+
+    def test_one_bad_frame_or_small_shift_before_the_key_is_read_again(self):
+        menu = [('menu', None)]*2
+        result = self.run_daily([('map', None)]*2+[None]+[('map', None)]*3+menu)
+        self.assertEqual(self.inputs, ['esc'])
+        self.assertTrue(result.returned_menu)
+        self.inputs.clear()
+        result = self.run_daily([('pin', (789, 642)), ('pin', (790, 642)), ('pin', (788, 641))]+menu)
+        self.assertEqual(self.inputs, [('training_cancel', (788, 641))])
+        self.assertTrue(result.returned_menu)
 
     def test_stop_on_stale_frame_focus_or_window_loss(self):
         for problem in ('stale', 'window', 'focus'):

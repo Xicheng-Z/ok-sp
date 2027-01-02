@@ -154,6 +154,9 @@ class StarSessionSamplingTests(unittest.TestCase):
 class StarRewardFlowTests(unittest.TestCase):
     """用替身走完一次自动倍率战后领奖：对中→长按冲刺/连点 F→原有领取提交。"""
     def setUp(self):
+        from src.daily_flow.window_retry import INTERRUPTIONS
+        INTERRUPTIONS.clear()
+        self.addCleanup(INTERRUPTIONS.clear)
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
@@ -293,9 +296,32 @@ class StarRewardFlowTests(unittest.TestCase):
     def test_one_frame_of_drift_is_rechecked_before_any_new_tap(self):
         self._panel_during_walk(2, 1, drift=(1021, 975))
 
-    def _panel_during_walk(self, panel_at, expected_taps, drift=(), delay=0, direct_only=False):
+    def test_panel_still_fading_in_is_read_again_before_choosing(self):
+        """#926：窗口淡入时双倍那行还没认出，先看清再选，不能当成目标变了而停在领奖页。"""
+        half = tr.Scene("single", (1132, 762), 240, detail="未确认双倍消耗60精力")
+        dim = tr.Scene("single", (1132, 762), 240)
+        for fading in ([half], [half, half], [dim, dim, half, half], [tr.Scene(detail="未确认领奖倍率选中状态"), half]):
+            for direct_only in (False, True):
+                with self.subTest(fading=len(fading), direct_only=direct_only):
+                    self.setUp()
+                    self._panel_during_walk(2, 1, fading=fading, direct_only=direct_only)
+
+    def test_slow_panel_is_still_seen_within_the_time_limit(self):
+        """#926 的日志里第 12 帧才认出窗口，正好是原来的最后一帧。"""
+        self._panel_during_walk(2, 1, drift=(1021, 1021), delay=15, ticks=.05)
+
+    def test_panel_that_never_shows_the_double_row_is_not_clicked(self):
+        half = tr.Scene("single", (1132, 762), 240, detail="未确认双倍消耗60精力")
+        self.clicks = []
+        with self.assertRaisesRegex(RuntimeError, "未确认双倍消耗60精力"):
+            self._panel_during_walk(2, 1, fading=[half]*500)
+        self.assertEqual(self.clicks, ["training_enter"])
+        self.assertFalse(self.journal.has_pending())
+
+    def _panel_during_walk(self, panel_at, expected_taps, drift=(), delay=0, direct_only=False, fading=(), ticks=1):
         offsets = iter(drift)
         delayed = iter(['reward_walk'] * delay)
+        faded = iter(fading)
 
         def single():
             return tr.Scene("single", (1132, 762), 240, alternate=(1314, 611))
@@ -305,6 +331,7 @@ class StarRewardFlowTests(unittest.TestCase):
 
         state = [self.first]
         clicks, walks, taps, probes = [], [], [], []
+        self.clicks = clicks
 
         def click(name, point, guard):
             guard()
@@ -365,10 +392,11 @@ class StarRewardFlowTests(unittest.TestCase):
                 page = next(delayed, None)
                 if page:
                     return tr.Scene(page)
+                return next(faded, state[0])
             return state[0]
 
-        ticks = iter(range(1, 10000))
-        with patch.object(time, "monotonic", side_effect=lambda: next(ticks)):
+        clock = iter(range(1, 10000))
+        with patch.object(time, "monotonic", side_effect=lambda: next(clock)*ticks):
             with patch.object(tr.combat, "run_combat", side_effect=combat):
                 message = tr.execute(self.task, native, Mock(), self.journal,
                                      sample, lambda: None, auto_rate=True,
@@ -384,7 +412,7 @@ class StarRewardFlowTests(unittest.TestCase):
         self.assertFalse(self.journal.has_pending())
         logs = " ".join(str(call.args) for call in self.task.info_set.call_args_list)
         if delay:
-            self.assertIn("松键后第 4 帧 single", logs)
+            self.assertIn(f"松键后第 {delay+1} 帧 single", logs)
             self.assertIn("星芒已偏离中线", logs)
         else:
             self.assertIn("提前松开：新帧确认单倍/双倍面板已出现", logs)
@@ -545,6 +573,9 @@ class StarGuidanceAndCapabilityTests(unittest.TestCase):
     """引路/粗中细/停稳复核/超时停手/无平滑能力退化，均走真实 execute+star_reward 分支。"""
 
     def setUp(self):
+        from src.daily_flow.window_retry import INTERRUPTIONS
+        INTERRUPTIONS.clear()
+        self.addCleanup(INTERRUPTIONS.clear)
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
@@ -683,21 +714,347 @@ class StarGuidanceAndCapabilityTests(unittest.TestCase):
             self.assertFalse(result.walks)
             self.assertEqual(result.clicks.count("training_confirm"), 1)
 
-    def test_unknown_or_moving_target_stops_without_blind_step(self):
-        for before in (tr.Scene("unknown"), self._star(908), self._star(1046, 470)):
+    def test_clear_view_unknown_recovers_or_stops_and_moving_target_is_aimed_again(self):
+        """两次越线后的停稳复核：持续认不出停下且不左移/前进/按 F；单帧认不出复看清后作废旧帧继续对准并领奖一次；晃动也继续对准。"""
+        with self.subTest(case='persistent_unknown'):
             record = {}
-            with self.assertRaisesRegex(RuntimeError, "位置不稳定"):
-                self._crossings(self._star(960), record, before_left=before)
+            with self.assertRaisesRegex(RuntimeError, "未确认领奖场景"):
+                self._crossings(self._star(960), record, before_left=tr.Scene("unknown"))
             self.assertNotIn("sidesteps", record)
             self.assertEqual(record["clicks"], ["training_enter"])
             self.assertFalse(record["walks"] or record["taps"])
 
+        with self.subTest(case='single_unknown_recovers_and_discards_old_frames'):
+            state = {"current": None, "settle": [], "after_left": self._star(960)}
+            record, sweeps = {}, []
+            # 两次越线落到 987（±48px 内），停稳复核第 2 帧认不出，复看连续两帧看清 987 后必须作废旧帧，
+            # 不能直接前进，回到对准流程再转到 960 后前进并领奖一次。
+            plan = [
+                (845, [self._star(829)]),
+                (980, [self._star(987), tr.Scene("unknown"), self._star(987), self._star(987)]),
+                (960, [self._star(960)] * 4),
+            ]
+
+            def sweep(direction, guard, observe, **kw):
+                guard()
+                sweeps.append(direction)
+                x, settles = plan.pop(0)
+                state["current"] = self._star(x)
+                seen = observe()
+                self.assertIsNotNone(seen)
+                state["settle"].extend(settles)
+                return seen
+
+            result = self._flow(reward_world=self._star(1120), state=state, sweep=sweep,
+                                sweeps=sweeps, record=record)
+            self.assertEqual(plan, [])
+            self.assertEqual(len(sweeps), 3)  # 复看清后重新对准，没有拿旧帧直接前进
+            self.assertNotIn("sidesteps", record)
+            self.assertEqual(len(result.walks), 1)
+            self.assertEqual(result.clicks.count("training_confirm"), 1)
+
+        for before in (self._star(1090), self._star(1046, 470)):
+            with self.subTest(before=before.reward_star):
+                record = {}     # 晃一下不停整轮，也不左移；重新对准后才前进一次
+                result = self._crossings(self._star(960), record, before_left=before)
+                self.assertNotIn("sidesteps", record)
+                self.assertEqual(len(result.walks), 1)
+                self.assertEqual(result.clicks.count("training_confirm"), 1)
+
     def test_no_blind_walk_if_target_is_lost_after_sidestep(self):
+        """左移后若一直没看到星芒：先复读 3 次再回到搜索，绝不盲目冲刺或按 F，直到总时限停止。"""
+        from src.daily_flow.window_retry import INTERRUPTIONS
+        self.addCleanup(INTERRUPTIONS.clear)
+        missing = tr.Scene("reward_world", reward_star_checked=True, energy=240)
+        state = {"current": None, "settle": [], "after_left": missing}
         record = {}
-        with self.assertRaisesRegex(RuntimeError, "位置不稳定"):
-            self._crossings(tr.Scene("reward_world", reward_star_checked=True), record)
+        sweeps = []
+        trajectory = iter(((845, 829), (1031, 1046)))
+
+        def sweep(direction, guard, observe, *, max_seconds=10.0, speed=None):
+            guard()
+            sweeps.append((direction, max_seconds, speed))
+            step = next(trajectory, None)
+            if step is not None:
+                x, steady = step
+                state["current"] = self._star(x)
+                observed = observe()
+                self.assertIsNotNone(observed)
+                state["settle"].append(self._star(steady))
+                return observed
+            state["current"] = missing
+            self.assertIsNone(observe())
+            return None
+
+        ticks = iter(range(1, 10000))
+        with patch.object(time, "monotonic", side_effect=lambda: next(ticks)):
+            with self.assertRaisesRegex(RuntimeError, "已连续寻找 120 秒仍未观察到蓝白星芒"):
+                self._flow(reward_world=self._star(1120), state=state, sweep=sweep,
+                           sweeps=sweeps, record=record)
         self.assertEqual(record['sidesteps'], [('a',)])
+        # 左移后复读 3 次仍未见星芒，退回 15 秒平滑搜索段而非立刻 hard_stop。
+        self.assertTrue(any(sec == 15.0 and spd is None for _, sec, spd in sweeps))
         self.assertFalse(record['walks'] or record['taps'])
+        self.assertFalse(self.journal.has_pending())
+        logs = " ".join(str(call.args) for call in self.task.info_set.call_args_list)
+        self.assertIn("左移后复读 3/3", logs)
+        self.assertIn("回到现有搜索", logs)
+
+    def test_last_settle_frame_after_the_deadline_never_sprints(self):
+        """连续越过中线后停稳复核，最后一张到手时已过总时限：不冲刺、不按 F。"""
+        state, record, sweeps = {"current": None, "settle": []}, {}, []
+        missing = tr.Scene("reward_walk", reward_star_checked=True, energy=240)
+
+        def star(x):
+            return tr.Scene("reward_walk" if abs(x - 960) <= 180 else "reward_right_small",
+                            reward_star=(x, 400), reward_star_checked=True, energy=240)
+
+        # 和下面玩家日志的走法相同，只有最后三张复核用掉了剩下的时间。
+        plan = [(913, [star(869)]), (971, [missing]*3), (922, [star(1162)]), (965, [star(934)]),
+                (1026, [star(1059)]), (960, [star(930), star(932), star(933)])]
+        settling = []
+
+        def sweep(direction, guard, observe, *, max_seconds=10.0, speed=None):
+            guard()
+            x, settle_frames = plan.pop(0)
+            sweeps.append(direction)
+            state["current"] = star(x)
+            seen = observe()
+            state["settle"].extend(settle_frames)
+            settling.extend(settle_frames if not plan else ())
+            return seen
+
+        def clock():
+            return 120.1 if settling and not state["settle"] else 0.
+
+        with patch.object(time, "monotonic", side_effect=clock), \
+                self.assertRaisesRegex(RuntimeError, "超过 120 秒仍未对准"):
+            self._flow(reward_world=star(1079), state=state, sweep=sweep, sweeps=sweeps, record=record)
+        self.assertEqual(plan, [])
+        self.assertFalse(record["walks"] or record["taps"])
+        self.assertFalse(self.journal.has_pending())
+
+    def test_log_replay_near_center_after_two_crossings_advances_without_sidestep(self):
+        """重放玩家日志 x = 1079->869->(丢失)->1162->934->1059->930->933：直接前进，不左移、不停整轮。"""
+        from src.daily_flow.window_retry import INTERRUPTIONS
+        self.addCleanup(INTERRUPTIONS.clear)
+        missing = tr.Scene("reward_walk", reward_star_checked=True, energy=240)
+
+        def scene_at(x):
+            # 与 training_reward_vision.marker_direction 一致：|dx|<=180 为 reward_walk，1162(+202) 为 reward_right_small。
+            page = "reward_walk" if abs(x - 960) <= 180 else "reward_right_small"
+            return tr.Scene(page, reward_star=(x, 400), reward_star_checked=True, energy=240)
+
+        state = {"current": None, "settle": []}
+        record = {}
+        sweeps = []
+        # 对应 ok-sp-log-star.txt 的 5 次对中转向与 1 次丢标回找。
+        plan = [
+            ("aim", 913, [scene_at(869)]),
+            ("aim", 971, [missing, missing, missing]),
+            ("guide", 922, [scene_at(1162)]),
+            ("aim", 965, [scene_at(934)]),
+            ("aim", 1026, [scene_at(1059)]),
+            # 第 5 次对中停稳在 930，连续 3 帧复核 930 -> 932 -> 933（均在 ±48px 内）。
+            ("aim", 960, [scene_at(930), scene_at(932), scene_at(933)]),
+        ]
+
+        def sweep(direction, guard, observe, *, max_seconds=10.0, speed=None):
+            guard()
+            self.assertTrue(plan)
+            kind, x, settle_frames = plan.pop(0)
+            sweeps.append((kind, direction, max_seconds, speed))
+            if kind == "guide":
+                self.assertEqual(max_seconds, 15.0)
+                self.assertIsNone(speed)
+            else:
+                self.assertEqual(max_seconds, tr.AIM_FINE_SECONDS)
+            state["current"] = scene_at(x)
+            seen = observe()
+            self.assertIsNotNone(seen)
+            state["settle"].extend(settle_frames)
+            return seen
+
+        result = self._flow(reward_world=scene_at(1079), state=state, sweep=sweep,
+                            sweeps=sweeps, record=record)
+        self.assertEqual(plan, [])
+        self.assertNotIn("sidesteps", record)
+        self.assertIsNone(INTERRUPTIONS.hard_stop)
+        self.assertEqual(len(result.walks), 1)
+        self.assertEqual(result.clicks.count("training_confirm"), 1)
+        self.assertIn("已显示双倍奖励", result.message)
+        logs = " ".join(str(call.args) for call in self.task.info_set.call_args_list)
+        self.assertIn("直接前进，不再左移", logs)
+
+    def test_ordinary_centering_keeps_24px_tolerance_without_two_crossings(self):
+        """未连续越过中线 2 次时，x=933（dx=-27）不会直接前进，仍按 ±24px 普通对中。"""
+        state = {"current": None, "settle": []}
+        sweeps = []
+
+        def sweep(direction, guard, observe, *, max_seconds=10.0, speed=None):
+            guard()
+            sweeps.append(direction)
+            state["current"] = self._star(958)
+            seen = observe()
+            self.assertIsNotNone(seen)
+            state["settle"].append(self._star(958))
+            return seen
+
+        result = self._flow(reward_world=self._star(933), state=state, sweep=sweep, sweeps=sweeps)
+        self.assertEqual(sweeps, ["left"])
+        self.assertEqual(len(result.walks), 1)
+
+    def test_sidestep_reread_recovers_after_1_to_3_missing_frames(self):
+        """左移后 1～3 帧没看到星芒再出现，不报错也不回搜索，继续对中并完成领奖。"""
+        missing = tr.Scene("reward_walk", reward_star_checked=True, energy=240)
+        for missing_count in (1, 2, 3):
+            with self.subTest(missing_frames=missing_count):
+                state = {"current": None, "settle": [], "after_left": missing}
+                record = {}
+                sweeps = []
+                trajectory = iter(((845, 829), (1031, 1046), (955, 958)))
+
+                def sweep(direction, guard, observe, *, max_seconds=10.0, speed=None):
+                    guard()
+                    sweeps.append((direction, max_seconds, speed))
+                    x, steady = next(trajectory)
+                    state["current"] = self._star(x)
+                    observed = observe()
+                    self.assertIsNotNone(observed)
+                    state["settle"].append(self._star(steady))
+                    if steady == 1046:
+                        # 2 帧停稳确认 (1046) + 左移后 (missing_count - 1) 帧额外丢星 + 重现 (1074)。
+                        # 首帧丢星由 after_left 提供。
+                        state["settle"].extend(
+                            [self._star(1046), self._star(1046)]
+                            + [missing] * (missing_count - 1)
+                            + [self._star(1074)]
+                        )
+                    return observed
+
+                result = self._flow(reward_world=self._star(1120), state=state, sweep=sweep,
+                                    sweeps=sweeps, record=record)
+                self.assertEqual(record["sidesteps"], [("a",)])
+                self.assertFalse(any(sec == 15.0 for _, sec, _ in sweeps))
+                self.assertEqual(len(result.walks), 1)
+                self.assertEqual(result.clicks.count("training_confirm"), 1)
+
+    def test_sidestep_persistent_loss_falls_back_to_search_and_recovers(self):
+        """左移后复读 3 次仍没看到，回到现有搜索找回星芒后继续对中领奖，不立刻停整轮。"""
+        from src.daily_flow.window_retry import INTERRUPTIONS
+        self.addCleanup(INTERRUPTIONS.clear)
+        missing = tr.Scene("reward_walk", reward_star_checked=True, energy=240)
+        state = {"current": None, "settle": [], "after_left": missing}
+        record = {}
+        sweeps = []
+        plan = [
+            ("aim", 845, [self._star(829)]),
+            ("aim", 1031, [self._star(1046)]),
+            ("guide", 1074, [self._star(1074)]),
+            ("aim", 955, [self._star(958)]),
+        ]
+
+        def sweep(direction, guard, observe, *, max_seconds=10.0, speed=None):
+            guard()
+            kind, x, settle_frames = plan.pop(0)
+            sweeps.append((kind, direction, max_seconds, speed))
+            if kind == "guide":
+                self.assertEqual(max_seconds, 15.0)
+                self.assertIsNone(speed)
+            state["current"] = self._star(x)
+            observed = observe()
+            self.assertIsNotNone(observed)
+            state["settle"].extend(settle_frames)
+            return observed
+
+        result = self._flow(reward_world=self._star(1120), state=state, sweep=sweep,
+                            sweeps=sweeps, record=record)
+        self.assertEqual(plan, [])
+        self.assertEqual(record["sidesteps"], [("a",)])
+        self.assertIsNone(INTERRUPTIONS.hard_stop)
+        self.assertEqual(len(result.walks), 1)
+        self.assertEqual(result.clicks.count("training_confirm"), 1)
+
+    def test_sidestep_unknown_frame_recovers_without_extra_sidestep_or_stops(self):
+        """左移后复核/复读遇认不出画面：持续认不出停下且不前进/按 F；单帧认不出复看清后继续对准领奖一次且不再次左移。"""
+        from src.daily_flow.window_retry import INTERRUPTIONS
+        self.addCleanup(INTERRUPTIONS.clear)
+        with self.subTest(case='persistent_unknown'):
+            INTERRUPTIONS.clear()
+            record = {}
+            with self.assertRaisesRegex(RuntimeError, "未确认领奖场景"):
+                self._crossings(tr.Scene("unknown", reward_star_checked=True), record)
+            self.assertEqual(record["sidesteps"], [("a",)])
+            self.assertEqual(INTERRUPTIONS.hard_stop, "对中复核未确认领奖场景，未前进或按 F")
+            self.assertFalse(record["walks"] or record["taps"])
+
+        with self.subTest(case='single_unknown_recovers_without_second_sidestep'):
+            INTERRUPTIONS.clear()
+            unknown = tr.Scene("unknown", reward_star_checked=True)
+            state = {"current": None, "settle": [], "after_left": unknown}
+            record = {}
+            # 前两次越线触发左移；左移后首帧认不出，复看连续两帧看清 1074；后续再越线两次也不得再次左移，最终对准并领奖一次。
+            plan = [
+                (845, [self._star(829)]),
+                (1031, [self._star(1046), self._star(1046), self._star(1046),
+                        unknown, self._star(1074), self._star(1074)]),
+                (857, [self._star(850)]),
+                (1031, [self._star(1046)]),
+                (960, [self._star(960)] * 4),
+            ]
+
+            def sweep(direction, guard, observe, **kw):
+                guard()
+                x, settles = plan.pop(0)
+                state["current"] = self._star(x)
+                seen = observe()
+                self.assertIsNotNone(seen)
+                state["settle"].extend(settles)
+                return seen
+
+            result = self._flow(reward_world=self._star(1120), state=state, sweep=sweep, record=record)
+            self.assertEqual(plan, [])
+            self.assertEqual(record["sidesteps"], [("a",)])
+            self.assertIsNone(INTERRUPTIONS.hard_stop)
+            self.assertEqual(len(result.walks), 1)
+            self.assertEqual(result.clicks.count("training_confirm"), 1)
+
+    def test_search_and_centering_share_one_deadline_without_renewal(self):
+        """搜索与对中共用同一个 STAR_SECONDS 总截止时间（默认 120 秒，本用例缩为 60 秒验证），来回切换（含左移丢星回搜索）不会续期。"""
+        now = [0.0]
+        missing = tr.Scene("reward_world", reward_star_checked=True, energy=240)
+        state = {"current": None, "settle": [], "after_left": missing}
+        record = {}
+        sweeps = []
+        # 0s 起步：先搜索 25s 找到 -> 2 次越线耗时 15s (40s) -> 左移丢星回搜索 12s (52s) ->
+        # 再找到对中 10s (62s >= 60s) -> 立刻停手，而不是从 40s 或 52s 重新给 60s。
+        plan = [
+            ("guide", 25.0, 1120, [self._star(1120)]),
+            ("aim", 7.5, 845, [self._star(829)]),
+            ("aim", 7.5, 1031, [self._star(1046)]),
+            ("guide", 12.0, 1120, [self._star(1120)]),
+            ("aim", 10.0, 1050, [self._star(1050)]),
+        ]
+
+        def sweep(direction, guard, observe, *, max_seconds=10.0, speed=None):
+            guard()
+            kind, elapsed, x, settle_frames = plan.pop(0)
+            sweeps.append((kind, now[0]))
+            now[0] += elapsed
+            state["current"] = self._star(x)
+            observed = observe()
+            state["settle"].extend(settle_frames)
+            return observed
+
+        with patch.object(time, "monotonic", side_effect=lambda: now[0]), patch.object(tr, "STAR_SECONDS", 60.):
+            with self.assertRaisesRegex(RuntimeError, "超过 60 秒仍未对准"):
+                self._flow(reward_world=missing, state=state, sweep=sweep,
+                           sweeps=sweeps, record=record)
+        self.assertEqual(plan, [])
+        self.assertEqual(record["sidesteps"], [("a",)])
+        # 最后一次转向在 t=52 发起，t=62 触达最初 t=0 设下的 60s 总限即停，绝不续期到 112s。
+        self.assertLess(now[0], 65.0)
+        self.assertFalse(record["walks"] or record["taps"])
         self.assertFalse(self.journal.has_pending())
 
     def test_short_physical_movement_is_retained_but_synthetic_input_is_ignored(self):
@@ -774,8 +1131,9 @@ class StarGuidanceAndCapabilityTests(unittest.TestCase):
     def test_one_blurred_frame_stops_turning_then_goes_on_when_clear(self):
         unknown = tr.Scene('unknown', reward_star_checked=True)
         unchecked = tr.Scene('reward_world')
+        battle = tr.Scene('battle')     # 误认成别的画面一帧，也先停转再看
         for aiming in (False, True):
-            for blurs in ([unknown], [unchecked], [unknown, unknown], [unknown] * 3):
+            for blurs in ([unknown], [unchecked], [battle], [unknown, unknown], [unknown] * 3):
                 with self.subTest(aiming=aiming, blurs=len(blurs)):
                     self.setUp()
                     result = self._blurred_search(blurs, aiming=aiming, clear_after=3)
@@ -855,6 +1213,107 @@ class StarGuidanceAndCapabilityTests(unittest.TestCase):
             self._blurred_search([unknown], clear_after=50, record=record)
         self.assertFalse(record['walks'] or record['taps'])
 
+    def test_look_again_stops_at_120s_total_deadline_without_renewal(self):
+        """停转复看期间到达 120 秒总时限立即停下，且复看成功后也不续期。"""
+        unknown = tr.Scene('unknown', reward_star_checked=True)
+        edge = tr.Scene('reward_left_edge', reward_star_checked=True, energy=240)
+        for aiming, pattern in ((False, '已连续寻找 120 秒'), (True, '超过 120 秒仍未对准')):
+            with self.subTest(phase='during_look_again', aiming=aiming):
+                self.setUp()
+                now = [0.0]
+                self.task.sleep = lambda seconds: now.__setitem__(0, now[0] + seconds)
+                start = self._star(1200) if aiming else edge
+                state, sweeps, record = {'current': None, 'settle': []}, [], {}
+
+                def sweep(direction, guard, observe, **kw):
+                    guard()
+                    self.assertFalse(sweeps, '停转复看已到 120 秒总时限，不应再次转向')
+                    sweeps.append(direction)
+                    start_t = now[0]
+                    now[0] = start_t + 119.2
+                    state['current'] = unknown
+                    seen = observe()
+                    self.assertIs(seen, unknown)
+                    # 队列后面放了清晰帧，但停稳 0.5s + 复看第 2 次即达 120.0s，必须按总时限停下。
+                    state['settle'].extend([unknown] * 3 + [start] * 2)
+                    return seen
+
+                with patch.object(time, 'monotonic', side_effect=lambda: now[0]):
+                    with self.assertRaisesRegex(RuntimeError, pattern):
+                        self._flow(reward_world=start, state=state, sweep=sweep, sweeps=sweeps,
+                                   record=record, prepare=Mock(side_effect=AssertionError('不应回传')))
+                self.assertEqual(len(sweeps), 1)
+                self.assertGreaterEqual(now[0], 120.0)
+                self.assertLess(now[0], 121.0)
+                self.assertEqual(len(state['settle']), 4)  # 最多只读了第 1 帧，到达总时限后立即停下，不读后续清晰帧
+                self.assertEqual(record['clicks'], ['training_enter'])
+                self.assertFalse(record['walks'] or record['taps'])
+                self.assertFalse(self.journal.has_pending())
+
+        with self.subTest(phase='after_look_again_no_renewal'):
+            self.setUp()
+            now = [0.0]
+            self.task.sleep = lambda seconds: now.__setitem__(0, now[0] + seconds)
+            state, sweeps, record = {'current': None, 'settle': []}, [], {}
+
+            def sweep(direction, guard, observe, **kw):
+                guard()
+                sweeps.append((direction, now[0]))
+                if len(sweeps) == 1:
+                    now[0] += 100.0
+                    state['current'] = unknown
+                    seen = observe()
+                    self.assertIs(seen, unknown)
+                    state['settle'].extend([self._star(1100)] * 2)
+                    return seen
+                now[0] += 20.0
+                state['current'] = self._star(1050)
+                return observe()
+
+            with patch.object(time, 'monotonic', side_effect=lambda: now[0]):
+                with self.assertRaisesRegex(RuntimeError, '超过 120 秒仍未对准'):
+                    self._flow(reward_world=self._star(1200), state=state, sweep=sweep,
+                               sweeps=sweeps, record=record,
+                               prepare=Mock(side_effect=AssertionError('不应回传')))
+            self.assertEqual(len(sweeps), 2)
+            self.assertLess(now[0], 125.0)
+            self.assertEqual(record['clicks'], ['training_enter'])
+            self.assertFalse(record['walks'] or record['taps'])
+            self.assertFalse(self.journal.has_pending())
+
+    def test_aiming_one_unreadable_frame_recovers_after_look_again_and_claims_reward(self):
+        """对准途中一帧认不出时先停转、不前进不按 F；原地复看清楚后继续对准并完成领奖。"""
+        unknown = tr.Scene('unknown', reward_star_checked=True)
+        state, sweeps, record = {'current': None, 'settle': []}, [], {}
+
+        def sweep(direction, guard, observe, *, max_seconds=10.0, speed=None):
+            guard()
+            sweeps.append((direction, speed))
+            if len(sweeps) == 1:
+                state['current'] = self._star(1240)
+                self.assertIsNone(observe())
+                state['current'] = unknown
+                seen = observe()
+                self.assertIs(seen, unknown, '对准途中画面认不出时必须先停转')
+                state['settle'].extend([tr.Scene('unknown'), self._star(1100), self._star(1100)])
+                return seen
+            self.assertFalse(record['walks'] or record['taps'], '复看清楚并重新对中前不得前进或按 F')
+            state['current'] = self._star(970)
+            seen = observe()
+            self.assertIsNotNone(seen)
+            state['settle'].extend([self._star(960)] * 4)
+            return seen
+
+        result = self._flow(reward_world=self._star(1300), state=state, sweep=sweep,
+                            sweeps=sweeps, record=record,
+                            prepare=Mock(side_effect=AssertionError('不应回传')))
+        self.assertIn('已显示双倍奖励', result.message)
+        self.assertEqual(sweeps, [('right', tr.AIM_COARSE_SPEED), ('right', tr.AIM_MID_SPEED)])
+        self.assertEqual(len(result.walks), 1)
+        self.assertEqual(result.clicks.count('training_confirm'), 1)
+        logs = ' '.join(str(call.args) for call in self.task.info_set.call_args_list)
+        self.assertIn('停转后已看清', logs)
+
     def test_physical_mouse_motion_stops_star_navigation(self):
         from contextlib import nullcontext
         from src.daily_flow.player_input import PlayerInput
@@ -870,27 +1329,56 @@ class StarGuidanceAndCapabilityTests(unittest.TestCase):
             self._crossings(self._star(960), record, watch=lambda: nullcontext(player))
         self.assertFalse(record['walks'] or record['taps'] or record.get('sidesteps'))
 
-    def test_centered_star_on_non_reward_page_never_starts_sprint(self):
-        for page in ('unknown', 'battle'):
-            with self.subTest(page=page):
+    def test_centered_verification_recovers_one_bad_frame_but_stops_on_lasting_battle_or_unknown(self):
+        """居中 4 帧复核：连续两次都是 battle 就停；持续 unknown 复看失败停下；只有一帧不对时看清后重新数满，再前进领奖一次。"""
+        for page, looks in (('battle', 1), ('unknown', 8)):
+            with self.subTest(case='stops', page=page):
+                self.setUp()
+                sleeps = []
+                self.task.sleep = sleeps.append
                 initial = self._star(960)
                 record = {}
                 state = {'current': None, 'settle': [],
-                         'after_combat': [initial] * 2 + [tr.replace(initial, page=page)] * 3}
+                         'after_combat': [initial] * 2 + [tr.replace(initial, page=page)] * 12}
                 with self.assertRaisesRegex(RuntimeError, '领奖场景'):
                     self._flow(reward_world=initial, state=state, record=record)
+                self.assertEqual(sleeps[sleeps.index(.50) + 1:], [.15] * looks)
                 self.assertFalse(record['walks'] or record['taps'])
 
-    def test_centered_glare_disappears_or_jumps_before_sprint(self):
-        for repeats, second in ((2, None), (2, (836, 400)), (3, (960, 520)), (4, (836, 400))):
-            with self.subTest(repeats=repeats, second=second):
+        for page in ('unknown', 'battle'):
+            with self.subTest(case='single_frame_recovers_and_recounts', page=page):
+                self.setUp()
+                sleeps = []
+                self.task.sleep = sleeps.append
+                initial = self._star(960)
+                odd = tr.Scene(page, reward_star_checked=True)
                 record = {}
-                initial = self._star(939)
+                # 前 2 帧供 wait 确认战后场景，复核第 1 帧通过、第 2 帧不对 -> 复看两帧看清 -> 重新数满 3 帧稳定才前进。
+                state = {'current': None, 'settle': [],
+                         'after_combat': [initial, initial, initial, odd, initial, initial, initial, initial, initial]}
+                result = self._flow(reward_world=initial, state=state, record=record)
+                self.assertIn(.50, sleeps)
+                after_look = sleeps[sleeps.index(.50) + 1:]
+                self.assertEqual(after_look[:5], [.15, .15, .12, .12, .12])
+                self.assertEqual(len(result.walks), 1)
+                self.assertEqual(result.clicks.count('training_confirm'), 1)
+
+    def test_centered_glare_disappears_or_jumps_before_sprint(self):
+        for repeats, second in ((2, None), (2, (836, 400)), (3, (960, 520))):
+            with self.subTest(repeats=repeats, second=second):
+                record, initial = {}, self._star(939)
                 state = {"current": None, "settle": [],
                          "after_combat": [initial] * repeats + [tr.replace(initial, reward_star=second)]}
-                with self.assertRaisesRegex(RuntimeError, '位置不稳定'):
-                    self._flow(reward_world=initial, state=state, record=record)
-                self.assertEqual((record["walks"], record["taps"]), ([], []))
+
+                def turn(direction, guard, **kw):
+                    guard()
+                    self.assertEqual(record["walks"], [])   # 没重新对稳之前不前进
+                    state["current"] = self._star(960)
+                    return "turned"
+
+                result = self._flow(reward_world=initial, state=state, record=record, turn=turn)
+                self.assertEqual(len(result.walks), 1)
+                self.assertEqual(result.clicks.count("training_confirm"), 1)
 
     def test_reconnect_after_f_releases_before_wait_and_never_retries_or_submits(self):
         from src.daily_flow import reconnect
@@ -991,7 +1479,7 @@ class StarGuidanceAndCapabilityTests(unittest.TestCase):
 
         ticks = iter(range(1, 10000))
         with patch.object(time, "monotonic", side_effect=lambda: next(ticks)):
-            with self.assertRaisesRegex(RuntimeError, "已连续寻找 60 秒仍未观察到蓝白星芒；未前进、未按 F"):
+            with self.assertRaisesRegex(RuntimeError, "已连续寻找 120 秒仍未观察到蓝白星芒；未前进、未按 F"):
                 self._flow(reward_world=edge, sweep=sweep, state=state,
                            sweeps=sweeps, record=records)
         self.assertTrue(sweeps)

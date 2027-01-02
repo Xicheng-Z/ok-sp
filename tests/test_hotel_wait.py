@@ -45,6 +45,96 @@ class CornerTests(unittest.TestCase):
     def play(self, frames, **kw):
         return self.game.simulate(frames + END, count=1, **kw)
 
+    last = (12, 12)
+    after_boss = [scene('quiet', last, 'I')] * 4 + [scene('battle')] * 3
+
+    def checkout(self, frames, **kw):
+        def decide(frame, _):
+            if frame[0] == 'exit':
+                return '退房离店', 'f'
+            if frame[0] in ('far', 'corner'):
+                return '走向退房离店', 'checkout_walk'
+
+        with (patch.object(hotel, 'checkout_in_corner', new=lambda f: f[0] == 'corner'),
+              patch.object(special, 'checkout_action', new=decide),
+              patch.object(special, 'checkout_prompt', new=lambda f, _: f[0] in ('far', 'corner', 'exit', 'dim')),
+              patch.object(special, 'summary_exit', new=lambda f, *_: special.SUMMARY_EXIT if f[0] == 'end' else None)):
+            return self.game.simulate(self.after_boss + frames, count=1, **kw)
+
+    def test_checkout_turn_rechecks_the_room_and_never_uses_the_gift_prompt(self):
+        # 房号被盖时读不到，短暂露出来又正好能读到退房任务，但不能连续确认。
+        mixed = [self.dim, scene('far', self.last, 'I')] * 24
+        end = [scene('exit', self.last, 'I')] * 4 + [scene('end')] * 7 + [scene('register')] * 4
+        self.game.near = {'退房离店': ('gift', 'exit')}
+        message, actions = self.checkout(mixed + [scene('far', self.last, 'I')] * 2
+                                         + [scene('gift', self.last, 'I')] * 3 + end)
+        self.assertIn('退出', message)
+        self.assertEqual(actions, ['combat', ('turn', -300), ('to', '退房离店'), 'f', 'hotel_退出退房结算'])
+        self.assertGreaterEqual(self.game.sent_at[3], self.game.taken[len(self.after_boss) + len(mixed) + 5])
+
+    def test_checkout_objective_alone_does_not_walk_into_a_covered_marker(self):
+        # 已经看清任务文字，但浮动的退房名字还在房号后面。转后再读两帧，不按同屏的住宿激励。
+        blocked = scene('corner', self.last, 'I')
+        gift = scene('gift', self.last, 'I')
+        _, actions = self.checkout([blocked] * 38 + [gift] * 5 + END)
+        self.assertEqual(actions, ['combat', ('turn', -300)])
+
+    def test_checkout_turn_is_bounded_by_original_room_timeout(self):
+        message, actions = self.checkout([scene('quiet', self.last, 'I')] * 300)
+        self.assertEqual(actions, ['combat'] + [(name, -units) for name, units in self.turns])
+        self.assertIn('已读到末房', message)
+        self.assertLess(self.game.ended_at, 31)
+        self.assertFalse(self.game.shown)
+
+    def test_checkout_corner_leaves_control_to_the_player_and_rejects_other_rooms(self):
+        quiet = scene('quiet', self.last, 'I')
+        self.game.holding = lambda t: 2 < t < 3
+        self.assertEqual(self.checkout([quiet] * 50 + END)[1], ['combat'])
+        self.game.holding = lambda t: False
+        self.assertEqual(self.checkout([quiet] * 24 + [WRONG] * 3), (CONFLICT, ['combat']))
+        self.assertEqual(self.checkout([scene('moving', self.last, 'I')] * 60 + END)[1], ['combat'])
+        self.assertEqual(self.checkout([scene('exit', self.last, 'I')] * 4 + [quiet] * 55 + END)[1],
+                         ['combat', 'f'])
+        self.assertEqual(self.play([quiet] * 55)[1], [])  # 只有末房号，未打过首领
+
+    def test_checkout_walk_waiting_for_the_result_does_not_start_turning(self):
+        self.game.near = {'退房离店': ('exit',)}
+        frames = [scene('far', self.last, 'I')] * 3 + [scene('exit', self.last, 'I')] * 3
+        for after in ('quiet', 'exit', 'far'):
+            with self.subTest(after):
+                late = [scene('quiet', self.last, 'I')] * 68 + [scene(after, self.last, 'I')] * 45
+                message, actions = self.checkout(frames + late + [scene('end')] * 5 + [scene('register')] * 4)
+                self.assertEqual(actions, ['combat', ('to', '退房离店'), 'f', 'hotel_退出退房结算'])
+                self.assertIn('退出', message)
+
+    def test_checkout_key_down_before_focus_loss_is_not_repeated(self):
+        self.addCleanup(window_retry.INTERRUPTIONS.clear)
+        self.game.near = {'退房离店': ('exit',)}
+        for approach in (True, False):
+            with self.subTest(approach=approach):
+                window_retry.INTERRUPTIONS.clear()
+                presses = []
+
+                def lost(key):
+                    if key == 'f' and not presses:
+                        presses.append(key)
+                        error = window_retry.blocked('切窗', probe=lambda: None)
+                        error.pressed_keys = (key,)
+                        raise error
+
+                frames = [scene('far', self.last, 'I')] * (3 if approach else 0)
+                frames += [scene('exit', self.last, 'I')] * 12 + [scene('end')] * 6 + [scene('register')] * 4
+                message, actions = self.checkout(frames, on_input=lost)
+                self.assertEqual(actions.count('f'), 1)
+                self.assertIn('退出', message)
+
+    def test_checkout_does_not_combine_frames_across_a_turn_or_switch_to_a_reward(self):
+        hidden = scene('corner', self.last, 'I')
+        # 转后只有一帧退房，接着是消耗精力的弹窗，不补按、不领取。
+        message, actions = self.checkout([hidden] * 36 + [scene('exit', self.last, 'I')] + [scene('popup')] * 4)
+        self.assertEqual(actions, ['combat', ('turn', -300)])
+        self.assertIn('住宿激励', message)
+
     def test_number_returns_and_walking_starts(self):
         for turns, frames in ((0, 0), (1, 37), (3, 110)):
             with self.subTest(turns=turns):
@@ -265,6 +355,58 @@ class DoorWaitTests(unittest.TestCase):
         wait.wait_by_hand(flow.NO_DOOR)
         self.assertEqual(wait.step(lambda: 179.99, run.room, 0, False, lambda: False, self.fail).delay, .12)
         self.assertEqual(wait.step(lambda: 180., run.room, 0, False, lambda: False, self.fail).stop, flow.NO_DOOR)
+
+    def test_reenter_tolerates_single_wrong_level_and_stops_on_confirmed_mismatch_or_timeout(self):
+        """保留进度重进：单帧误读其他层级先等待，恢复后正常续订；连续两帧同错层级才停；一直漏读或抖动到时限停。"""
+        with self.subTest('单帧错层级恢复并续订一次'):
+            run = hotel.HotelProgress()
+            run.room = (2, 12)
+            wait = hotel.DoorWait(run)
+            wait.begin_reentry(True, '测试')
+            wait.click(0., ('保留进度', (210, 898)), 'saved')
+            levels = iter(('摩登时代', '窃语与秘辛'))
+            with (patch.object(hotel.hotel_entry, 'page_level', side_effect=lambda f, t: next(levels)),
+                  patch.object(hotel.hotel_entry, 'renew_action', return_value=('续订客房', (1742, 988))),
+                  patch.object(hotel.hotel_entry, 'lobby_level', return_value=None)):
+                first = wait.reenter(lambda: 1., object(), object(), None, '窃语与秘辛', 'I')
+                self.assertEqual((first.stop, first.action), ('', None))
+                second = wait.reenter(lambda: 1.2, object(), object(), None, '窃语与秘辛', 'I')
+                self.assertEqual((second.stop, second.action), ('', ('续订客房', (1742, 988))))
+
+        with self.subTest('连续两帧同错层级才停，零点击'):
+            run = hotel.HotelProgress()
+            run.room = (2, 12)
+            wait = hotel.DoorWait(run)
+            wait.begin_reentry(True, '测试')
+            wait.click(0., ('保留进度', (210, 898)), 'saved')
+            with (patch.object(hotel.hotel_entry, 'page_level', return_value='摩登时代'),
+                  patch.object(hotel.hotel_entry, 'renew_action', return_value=('续订客房', (1742, 988))),
+                  patch.object(hotel.hotel_entry, 'lobby_level', return_value=None)):
+                first = wait.reenter(lambda: 1., object(), object(), None, '窃语与秘辛', 'I')
+                self.assertEqual((first.stop, first.action), ('', None))
+                second = wait.reenter(lambda: 1.2, object(), object(), None, '窃语与秘辛', 'I')
+                self.assertEqual(second.stop, '保留的是「窃语与秘辛」的进度，打开的却是「摩登时代」，没有续订。')
+                self.assertIsNone(second.action)
+
+        with self.subTest('交替错层级或持续漏读到时限才停，零点击'):
+            for seq in ((None, None), ('摩登时代', '辉煌岁月')):
+                with self.subTest(seq=seq):
+                    run = hotel.HotelProgress()
+                    run.room = (2, 12)
+                    wait = hotel.DoorWait(run)
+                    wait.begin_reentry(True, '测试')
+                    wait.click(0., ('保留进度', (210, 898)), 'saved')
+                    ticks = [1., 2., 89., 90.1]
+                    levels = iter((*seq, seq[0], seq[1]))
+                    with (patch.object(hotel.hotel_entry, 'page_level', side_effect=lambda f, t: next(levels)),
+                          patch.object(hotel.hotel_entry, 'renew_action', return_value=None),
+                          patch.object(hotel.hotel_entry, 'lobby_level', return_value=None)):
+                        for t in ticks[:-1]:
+                            d = wait.reenter(lambda t=t: t, object(), object(), None, '窃语与秘辛', 'I')
+                            self.assertEqual((d.stop, d.action), ('', None))
+                        last = wait.reenter(lambda: ticks[-1], object(), object(), None, '窃语与秘辛', 'I')
+                        self.assertEqual(last.stop, '保留进度重进超时，已停止输入。')
+                        self.assertIsNone(last.action)
 
     def test_review_shows_only_known_room_and_difficulty(self):
         for room, tier, text in ((None, None, '等待页面稳定'), (None, 'II', '等待页面稳定，难度 II'),
@@ -508,3 +650,104 @@ class DoorWaitTests(unittest.TestCase):
             return
         self.assertEqual(game.held, [False, True, True, False, False, False])
         self.assertEqual(calls, [5, 6, 6, 5, 5, 5] + ([] if event else [5, 12, 5, 1]))
+
+    def test_settlement_during_walk_releases_key_before_confirming(self):
+        """走门持键期间看到疑似「客房寻珍」：第一帧立即松开方向键，再取两帧确认，误认恢复继续、真框硬停。"""
+        for false_frames in (1, 3):
+            with self.subTest(false_frames=false_frames):
+                game = walk.InputTest()
+                game.setUp()
+                game.keyboard.release = Mock(wraps=game.keyboard.release)
+                native = game.native
+                native.hwnd_window, native.target, native.size = NS(hwnd=17), 17, (1920, 1080)
+                native.check = lambda: None
+                executor = NS(feature_set=None, method=NS(hwnd_window=native.hwnd_window), check_enabled=lambda **kw: None)
+                now = 0.
+                taken = []
+                down_at_confirm = []
+                box_from = 4  # 前 3 帧进入走门，第 4 帧(持键中)起出现疑似确认框
+                box_until = box_from + false_frames
+
+                def sleep(seconds):
+                    nonlocal now
+                    now += seconds
+
+                def capture():
+                    idx = len(taken) + 1
+                    taken.append(idx)
+                    if box_from < idx <= box_until:
+                        down_at_confirm.append(set(game.keyboard.down))
+                    frame = np.zeros((1080, 1920, 3), np.uint8)
+                    if box_from <= idx < box_until:
+                        frame[731:796, 970:1300] = 230
+                    else:
+                        frame[:] = (idx % 200) + 1
+                    return frame
+
+                def read(frame, **kwargs):
+                    if frame.shape[:2] == (128, 320) and (frame == 0).all():
+                        return [NS(name='客房寻珍')]
+                    idx = len(taken)
+                    if idx >= box_until + 2:
+                        n = 6 if idx >= box_until + 4 else 3
+                    else:
+                        n = 2
+                    if frame.shape[:2] == (346, 730):
+                        return [NS(name=f'进度{n}/12'), NS(name='辉煌岁月层级难度III')]
+                    if n == 2 and frame.shape[:2] == (110, 980):
+                        return [NS(name=hotel.hotel_door.PROMPT)]
+                    return []
+
+                walk_calls = 0
+
+                def eyes(capture_fn, task, *, shop=None, ahead=None):
+                    nonlocal walk_calls
+                    looks = game.ahead('战斗门')
+                    if not ahead:
+                        def look_once():
+                            return next(looks)
+                        look_once.shop = False
+                        return look_once
+                    walk_calls += 1
+                    step_n = [0]
+
+                    def see(door=None):
+                        step_n[0] += 1
+                        if walk_calls == 1:
+                            if step_n[0] == 1:
+                                return next(looks)
+                            # 第二帧(按住 w 跑动时)通过真实 capture_fn 触发疑似确认框。
+                            capture_fn()
+                            return next(looks)
+                        return hotel_walk.Look(now + .2 * step_n[0], step_n[0], here=False, next=True)
+                    return see
+
+                task = NS(config={'旅馆难度': '难度 III'}, executor=executor, next_frame=capture, sleep=sleep, ocr=read,
+                          check_exit_policy=lambda: None, info_set=lambda k, v: None)
+                log = window_retry.InterruptionLog()
+                with (patch.object(hotel, 'monotonic', new=lambda: now),
+                      patch.object(key_runtime, 'monotonic', new=lambda: now),
+                      patch.object(key_runtime, 'sleep', new=sleep),
+                      patch.object(ocr, '_kept', (None, {}, {})),
+                      patch.object(window_retry, 'INTERRUPTIONS', log),
+                      patch.object(special, 'hard_stop', side_effect=lambda m: (setattr(log, 'hard_stop', m), RuntimeError(m))[1]),
+                      patch.object(hotel, 'FrameGate', new=lambda: NS(accept=lambda f, *a, **kw: f, resumed=False)),
+                      patch.object(hotel, 'DoorEyes', new=eyes),
+                      patch.object(hotel, 'walk_through', new=lambda *a: hotel_walk.walk_through(*a, wait=sleep)),
+                      patch.object(hotel.hotel_team.Team, 'entered_room', new=lambda *a: None),
+                      patch.object(hotel.hotel_fight.RoomPlayer, 'step', new=lambda *a: {'page': 'unknown'}),
+                      patch.object(hotel.fight_icon, 'visible', new=lambda f: False)):
+                    args = task, native, NS(assert_valid=lambda: None), NS(assert_clear=lambda: None)
+                    if false_frames == 3:
+                        with self.assertRaisesRegex(RuntimeError, special.MODALS['客房寻珍']):
+                            hotel.run_hotel(*args)
+                        self.assertEqual(log.hard_stop, special.MODALS['客房寻珍'])
+                        self.assertEqual(game.keyboard.presses, 1)
+                    else:
+                        self.assertEqual(hotel.run_hotel(*args), CONFLICT)
+                        self.assertIsNone(log.hard_stop)
+                # 确认第 2/3 帧取图时，'w' 早已松开，且结束后无残余持键。
+                self.assertTrue(down_at_confirm)
+                self.assertTrue(all(d == set() for d in down_at_confirm))
+                self.assertEqual(game.keyboard.down, set())
+                self.assertGreaterEqual(game.keyboard.release.call_count, 1)
