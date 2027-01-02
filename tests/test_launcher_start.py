@@ -1422,9 +1422,10 @@ class DriverNoticeTest(LauncherCase):
         element.CurrentBoundingRectangle = SimpleNamespace(left=left, top=500, right=left+100, bottom=540)
         return element
 
-    def notice(self, *items, window=None, **timing):
+    def notice(self, *items, text='设备配置提示', hidden=False, window=None, **timing):
         """点「开始游戏」2 秒后弹出提示，点掉才会打开游戏。window 有值时，提示是启动器的另一个窗口。"""
-        items = items or (self.item('忽略'), self.item('前往更新', left=800))
+        items = (self.item(text, 50020, offscreen=hidden),
+                 *(items or (self.item('忽略'), self.item('前往更新', left=800))))
         self.start_world(**timing)
         self.show(own_label())
         tree, opens = self.world.windows[MAIN].tree, self.button.on_invoke
@@ -1444,7 +1445,6 @@ class DriverNoticeTest(LauncherCase):
             opens()
         self.button.on_invoke = lambda: self.at(self.desktop.now+2, pop_up)
         self.on_click = dismissed
-        return items
 
     def assert_not_ignored(self, pattern, why):
         """没有点任何东西，到时间后告诉玩家。没点的原因在日志里只写一次。"""
@@ -1477,6 +1477,20 @@ class DriverNoticeTest(LauncherCase):
                                         '显示着 {} 个「忽略」、{} 个「前往更新」，没显示的共 {} 个'.format(*seen))
                 self.assertFalse(any('驱动' in text for text in self.notices()))
 
+    def test_same_buttons_without_the_driver_text_are_left_alone(self):
+        """别的提示也可能有这两个按钮：看不到提示的标题或「驱动」就不点，仍请玩家自己看启动器。"""
+        for text, hidden, clicks in (('当前显卡驱动版本过低，推荐更新', False, 1), ('发现新版本', False, 0),
+                                     ('', False, 0), ('设备配置提示', True, 0)):
+            with self.subTest(text=text, hidden=hidden):
+                self.notice(text=text, hidden=hidden, timeout=20)
+                if clicks:
+                    self.assert_started()
+                    self.assertEqual(len(self.clicks), 1)
+                    continue
+                self.assert_not_ignored('已点击「开始游戏」，但没有出现游戏窗口',
+                                        '有「忽略」和「前往更新」，但没看到「设备配置提示」或「驱动」')
+                self.assertFalse(any('驱动' in text for text in self.notices()))
+
     def test_unreadable_interface_is_noted_by_error_type_only(self):
         self.notice(timeout=20)
         self.on_show = lambda: self.enterContext(
@@ -1488,6 +1502,7 @@ class DriverNoticeTest(LauncherCase):
             return self.item('前往更新', left=800, **options)
         cases = {
             '两处': ((self.item('忽略'), self.item('忽略', left=900), update()), lambda: None, '有两处「忽略」'),
+            '两处更新': ((self.item('忽略'), update(), self.item('前往更新', left=1000)), lambda: None, '有两处「前往更新」'),
             '别的进程': ((self.item('忽略', pid=9), update()), lambda: None, '「忽略」不可用，或不属于启动器'),
             '不可用': ((self.item('忽略', enabled=False), update()), lambda: None, '「忽略」不可用，或不属于启动器'),
             '被别的窗口挡住': ((), lambda: setattr(self.world, 'cover', TAPTAP), '启动器不在前台，或「忽略」被挡住'),
