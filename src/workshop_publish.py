@@ -15,7 +15,7 @@ class Uncertain(ValueError):
     """请求可能已经送达。同一份投稿查到结果前不再发送。"""
 
 
-# 送达结果不明的投稿：(服务地址, 类型, 作品标识) -> (版本, 摘要)。关掉窗口重开也记得，退出程序才清空。
+# 送达结果不明的投稿：(服务地址, 类型, 作品标识) -> (摘要, 发送前已有的修订号)。关掉窗口重开也记得，退出程序才清空。
 unconfirmed = {}
 
 
@@ -31,6 +31,7 @@ class Format:
 ROUTE = Format('gather_route', '采集路线', 'route', 'routeLimit', strict=True)
 AXIS = Format('axis', '战斗轴', 'axis', 'axisLimit')
 MINIMUM = '0.0.42'
+LIVE = ('pending', 'published')
 
 
 def share_code(value):
@@ -84,15 +85,19 @@ def latest(works):
     return max(works, key=lambda item: workshop.version(item.version))
 
 
-def delivered(client, form, slug, sent, works):
-    """只读核对上次没收到确认的投稿。查不到不代表没送达，返回 None。"""
-    version, _ = sent
-    if works:
-        return next((w for w in works if w.version == version), None)
+def same_works(client, form, slug):
+    """「我的投稿」里同一标识的记录，可能有以前退回的。"""
     items, user = client.listing('mine')
     if not user:
         raise Expired
-    return next((w for w in items if w.kind == form.kind and w.id == slug), None)
+    return tuple(w for w in items if w.kind == form.kind and w.id == slug)
+
+
+def delivered(records, sent):
+    """上次没收到确认的投稿。只认发送后才出现的修订，查不到不代表没送达，返回 None。"""
+    digest, seen = sent
+    fresh = [w for w in records if w.revision not in seen]
+    return next((w for w in fresh if w.sha256 == digest), fresh[0] if fresh else None)
 
 
 def submit(client, form, raw, description, *, title, category, tags='', code='', version='', notes='', name=''):
@@ -108,14 +113,18 @@ def submit(client, form, raw, description, *, title, category, tags='', code='',
     digest = sha256(raw).hexdigest()
     slug = works[0].id if works else f'{form.slug}-{digest[:16]}'
     intent = client.origin, form.kind, slug
+    records = works or same_works(client, form, slug)
     if sent := unconfirmed.get(intent):
-        found = delivered(client, form, slug, sent, works)
+        found = delivered(records, sent)
         if not found:
-            raise Uncertain('还没查到上次的投稿，这次没有发送。请稍后再核对，也可以查看「我的投稿」。')
+            raise Uncertain('还没查到上次的投稿，这次没有发送。请稍后再核对。'
+                            '如果「我的投稿」里一直没有，重启助手后再投。')
         del unconfirmed[intent]
-        if sent[1] == digest and found.status in ('pending', 'published'):
+        if sent[0] == digest and found.status in LIVE:
             return found.code
     prior = latest(works) if works else None
+    if not prior and (same := next((w for w in records if w.status in LIVE), None)):
+        raise Unavailable(f'同样的内容已经投过，分享码 {same.code}，请查看我的投稿')
     if not isinstance(name, str):
         raise Unavailable(f'请核对{label}标题')
     name = name.strip() or (prior.name if prior else title)
@@ -140,7 +149,7 @@ def submit(client, form, raw, description, *, title, category, tags='', code='',
     if prior:
         info['expected'] = prior.id
     unsure = '没有收到工坊确认，可能已经送达。再点「提交审核」只核对上次的结果，不会重复投稿。'
-    unconfirmed[intent] = version, digest
+    unconfirmed[intent] = digest, frozenset(w.revision for w in records)
     try:
         response = client.request('publish', info, upload=raw, kind=form.kind)
     except Refused:

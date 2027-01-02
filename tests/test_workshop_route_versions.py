@@ -52,6 +52,8 @@ class RouteVersions(TestCase):
             revision = int(endpoint.split('/')[1])
             self.downloads.append(revision)
             return self.blobs[revision]
+        if endpoint == 'works?tab=mine':
+            return dict(items=[], user={'login': 'Helper'})
         if endpoint == 'publish/quota':
             return dict(remaining=2, routeLimit=cloud.ROUTE_LIMIT)
         if endpoint == 'publish':

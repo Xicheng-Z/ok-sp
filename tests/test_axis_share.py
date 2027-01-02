@@ -99,11 +99,29 @@ class Publish(TestCase):
         service.answer = {'code': 'SP-31'}
         self.assertEqual(self.send(service, code='SP-31'), 'SP-31')
         self.assertEqual(len(service.posts), 2)
-        # 查到上次的投稿被退回，才可以再投。
+        service.answer = ConnectionError()
+        # 查到上次的投稿被退回，才可以再投。再丢一次回复时，那条旧的退回记录不能当成这次的结果。
         service.rows = [dict(work(), id=40, slug='axis-'+sha256(CONTENT).hexdigest()[:16], mine=1, status='rejected')]
-        service.answer = {'code': 'SP-40'}
+        for _ in range(3):
+            self.assertRaises(publishing.Uncertain, self.send, service)
+        self.assertEqual(len(service.posts), 3)
+        service.rows = [dict(service.rows[0], revision=90, status='pending')]
         self.assertEqual(self.send(service), 'SP-40')
         self.assertEqual(len(service.posts), 3)
+
+    def test_old_rejected_record_is_not_taken_as_the_lost_reply(self):
+        rejected = dict(work(), id=40, slug='axis-'+sha256(CONTENT).hexdigest()[:16], mine=1, status='rejected')
+        service = Service([rejected], ConnectionError())
+        for _ in range(3):
+            self.assertRaises(publishing.Uncertain, self.send, service)
+        self.assertEqual(len(service.posts), 1)
+        # 已经待审或公开的同一内容不再发送。
+        publishing.unconfirmed.clear()
+        for status in ('pending', 'published'):
+            service.rows = [dict(rejected, status=status)]
+            with self.assertRaisesRegex(publishing.Unavailable, 'SP-40'):
+                self.send(service)
+        self.assertEqual(len(service.posts), 1)
 
     def test_upload_limits_follow_the_kind(self):
         client = client_for(self, Service())
@@ -299,7 +317,7 @@ class Window(PageCase):
     def test_lost_reply_is_checked_after_reopening_and_never_sent_twice(self):
         old = dict(work(wa.export(replace(AXIS, name='旧版'))), mine=1, description='原说明')
         new = dict(work(), id=40, slug='axis-'+sha256(CONTENT).hexdigest()[:16], mine=1, status='pending')
-        update = dict(work(), slug='test-axis', mine=1, status='pending', version='1.2.1')
+        update = dict(work(), slug='test-axis', mine=1, status='pending', version='1.2.1', revision=90)
         for index, arrived, code in ((0, new, 'SP-40'), (1, update, 'SP-31')):
             for answer in (ConnectionError(), {'code': 'SP-0'}):
                 with self.subTest(code=code, answer=answer), patch.dict(publishing.unconfirmed, clear=True):

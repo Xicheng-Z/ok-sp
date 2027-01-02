@@ -77,6 +77,9 @@ class CommunityRouteTests(TestCase):
         self.enterContext(patch('requests.Session.request', self.http))
         self.client = cloud.Client('https://workshop.invalid', self.root/'模拟登录', previews=page.PREVIEWS)
 
+    def mine(self):
+        return response({'items': [], 'user': {'login': 'Helper'}})
+
     def reply(self, *responses):
         self.http.reset_mock()
         self.http.side_effect = responses
@@ -252,17 +255,18 @@ class CommunityRouteTests(TestCase):
         for quota in [[], {}, dict(routeLimit=1, remaining=1), dict(routeLimit=cloud.ROUTE_LIMIT),
                       *(dict(routeLimit=cloud.ROUTE_LIMIT, remaining=n) for n in (0, -1, True, '1'))]:
             with self.subTest(quota=quota):
-                self.reply(response(quota))
+                self.reply(self.mine(), response(quota))
                 with self.assertRaises(ValueError):
                     routes.publish(self.client, shared(), '测试路线')
-                self.assertEqual(self.http.call_count, 1)
-                self.assertEqual(self.http.call_args.args[0], 'GET')
+                self.assertEqual([call.args[0] for call in self.http.call_args_list], ['GET', 'GET'])
 
     def test_submit_once_with_only_shared_json(self):
         self.client.token = 'offline-test'
-        self.reply(response(dict(routeLimit=cloud.ROUTE_LIMIT, remaining=1)), response({'code': 'SP-18'}, 201))
+        self.reply(self.mine(), response(dict(routeLimit=cloud.ROUTE_LIMIT, remaining=1)),
+                   response({'code': 'SP-18'}, 201))
         self.assertEqual(routes.publish(self.client, self.recording(), '  合成测试  '), 'SP-18')
-        quota, post = self.http.call_args_list
+        mine, quota, post = self.http.call_args_list
+        self.assertTrue(mine.args[1].endswith('/works?tab=mine'))
         self.assertTrue(quota.args[1].endswith('/publish/quota'))
         self.assertEqual(post.args, ('POST', 'https://workshop.invalid/api/v1/publish'))
         self.assertFalse(post.kwargs['allow_redirects'])
@@ -280,7 +284,8 @@ class CommunityRouteTests(TestCase):
                                               b'{"code":"SP-18","code":"SP-19"}']]
         for status, body in replies:
             with self.subTest(status=status, body=body), patch.dict(workshop_publish.unconfirmed):
-                self.reply(response(dict(routeLimit=cloud.ROUTE_LIMIT, remaining=1)), response(body, status))
+                self.reply(self.mine(), response(dict(routeLimit=cloud.ROUTE_LIMIT, remaining=1)),
+                           response(body, status))
                 with self.assertRaises(ValueError):
                     routes.publish(self.client, shared(), '合成测试')
-                self.assertEqual([call.args[0] for call in self.http.call_args_list], ['GET', 'POST'])
+                self.assertEqual([call.args[0] for call in self.http.call_args_list], ['GET', 'GET', 'POST'])
