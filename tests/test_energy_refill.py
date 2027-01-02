@@ -142,6 +142,16 @@ class RefillTest(unittest.TestCase):
         self.assertEqual(clicks.count('energy_confirm'), 1)
         journal.mark_uncertain.assert_called_once()
 
+    def test_energy_not_readable_at_first_is_waited_for(self):
+        """弹窗刚淡入时精力读成空，等读出来再用，不拿空读数去比。"""
+        blank, a = er.Refill('choose', 10), er.Refill('choose', 10, Balance(10, 240))
+        empty, b = er.Refill('amount', 10), er.Refill('amount', 10, Balance(10, 240))
+        c, o, n = er.Refill('choose', 9, Balance(70, 240)), er.Refill('obtained'), er.Refill()
+        result, journal, clicks = self.run_refill([blank]*3+[a, a]+[empty]*3+[b, b, c, c, o, n])
+        self.assertEqual(result, 70)
+        journal.confirm.assert_called_once()
+        self.assertEqual(clicks.count('energy_confirm'), 1)
+
     def test_mismatched_energy_uses_nothing(self):
         a = er.Refill('choose', 10, Balance(30, 240))
         result, journal, clicks = self.run_refill([a, a])

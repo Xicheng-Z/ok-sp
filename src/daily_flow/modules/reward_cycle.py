@@ -236,7 +236,7 @@ class RewardModule:
                 task.info_set('行令阶段', f'{progress.stage}：{progress.step}')
             if staged:
                 mark()
-                progress.rejected = 0
+            progress.rejected = 0
             # 发送时只用复读帧里的唯一目标，不沿用上次的坐标。
             def unchanged(view):
                 return matches(before, view) and view.target(key) is not None
@@ -268,14 +268,19 @@ class RewardModule:
 
             kwargs = {'continuation_token': continuation} if continuation else {}
             recheck_claim = pc and claim and (before.page, key) not in self.turns and self.claim_gap
-            retries = self.jitter_retries if staged else 0
+            retries = self.jitter_retries if staged else (self.jitter_retries or 2) if pc else 0
+            step_timeout = self.claim_timeout if recheck_claim else ActionPlan.timeout
+            step_deadline = gateway.clock() + step_timeout
             effect = (self.claim_effect(before, key, task, gateway.journal, getattr(read, 'frame', None))
                       if claim else '等待界面回执')
             for attempt in range(retries + 1):
+                remaining = step_timeout if attempt == 0 else step_deadline - gateway.clock()
+                if attempt > 0 and remaining <= 0:
+                    raise FlowError('动作超时，未发送。')
                 counts.sequence += 1
                 plan = ActionPlan(self.module_id, f'{self.module_id}-{counts.sequence}',
                                   before.page, key, effect, mutating=claim, closes=closes,
-                                  timeout=self.claim_timeout if recheck_claim else ActionPlan.timeout)
+                                  timeout=remaining)
                 seen = []
                 def fresh():
                     current = read_claim() if recheck_claim else sample()
@@ -289,7 +294,7 @@ class RewardModule:
                     return current, current.targets
                 at_home = False
                 progress.rechecks = progress.budget = 0  # 提交中出错时不沿用上一次等待的计数
-                probe = DriverProbe(driver) if staged else driver
+                probe = DriverProbe(driver) if pc else driver
                 try:
                     receipt = gateway.dispatch(plan, lease, driver=probe, observe_fresh=fresh,
                                                target_ok=lambda view, _: unchanged(view),
@@ -306,9 +311,13 @@ class RewardModule:
                             and gateway.journal.has_pending()):
                         progress.claim_record = 'unsent'
                     # 只重试网关自身的提交前拒绝：原文精确一致、复读帧确与已确认页面不同、
-                    # 没有待核验记录、本次未发生失焦或用户接管。其余异常原样抛出。
-                    unsent = (staged and rejected and len(seen) == 1
+                    # 未进入过输入驱动、没有待核验记录、本次未发生失焦或用户接管。其余异常原样抛出。
+                    retryable = (staged or (pc and len(seen) == 1
+                                            and seen[0].page in (before.page, UNKNOWN, UNREAD)
+                                            and seen[0].payload != ('弹窗',)))
+                    unsent = (retryable and rejected and len(seen) == 1
                               and not unchanged(seen[0])
+                              and not getattr(probe, 'entered', False)
                               and INTERRUPTIONS.blocked is None and INTERRUPTIONS.hard_stop is None
                               and not gateway.journal.has_pending())
                     if not unsent:
@@ -316,8 +325,18 @@ class RewardModule:
                     progress.rejected += 1
                     if attempt == retries:
                         raise FlowError(f'提交前复读与已确认页面不一致 {progress.rejected} 次，未发送') from error
-                # 未发送时重新取两帧，不换目标。
-                stable(unchanged, same=before.page)
+                    if gateway.clock() >= step_deadline:
+                        raise FlowError('动作超时，未发送。') from error
+
+                # 未发送时在同一步骤的截止时间内重新取两帧，不换目标。
+                def reconfirm(view):
+                    if gateway.clock() >= step_deadline:
+                        raise FlowError('动作超时，未发送。')
+                    return unchanged(view)
+
+                stable(reconfirm, same=before.page)
+                if gateway.clock() >= step_deadline:
+                    raise FlowError('动作超时，未发送。')
             if claim and (before.page, key) not in self.turns:
                 progress.claims += 1
                 if staged:

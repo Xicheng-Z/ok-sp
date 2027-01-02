@@ -301,9 +301,10 @@ class EntranceTest(TestCase):
         self.assertEqual(self.log['历练导航'], str(stopped.exception))
 
     def test_approach_limit_names_the_missing_prompt_and_stops_walking(self):
-        actions = []
+        actions, shots = [], []
         now = [0.]
         self.task.sleep = lambda n: now.__setitem__(0, now[0]+n)
+        self.task.screenshot = lambda **kw: shots.append(kw)
         def hold(keys, duration, guard, release_when):
             actions.append((keys, duration))
             self.assertFalse(release_when())
@@ -313,7 +314,9 @@ class EntranceTest(TestCase):
                 self.assertRaisesRegex(RuntimeError, '没看到开启历练') as stopped:
             run.execute(self.task, native, None, self.journal,
                         lambda _: run.Scene('gate_walk'), lambda: None)
-        self.assertEqual(actions, [(('w',), 18*.12), (('s',), 1.2)])     # 走满了没看到提示，只往回退一次
+        self.assertEqual(actions, [(('w',), 18*.12)] + [(('w',), run.GATE_FORWARD_SECONDS)] * run.GATE_FORWARD_STEPS)
+        self.assertEqual(len(shots), 1)
+        self.assertIn('历练入口', shots[0]['name'])
         self.assertEqual(self.log['历练导航'], str(stopped.exception))
         self.assertIsNotNone(known_cause(str(stopped.exception)))
 

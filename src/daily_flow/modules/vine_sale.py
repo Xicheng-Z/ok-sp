@@ -7,11 +7,16 @@ from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.ocr import read_region_words as _read
 from src.daily_flow.vine_engine import market
 from src.daily_flow.modules.vine_shop_goods import stock
+from src.daily_flow.modules import vine_wait
 from src.daily_flow.modules.vine_wait import VineShopUncertain, shop_frames
 
 # 左侧列表及弹层布局参考 silverpalace-auto/es_shop.py @ 4adeadae3c44
 # Copyright (c) 2026 Gloaming02 · MIT · licenses/silverpalace-auto-MIT.txt
 SALE_OPTION = 'E_s 自动出售知情者换卡'
+OPEN_WAIT_SECONDS = 3.0
+OPEN_INTERVAL = .2
+MAX_OPEN_SCANS = round(OPEN_WAIT_SECONDS / OPEN_INTERVAL)
+MAX_OPEN_ATTEMPTS = 3
 
 
 @dataclass(frozen=True)
@@ -68,6 +73,10 @@ def read_sale(frame, task, row, card, held, expected):
     if not re.fullmatch(rf'\+?{re.escape(str(expected))}[|｜]?', digits):
         return None
     return Sale((cx,cy),expected)
+
+
+class _OpenChanged(Exception):
+    """点开详情前槽位、余额或替换商品读数不符，还没按下。"""
 
 
 class _SaleChanged(Exception):
@@ -173,15 +182,75 @@ def execute_sale(task,native,lease,journal,read,guard,*,offer,index,held,all_off
     if not enabled():
         return None
     journal.assert_clear()
-    original, hit = sample()
-    row = source(original, hit)
-    if row is None or source(*sample()) != row:
+    deadline = vine_wait.monotonic() + OPEN_WAIT_SECONDS
+    scans_left = MAX_OPEN_SCANS
+    open_attempts = 0
+    original = None
+    row = None
+
+    def skip_open():
+        info = getattr(task, 'info_set', None)
+        if callable(info):
+            info('出售知情者', '点开知情者详情前画面未确认，这次不卖')
         return None
+
+    def read_stable_row(*, immediate=False):
+        nonlocal deadline, scans_left
+        previous = None
+        if immediate:
+            started = vine_wait.monotonic()
+            frame, hit = sample()
+            if frame is None:
+                deadline += vine_wait.monotonic() - started
+            else:
+                first = source(frame, hit)
+                if first is not None:
+                    started = vine_wait.monotonic()
+                    second_frame, second_hit = sample()
+                    if second_frame is None:
+                        deadline += vine_wait.monotonic() - started
+                    else:
+                        second = source(second_frame, second_hit)
+                        if second == first:
+                            return frame, first
+                        previous = second
+        while scans_left > 0:
+            check_input()
+            remaining = deadline - vine_wait.monotonic()
+            if remaining <= 0:
+                return None, None
+            task.sleep(min(OPEN_INTERVAL, remaining))
+            scans_left -= 1
+            started = vine_wait.monotonic()
+            frame, hit = sample()
+            now = vine_wait.monotonic()
+            if frame is None:
+                deadline += now - started
+                previous = None
+                continue
+            current = source(frame, hit)
+            if current is not None and current == previous:
+                return frame, current
+            previous = current
+        return None, None
+
     def open_guard():
         check_input()
-        if getattr(native,'point',None) is not None and source(*sample()) != row:
-            raise RuntimeError('知情者槽位、余额或替换商品已变化')
-    native.click_client('vine_inspect_knower',(340,row),open_guard)
+        if getattr(native, 'point', None) is not None and source(*sample()) != row:
+            raise _OpenChanged
+
+    while True:
+        original, row = read_stable_row(immediate=open_attempts == 0)
+        if row is None:
+            return skip_open()
+        open_attempts += 1
+        try:
+            native.click_client('vine_inspect_knower', (340, row), open_guard)
+            break
+        except _OpenChanged:
+            # 没按下之前复核不符：本次不点，在同一时限内回去重新双帧识别目标。
+            if open_attempts >= MAX_OPEN_ATTEMPTS or scans_left <= 0 or vine_wait.monotonic() >= deadline:
+                return skip_open()
     def proposal(frame, hit):
         check_input()
         if unchanged(frame, hit):

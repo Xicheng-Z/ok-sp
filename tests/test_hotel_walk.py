@@ -282,6 +282,42 @@ class SimulatedWalkTest(unittest.TestCase):
                 sim.press(world, sim.START)
                 self.assertTrue(world.pressed_f)
 
+    def test_starting_device_when_taps_do_not_move_the_player(self):
+        """切到持键取帧后十几毫秒就能松键。游戏没吃到短按，身上特效又让画面始终在动。"""
+        for z in (1.97, 2.):
+            with self.subTest(z=z):
+                room = sim.Room('末房沙漏', (), thing=sim.Thing(sim.START, 0, z, 1.5, 1.9),
+                                tap=0., quick=.012, full=.035, busy=True, miss=0.)
+                result = self.walk(room, 6, 60.)
+                self.assertGreater(result.path[-1][1], z-room.thing.reach)
+                self.assertLessEqual(sum(note == '停下看有没有 F 提示' for _, note in result.notes), 4)
+
+    def test_stationary_device_changes_approach_without_assuming_arrival(self):
+        """近处标记不动，或只有按键跟踪时看得到；始终没提示，就要重新找而不是一直点 W。"""
+        for tracking_only in (False, True):
+            with self.subTest(tracking_only=tracking_only):
+                walker = hw.ThingWalker(sim.START, 60.)
+                actions, now = [], 0.
+                for frame in range(100):
+                    held = walker.sent.action in hw.RUNS
+                    now += .015 if held else .39
+                    full = walker.door is None
+                    visible = not tracking_only or not full or frame < 2
+                    doors = (Door(sim.START, 792+frame % 3, 198, 26),) if visible else ()
+                    intent = walker.decide(Look(now, frame, doors=doors, full=full), walking=held)
+                    self.assertNotIn(intent.action, (ARRIVED, STOP))
+                    if intent.action == hw.TURN:
+                        break
+                    if not held and intent.action in hw.RUNS:
+                        actions.append(intent)
+                self.assertEqual(intent.action, hw.TURN)
+                self.assertLess(now, 6.)
+                if tracking_only:
+                    self.assertEqual([a.action for a in actions], ['w', 'w'])
+                else:
+                    self.assertIn(actions[-1].action, ('a', 'd'))
+                    self.assertTrue(all(0 < a.seconds <= .2 for a in actions[2:]))
+
     # ---- 东西 ----
     def test_things_are_reached_and_f_lands_in_time(self):
         for kind in ('住宿激励', '退房离店', '补给商店', '恢复生命值'):
@@ -298,6 +334,37 @@ class SimulatedWalkTest(unittest.TestCase):
             room = sim.with_thing('退房离店', x, z, 42, late, yaw=yaw, down=5, seed=z+yaw)
             with self.subTest(x=x, z=z, yaw=yaw, late=late):
                 self.walk(room, 17+late, 60.)
+
+    def test_exit_lost_out_of_view_on_a_detour_discards_the_old_waypoint(self):
+        walker = hw.ThingWalker('退房离店', 60.)
+        walker.goal = hw.Place(walker.name, (8., 2.), 0., 0.)  # 推测在屏幕右边以外
+        walker.doors = [walker.goal]
+        walker.way = 5., 4.
+        walker.bumps = [(1., 1., (0., 1.))]
+        walker.blind = 2.6
+        self.assertEqual(walker.decide(Look(1., 1)).action, hw.LOOK)
+        self.assertEqual(walker.decide(Look(1.4, 2, full=True)).action, hw.LOOK)
+        self.assertEqual(walker.decide(Look(1.8, 3, full=True)).action, hw.TURN)
+        self.assertIsNone(walker.way)
+        self.assertIsNone(walker.goal)
+
+    def test_direct_route_after_detour_follows_corrected_exit(self):
+        walker = hw.ThingWalker('退房离店', 60.)
+        walker.bumps = [(-5., -5., (0., 1.))]
+        for n, size in enumerate((17., 19.), 1):
+            mark = Door(walker.name, 900, 380, size)
+            intent = walker.decide(Look(n*.2, n, doors=(mark,), full=True))
+            self.assertEqual(intent.reason, '走向退房离店')
+            self.assertIsNone(walker.way)
+
+    def test_checkout_behind_a_wide_obstacle(self):
+        """标记看得见，横移一点就转向目标会再次顶住同一条长边。"""
+        for seed in (1, 3):
+            with self.subTest(seed=seed):
+                room = sim.with_thing('退房离店', 0, 16, 32, down=4, seed=seed, quick=.02, full=.04)
+                barrier = sim.Block(-3.4, 5, 3.4, 5, .2)
+                result = self.walk(replace(room, blocks=room.blocks+(barrier,)), 60., 60.)
+                self.assertGreater(max(abs(x) for x, _ in result.path), 3.4)
 
     def test_name_that_comes_very_late_is_still_found(self):
         """名字过很久才显出来：时限没到就一直换地方找。"""
@@ -700,6 +767,26 @@ class InputTest(unittest.TestCase):
         end = self.to_thing(self.ahead('补给商店', prompt=True))
         self.assertEqual((end.action, self.held, self.waits), (ARRIVED, [False, True, True], []))      # 之后没有再取画面，也没有等
         self.assertEqual((self.keyboard.presses, self.keyboard.down), (1, set()))
+
+    def test_short_step_still_checks_prompt_and_f10_with_keys_released(self):
+        def looks():
+            now = 0.
+            for frame in range(20):
+                held = bool(self.keyboard.down)
+                now += .015 if held else .39
+                yield Look(now, frame, doors=(Door(sim.START, 792, 198, 26),), full=not held,
+                           prompt=held and self.keyboard.presses == 3)
+
+        def guard():
+            if self.keyboard.down and self.keyboard.presses == 3:
+                raise RuntimeError('按下 F10')
+
+        end = walk_to(self.native, self.feed(looks()), lambda: None, sim.START, wait=self.waits.append)
+        self.assertEqual((end.action, self.keyboard.presses, self.keyboard.down), (ARRIVED, 3, set()))
+        self.setUp()
+        with self.assertRaisesRegex(RuntimeError, 'F10'):
+            walk_to(self.native, self.feed(looks()), guard, sim.START, wait=self.waits.append)
+        self.assertEqual((self.keyboard.presses, self.keyboard.down), (3, set()))
 
     def test_time_limit_is_named_in_the_reason_and_the_key_is_up(self):
         for more, reason in (({}, '走了 25 秒还没有出现 F 提示，已停下'), (dict(seconds=12.), '走了 12 秒还没有出现 F 提示，已停下'),

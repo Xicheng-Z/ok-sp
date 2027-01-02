@@ -1,4 +1,6 @@
 """任务页的纯配置元信息与分组规则：不依赖 Qt、OK 或 Windows，可离线直接单测。"""
+from typing import NamedTuple
+
 from src import combat_preferences as prefs, task_registry as registry
 from src.daily_flow import extras, roam_topup
 from src.task_registry import ADVANCED, MAP_ACCESS
@@ -16,7 +18,7 @@ ADVANCED_NAMES = {
     '通关后进入下一关': '不领奖时继续下一关',
     '胜利领奖后继续下一关': '领奖后继续下一关',
     '仅显示当前危情等级所需材料': '只找当前危情等级需要的材料',
-    MAP_ACCESS: '允许更改小地图锁定',
+    MAP_ACCESS: '允许自动锁定小地图视角',
 }
 
 
@@ -79,6 +81,21 @@ def summary(task, translate=None):
         return item.summary
     text = getattr(task, 'description', '') or ''
     return translate(text) if translate is not None else text
+
+
+def supply_summary(config: dict) -> str:
+    """只列一键日常当前生效的共享限制和历练每轮用药上限。"""
+    from src.daily_flow import reward_budget as budget
+    from src.daily_flow.modules import energy_refill
+
+    shared = config.get(budget.ENABLED) is True
+    energy = (f'本次最多花 {config.get(budget.ENERGY_LIMIT, 0)} 精力 · 至少留 {config.get(budget.ENERGY_RESERVE, 0)}'
+              if shared else '各玩法按自己设置花精力')
+    text = f'精力与补给 · {energy} · 历练体力药 {energy_refill.allowed(config)} 瓶'
+    limit, reserve = config.get(budget.TRIP_LIMIT, 0), config.get(budget.TRIP_RESERVE, 0)
+    if shared and (limit or reserve):
+        text += f' · 空闲行程最多花 {limit}，至少留 {reserve}'
+    return text
 
 
 SYMBOL = {
@@ -268,6 +285,41 @@ def task_advanced_label(key):
     return '最长运行时间' if key == TIME else ADVANCED_NAMES.get(key, short(key))
 
 
+class Rule(NamedTuple):
+    text: str
+    compact: str
+    spending: bool = False
+
+
+def active_rules(config, keys) -> list[Rule]:
+    """只概括当前折叠栏里的规则。部分子开关在父项关闭时仍保留勾选值。"""
+    def enabled(key):
+        return key in keys and config.get(key) is True
+
+    rules = []
+    if enabled('自动刷新三选一') and config.get('旅馆智能选卡') is True:
+        rules.append(Rule('自动刷牌（花 20 招待券）', '自动刷牌', True))
+    if enabled('使用秘密线索升级牌型'):
+        from src.daily_flow.modules.vine_plan import ES_POLICY, HIGHSCORE_POLICY, POLICY_OPTION, PRECISION_POLICY
+        if enabled('E_s 自动出售知情者换卡') and config.get(POLICY_OPTION) in (ES_POLICY, HIGHSCORE_POLICY, PRECISION_POLICY):
+            rules.append(Rule('自动出售知情者换卡', '自动卖卡', True))
+        if enabled('自动更换商品'):
+            rules.append(Rule('花线索换商品', '自动换货', True))
+        else:
+            rules.append(Rule('花线索升级牌型', '升级牌型', True))
+    if enabled('四层速刷'):
+        rules.append(Rule('四层速刷', '四层速刷'))
+    if enabled('当前关为末关'):
+        rules.append(Rule('当前关为末关', '当前末关'))
+    if enabled('一二号位都力竭时停止'):
+        rules.append(Rule('一二号位都力竭时停止', '两人力竭就停'))
+    if enabled('自动点会员特权'):
+        rules.append(Rule('用会员印章升级特权', '升级特权', True))
+    if enabled('不喜欢的也送'):
+        rules.append(Rule('不喜欢的也送', '不挑喜好'))
+    return rules[:2]
+
+
 def task_advanced_sections(task, key=None):
     """单任务私有高级设置的分组列表：[(分组标题, (配置键, ...)), ...]。"""
     item = registry.definition(task)
@@ -304,7 +356,7 @@ def task_advanced_sections(task, key=None):
     if name == 'TrainingTask':
         return [('更多设置', (TIME,))]
     if name == 'WeeklyReviewTask':
-        return [('更多设置', (TIME, '保存执行报告'))]
+        return [('更多设置', ('保存执行报告', TIME))]
     if name == 'HerdTask':
         return [('更多设置', ('一二号位都力竭时停止', TIME))]
     if name == 'GatherTask':

@@ -2,6 +2,7 @@
 import re
 
 from src.daily_flow.modules.hotel_door import _SPECKS, objective, whole
+from src.daily_flow.modules.hotel_sight import small_checkout_key
 from src.daily_flow.key_vision import button_key, f_prompt
 from src.daily_flow.mode_prompt import dialog_buttons
 from src.daily_flow.ocr import blank_hint, crop_region, norm, read_region_words as _read
@@ -33,10 +34,40 @@ ABORTED = '住宿中止，不视为通关，未退出或重新挑战'
 HOTEL_PAGES = frozenset({SHOP_PAGE, ABORTED, TUTORIAL_STOP, *MODALS.values()})  # 只有旅馆里才有的页面，不知道房号也认得准
 
 
-def check_settlement(frame, task):
+SETTLEMENT_CONFIRM_FRAMES = 3  # 第一帧松键冻结输入，再取两帧确认（共 3 帧）
+
+
+def is_settlement(frame, task) -> bool:
     """走门和战斗也逐帧检查。先看两个按钮的底色，避免每帧都读字。"""
-    if (getattr(frame, 'shape', ())[:2] == (1080, 1920) and callable(getattr(task, 'ocr', None))
-            and dialog_buttons(frame, SETTLE_ROW) and ''.join(_read(frame, task, *MODAL_TITLE)) == '客房寻珍'):
+    return bool(getattr(frame, 'shape', ())[:2] == (1080, 1920)
+                and callable(getattr(task, 'ocr', None))
+                and dialog_buttons(frame, SETTLE_ROW)
+                and ''.join(_read(frame, task, *MODAL_TITLE)) == '客房寻珍')
+
+
+def confirm_settlement(frame, task, read_next, *, sleep=None, frames=SETTLEMENT_CONFIRM_FRAMES, resumed=None):
+    """首帧疑似「客房寻珍」时（调用方已松键、冻结输入），再取新帧确认。
+
+    连续 frames 帧（含首帧）均匹配时硬停并禁止自动退页；任意一帧不匹配或发生中断恢复则视为未确认，
+    返回最后读到的那张非确认框画面，让调用方重新识别继续。
+    """
+    if not is_settlement(frame, task):
+        return frame, False
+    for _ in range(frames - 1):
+        if sleep is not None:
+            sleep(.06)
+        fresh = read_next()
+        if resumed is not None and resumed():
+            return fresh, True
+        if not is_settlement(fresh, task):
+            return fresh, True
+    # 一键日常也在这里停，不再尝试退回大世界。
+    raise hard_stop(MODALS['客房寻珍'])
+
+
+def check_settlement(frame, task):
+    """单帧命中即硬停的底层入口，保留给直接调用方。"""
+    if is_settlement(frame, task):
         # 一键日常也在这里停，不再尝试退回大世界。
         raise hard_stop(MODALS['客房寻珍'])
 
@@ -168,6 +199,16 @@ def checkout_prompt(frame, task):
 
 def checkout_action(frame, task):
     """末房打完后：退房提示在手边就按 F，否则走过去。"""
+    if small_checkout_key(frame) and not f_prompt(frame):
+        # 单独读小键帽容易漏字。须整行认到 F，并排除同屏的其他交互和冲突按键。
+        if not checkout_prompt(frame, task):
+            return None
+        if (''.join(_read(frame, task, 1050, 537, 1300, 590)) == '退房离店'
+                and offers(frame, task) == '退房离店'
+                and ''.join(_read(frame, task, 870, 505, 1310, 610)) == 'F退房离店'
+                and ''.join(_read(frame, task, 920, 540, 970, 585)) in ('', 'F')):
+            return '退房离店', 'f'
+        return '走向退房离店', 'checkout_walk'
     if not checkout_prompt(frame,task):
         return None
     walk = '走向退房离店', 'checkout_walk'

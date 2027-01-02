@@ -408,7 +408,7 @@ class ThreeButtonRepeatTests(unittest.TestCase):
     def test_campaign_rechecks_repeat_limit_and_button_before_click(self):
         from tests.test_vine_reward_shares import replay_win
 
-        for change, reason in (('limit', '设置已变更'), ('button', '结算按钮变化')):
+        for change, reason in (('limit', '设置已变更'), ('button', '结算按钮没读清')):
             with self.subTest(change=change):
                 game = self.campaign()
                 click = game.native.click_client

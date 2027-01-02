@@ -5,6 +5,7 @@ import numpy as np
 from src import combat_preferences as prefs
 from src.daily_flow.modules import combat, fight_icon, finisher, hotel_door, hotel_special, hotel_support
 from src.daily_flow.ocr import read_region_words as _read
+from src.daily_flow.window_retry import hard_stop
 from src.resolution import source_size
 
 DODGE = prefs.HOTEL_DODGE
@@ -63,6 +64,10 @@ class RoomPlayer(combat.Player):
             prompts = combat.prompt_regions(features, {**config, combat.OPTIONAL['dodge']: local})
         super().__init__(prompts)
 
+    def reset_recognition(self):
+        super().reset_recognition()
+        self._settlement_hits = 0
+
     def options(self, task):
         config = super().options(task)
         if self.support is None:
@@ -71,7 +76,17 @@ class RoomPlayer(combat.Player):
 
     def step(self, frame, task, hit, now=None):
         if now is not None:
-            hotel_special.check_settlement(frame, task)
+            if hotel_special.is_settlement(frame, task):
+                self._settlement_hits += 1
+                if self._settlement_hits >= hotel_special.SETTLEMENT_CONFIRM_FRAMES:
+                    raise hard_stop(hotel_special.MODALS['客房寻珍'])
+                # 第一帧即返回未知页，战斗循环立即松键、冻结全部输入，再取两帧确认。
+                self.reject, self.clock = '确认终止结算弹窗', False
+                self.confirmed = self.prompted = None
+                return dict(page='unknown', label='确认终止结算弹窗', ultimate_ready=False,
+                            skill_ready=False, parry=False, dodge=False, clock=False,
+                            sighted=(), local_prompt=False, prompts_valid=False)
+            self._settlement_hits = 0
         state = super().step(frame, task, hit, now)
         if not self.support or not self.support.enabled or now is None:
             return state
@@ -105,6 +120,8 @@ class RoomPlayer(combat.Player):
 
     def handoff(self, frame, task):
         """仅提示外层重新采样。战斗横幅、选卡标题都不能证明整趟旅馆已通关。"""
+        if self._settlement_hits:
+            return None
         seen = ('战斗胜利横幅' if _read(frame, task, 790, 225, 1160, 373) == ('战斗胜利',) else
                 '战斗失败提示' if _read(frame, task, *hotel_special.BATTLE_TITLE) == ('战斗失败',) else
                 '战后选卡标题' if _read(frame, task, 1345, 29, 1479, 87) in (('查看催化剂',), ('查看礼宾卡',)) else

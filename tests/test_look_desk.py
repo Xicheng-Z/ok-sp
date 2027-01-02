@@ -373,7 +373,9 @@ class DeskTests(unittest.TestCase):
             bar.initStyleOption(option)
             groove = bar.style().subControlRect(QStyle.CC_ScrollBar, option, QStyle.SC_ScrollBarGroove, bar)
             self.click(bar, QPointF(4, groove.bottom() if direction > 0 else groove.top()))
-            target = limit - start
+            # 轨道点击只翻一页。精力栏占去一行后，矮窗口的剩余清单可能超过一页。
+            self.assertEqual(bar.pageStep(), b.height())
+            target = start + direction * min(limit, b.height())
         else:
             pixels = action == 'touchpad'
             for _ in range(2):
@@ -1215,7 +1217,10 @@ class DeskTests(unittest.TestCase):
         names = [name for name, *_ in b.parts]
         last = next(i for i, name in enumerate(names) if any(t.group == i and t.key in extras.TASKS for t in b.tiles))
         self.assertEqual({t.key for t in b.tiles if t.group == last}, set(extras.TASKS))
-        shown = lambda: [name for name, _, seen in b.parts if seen.to]
+
+        def shown():
+            return [name for name, _, seen in b.parts if seen.to]
+
         self.assertEqual(shown(), [])
         vine, mail = (next(t for t in b.tiles if t.key == key) for key in ('红藤秘弈', '邮件'))
         self.click(b, self.minus(vine))
@@ -2164,6 +2169,148 @@ class DeskTests(unittest.TestCase):
         clock.settle()
         self.assertEqual(link.text, '另一套')
 
+    def test_supply_bar_expands_in_place_and_saves_daily_config(self):
+        import json
+        from pathlib import Path
+        from src.daily_flow import reward_budget as budget
+        from src.daily_flow.modules import energy_refill
+
+        desk, config = self.desk, self.daily.config
+        bar = desk.supply
+        top = desk.board.y()
+        before = dict(config)
+        self.assertEqual(bar.header.text(), '精力与补给 · 各玩法按自己设置花精力 · 历练体力药 0 瓶')
+        self.assertTrue(bar.isVisible() and bar.panel.isHidden())
+        self.assertGreater(bar.y(), desk.plan_row.geometry().bottom())
+        self.assertLess(bar.geometry().bottom(), top)
+        self.click(bar.header, bar.header.rect().center())
+        self.assertTrue(bar.panel.isVisible())
+        self.assertGreater(desk.board.y(), top)
+        self.assertEqual(dict(config), before)
+        fields = bar.fields
+        self.assertTrue(fields[budget.ENERGY_LIMIT].isHidden())
+        self.assertEqual(fields[energy_refill.LIMIT].name, '历练体力药上限')
+        fields[budget.ENABLED].control.click()
+        self.assertEqual(bar.header.text(), '精力与补给 · 本次最多花 0 精力 · 至少留 0 · 历练体力药 0 瓶')
+        expected = {budget.ENABLED: True}
+        for key, value in ((budget.ENERGY_LIMIT, 180), (budget.ENERGY_RESERVE, 30),
+                           (energy_refill.LIMIT, 2), (budget.TRIP_LIMIT, 100), (budget.TRIP_RESERVE, 20)):
+            control = fields[key].control
+            self.assertTrue(control.isVisible())
+            control.turn(1, value // control.step_)
+            self.assertEqual(config[key], value)
+            self.assertIn(str(value), bar.header.text())
+            expected[key] = value
+        self.assertEqual(bar.header.text(), '精力与补给 · 本次最多花 180 精力 · 至少留 30 · 历练体力药 2 瓶 · 空闲行程最多花 100，至少留 20')
+        self.assertEqual(dict(config), {**before, **expected})
+        saved = json.loads(Path(config.config_file).read_text(encoding='utf-8'))
+        self.assertEqual({k: saved[k] for k in expected}, expected)
+        self.assertEqual(self.training.config[energy_refill.LIMIT], 0)
+        fields[budget.ENABLED].control.click()
+        self.assertEqual(bar.header.text(), '精力与补给 · 各玩法按自己设置花精力 · 历练体力药 2 瓶')
+        self.assertTrue(all(fields[k].isHidden() for k in budget.MAXIMUM))
+        self.assertEqual(config[budget.ENERGY_LIMIT], 180)
+        self.click(bar.header, bar.header.rect().center())
+        self.assertTrue(bar.panel.isHidden())
+        self.assertEqual(desk.board.y(), top)
+
+    def test_supply_bar_syncs_with_advanced_and_daily_training(self):
+        from src.daily_flow import consumption_plan as cp, reward_budget as budget
+        from src.daily_flow.modules import energy_refill
+        from src.look.advanced import Advanced, Field
+
+        desk = self.desk
+        bar = desk.supply
+        bar.header.click()
+        bar.fields[budget.ENABLED].control.click()
+        bar.fields[budget.ENERGY_LIMIT].control.turn(1)
+        bar.fields[energy_refill.LIMIT].control.turn(1)
+        self.win.dock.desk = lambda: desk
+        self.daily.executor.get_all_tasks = lambda: [self.daily]
+        page = Advanced(self.win)
+        self.addCleanup(page.deleteLater)
+        page.open()
+        advanced = {f.key: f for f in page.scroll.widget().findChildren(Field)}
+        self.assertEqual(advanced[budget.ENERGY_LIMIT].control.value, 30)
+        advanced[budget.ENERGY_LIMIT].control.turn(1)
+        self.assertIn('本次最多花 60 精力', bar.header.text())
+        self.assertEqual(bar.fields[budget.ENERGY_LIMIT].control.value, 60)
+        advanced[budget.ENABLED].control.click()
+        self.assertIn('各玩法按自己设置花精力', bar.header.text())
+        self.assertTrue(bar.fields[budget.ENERGY_LIMIT].isHidden())
+        desk.unfold(next(t for t in desk.board.tiles if t.key == cp.AUTO))
+        clock.settle()
+        self.assertTrue(bar.isHidden())
+        potion = next(f.control for f in desk.cards.body.fields if f.key == energy_refill.LIMIT)
+        self.assertEqual(potion.value, 1)
+        potion.turn(1)
+        desk.fold()
+        clock.settle()
+        self.assertTrue(bar.isVisible())
+        self.assertIn('历练体力药 2 瓶', bar.header.text())
+        self.assertEqual(bar.fields[energy_refill.LIMIT].control.value, 2)
+        self.daily.config[budget.ENABLED] = True
+        self.daily.config[budget.ENERGY_RESERVE] = 90
+        self.daily.config[energy_refill.LIMIT] = 0
+        desk.refresh()
+        self.assertEqual(bar.header.text(), '精力与补给 · 本次最多花 60 精力 · 至少留 90 · 历练体力药 0 瓶')
+        self.assertEqual(bar.fields[budget.ENERGY_RESERVE].control.value, 90)
+        self.assertEqual(bar.fields[energy_refill.LIMIT].control.value, 0)
+
+    def test_supply_bar_locks_while_queued_or_running(self):
+        from src.daily_flow import reward_budget as budget
+
+        desk = self.desk
+        bar = desk.supply
+        bar.header.click()
+        self.daily.executor.onetime_task_queue.append(self.training)
+        desk.refresh()
+        self.assertFalse(bar.isEnabled())
+        bar.fields[budget.ENABLED].control.click()
+        self.assertFalse(self.daily.config[budget.ENABLED])
+        self.daily.executor.onetime_task_queue.clear()
+        self.daily._enabled = True
+        desk.refresh()
+        self.assertFalse(bar.isEnabled())
+        self.daily._enabled = False
+        desk.refresh()
+        self.assertTrue(bar.isEnabled())
+
+    def test_supply_pending_number_cannot_write_after_queue_starts(self):
+        from src.daily_flow.modules import energy_refill
+
+        bar = self.desk.supply
+        bar.header.click()
+        potion = bar.fields[energy_refill.LIMIT].control
+        self.click(potion, potion.rect().center())
+        potion.edit.setText('3')
+        self.daily.executor.onetime_task_queue.append(self.training)
+        potion.edit.editingFinished.emit()
+        self.assertEqual(self.daily.config[energy_refill.LIMIT], 0)
+        self.assertEqual(potion.value, 0)
+        self.assertIn('历练体力药 0 瓶', bar.header.text())
+
+    def test_supply_collapsed_refresh_reset_and_undo(self):
+        from src.daily_flow import reward_budget as budget
+        from src.daily_flow.modules import energy_refill
+
+        desk, config = self.desk, self.daily.config
+        bar = desk.supply
+        config[budget.ENABLED] = True
+        config[budget.TRIP_RESERVE] = 40
+        config[energy_refill.LIMIT] = 3
+        desk.refresh()
+        self.assertTrue(bar.panel.isHidden())
+        text = bar.header.text()
+        self.assertIn('空闲行程最多花 0，至少留 40', text)
+        self.assertIn('历练体力药 3 瓶', text)
+        desk.restore()
+        self.assertEqual(bar.header.text(), '精力与补给 · 各玩法按自己设置花精力 · 历练体力药 0 瓶')
+        desk.take_back()
+        self.assertEqual(bar.header.text(), text)
+        bar.header.click()
+        self.assertEqual(bar.fields[budget.TRIP_RESERVE].control.value, 40)
+
     def test_global_advanced_keeps_only_cross_task_settings(self):
         from src.look.advanced import Advanced, CATEGORIES, sections
         from src.look.desk_meta import task_advanced_keys
@@ -2172,17 +2319,83 @@ class DeskTests(unittest.TestCase):
         self.daily.executor.get_all_tasks = lambda: list(tasks.values())
         groups = list(sections('通用', tasks))
         titles = [title for title, _, _ in groups]
-        self.assertEqual(titles, [
-            '自动战斗 · 不影响打轴',
-            '一键日常 · 全局运行',
-            '小地图 · 仅勾选的任务可以改为锁定玩家视角',
-        ])
+        self.assertEqual(list(dict.fromkeys(titles)), ['玩法与资源', '运行与控制'])
         page = Advanced(self.win)
         self.addCleanup(page.deleteLater)
         self.assertIsNone(page.tabs)
         page.open()
         self.assertNotIn(self.hotel, [t for _, t, _ in groups])
         self.assertTrue(task_advanced_keys(self.hotel))
+
+    def test_folded_rules_shorten_and_refresh_after_edits(self):
+        from src.look.controls import wide
+
+        self.hotel.config.update({'旅馆智能选卡': True, '自动刷新三选一': True,
+                                  '四层速刷': True, '自动点会员特权': True})
+        self.pick(self.hotel)
+        clock.settle()
+        body = self.desk.cards.body
+        toggle = body.advanced_toggle
+        self.assertEqual(toggle.summary_parts(500), [('自动刷牌（花 20 招待券）', True), ('四层速刷', False)])
+        self.assertEqual(toggle.summary_parts(wide('自动刷牌 · 四层速刷', 12.5)), [('自动刷牌', True), ('四层速刷', False)])
+        self.assertEqual(toggle.summary_parts(wide('自动刷牌', 12.5)), [('自动刷牌', True)])
+        toggle.click()
+        for key in ('旅馆智能选卡', '自动点会员特权', '四层速刷'):
+            next(f for f in body.advanced_fields if f.key == key).control.click()
+        toggle.click()
+        clock.settle()
+        self.assertTrue(self.hotel.config['自动刷新三选一'])
+        self.assertEqual(toggle.summary_parts(500), [('共 14 项', False)])
+
+    def test_daily_card_cues_follow_hover_and_keyboard_focus(self):
+        from PySide6.QtCore import Qt
+        b = self.desk.board
+        mail = next(t for t in b.tiles if t.key == '邮件')
+        train = next(t for t in b.tiles if t.key == '自动历练')
+        b.hover(None)
+        self.assertEqual(mail.open_hint(), '')
+        b.hover(mail.rect().center())
+        self.assertEqual(mail.open_hint(), '小窗')
+        b.hover(train.rect().center())
+        self.assertEqual(train.open_hint(), '整页')
+        b.hover(None)
+        b.setFocus(Qt.TabFocusReason)
+        self.key(b, Qt.Key_Right)
+        self.assertTrue(b.hasFocus())
+        self.assertEqual(b.focus.open_hint(), '整页' if b.focus.full_page() else '小窗')
+        b.clearFocus()
+        self.assertEqual(b.focus.open_hint(), '')
+        self.desk.clear_plan()
+        clock.settle()
+        # 清空后还会显示单跑按钮，点箭头旁的提示不能启动任务。
+        point = mail.rect().center()
+        point.setX(mail.rect().right() - 46)
+        b.hover(point)
+        self.assertEqual(mail.open_hint(), '小窗')
+        self.assertEqual(b.zone(mail, point), 'set')
+        self.click(b, point)
+        clock.settle()
+        self.assertIs(self.desk.sheet.tile, mail)
+
+    def test_more_scrolls_only_when_advanced_header_is_out_of_view(self):
+        b = self.full_board()
+        tile = next(t for t in b.tiles if t.key == '红藤秘弈')
+        for height, scroll in ((720, False), (255, True)):
+            with self.subTest(height=height):
+                self.size_window(1060, height)
+                b.open(tile)
+                clock.settle()
+                self.desk.sheet.all.clicked.emit()
+                clock.settle()
+                cards = self.desk.cards
+                header = cards.body.advanced_toggle
+                self.assertTrue(cards.body.advanced_open)
+                self.assertGreater(cards.bar.maximum(), 0)
+                self.assertEqual(cards.offset > 0, scroll)
+                self.assertGreaterEqual(header.y(), cards.offset)
+                self.assertLessEqual(header.y() + header.height(), cards.offset + cards.viewport().height())
+                self.desk.fold()
+                clock.settle()
 
     def test_task_page_advanced_section_collapsed_by_default_and_dynamic(self):
         from src.tasks.ActivityTask import CoffeeTask

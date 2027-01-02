@@ -246,9 +246,10 @@ class BackgroundLiveInputTests(unittest.TestCase):
         adapter = windows.后台PostMessage.__new__(windows.后台PostMessage)
         adapter.capture = MagicMock()
         task = SimpleNamespace(executor=SimpleNamespace(interaction=adapter))
+        # 先加载 EstateInput，避免首次导入时让它继承模拟的 LiveInput。
         with patch('src.config.host_input_ready', return_value=True), \
                 patch.object(estate_live, '_advanced_enabled', return_value=True), \
-                patch.object(estate_live, 'LiveInput') as live, patch('src.estate_input.EstateInput') as estate:
+                patch('src.estate_input.EstateInput') as estate, patch.object(estate_live, 'LiveInput') as live:
             self.assertTrue(Assist.wants_background(task))
             for factory, driver in [(adapter.foreground_input, live), (adapter.background_input, live),
                                     (adapter.estate_input, estate)]:
@@ -347,7 +348,6 @@ class BackgroundLiveInputTests(unittest.TestCase):
                 patch.object(estate_live.PynputInteraction, '__init__', lambda self, *a, **kw: setattr(self, 'hwnd_window', capture.hwnd_window) or setattr(self, 'capture', capture)), \
                 patch.object(estate_live, 'PostMessageInteraction', return_value=post):
             native = estate_live.LiveInput(capture, background=background, sync_cursor=sync_cursor, window_pos=window_pos)
-            capture.hwnd_window.visible_monitors.append(native)
             if not sync_cursor and not window_pos:
                 capture.hwnd_window.visible_monitors.append(post)
         return native, post, identity, capture

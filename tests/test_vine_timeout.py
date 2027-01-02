@@ -573,7 +573,7 @@ class RealShopTests(shops.NewGameCase):
                     patch.object(vine_sale, 'execute_sale', lambda *a, **k: 11), \
                     patch.object(vine_shop, '_buy_one', lambda *a, **k: (bought, {})):
                 vine_shop.handle_shop(task, None, NS(assert_valid=lambda: None), NS(assert_clear=lambda: None),
-                                      lambda: (None, None), lambda: None, strategy=strategy,
+                                      lambda: (NS(), None), lambda: None, strategy=strategy,
                                       on_verified=lambda: calls.append(1))
             return len(calls)
         self.assertEqual(shop([offer], False), 0)

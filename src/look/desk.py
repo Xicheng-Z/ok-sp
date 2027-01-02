@@ -16,9 +16,10 @@ from ok.ui.qt.tasks import tasks_page as base
 from src import task_registry as registry
 from src.daily_flow import daily_order, roam_topup
 from src.look import glass, weekly
-from src.look.controls import LEFT, Field, Menu, Pill, Roll, Segments, Toggle, font, ramp, solid, symbol, tone
+from src.look.controls import LEFT, Field, Menu, Pill, Roll, Segments, Toggle, font, ramp, solid, symbol, tone, wide
 from src.look.desk_meta import (
     SYMBOL,
+    active_rules,
     regular,
     short,
     shown,
@@ -35,7 +36,7 @@ from src.look.tasklist import TaskList
 from src.task_settings import ADVANCED, assist_hint, resume_label
 
 from src.look.board import LIST, GAP, Panel, Sliding, Board, More, summary, snapped, picture
-from src.look.today import Today, Line, PlanRow, ClearButton
+from src.look.today import Today, Line, PlanRow, ClearButton, SupplyBar
 from src.look.shelf import PAGES, SAY, Veil, deep
 
 
@@ -184,7 +185,6 @@ class Sheet(QWidget):
         self.raise_()
 
     def build(self):
-        from src import daily_extended_ui as extended
         from src.daily_flow import consumption_plan as cp
         if self.plan is not None:
             self.plan.hide()
@@ -497,9 +497,9 @@ class Cards(QScrollArea):
 class AdvancedToggle(QAbstractButton):
     """任务页底部默认收起的「高级设置」折叠栏。"""
 
-    def __init__(self, parent, count=0):
+    def __init__(self, parent):
         super().__init__(parent)
-        self.count, self.is_open = count, False
+        self.count, self.is_open, self.rules = 0, False, []
         self.lit = Spring(0, LIGHT, heard=[self.update])
         self.over = Spring(0, LIGHT, heard=[self.update])
         self.turn = Spring(0, POP, heard=[self.update])
@@ -508,9 +508,19 @@ class AdvancedToggle(QAbstractButton):
         self.setAccessibleName('高级设置')
         self.setMinimumHeight(48)
 
-    def set_count(self, count):
-        self.count = count
+    def set_summary(self, keys):
+        self.count = len(keys)
+        self.rules = active_rules(self.parent().task.config, keys)
+        self.setAccessibleDescription(' · '.join(rule.text for rule in self.rules) or f'共 {self.count} 项')
         self.update()
+
+    def summary_parts(self, room: float) -> list[tuple[str, bool]]:
+        """先缩短两条规则，再只留最重要的一条。"""
+        if self.rules and not self.is_open:
+            for texts in ([r.text for r in self.rules], [r.compact for r in self.rules], [self.rules[0].compact]):
+                if wide(' · '.join(texts), 12.5) <= room:
+                    return [(text, rule.spending) for text, rule in zip(texts, self.rules)]
+        return [(f'共 {self.count} 项', False)]
 
     def set_open(self, on):
         self.is_open = bool(on)
@@ -537,9 +547,15 @@ class AdvancedToggle(QAbstractButton):
             p.setPen(tone('text'))
             p.drawText(QRectF(60, 0, max(60, self.width() - 160), self.height()), LEFT, '高级设置')
             p.setFont(font(12.5))
-            p.setPen(tone('text_secondary'))
-            p.drawText(QRectF(self.width() - 124, 0, 82, self.height()),
-                       Qt.AlignRight | Qt.AlignVCenter, f'{self.count} 项')
+            right = self.width() - 44
+            parts = self.summary_parts(right - 132)
+            if len(parts) == 2:
+                parts.insert(1, (' · ', False))
+            for text, spending in reversed(parts):
+                width = wide(text, 12.5)
+                right -= width
+                p.setPen(tone('warning' if spending else 'text_secondary'))
+                p.drawText(QRectF(right, 0, width + 2, self.height()), LEFT, text)
             symbol(p, 'down', tone('text_secondary'), 13, self.width() - 28, mid, dpr,
                    turn=180 * cut(self.turn.x))
 
@@ -586,8 +602,8 @@ class CardsBody(Panel):
 
     def _sync_advanced_toggle(self):
         sections = self._live_advanced_sections()
-        count = sum(len(keys) for _, keys in sections)
-        if not count:
+        keys = [key for _, group in sections for key in group]
+        if not keys:
             self._clear_advanced_groups()
             self.advanced_open = False
             if self.advanced_toggle is not None:
@@ -596,13 +612,12 @@ class CardsBody(Panel):
                 self.advanced_toggle = None
             return sections
         if self.advanced_toggle is None:
-            self.advanced_toggle = AdvancedToggle(self, count)
+            self.advanced_toggle = AdvancedToggle(self)
             self.advanced_toggle.over.heard.append(self.update)
             self.advanced_toggle.clicked.connect(lambda: self.toggle_advanced())
             self.advanced_toggle.show()
-        else:
-            self.advanced_toggle.set_count(count)
-            self.advanced_toggle.set_open(self.advanced_open)
+        self.advanced_toggle.set_summary(keys)
+        self.advanced_toggle.set_open(self.advanced_open)
         return sections
 
     def _build_advanced_groups(self, sections=None):
@@ -636,8 +651,6 @@ class CardsBody(Panel):
             return
         self.advanced_open = target
         sections = self._sync_advanced_toggle()
-        if self.advanced_toggle is not None:
-            self.advanced_toggle.set_open(self.advanced_open)
         if self.advanced_open:
             self._build_advanced_groups(sections)
         else:
@@ -711,6 +724,8 @@ class CardsBody(Panel):
         from src import daily_extended_ui as extended
         if [f.key for f in self.fields if f.reveal.to] != weekly.grouped(extended.sheet_field_keys(self.task, shown(self.task, self.keys)), self.task.config):
             self.build()
+        elif self.advanced_toggle is not None:
+            self._sync_advanced_toggle()
         if self.energy_key:
             for field in self.fields:
                 if field.key == cp.ALLOW:
@@ -871,7 +886,7 @@ class Stage(QWidget):
     def lift(self):
         self.raise_()
         if self.y():        # 只换内容区时，方案那一排压在它的上沿：盖住了会先剩几个空框，过渡完才突然冒出来
-            for name in ('plan_row', 'clear_button'):
+            for name in ('plan_row', 'clear_button', 'supply'):
                 if widget := getattr(self.desk, name, None):
                     widget.raise_()
 
@@ -1043,6 +1058,7 @@ class Desk(QWidget):
         self.tip = Roll(self.right.update, shift=9, eps=.004)
         self.plans, self.loading_plan, self.temporary = None, False, None
         self.plan_row, self.clear_button = PlanRow(self), ClearButton(self)
+        self.supply = None
         self.line = Line(head)      # 一键日常标题下面那一句
         self.tabs = Segments(['全部', '已选', '本次进度'], 0, 42, parent=self.right)
         self.tabs.picked.connect(self.tab)
@@ -1129,7 +1145,10 @@ class Desk(QWidget):
         if self.shelf:
             self.shelf.setGeometry(GAP - self.shelf.LEFT, 88, w - GAP + self.shelf.LEFT, self.height() - 88)
         if self.board:
-            y = 149 - Board.TOP     # 和「路线」第一排一样高，切过去不跳
+            y = 149 - Board.TOP
+            self.supply.setVisible(not self.board.isHidden())
+            self.supply.place(GAP, y, max(1, w - GAP - 14))
+            y += self.supply.height()
             self.board.setGeometry(GAP - Board.LEFT, y, w - GAP + Board.LEFT, self.height() - y)
         for view in (self.cards, self.info):
             if view:
@@ -1334,6 +1353,10 @@ class Desk(QWidget):
         """只留最近三页。进度、展开的子页和带定时器的控件不留。"""
         self.plan_row.hide()
         self.clear_button.hide()
+        if self.supply:
+            self.supply.hide()
+            self.supply.deleteLater()
+            self.supply = None
         self.close_sheet(True)
         self.cancel_build()
         self.reset.setParent(self.kept)
@@ -1438,6 +1461,7 @@ class Desk(QWidget):
                             self.plan_notice = str(error)
             if self.plans:
                 self.plan_row.sync()
+            self.supply = SupplyBar(self, task)
             self.board = view or Today(self, task, self.right)
             if view:
                 view.resume()
@@ -1759,6 +1783,7 @@ class Desk(QWidget):
                 tile.tick(self.board.picked(tile), (0., 0.))
             self.board.changed()
             self.board.place()
+            self.arrange()
         if self.cards:
             for field in self.cards.body.fields:
                 field.refresh()
@@ -1799,6 +1824,8 @@ class Desk(QWidget):
         """小窗和整页改的是同一份设置，改完把另一处也刷新。"""
         self.stage.stop()
         self.save_plan()
+        if self.board:
+            self.arrange()
         if self.sheet and self.sheet.once:
             self.prepare_once(self.sheet.once, self.sheet.tile)
         elif isinstance(self.came, Today.make):
@@ -1846,12 +1873,17 @@ class Desk(QWidget):
         self.back.show()
         self.refresh()
         self.cards.body.arrange()
+        header = self.cards.body.advanced_toggle
+        if open_advanced and header is not None:
+            top = header.y() - self.cards.offset
+            if top < 0 or top + header.height() > self.cards.viewport().height():
+                self.cards.bar.setValue(header.y() - Cards.TOP)
         if seen(self.right):
             self.grow_cards(at, rows, tile)
 
     def grow_cards(self, at, rows, tile):
         body, d = self.cards.body, self.devicePixelRatioF()
-        top = QPointF(self.cards.x(), self.cards.y())
+        top = QPointF(self.cards.x(), self.cards.y() - self.cards.offset)
         ghost, head = Spring(1, (.24, 1.), .01), Spring(0, (.46, .86), .002)
         movers, springs = [], [ghost, head]
 
@@ -1867,7 +1899,7 @@ class Desk(QWidget):
         if body.advanced_open:
             items.extend(f for f in body.advanced_fields if f.isVisible())
         limit = self.right.height() + 40
-        items = [w for w in items if QRectF(w.geometry()).translated(top).top() < limit]
+        items = [w for w in items if w.geometry().bottom() >= self.cards.offset and w.y() + top.y() < limit]
         for i, field in enumerate(items):
             end = QRectF(field.geometry()).translated(top)
             key = getattr(field, 'key', None)
@@ -1934,7 +1966,7 @@ class Desk(QWidget):
             return
         self.close_sheet(True)
         self.release_header()
-        d, top = self.devicePixelRatioF(), QPointF(cards.x(), cards.y() - cards.verticalScrollBar().value())
+        top = QPointF(cards.x(), cards.y() - cards.offset)
         live = seen(self.right)
         parts = []
         if live:
@@ -2302,7 +2334,7 @@ def attach(page):
     layout.addWidget(desk, 1)
     page.desk = desk
     base.communicate.task_list_updated.connect(desk.rebuild)
-    desk.watcher = watcher = Watcher(desk)
+    desk.watcher = Watcher(desk)
     QTimer.singleShot(0, desk, desk.settle)
     return True
 

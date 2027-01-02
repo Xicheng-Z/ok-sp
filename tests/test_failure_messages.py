@@ -14,7 +14,7 @@ from unittest.mock import patch
 import numpy as np
 
 from src import tasks
-from src.daily_flow import activities
+from src.daily_flow import activities, failure as messages
 from src.daily_flow.actions import ActionGateway, WindowLeaseManager
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.journal import ActionJournal, NoPendingJournal, PendingOperationError
@@ -248,9 +248,9 @@ class CoffeeRunTests(unittest.TestCase):
 
     def test_conflict_before_a_click_never_claims_it_was_clicked(self):
         changed = {**self.BEANS, 'label': '牛奶'}
-        line = self.go(self.task([self.BEANS, self.BEANS, changed]), RuntimeError)
+        line = self.go(self.task([self.BEANS, self.BEANS, changed] * 6))
         self.assertEqual(self.clicks, [])
-        self.assertIn('· 启动阶段｜识别冲突：咖啡订单或选中状态变化，未点击', line)
+        self.assertIn('· 启动阶段｜识别冲突：发送前复核未通过，没有再点击（发送前复核 5 次）', line)
         self.assertNotIn('冰块', line + self.shown[0].detail)
 
     def test_one_unreadable_look_before_a_click_only_looks_again(self):
@@ -264,7 +264,7 @@ class CoffeeRunTests(unittest.TestCase):
                 self.assertIn('· 「冰块」之后｜页面未识别：', line)
 
     def test_looks_that_stay_unreadable_stop_without_a_click(self):
-        line = self.go(self.task([self.BEANS, self.BEANS, {'page': 'unknown'}] * 4))
+        line = self.go(self.task([self.BEANS, self.BEANS, {'page': 'unknown'}] * 6))
         self.assertEqual(self.clicks, [])
         self.assertIn('识别冲突：发送前复核未通过，没有再点击', line)
 
@@ -409,6 +409,71 @@ def outcome(status, note, title='邮件', **fields):
     return ModuleResult('mail', status, title, EvidenceLevel.LIVE_VERIFIED, note=note, returned_home=True, **fields)
 
 
+class MaybePaidTests(unittest.TestCase):
+    """#1015：付费领取没看清结果时，提醒重新启动前先核对，不锁定也不写文件。"""
+    NOTICE = '这笔可能已经扣了'
+
+    def failure(self, task, step='', kind=messages.Kind.UNCLEAR, **fields):
+        return messages.Failure(task, step, kind, '无法确认刚才的操作是否已发出', **{'pending': True, **fields})
+
+    def test_paid_claims_warn_before_a_restart(self):
+        for task, step in (('自动历练', '领奖'), ('一键日常', '历练 · 按培养目标 · 燃烧实验'), ('一键日常', '重案回顾'),
+                           ('希尔伯特旅馆', '旅馆宝箱'), ('咖啡工坊', '结算领奖'), ('红藤秘弈', '结算领奖'), ('一键日常', '自动刷狼人')):
+            for kind in (messages.Kind.UNCLEAR, messages.Kind.SUBMITTED, messages.Kind.TAKEOVER, messages.Kind.FOCUS,
+                         messages.Kind.TIMEOUT):
+                with self.subTest(task=task, step=step, kind=kind):
+                    found = self.failure(task, step, kind)
+                    self.assertEqual(found.headline().count(self.NOTICE), 1)
+                    self.assertIn('重新启动会从头计数', found.headline())
+                    self.assertIn('核对余额和奖励', found.headline())
+                    self.assertEqual(found.report().count(self.NOTICE), 1)
+
+    def test_free_unsent_or_settled_items_do_not_warn(self):
+        for found in (self.failure('一键日常', '邮件'), self.failure('一键日常', '城市地产'),
+                      self.failure('一键日常', '自动历练', messages.Kind.NOT_SUBMITTED),
+                      self.failure('一键日常', '自动历练', messages.Kind.NOT_RUN),
+                      self.failure('自动历练', '领奖', messages.Kind.STOPPED, pending=False),
+                      self.failure('自动历练', '本轮结束', messages.Kind.VERIFIED, pending=False),
+                      self.failure('红藤秘弈', '局内商店')):
+            with self.subTest(step=found.step, kind=found.kind):
+                self.assertNotIn(self.NOTICE, found.headline() + found.report())
+
+    def test_each_item_is_judged_on_its_own_when_merged(self):
+        """首项没执行、没点击，或只是局内商店时，不能把另一笔已提交的付费一起盖住；反过来也不能误加。"""
+        paid = self.failure('一键日常', '自动历练', messages.Kind.SUBMITTED)
+        free = self.failure('一键日常', '邮件')
+        unsent = self.failure('一键日常', '重案回顾', messages.Kind.NOT_SUBMITTED)
+        broken = messages.Failure('一键日常', '自动历练', messages.Kind.STOPPED, '没有入场')
+        idle = messages.Failure('一键日常', '咖啡速清', messages.Kind.NOT_RUN, '未执行')
+        shop = self.failure('红藤秘弈', '局内商店')
+        for top, claims, warns in ((idle, [paid], True), (unsent, [paid], True), (shop, [paid], True), (free, [paid], True),
+                                   (paid, [free], True), (paid, [shop], True), (broken, [free], False),
+                                   (idle, [free], False), (shop, [free], False), (unsent, [free], False)):
+            with self.subTest(top=(top.step, top.kind), claims=[item.step for item in claims]):
+                found = messages.with_claims(top, claims, False)
+                self.assertEqual(found.headline().count(self.NOTICE), int(warns))
+                self.assertEqual(found.report().count(self.NOTICE), int(warns))
+                again = messages.with_claims(found, [free], False)     # 再合并一次也不丢
+                self.assertEqual(again.headline().count(self.NOTICE), int(warns))
+
+    def test_gift_warns_only_when_the_purchase_is_unclear(self):
+        from src.daily_flow.report import module_failure
+        for note, warns in (('每日送礼购买没看清结果，本轮跳过。', True), ('每日送礼没看清结果，本轮跳过。', False)):
+            with self.subTest(note):
+                gift = ModuleResult('gift', ModuleStatus.UNCERTAIN, '每日送礼', EvidenceLevel.LIVE_VERIFIED, note=note)
+                report = DailyReport.create()
+                report.modules = [gift]
+                found = module_failure(report, gift)
+                self.assertEqual(found.headline().count(self.NOTICE), int(warns))
+                mail = messages.with_claims(self.failure('一键日常', '邮件'), [found], False)
+                self.assertEqual(mail.headline().count(self.NOTICE), int(warns))
+
+    def test_paid_item_named_next_to_another_failure_still_warns(self):
+        top = messages.Failure('一键日常', '邮件', messages.Kind.UNRECOGNIZED, '没有读清')
+        found = messages.with_claims(top, [self.failure('一键日常', '自动历练')], False)
+        self.assertEqual(found.headline().count(self.NOTICE), 1)
+
+
 class DailyTests(unittest.TestCase):
     """真实编排器跑模拟失败序列。"""
 
@@ -469,6 +534,92 @@ class DailyTests(unittest.TestCase):
         self.assertIn('手动接管：' + text.rstrip('。'), view.headline)
         self.assertIn('松开', view.headline)
         self.assertIn('按一下再松开', view.detail)
+
+    def test_recognition_hard_stop_is_distinct_from_f10_and_player_takeover_and_still_halts(self):
+        """识别失败硬停不再误报为手动接管；与 F10、玩家接管各不相同，但同样停止后续日常与追加任务。"""
+        from src.daily_flow import daily_order, extras
+        from src.daily_flow.stop_outcome import Run
+
+        recog_msg = '对中复核未确认领奖场景，未前进或按 F'
+        f10_msg = '按下 F10，停止本次前台操作'
+        player_msg = '领奖接近中检测到玩家手动方向键，已停止整轮'
+
+        # 1. stop_cause 与独立任务 Run.stop 分类：识别失败 != 手动接管；F10 和玩家操作仍为手动接管但原因不同。
+        recog = failure().stop_cause(recog_msg)
+        f10 = failure().stop_cause(f10_msg)
+        player = failure().stop_cause(player_msg)
+        self.assertIs(recog.kind, failure().Kind.STOPPED)
+        self.assertNotIn('手动接管', recog.kind.value)
+        self.assertIn('无法确认领奖场景', recog.reason)
+        self.assertIn('手动核对', recog.action)
+        self.assertIs(f10.kind, failure().Kind.TAKEOVER)
+        self.assertIs(player.kind, failure().Kind.TAKEOVER)
+        self.assertNotEqual(f10.reason, player.reason)
+
+        INTERRUPTIONS.clear()
+        hard_stop(recog_msg)
+        self.assertEqual(Run(begun=True).stop, recog)
+
+        # 2. 一键日常编排器：三者展示各不相同，但全部触发整轮停手，后续模块和追加任务均不执行。
+        headlines = {}
+        for label, msg in (('recog', recog_msg), ('f10', f10_msg), ('player', player_msg)):
+            with self.subTest(case=label):
+                INTERRUPTIONS.clear()
+                ran_extras = []
+                report = self.run_daily(lambda g, m=msg: hard_stop(m))
+                view = self.view(report)
+                headlines[label] = view.headline
+                self.assertTrue(report.round_stopped)
+                self.assertEqual(report.modules[-1].status, ModuleStatus.PENDING)
+                self.assertTrue(extras.stopped(report))
+
+                # 即使改为非 TAKEOVER 分类，extras.run 依然因 round_stopped / hard_stop 停下后续追加任务。
+                extra_task = type('HotelTask', (), {
+                    'outcome': None, 'within': None,
+                    'run': staticmethod(lambda: ran_extras.append('hotel')),
+                })()
+                daily = NS(executor=NS(onetime_tasks=[extra_task]), manual_daily=True, info={},
+                           running=True, config={'希尔伯特旅馆': True}, check_runtime=lambda: None)
+                daily.info_set = daily.info.__setitem__
+                daily_order.follow(daily, report, [NS(module_id='mail')])
+                with patch.object(extras, 'go_home', side_effect=AssertionError('已停手不得回大世界')):
+                    self.assertFalse(extras.run(daily, report, ['希尔伯特旅馆']))
+                self.assertEqual(ran_extras, [])
+
+        self.assertIn('｜运行停止：无法确认领奖场景，已停止移动和交互｜建议：请手动核对领奖点和本场奖励', headlines['recog'])
+        self.assertNotIn('手动接管', headlines['recog'])
+        self.assertIn('｜手动接管：按下 F10，停止本次前台操作｜', headlines['f10'])
+        self.assertIn('｜手动接管：领奖接近中检测到玩家手动方向键，已停止整轮｜', headlines['player'])
+        self.assertEqual(len(set(headlines.values())), 3)
+
+        # 3. 追加任务自身触发识别失败 hard_stop（分类为 STOPPED）时，仍阻断后续追加任务；普通非硬停失败照常继续。
+        for hard, expect_second in ((True, False), (False, True)):
+            with self.subTest(extra_hard_stop=hard):
+                INTERRUPTIONS.clear()
+                ran = []
+                report = DailyReport.create().finish('completed')
+                report.modules.append(ModuleResult('mail', ModuleStatus.COMPLETED, '邮件', EvidenceLevel.LIVE_VERIFIED))
+
+                def run_first():
+                    ran.append('hotel')
+                    if hard:
+                        INTERRUPTIONS.hard_stop = recog_msg
+                    first_task.outcome = failure().Failure('希尔伯特旅馆', '步骤', failure().Kind.STOPPED, recog.reason)
+                    raise RuntimeError(recog_msg)
+
+                def run_second():
+                    ran.append('vine')
+                    second_task.outcome = failure().Failure('红藤秘弈', '步骤', failure().Kind.FINISHED, '完成')
+
+                first_task = type('HotelTask', (), {'run': staticmethod(run_first), 'outcome': None, 'within': None})()
+                second_task = type('VineTask', (), {'run': staticmethod(run_second), 'outcome': None, 'within': None})()
+                daily = NS(executor=NS(onetime_tasks=[first_task, second_task]), manual_daily=True, info={},
+                           running=True, config={'希尔伯特旅馆': True, '红藤秘弈': True}, check_runtime=lambda: None)
+                daily.info_set = daily.info.__setitem__
+                daily_order.follow(daily, report, [NS(module_id='mail')])
+                with patch.object(extras, 'go_home'):
+                    extras.run(daily, report, ['希尔伯特旅馆', '红藤秘弈'])
+                self.assertEqual(ran, ['hotel', 'vine'] if expect_second else ['hotel'])
 
     def test_recognition_states(self):
         cases = [('未取得连续一致的页面证据，本项已停止', '页面未识别'), ('提交前复读与已确认页面不一致 3 次，未发送，本项已停止', '识别冲突'),
@@ -824,7 +975,7 @@ SITES = [
     ('activities.py', '旧版其他营业模式的领奖设置未迁移；请先把领取次数设为 0', None, 'NOT_SUBMITTED'),
     ('activities.py', '领取次数已变更，停止本轮', None, 'STOPPED'),
     ('activities.py', '缺少活动识别模板，请完整解压或修复安装后重启助手。', None, 'STOPPED'),
-    ('activities.py', '咖啡结算或结束提示已变化，停止点击', None, 'CONFLICT'),
+    ('activities.py', '结算或结束提示已变化', '「不领奖并返回列表」结算或结束提示已变化（发送前复核 5 次未通过），未点击，停止操作', 'CONFLICT'),
     ('activities.py', '需要受支持的16:9尺寸，窗口重连后请重启任务。',
      '活动截图 1600×900，客户区 (1, 2)。需要受支持的16:9尺寸，窗口重连后请重启任务。', 'STOPPED'),
     ('modules/activity_nav.py', '后未确认下一步，已停止导航', '城中动向后未确认下一步，已停止导航', 'TIMEOUT'),

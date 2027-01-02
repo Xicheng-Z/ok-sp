@@ -524,3 +524,33 @@ class FreeSouvenirTests(TestCase):
         self.assertEqual(special.stop_reason(modal_frame(), self.task), special.MODALS['客房寻珍'])
         self.assertIsNone(special.tutorial_stop(modal_frame().astype(np.float32), self.task))
         self.assertIsNone(special.tutorial_stop(('fake', None, None), self.task))
+
+    def test_confirm_settlement_requires_three_consecutive_frames(self):
+        from src.daily_flow.window_retry import INTERRUPTIONS
+        self.addCleanup(INTERRUPTIONS.clear)
+        box = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        box[731:796, 970:1300] = 230
+        plain = np.full((1080, 1920, 3), 200, dtype=np.uint8)
+        self.labels.clear()
+        self.labels[special.MODAL_TITLE] = ('客房寻珍',)
+
+        for false_frames in (1, 2):
+            with self.subTest(false_frames=false_frames):
+                INTERRUPTIONS.clear()
+                rest = iter([box]*(false_frames - 1) + [plain])
+                sleeps = []
+                frame, rechecked = special.confirm_settlement(
+                    box, self.task, lambda: next(rest), sleep=sleeps.append)
+                self.assertIs(frame, plain)
+                self.assertTrue(rechecked)
+                self.assertEqual(len(sleeps), false_frames)
+                self.assertIsNone(INTERRUPTIONS.hard_stop)
+
+        with self.subTest('连续三帧确认硬停'):
+            INTERRUPTIONS.clear()
+            rest = iter([box, box])
+            sleeps = []
+            with self.assertRaisesRegex(RuntimeError, special.MODALS['客房寻珍']):
+                special.confirm_settlement(box, self.task, lambda: next(rest), sleep=sleeps.append)
+            self.assertEqual(len(sleeps), 2)
+            self.assertEqual(INTERRUPTIONS.hard_stop, special.MODALS['客房寻珍'])

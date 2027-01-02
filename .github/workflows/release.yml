@@ -151,9 +151,9 @@ jobs:
       matrix:
         include:
           - part: 1
-            pattern: 'test*[!o-z][dek].py'
+            pattern: 'test*[!h-s][dek].py'
           - part: 2
-            pattern: 'test*[o-z][dek].py'
+            pattern: 'test*[h-s][dek].py'
           - part: 3
             pattern: 'test*[pt].py'
           - part: 4

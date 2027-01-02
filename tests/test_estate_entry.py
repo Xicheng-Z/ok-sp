@@ -1663,5 +1663,169 @@ class InspectRejectionTests(unittest.TestCase):
                 self.assertEqual((view, reason), (UNKNOWN_VIEW, TITLE))
 
 
+class PresendRecheckAndSafeReturnTests(ModuleHarness):
+    """动作前单帧复核不符时在步内短时限重认两帧；明确未发送的视觉复核失败开放安全返回。"""
+
+    def test_reconnect_or_slow_capture_breaks_presend_pair(self):
+        from src.daily_flow import reconnect
+
+        for interruption in ('断线后又漏读', '断线后两帧', '复核超时', '首帧超时'):
+            with self.subTest(interruption=interruption):
+                script = [(READY, None)]*2
+                if interruption != '首帧超时':
+                    script += [(UNKNOWN_VIEW, DIM)]
+                script += [(READY, None)]*(3 if interruption == '断线后两帧' else 2)
+                script += [(UNKNOWN_VIEW, DIM)]*8
+                task, driver, clock = self.make(script)
+                epochs, clicks = [0], []
+                read, send = driver.screen.read, driver.send
+
+                def capture(*args):
+                    if driver.screen.index == (2 if interruption == '首帧超时' else 4):
+                        if interruption.startswith('断线'):
+                            epochs[0] += 1
+                        else:
+                            # 首帧不属于补读，适用原步骤时限。发生漏读后才适用 3 秒上限。
+                            clock.t += 10.1 if interruption == '首帧超时' else 3.1
+                    return read(*args)
+
+                def press(action, boxes):
+                    if action == INCOME:
+                        clicks.append(driver.screen.index)
+                    send(action, boxes)
+
+                driver.send = press
+                with patch('src.daily_flow.modules.estate._read_estate', side_effect=capture), \
+                     patch.object(reconnect, 'recoveries', lambda: epochs[0]):
+                    self.run_module(task)
+                self.assertEqual(clicks, [6] if interruption == '断线后两帧' else [])
+
+    def test_single_frame_miss_before_claim_or_nav_recovers_without_duplicate_click(self):
+        # 1) 领取前单帧暗场，恢复连续两帧 READY 后只领取一次并继续后续日常。
+        script = [(READY, None), (READY, None), (UNKNOWN_VIEW, DIM), (READY, None), (READY, None)]
+        task, driver, clock = self.make(script)
+        report, after = self.run_daily(task, clock)
+        self.assertEqual(driver.sent, [ESC, CITY, '地产', INCOME, ESC, ESC, ESC])
+        self.assertEqual(driver.confirmations, [INCOME])
+        self.assertEqual(report.modules[0].status, ModuleStatus.COMPLETED)
+        self.assertEqual(after.runs, 1)
+
+        # 2) 导航点击「地产」前单帧漏读（按钮框缺失），恢复后只点一次并完成。
+        task2, driver2, clock2 = self.make([(READY, None)])
+        original = driver2.screen.read
+        city_reads = [0]
+
+        def read_with_city_miss(*args):
+            view, found, logs = original(*args)
+            if driver2.sent == [ESC, CITY] and view.page == CITY:
+                city_reads[0] += 1
+                if city_reads[0] == 3:
+                    return view, [b for b in found if b.name != '地产'], logs
+            return view, found, logs
+
+        with patch('src.daily_flow.modules.estate._read_estate', side_effect=read_with_city_miss):
+            report2, after2 = self.run_daily(task2, clock2)
+        self.assertGreaterEqual(city_reads[0], 5)
+        self.assertEqual(driver2.sent, [ESC, CITY, '地产', INCOME, ESC, ESC, ESC])
+        self.assertEqual(report2.modules[0].status, ModuleStatus.COMPLETED)
+        self.assertEqual(after2.runs, 1)
+
+        # 3) 首次按 Esc 返回前单帧变暗，恢复连续两帧后正常返回，不重复按 Esc。
+        script3 = [(COOL, None), (COOL, None), (UNKNOWN_VIEW, DIM), (COOL, None), (COOL, None)]
+        task3, driver3, clock3 = self.make(script3)
+        report3, after3 = self.run_daily(task3, clock3)
+        self.assertEqual(driver3.sent, [ESC, CITY, '地产', ESC, ESC, ESC])
+        self.assertEqual(report3.modules[0].status, ModuleStatus.SKIPPED_COOLDOWN)
+        self.assertEqual(after3.runs, 1)
+
+    def test_persistent_presend_miss_stops_at_limit_and_allows_safe_return(self):
+        # 领取前持续暗场或反复闪烁：在短时限内停下、不点领取，并开放 navigation_only 让外层安全退回并续跑后续日常。
+        for label, script in (
+            ('持续暗场', [(READY, None), (READY, None), (UNKNOWN_VIEW, DIM)]),
+            ('反复闪烁', [(READY, None), (READY, None)] + [(UNKNOWN_VIEW, DIM), (READY, None)] * 20),
+        ):
+            with self.subTest(label=label):
+                task, driver, clock = self.make(script)
+                seen_kwargs = []
+
+                def recover(*args, **kwargs):
+                    seen_kwargs.append(kwargs)
+                    return 'home'
+
+                task.recover_daily = Mock(side_effect=recover)
+                report, after = self.run_daily(task, clock)
+                self.assertEqual(driver.sent, [ESC, CITY, '地产'])
+                self.assertNotIn(INCOME, driver.sent)
+                self.assertIsNone(driver.pending)
+                estate = report.modules[0]
+                self.assertEqual(estate.status, ModuleStatus.FAILED)
+                self.assertTrue(estate.navigation_only)
+                self.assertTrue(seen_kwargs and callable(seen_kwargs[0].get('can_return')))
+                self.assertEqual(after.runs, 1)
+
+    def test_non_presend_errors_and_post_claim_errors_never_open_navigation_only(self):
+        # 1) 驱动发送时抛错（已进入驱动）：绝不开放 navigation_only。
+        task, driver, clock = self.make([(READY, None)])
+        orig_send = driver.send
+
+        def broken_send(action, found):
+            if action == '地产':
+                raise OSError('驱动写入失败')
+            orig_send(action, found)
+
+        driver.send = broken_send
+        res = self.run_module(task)
+        self.assertEqual(res.status, ModuleStatus.FAILED)
+        self.assertFalse(res.navigation_only)
+
+        # 2) 重复画面对象异常：不是视觉复核拒绝，绝不开放 navigation_only。
+        task2, driver2, clock2 = self.make([(UNKNOWN_VIEW, MILESTONE)])
+        orig_send2 = driver2.send
+
+        def freeze(action, found):
+            orig_send2(action, found)
+            if action == '地产':
+                task2.executor.repeat = True
+
+        driver2.send = freeze
+        res2 = self.run_module(task2)
+        self.assertEqual(res2.status, ModuleStatus.FAILED)
+        self.assertFalse(res2.navigation_only)
+
+        # 3) 窗口失焦或 F10 接管：绝不开放 navigation_only。
+        for make_err in (lambda: blocked('所选窗口不在前台，已停止输入。'),
+                         lambda: hard_stop('按下 F10，停止本次前台操作')):
+            with self.subTest(err=make_err):
+                INTERRUPTIONS.clear()
+                task3, driver3, clock3 = self.make([(READY, None)])
+                calls = {'n': 0}
+
+                def check():
+                    if driver3.sent[-1:] == ['地产']:
+                        calls['n'] += 1
+                    if calls['n'] >= 2:
+                        raise make_err()
+
+                driver3.check.side_effect = check
+                res3 = self.run_module(task3)
+                self.assertFalse(res3.navigation_only)
+
+        # 4) 已经点过领取后、返回途中单帧变暗失败：已有 mutating_actions，绝不开放 navigation_only。
+        task4, driver4, clock4 = self.make([(READY, None)])
+        orig_adv = driver4.screen.advance
+
+        def adv(action):
+            orig_adv(action)
+            if action == INCOME:
+                driver4.screen.index = 0
+                driver4.screen.script = [(PAID, None), (PAID, None), (UNKNOWN_VIEW, DIM)]
+
+        driver4.screen.advance = adv
+        res4 = self.run_module(task4)
+        self.assertIn(INCOME, driver4.sent)
+        self.assertEqual(res4.verified_actions, 1)
+        self.assertFalse(res4.navigation_only)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -468,24 +468,27 @@ class ResultRecheckAndSafetyTests(unittest.TestCase):
             self.assertEqual(status, '末关额外次数须为 0 到 30 的整数')
             native.click_client.assert_not_called()
 
-        # None OCR return on result button fails cleanly as '结算按钮未确认'
+        # None OCR return on result button waits up to deadline then fails cleanly as '结算按钮未确认'
         import numpy as np
+        now = [0.0]
         window = SimpleNamespace(hwnd=5)
         native = SimpleNamespace(hwnd_window=window, target=5, size=(1920, 1080), check=Mock(),
                                  click_client=Mock(), activity_keys=Mock())
         executor = SimpleNamespace(method=SimpleNamespace(hwnd_window=window),
                                    feature_set=Mock(), _last_frame_time=0)
         def next_frame():
-            executor._last_frame_time += 1
+            now[0] += .1
+            executor._last_frame_time = now[0]
             return np.zeros((1080, 1920, 3), np.uint8)
         config = {'总超时（秒）': 120, '末关额外次数': 1, '当前关为末关': True, '通关后进入下一关': False}
         task = SimpleNamespace(executor=executor, next_frame=next_frame, config=config,
-                               info_set=Mock(), sleep=Mock(), ocr=lambda **_: None)
+                               info_set=Mock(), sleep=lambda s: now.__setitem__(0, now[0] + s),
+                               ocr=lambda **_: None)
         played = {'page': 'beans', 'label': '小杯', 'click': (1506, 503)}
         end = {'page': 'result', 'won': True, 'layout': 'three', 'again': (964, 984)}
-        it = iter([played, played, end, end])
-        player = SimpleNamespace(step=lambda *_: next(it))
-        with acquire_window_lease() as lease:
+        it = iter([played, played])
+        player = SimpleNamespace(step=lambda *_: next(it, end))
+        with patch('src.daily_flow.activities.monotonic', lambda: now[0]), acquire_window_lease() as lease:
             result = run_activity(task, native, lease, SimpleNamespace(assert_clear=Mock()),
                                   'coffee', lambda: player, ())
         self.assertEqual(result, '结算按钮未确认')
@@ -535,3 +538,316 @@ class ResultRecheckAndSafetyTests(unittest.TestCase):
             result = run_activity(task, Mock(), Mock(), root, 'vine', Mock(), ())
         can_leave.assert_not_called()
         self.assertEqual(result, '超时')
+
+    def _run_coffee_hover(self, states, *, sync_cursor=False, step_time=0.05):
+        import numpy as np
+        now = [100.0]
+        window = SimpleNamespace(hwnd=5)
+        executor = SimpleNamespace(method=SimpleNamespace(hwnd_window=window),
+                                   feature_set=Mock(), _last_frame_time=0)
+        clicked = []
+
+        def next_frame():
+            now[0] += step_time
+            executor._last_frame_time = now[0]
+            return np.zeros((1080, 1920, 3), np.uint8)
+
+        native = SimpleNamespace(hwnd_window=window, target=5, size=(1920, 1080), check=Mock(),
+                                 point=None, activity_keys=Mock(), sync_cursor=sync_cursor)
+
+        def click_client(key, point, guard):
+            native.point = point
+            try:
+                guard()
+            finally:
+                native.point = None
+            clicked.append((key, point))
+
+        native.click_client = click_client
+        config = {'总超时（秒）': 120, '末关额外次数': 0, '当前关为末关': False, '通关后进入下一关': False}
+        task = SimpleNamespace(executor=executor, next_frame=next_frame, config=config,
+                               info_set=Mock(), sleep=lambda s: now.__setitem__(0, now[0] + s),
+                               ocr=Mock(return_value=[]))
+        it = iter(states)
+        stop = {'page': 'stuck', 'label': '完成'}
+        player = SimpleNamespace(order=('fruit', 'small'), step=lambda *_: next(it, stop))
+        with patch('src.daily_flow.activities.monotonic', lambda: now[0]), acquire_window_lease() as lease:
+            result = run_activity(task, native, lease, SimpleNamespace(assert_clear=Mock()),
+                                  'coffee', lambda: player, ())
+        return result, clicked, player
+
+    def test_coffee_hover_recheck_recovers_after_one_bad_frame_without_duplicate_click(self):
+        """悬停复核遇到单帧抖动不立即停机，重新稳定后只点击一次。"""
+        select = {'page': 'select', 'click': (230, 888), 'label': '选择理论与实践'}
+        glitch = {'page': 'unknown'}
+        result, clicked, _ = self._run_coffee_hover([select, select, glitch, select, select, select])
+        self.assertEqual(result, '完成')
+        self.assertEqual(clicked, [('activity_select', (230, 888))])
+
+    def test_coffee_hover_recheck_redetermines_target_when_order_or_selection_changes(self):
+        """beans/extras 悬停复核发现订单或勾选确实变化时：不点旧目标，回主循环重新决策。"""
+        old_target = {'page': 'beans', 'click': (1506, 277), 'label': '果香', 'cards': ('fruit', 'small')}
+        new_target = {'page': 'beans', 'click': (1651, 503), 'label': '中杯', 'cards': ('wine', 'medium')}
+        result, clicked, _ = self._run_coffee_hover(
+            [old_target, old_target, new_target, new_target, new_target, new_target])
+        self.assertEqual(result, '完成')
+        self.assertEqual(clicked, [('activity_beans', (1651, 503))])
+
+    def test_coffee_hover_recheck_stops_at_limit_with_zero_clicks(self):
+        """悬停复核持续不符时在上限内停止，一次也不点。"""
+        leave = {'page': 'idle_leave', 'click': (191, 985), 'label': '退出经营'}
+        bad = {'page': 'transition'}
+        stream = [leave, leave, bad] * 8
+        result, clicked, _ = self._run_coffee_hover(stream)
+        self.assertIn('发送前复核 5 次未通过', result)
+        self.assertEqual(clicked, [])
+
+    def test_coffee_still_listed_retry_recovers_after_one_glitch_without_duplicate(self):
+        """后台 sync_cursor 补点开始制作时，悬停复核单帧波动不直接抛错，恢复后只补点一次。"""
+        listing = {'page': 'list', 'click': (1667, 932), 'label': '理论与实践 · 开始制作', 'level': 6}
+        glitch = {'page': 'transition'}
+        # 首次点击成功（2 帧稳定），随后停在列表达 2 秒触发补点；
+        # 补点悬停时一帧 glitch（第 7 帧），回到主循环重新确认后补点一次并进入完成。
+        stream = [listing] * 6 + [glitch, listing, listing, listing]
+        result, clicked, _ = self._run_coffee_hover(stream, sync_cursor=True, step_time=0.5)
+        self.assertEqual(result, '完成')
+        self.assertEqual(clicked, [('activity_list', (1667, 932)), ('activity_list', (1667, 932))])
+
+    def _run_result_ocr_case(self, mode, states, ocr_fn, *, settings=None, hit_fn=None):
+        import numpy as np
+        now = [100.0]
+        window = SimpleNamespace(hwnd=5)
+        executor = SimpleNamespace(method=SimpleNamespace(hwnd_window=window),
+                                   feature_set=Mock(), _last_frame_time=0)
+        clicked = []
+        moved = []
+
+        def next_frame():
+            now[0] += .1
+            executor._last_frame_time = now[0]
+            return np.zeros((1080, 1920, 3), np.uint8)
+
+        native = SimpleNamespace(
+            hwnd_window=window, target=5, size=(1920, 1080), check=Mock(),
+            point=None, activity_keys=Mock(),
+            center_cursor=lambda units, guard: (guard(), moved.append(units)),
+            click_client=lambda key, point, guard: (guard(), clicked.append((key, point))),
+        )
+        config = {'总超时（秒）': 120, '末关额外次数': 1, '当前关为末关': True, '通关后进入下一关': False}
+        config.update(settings or {})
+        task = SimpleNamespace(
+            executor=executor, next_frame=next_frame, config=config,
+            info_set=Mock(), sleep=lambda s: now.__setitem__(0, now[0] + s), ocr=ocr_fn,
+        )
+        it = iter(states)
+        stop = {'page': 'stuck', 'label': '完成'}
+        # 故意不提供 retry_moved 属性，验证咖啡和通用路径不会访问 player.retry_moved
+        player = SimpleNamespace(chapter=(1, 8), receipts=0, step=lambda *_: next(it, stop))
+        hit_patch = patch('src.daily_flow.activities.unique_hit', side_effect=hit_fn) if hit_fn else patch(
+            'src.daily_flow.activities.unique_hit', return_value=None)
+        with patch('src.daily_flow.activities.monotonic', lambda: now[0]), hit_patch, acquire_window_lease() as lease:
+            result = run_activity(task, native, lease, SimpleNamespace(assert_clear=Mock()),
+                                  mode, lambda: player, ())
+        return result, clicked, moved, now[0]
+
+    def test_result_button_ocr_recovers_after_one_miss_without_retry_moved(self):
+        """咖啡结算按钮 OCR 单帧漏读后移开光标一次并重读，恢复后只点一次且不依赖 retry_moved。"""
+        played = {'page': 'beans', 'label': '小杯', 'click': (1506, 503)}
+        end = {'page': 'result', 'won': True, 'layout': 'three', 'again': (964, 984)}
+        ocr_seq = iter([None, [SimpleNamespace(name='重新挑战', x=0)]])
+        result, clicked, moved, _ = self._run_result_ocr_case(
+            'coffee', [played, played, end, end, end, end], lambda **_: next(ocr_seq, []))
+        self.assertEqual(result, '完成')
+        self.assertEqual(clicked, [('activity_beans', (1506, 503)), ('activity_result', (964, 984))])
+        self.assertEqual(moved, [0])
+
+    def test_result_button_ocr_stops_at_deadline_even_with_transition_flicker(self):
+        """结算按钮 OCR 一直漏读，即便中间夹杂过场帧也不延期，8 秒到期才停且不点击结算按钮。"""
+        played = {'page': 'beans', 'label': '小杯', 'click': (1506, 503)}
+        end = {'page': 'result', 'won': True, 'layout': 'three', 'again': (964, 984)}
+        states = [played, played] + [end, end, {'page': 'transition'}] * 60
+        result, clicked, moved, finished_at = self._run_result_ocr_case('coffee', states, lambda **_: None)
+        self.assertEqual(result, '结算按钮未确认')
+        self.assertEqual(clicked, [('activity_beans', (1506, 503))])
+        self.assertEqual(moved, [0])
+        self.assertGreaterEqual(finished_at, 108.0)
+
+    def test_vine_next_nearby_ocr_recovers_or_stops_at_deadline(self):
+        """红藤下一关附近 OCR 单帧多读杂字可重读恢复且只点一次；持续异常满 8 秒才停且零点击。"""
+        played = {'page': 'round', 'label': '回合开始', 'click': (960, 969)}
+        end = {'page': 'result', 'won': True, 'next': (960, 988)}
+        settings = {'末关额外次数': 0, '当前关为末关': False, '通关后进入下一关': True}
+        def hit_next(frame, fs, spec, th):
+            return (960, 988) if spec.name == 'sp_auto_vine_next_stage' else None
+
+        calls = [0]
+        def recover_ocr(**kwargs):
+            calls[0] += 1
+            if kwargs.get('threshold') == .86:
+                return [SimpleNamespace(name='下一关', x=0)]
+            return [SimpleNamespace(name='下一关', x=0), SimpleNamespace(name='杂字', x=10)] if calls[0] <= 2 else [
+                SimpleNamespace(name='下一关', x=0)]
+
+        result, clicked, _, _ = self._run_result_ocr_case(
+            'vine', [played, played, end, end, end, end], recover_ocr, settings=settings, hit_fn=hit_next)
+        self.assertEqual(result, '完成')
+        self.assertEqual(clicked, [('activity_round', (960, 969)), ('activity_result', (960, 988))])
+
+        def always_bad_nearby(**kwargs):
+            if kwargs.get('threshold') == .86:
+                return [SimpleNamespace(name='下一关', x=0)]
+            return [SimpleNamespace(name='下一关', x=0), SimpleNamespace(name='杂字', x=10)]
+
+        result, clicked, _, finished_at = self._run_result_ocr_case(
+            'vine', [played, played] + [end] * 120, always_bad_nearby, settings=settings, hit_fn=hit_next)
+        self.assertEqual(result, '下一关附近有其他提示，未点击')
+        self.assertEqual(clicked, [('activity_round', (960, 969))])
+        self.assertGreaterEqual(finished_at, 108.0)
+
+    def test_coffee_paid_layout_waits_briefly_then_rechallenges_or_stops_at_deadline(self):
+        """咖啡领奖到账后单帧未切到 paid 布局时限时重读，恢复后只续局一次，持续不符满 6 秒才停。"""
+        import numpy as np
+        from src.daily_flow.modules import coffee_reward
+
+        def run_case(after_states):
+            now = [100.0]
+            window = SimpleNamespace(hwnd=5)
+            executor = SimpleNamespace(method=SimpleNamespace(hwnd_window=window),
+                                       feature_set=Mock(), _last_frame_time=0)
+            clicked = []
+            claims = []
+
+            def next_frame():
+                now[0] += .1
+                executor._last_frame_time = now[0]
+                return np.zeros((1080, 1920, 3), np.uint8)
+
+            native = SimpleNamespace(
+                hwnd_window=window, target=5, size=(1920, 1080), check=Mock(),
+                point=None, activity_keys=Mock(),
+                click_client=lambda key, point, guard: (guard(), clicked.append((key, point))),
+            )
+            config = {'总超时（秒）': 120, '领取次数': 2, '末关额外次数': 0,
+                      '当前关为末关': False, '通关后进入下一关': False}
+            task = SimpleNamespace(
+                executor=executor, next_frame=next_frame, config=config,
+                info_set=Mock(), sleep=lambda s: now.__setitem__(0, now[0] + s),
+                ocr=lambda **_: [SimpleNamespace(name='重新挑战', x=0)],
+            )
+            played = {'page': 'beans', 'label': '小杯', 'click': (1506, 503)}
+            ready = {'page': 'result', 'won': True, 'layout': 'three', 'again': (960, 990)}
+            stop = {'page': 'stuck', 'label': '已续局'}
+            it = iter([played, played, ready, ready, *after_states])
+            player = SimpleNamespace(step=lambda *_: next(it, stop))
+
+            def fake_claim(*args, **kwargs):
+                claims.append(1)
+                return 20
+
+            with patch('src.daily_flow.activities.monotonic', lambda: now[0]), \
+                 patch('src.daily_flow.activities.unique_hit', return_value=None), \
+                 patch.object(coffee_reward, 'claim_once', side_effect=fake_claim), \
+                 acquire_window_lease() as lease:
+                result = run_activity(task, native, lease, SimpleNamespace(assert_clear=Mock()),
+                                      'coffee', lambda: player, ())
+            return result, clicked, claims, now[0]
+
+        not_paid = {'page': 'result', 'won': True}
+        paid = {'page': 'result', 'won': True, 'layout': 'paid', 'again': (1214, 990)}
+        result, clicked, claims, _ = run_case([not_paid, paid, paid])
+        self.assertEqual(result, '已续局')
+        self.assertEqual(claims, [1])
+        self.assertEqual(clicked, [('activity_beans', (1506, 503)), ('activity_result', (1214, 990))])
+
+        result, clicked, claims, finished_at = run_case([not_paid, {'page': 'transition'}] * 50)
+        self.assertEqual(result, '未确认咖啡到账后的结算页，停止续局')
+        self.assertEqual(claims, [1])
+        self.assertEqual(clicked, [('activity_beans', (1506, 503))])
+        self.assertGreaterEqual(finished_at, 106.0)
+
+    def test_vine_loss_retry_waits_only_when_retries_remain(self):
+        """红藤失败页有剩余重挑战次数时等待按钮淡入；次数用完时立刻结束不等。"""
+        played = {'page': 'round', 'label': '回合开始', 'click': (960, 969)}
+        no_btn = {'page': 'result', 'won': False}
+        with_btn = {'page': 'result', 'won': False, 'again': (960, 990)}
+        def ocr_again(**_):
+            return [SimpleNamespace(name='重新挑战', x=0)]
+
+        # 剩余次数 > 0：首帧缺按钮后恢复，只点一次
+        settings_retry = {'末关额外次数': 0, '当前关为末关': False, '通关后进入下一关': False, '失败重挑战次数': 1}
+        result, clicked, _, _ = self._run_result_ocr_case(
+            'vine', [played, played, no_btn, with_btn, with_btn], ocr_again, settings=settings_retry)
+        self.assertEqual(result, '完成')
+        self.assertEqual(clicked, [('activity_round', (960, 969)), ('activity_result', (960, 990))])
+
+        # 剩余次数 > 0 且一直缺按钮：等满 6 秒才停
+        result, clicked, _, finished_at = self._run_result_ocr_case(
+            'vine', [played, played] + [no_btn] * 60, ocr_again, settings=settings_retry)
+        self.assertIn('已达上限或未确认免费重挑战', result)
+        self.assertEqual(clicked, [('activity_round', (960, 969))])
+        self.assertGreaterEqual(finished_at, 106.0)
+
+        # 未开启失败重挑战（次数为 0）：立即正常结束，不空等 6 秒
+        settings_off = {'末关额外次数': 0, '当前关为末关': False, '通关后进入下一关': False, '失败重挑战次数': 0}
+        result, clicked, _, finished_at = self._run_result_ocr_case(
+            'vine', [played, played] + [no_btn] * 60, ocr_again, settings=settings_off)
+        self.assertIn('已达上限或未确认免费重挑战', result)
+        self.assertEqual(clicked, [('activity_round', (960, 969))])
+        self.assertLess(finished_at, 102.0)
+
+    def test_free_result_route_waits_only_when_authorized_to_continue(self):
+        """免费连关/末关重打仅在已授权继续且按钮/布局暂缺时限时重读；未授权或次数用完立即结束。"""
+        played_c = {'page': 'beans', 'label': '小杯', 'click': (1506, 503)}
+        no_three = {'page': 'result', 'won': True}
+        three = {'page': 'result', 'won': True, 'layout': 'three', 'again': (964, 984)}
+        def ocr_again(**_):
+            return [SimpleNamespace(name='重新挑战', x=0)]
+
+        # 咖啡末关重打已授权：首帧未出 three 布局，次帧恢复只点一次
+        result, clicked, _, _ = self._run_result_ocr_case(
+            'coffee', [played_c, played_c, no_three, three, three], ocr_again,
+            settings={'末关额外次数': 1, '当前关为末关': True, '通关后进入下一关': False})
+        self.assertEqual(result, '完成')
+        self.assertEqual(clicked, [('activity_beans', (1506, 503)), ('activity_result', (964, 984))])
+
+        # 咖啡末关次数用完（repeats=0）：立即结束，不空等 6 秒
+        result, clicked, _, finished_at = self._run_result_ocr_case(
+            'coffee', [played_c, played_c] + [no_three] * 60, ocr_again,
+            settings={'末关额外次数': 0, '当前关为末关': True, '通关后进入下一关': False})
+        self.assertEqual(result, '到达结算页，未领取。本轮核验消耗 0 点空闲行程')
+        self.assertEqual(clicked, [('activity_beans', (1506, 503))])
+        self.assertLess(finished_at, 102.0)
+
+        # 红藤免费连关已授权：首帧缺下一关按钮，次帧出现后只点一次；一直缺则满 6 秒结束
+        played_v = {'page': 'round', 'label': '回合开始', 'click': (960, 969)}
+        end_v = {'page': 'result', 'won': True}
+        seen = [0]
+
+        def delayed_next(frame, fs, spec, th):
+            if spec.name == 'sp_auto_vine_next_stage':
+                seen[0] += 1
+                return (960, 988) if seen[0] >= 2 else None
+            return None
+
+        def ocr_next(**_):
+            return [SimpleNamespace(name='下一关', x=0)]
+        settings_adv = {'末关额外次数': 0, '当前关为末关': False, '通关后进入下一关': True}
+        result, clicked, _, _ = self._run_result_ocr_case(
+            'vine', [played_v, played_v, end_v, end_v, end_v], ocr_next,
+            settings=settings_adv, hit_fn=delayed_next)
+        self.assertEqual(result, '完成')
+        self.assertEqual(clicked, [('activity_round', (960, 969)), ('activity_result', (960, 988))])
+
+        result, clicked, _, finished_at = self._run_result_ocr_case(
+            'vine', [played_v, played_v] + [end_v] * 60, ocr_next, settings=settings_adv)
+        self.assertEqual(result, '到达结算页，未领取。本轮核验消耗 0 点空闲行程')
+        self.assertEqual(clicked, [('activity_round', (960, 969))])
+        self.assertGreaterEqual(finished_at, 106.0)
+
+        # 红藤未授权继续（advance=False, repeats=0）：立即结束，不空等
+        result, clicked, _, finished_at = self._run_result_ocr_case(
+            'vine', [played_v, played_v] + [end_v] * 60, ocr_next,
+            settings={'末关额外次数': 0, '当前关为末关': False, '通关后进入下一关': False})
+        self.assertEqual(result, '到达结算页，未领取。本轮核验消耗 0 点空闲行程')
+        self.assertEqual(clicked, [('activity_round', (960, 969))])
+        self.assertLess(finished_at, 102.0)

@@ -196,7 +196,7 @@ class UpdateRestartPromptTests(unittest.TestCase):
         from src.resolution import normalize_frame
         from src.title_readonly import update_restart_prompt
 
-        fixture = Path(__file__).resolve().parent / 'update_restart_dialog.png'
+        fixture = Path(__file__).resolve().parent / 'fixtures' / 'update_restart_dialog.png'
         self.assertTrue(fixture.is_file(), f'缺少真实弹窗裁剪图：{fixture}')
         crop = cv2.imdecode(np.fromfile(fixture, dtype=np.uint8), cv2.IMREAD_COLOR)
         self.assertEqual(crop.shape, (280, 640, 3))

@@ -83,11 +83,24 @@ class Walker:
         self.side, self.tries, self.blocked_at = 1, 0, None
         self.jump_at = self.landing = None       # 起跳时离目标多远；什么时候再看是否被挡
         self.jumps = self.moving = 0             # 同一处已经跳了几次；这一段走动了多少秒
+        self._before_jump = None
         self.lean, self.asides = 1, 0            # 先往哪一侧挪；为了看到标记已经挪过几次
         self.error = self.way = 0
         self.stale = self.near = self.nudged = self.passed = self.turns = self.misses = 0
         self.beside = None                       # 从什么时候起已到跟前
         self.lag = 1.                            # 两张新画面之间的间隔
+
+    def resume(self, old):
+        """中途松键重来时接着上一个的账：试跳、绕行次数和被挡位置照旧，走出这处障碍才清零。"""
+        self.jumps, self.jump_at, self.side = old.jumps, old.jump_at, old.side
+        self.tries, self.blocked_at = old.tries, old.blocked_at
+        self.passed, self.best = old.passed, old.best
+
+    def jump_unsent(self):
+        """未发出空格时还原试跳前的计数和距离。绕行试跳本来就不占正面次数。"""
+        if self._before_jump is not None:
+            self.jumps, self.jump_at, self.side = self._before_jump
+            self._before_jump = None
 
     # ---- 内部 ----
     def _end(self, intent):
@@ -158,6 +171,7 @@ class Walker:
         return metres is not None and metres > 5 and not sight.rough
 
     def _jump(self, sight):
+        self._before_jump = self.jumps, self.jump_at, self.side
         angle = 0
         if not self.detour:
             if not self.jumps:

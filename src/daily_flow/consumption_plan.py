@@ -13,7 +13,7 @@ from typing import Any
 from src.daily_flow import reward_budget
 from src.daily_flow.modules import weekly_review
 from src.daily_flow.modules.training_catalog import GROUPS
-from src.daily_flow.modules.training_options import AUTO, GOAL, ONLY
+from src.daily_flow.modules.training_options import AUTO, GOAL, ONLY as ONLY
 
 # Keep this pure planning layer free of imports from the training runner.
 # The strings are the public configuration key/value contract shared with it.
@@ -285,6 +285,20 @@ def effective_training_mode(config):
     if mode == MODE_ALL and config.get(AUTO) is True and not new_plan_active(config):
         return MODE_LEGACY
     return mode
+
+
+def training_reserve_summary(config) -> str:
+    """卡片只列启用的非零预留，区分历练和共享两项。"""
+    own = _whole(config.get(RESERVE)) or 0
+    shared = 0
+    if config.get(reward_budget.ENABLED) is True:
+        shared = _whole(config.get(reward_budget.ENERGY_RESERVE)) or 0
+    if own > 0 and shared > 0:
+        # 最窄的日常卡片也要在省略号前放下两个三位数。
+        return f'留{own}，共享预留{shared}'
+    if shared > 0:
+        return f'共享预留 {shared}'
+    return f'保留 {own} 精力' if own > 0 else ''
 
 
 def training_limits(config, shared=None):

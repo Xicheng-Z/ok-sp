@@ -1378,9 +1378,13 @@ class KnownTextTests(unittest.TestCase):
         """星芒对中、引路和领奖前落位停手时，要让玩家看到真实原因和下一步。"""
         from src.daily_flow.failure import Kind, known_cause
         for text in ('对中复核未确认领奖场景，未前进或按 F',
-                     '领奖点对中后位置不稳定，未前进或按 F，请人工核对',
                      '对中复核期间发生重连，未向领奖点前进'):
             self.assertIn('手动', known_cause(text).action)
+        aim_timeout = known_cause('领奖点搜索与对中超过 60 秒仍未对准，停止转向')
+        self.assertIsNotNone(aim_timeout)
+        self.assertIs(aim_timeout.kind, Kind.TIMEOUT)
+        self.assertIn('手动走到奖励处领取', aim_timeout.action)
+        self.assertIs(known_cause('一键日常总超时，停止等待窗口恢复').kind, Kind.TIMEOUT)
         visited = '手动走到奖励处领取，或放弃本场奖励'
         for text in (
             '子会话历练连续对中鼠标回中失败，已停止转动',
@@ -1528,7 +1532,6 @@ class KnownTextTests(unittest.TestCase):
         '…。未发送输入，也未改变分辨率。': ['客户区 800×600 不是 16:9，请调整为无黑边的 16:9 窗口。未发送输入，也未改变分辨率。'],
         '…，已停止单场任务': ['已识别目标完成，已停止单场任务', '单目标已完成，停止战斗，已停止单场任务'],
         '看到…，已松键，交回旅馆复核': ['看到战斗失败提示，已松键，交回旅馆复核'],
-        '历练返回前画面变化，最后确认：…，没有按键': ['历练返回前画面变化，最后确认：地图，没有按键'],
         '…超过 … 秒，已松键停下': ['看不到目标标记超过 4 秒，已松键停下', '读不到目标距离超过 4 秒，已松键停下'],
         '… …，扣除本场 … 后低于预留 …，…': ['读到余额 60，扣除本场 30 后低于预留 45，未进入',
                                  '预计余额（未核实） 60，扣除本场 30 后低于预留 45，未领奖'],
