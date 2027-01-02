@@ -70,6 +70,67 @@ class LookUiGuardDeskTests(unittest.TestCase):
         self.assertEqual(self.daily.config[gift.PEOPLE], default_people)
         self.assertIs(self.daily.config['邮件'], False)
 
+    def test_b5_undo_blocked_when_daily_or_target_task_starts_or_queues(self):
+        """B5 复审边界：恢复默认后目标任务或日常开始运行/排队，点撤销或直接触发回调都不覆盖配置。"""
+        from src.daily_flow import consumption_plan as cp
+
+        desk = self._daily_desk()
+        self.daily.config[cp.ALLOW] = True
+        train_tile = next(t for t in desk.board.tiles if t.key == cp.AUTO)
+        desk.unfold(train_tile)
+        self.app.processEvents()
+        clock.settle()
+
+        desk.restore()
+        self.app.processEvents()
+        self.assertIs(self.daily.config[cp.ALLOW], False)
+        self.assertIsNotNone(desk.undone)
+        saved_back = desk.undone
+
+        # 日常进入排队后，点撤销按钮与直接调用 back 均被拦截，不得写回授权开关
+        self.daily.executor.onetime_task_queue.append(self.daily)
+        try:
+            desk.undo.click()
+            self.app.processEvents()
+            self.assertIs(self.daily.config[cp.ALLOW], False)
+            self.assertEqual(desk.sub.now, '任务运行中，无法撤销')
+
+            self.assertIs(saved_back(), False)
+            self.assertIs(self.daily.config[cp.ALLOW], False)
+        finally:
+            self.daily.executor.onetime_task_queue.clear()
+
+        # 独立子任务（旅馆）自身开始运行后，撤销同样被拦截
+        desk.fold()
+        self.app.processEvents()
+        clock.settle()
+        default_runs = self.hotel.default_config['刷取次数']
+        self.hotel.config['刷取次数'] = default_runs + 2
+        hotel_tile = next(t for t in desk.board.tiles if t.key == '希尔伯特旅馆')
+        desk.unfold(hotel_tile)
+        self.app.processEvents()
+        clock.settle()
+
+        desk.restore()
+        self.app.processEvents()
+        self.assertEqual(self.hotel.config['刷取次数'], default_runs)
+        hotel_back = desk.undone
+        self.assertIsNotNone(hotel_back)
+
+        self.hotel._enabled = True
+        self.hotel.running = True
+        try:
+            desk.undo.click()
+            self.app.processEvents()
+            self.assertEqual(self.hotel.config['刷取次数'], default_runs)
+            self.assertEqual(desk.sub.now, '任务运行中，无法撤销')
+
+            self.assertIs(hotel_back(), False)
+            self.assertEqual(self.hotel.config['刷取次数'], default_runs)
+        finally:
+            self.hotel.running = False
+            self.hotel._enabled = False
+
     def test_b6_weekly_full_page_first_count_enables_mode(self):
         """B6：重案回顾在「更多设置」整页首次填次数时，应自动联动切换消耗方式。"""
         from src.daily_flow import consumption_plan as cp
@@ -200,7 +261,8 @@ class LookUiGuardAdvancedTests(unittest.TestCase):
         og.executor.get_all_tasks.return_value = [daily]
 
         locked_state = {'on': True}
-        fake_desk = SimpleNamespace(locked=lambda: locked_state['on'], daily_task=daily, board=None)
+        fake_desk = SimpleNamespace(locked=lambda: locked_state['on'], daily_task=daily,
+                                    board=None, edited=lambda *_: None)
         page = Advanced(SimpleNamespace(dock=SimpleNamespace(desk=lambda: fake_desk)))
         self.addCleanup(page.deleteLater)
         page.resize(740, 720)
@@ -230,3 +292,15 @@ class LookUiGuardAdvancedTests(unittest.TestCase):
         self.assertEqual(daily.config[budget.ENERGY_LIMIT], 120)
         self.assertFalse(toggle_field.isEnabled())
         self.assertFalse(limit_field.isEnabled())
+
+        # 任务结束后无需重开页面，收到任务结束信号即可自动恢复可编辑并正常写入
+        from ok.core.events import communicate
+        locked_state['on'] = False
+        communicate.task_done.emit(daily)
+        self.app.processEvents()
+
+        self.assertTrue(toggle_field.isEnabled())
+        self.assertTrue(limit_field.isEnabled())
+        toggle_field.control.click()
+        self.app.processEvents()
+        self.assertIs(daily.config[budget.ENABLED], False)

@@ -1752,8 +1752,12 @@ class Desk(QWidget):
             self.headline()
 
     def take_back(self):
-        if self.undone and not self.locked():
-            self.undone()
+        if not self.undone:
+            return self.hint()
+        if self.locked():
+            return self.hint('任务运行中，无法撤销')
+        if self.undone() is False:
+            return
         self.hint()
 
     def open_schedule(self):
@@ -1796,10 +1800,22 @@ class Desk(QWidget):
                 queue.extend([more] if isinstance(more, str) else (more or ()))
         return keys
 
+    def _restore_locked(self, task):
+        if task is None or base.task_active(task) or self.locked():
+            return True
+        from src.daily_preset_dialog import busy
+        owner = self.daily_task or self.task
+        for target in (task, owner):
+            if target is None or not hasattr(target, 'executor'):
+                continue
+            if busy(target) or getattr(target.executor, 'onetime_task_queue', None):
+                return True
+        return False
+
     def restore(self):
         tile = self.came
         task = tile.task if tile else self.task
-        if task is None or base.task_active(task) or (tile and self.locked()):
+        if self._restore_locked(task):
             return
         if tile and task is self.task:
             keys = self._card_reset_keys(tile)
@@ -1811,12 +1827,16 @@ class Desk(QWidget):
             task.config.reset_to_default()
 
         def back():
+            if self._restore_locked(task):
+                self.hint('任务运行中，无法撤销')
+                return False
             for key, value in before.items():
                 if key != ADVANCED and task.config.get(key) != value:
                     task.config[key] = deepcopy(value)
             self.reload()
             if self.cards and tile:
                 self.edited(self.cards.body)
+            return True
         self.reload()
         if self.cards and tile:
             self.edited(self.cards.body)

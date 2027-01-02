@@ -1,7 +1,7 @@
 """低频偏好按用途放在同一页，直接编辑运行任务使用的配置。"""
 from types import SimpleNamespace
 
-from PySide6.QtCore import QRectF, Qt
+from PySide6.QtCore import QRectF, QTimer, Qt
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QScrollArea, QVBoxLayout, QWidget
 
@@ -96,12 +96,17 @@ class BudgetField(Field):
     def __init__(self, task, key, locked, *, name=None, text=None, parent=None):
         self._locked = locked
         super().__init__(task, key, 'line', name=name, text=text, parent=parent)
-        self.setEnabled(not locked())
+        self.sync_lock()
+
+    def sync_lock(self):
+        locked = bool(self._locked())
+        if self.isEnabled() == locked:
+            self.setEnabled(not locked)
 
     def _write(self, value):
         if self._locked():
             self.refresh()
-            self.setEnabled(False)
+            self.sync_lock()
             return
         super()._write(value)
 
@@ -201,9 +206,45 @@ class Advanced(QWidget):
         self.scroll.viewport().setAutoFillBackground(False)
         self.scroll.setViewportMargins(0, 0, -9, 0)
         layout.addWidget(self.scroll)
+        if not system:
+            from ok.core.events import communicate
+            self._lock_timer = QTimer(self, interval=500)
+            self._lock_timer.timeout.connect(self.refresh_locks)
+            signals = (communicate.task, communicate.task_done, communicate.executor_paused)
+
+            def sync(*_):
+                self.refresh_locks()
+
+            for sig in signals:
+                sig.connect(sync)
+
+            def cleanup(*_):
+                for sig in signals:
+                    try:
+                        sig.disconnect(sync)
+                    except (RuntimeError, TypeError):
+                        pass
+
+            self.destroyed.connect(cleanup)
+        else:
+            self._lock_timer = None
 
     def showEvent(self, event):
         self.open()
+        if self._lock_timer is not None and not self._lock_timer.isActive():
+            self._lock_timer.start()
+
+    def hideEvent(self, event):
+        if self._lock_timer is not None:
+            self._lock_timer.stop()
+        super().hideEvent(event)
+
+    def refresh_locks(self, *_):
+        body = self.scroll.widget()
+        if body is None:
+            return
+        for field in body.findChildren(BudgetField):
+            field.sync_lock()
 
     def _budget_locked(self, task):
         dock = getattr(self.win, 'dock', None)
