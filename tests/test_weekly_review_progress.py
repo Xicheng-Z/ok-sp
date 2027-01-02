@@ -3,13 +3,15 @@ from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from src.daily_flow import consumption_plan as cp, plain, reward_budget
 from src.daily_flow.actions import ActionGateway, acquire_window_lease
 from src.daily_flow.contracts import ModuleResult, ModuleStatus
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules import weekly_plan_runner, weekly_review as wr, weekly_review_runner as runner
+from src.daily_flow.orchestrator import DailyOrchestrator
+from src.daily_flow.window_retry import INTERRUPTIONS, blocked
 from src.look import desk_meta
 from tests import test_weekly_review_runner as fixtures
 from tests.test_plain import run_task
@@ -116,6 +118,30 @@ class WeeklyProgressTests(fixtures._FakeGameCase):
                 self.assertEqual(result.verified_actions, 3, result.note)
                 self.assertEqual(self.battles, [A, A, B])
                 self.assertTrue(self.task._weekly_owner.startswith(client + ':'))
+
+    def test_focus_loss_on_the_way_to_the_second_fight_finishes_the_plan(self):
+        """第二场开打前切走窗口：切回来核对账号和剩余次数后接着打，领过的那场不重打。"""
+        self.task.config[reward_budget.ENERGY_LIMIT] = 180
+        self.addCleanup(INTERRUPTIONS.clear)
+        for page in ('cards', 'detail', 'formation'):
+            with self.subTest(page):
+                self.game.state, self.game.remaining, self.game.claim_clicks = 'world', 3, 0
+                self.battles.clear()
+                lost = []
+
+                def check(page=page, lost=lost):
+                    if self.game.state == page and len(self.battles) == 1 and not lost:
+                        lost.append(page)
+                        raise blocked('所选窗口不在前台，已停止输入。')
+                self.native.check = check
+                self.task.wait_window_ready = Mock(return_value=True)
+                self.task.shared_budget = reward_budget.SharedBudget.start(self.task.config)
+                module = weekly_plan_runner.WeeklyPlanModule(cp.weekly_plan(self.task.config).allocations, ledger=self.ledger)
+                report = DailyOrchestrator(self.task, [module], self.gateway).run()
+                self.assertEqual(report.overall_status, 'completed', report.modules[0].note)
+                self.task.wait_window_ready.assert_called_once()
+                self.assertEqual((self.battles, self.game.claim_clicks, self.game.remaining), ([A, A, B], 3, 0))
+                self.assertEqual(self.task.shared_budget.energy.spent, 180)
 
     def test_unknown_boundary_rechecks_full_and_new_week_in_game(self):
         self.task.config[reward_budget.ENERGY_LIMIT] = 180

@@ -159,6 +159,7 @@ CLAIM_RESULT_CONFIRM_POINT = (960, 990)
 WORLD, MENU_PAGE, TODO, CARDS, DETAIL, FORMATION, UNKNOWN = (
     'world', 'menu', 'todo', 'cards', 'detail', 'formation', 'unknown')
 ESC_NEXT = {
+    FORMATION: (DETAIL, CARDS, TODO, WORLD, MENU_PAGE),
     DETAIL: (CARDS, TODO, WORLD, MENU_PAGE),
     CARDS: (TODO, WORLD, MENU_PAGE),
     TODO: (WORLD, MENU_PAGE),
@@ -1494,7 +1495,7 @@ class WeeklyReviewModule:
         gate = FrameGate()
         loader = Loading(task, monotonic)       # 领完奖读盘时，下面的时限跟着停
         deadline = loader.now() + DEADLINE_SECONDS
-        sent_input = [False]  # prepare_daily 也可能发输入：调用过就当作已发输入
+        start = ClaimClick()    # 「开始战斗」可能已经按下去没有。按下之前失焦都算没开打
         actions = 0  # 点击「开始战斗」成功后改为 1
         task._training_gateway = gateway
         try:
@@ -1582,29 +1583,24 @@ class WeeklyReviewModule:
                 self.halt_on_failure = False
                 return self._result(ModuleStatus.FAILED, note.rstrip('。') + '；已退回大世界，没有消耗精力和次数。', home=True)
 
-            # ---- 1. 确认起点：只接受大世界；在主菜单时先按 Esc 回大世界 ----
-            state = wait_state(lambda value: value in (WORLD, MENU_PAGE), limit=START_FRAMES)
-            if state is None:
+            # ---- 1. 确认起点：从大世界开始。主菜单，和失焦恢复后重进时停着的待办、卡片、详情、编队页，先按 Esc 退回去 ----
+            simple = getattr(task, '_daily_simple_confirmed', False)
+            unchecked = not simple and battle_mode.available()
+            state = wait_state(lambda value: value == WORLD or value in ESC_NEXT, limit=START_FRAMES)
+            if state is None and not unchecked:     # 检查简化模式时失焦会停在设置页，第 2 步认得，能接着做
                 return self._result(ModuleStatus.FAILED,
                                     '周本只支持从大世界（或主菜单）开始：未确认起点，未发送输入。',
                                     home=False)
-            if state == MENU_PAGE:
-                sent_input[0] = True
-                if not escape_to_world():
-                    return self._not_back(ModuleStatus.FAILED, '主菜单按 Esc 后未确认回到大世界，已停止。')
-
-            ledger.owner = _weekly_owner(task, native, capture, ledger)
-            task._weekly_owner = ledger.owner
+            if state not in (None, WORLD) and not escape_to_world():
+                return self._not_back(ModuleStatus.FAILED, '按 Esc 后未确认回到大世界，已停止。')
 
             # ---- 2. 简化模式：与历练相同的确认步骤；未确认时不进入周本 ----
-            simple = getattr(task, '_daily_simple_confirmed', False)
             prepared = False
-            if not simple and battle_mode.available():
+            if unchecked:
                 prepare = getattr(task, 'prepare_daily', None)
                 if not callable(prepare):
                     return self._result(ModuleStatus.NOT_AUTHORIZED,
                                         '缺少简化模式准备入口，未执行周本。', home=True)
-                sent_input[0] = True
                 prep_error = None
                 try:
                     prepare(lease, gateway.journal)
@@ -1635,8 +1631,10 @@ class WeeklyReviewModule:
                                     '未确认简化模式（缺少设置模板或未确认切换），未进入周本、未发送周本导航输入。',
                                     home=True)
 
+            ledger.owner = _weekly_owner(task, native, capture, ledger)     # 已经回到大世界，这里读得到 UID
+            task._weekly_owner = ledger.owner
+
             # ---- 3. F2 → 待办事项（历练页签）中的「重案回顾」入口 ----
-            sent_input[0] = True
             guard()
             native.send_key('f2', down_time=.06)
             # 游戏重启后待办事项可能停在「城中漫游」等其他页签；先确认已在待办页并
@@ -1865,7 +1863,7 @@ class WeeklyReviewModule:
                                     home=False)
             player = WeeklyPlayer(task, frame)
             guard()
-            native.click_client('weekly_start_battle', START_POINT, guard)
+            start.send(native, 'weekly_start_battle', START_POINT, guard)
             actions = 1
             outcome = combat.run_combat(task, native, lease, gateway.journal, player=player,
                                         wait_reason=wait_for_clock, resume_wait=12,
@@ -1896,10 +1894,13 @@ class WeeklyReviewModule:
                 return self._result(ModuleStatus.UNCERTAIN,
                                     f'已点击「开始战斗」：{reason}；结果不明，未再发送输入，需人工核对。',
                                     home=False, actions=actions)
-            if sent_input[0] and INTERRUPTIONS.resumable():
-                return self._result(ModuleStatus.UNCERTAIN,
-                                    f'周本流程被弹窗或失焦打断，未确认执行到哪一步：{error}；'
-                                    '不自动重试，需人工核对。', home=False)
+            if INTERRUPTIONS.resumable():
+                if start.possible:
+                    return self._result(ModuleStatus.UNCERTAIN,
+                                        f'点击「开始战斗」时被弹窗或失焦打断，未确认有没有开打：{error}；'
+                                        '不自动重试，需人工核对。', home=False)
+                # 还没开打：编排器等窗口恢复后会重进，从停着的那一页退回大世界再走一遍。
+                reason = reason.rstrip('。') + '；这一场还没开打，没有消耗精力和次数'
             return self._result(ModuleStatus.FAILED, reason, home=False)
         finally:
             task._training_gateway = None

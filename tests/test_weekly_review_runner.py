@@ -195,7 +195,7 @@ class _FakeGameCase(TestCase):
             self.game.state = 'paused'
             return
         self.game.state = {'detail': 'cards', 'cards': 'todo', 'todo': 'world', 'menu': 'world',
-                           'battle': 'battle', 'formation': 'formation'}.get(self.game.state, self.game.state)
+                           'battle': 'battle', 'formation': 'detail'}.get(self.game.state, self.game.state)
 
     def _training_turn(self, direction, guard, *, divisor=1):
         guard()
@@ -1143,6 +1143,107 @@ class WeeklyOrchestratorTests(_FakeGameCase):
                 follower.run.assert_called_once()
                 self.assertFalse(report.round_stopped)
                 self.task.recover_daily.assert_not_called()
+
+    def _lose_focus_at(self, page, times=1):
+        """走到 page 后切走窗口，等恢复时切回。返回每次切走前已经发出的操作数。"""
+        from src.daily_flow.window_retry import blocked
+        self.addCleanup(INTERRUPTIONS.clear)
+        lost, away = [], [False]
+
+        def check():
+            if away[0] or (self.game.state == page and len(lost) < times):
+                if not away[0]:
+                    away[0] = True
+                    lost.append(len(self.native.calls))
+                raise blocked('所选窗口不在前台，已停止输入。')
+
+        def back(*_args, **_kwargs):
+            self.assertTrue(away[0])
+            away[0] = False
+            return True
+        self.native.check = check
+        self.task.wait_window_ready = Mock(side_effect=back)
+        return lost
+
+    def test_focus_loss_before_the_fight_walks_there_again(self):
+        """去开战的路上切走窗口：切回来后从停着的那页退回大世界，再走一遍，只开打一次。"""
+        for page, escapes in (('todo', 1), ('cards', 2), ('detail', 3), ('formation', 4)):
+            with self.subTest(page):
+                self.setUp()
+                lost = self._lose_focus_at(page)
+                with patch.object(runner.combat, 'run_combat', return_value='战斗画面消失') as fight:
+                    report, _follower = self._daily()
+                self.task.wait_window_ready.assert_called_once()
+                fight.assert_called_once()
+                resumed = self.native.calls[lost[0]:]
+                self.assertEqual(resumed[:escapes+1], [('esc',)]*escapes + [('key', 'f2')])
+                self.assertEqual([call[1] for call in self.native.calls if call[0] == 'click'].count('weekly_start_battle'), 1)
+                self.assertEqual(report.modules[0].actions, 1)
+
+    def test_focus_loss_while_checking_simple_mode_goes_on_from_the_settings_page(self):
+        """检查简化模式时切走，会停在周本认不出的设置页：切回来后接着检查，再去周本。"""
+        from src.daily_flow.window_retry import blocked
+        self.addCleanup(INTERRUPTIONS.clear)
+        self.task._daily_simple_confirmed = False
+        self.task.wait_window_ready = Mock(return_value=True)
+        pages = []
+
+        def prepare(*_):
+            pages.append(self.game.state)
+            if len(pages) == 1:
+                self.game.state = 'settings'
+                raise blocked('所选窗口不在前台，已停止输入。')
+            self.game.state, self.task._daily_simple_confirmed = 'menu', True
+        self.task.prepare_daily = prepare
+        with patch.object(runner.battle_mode, 'available', return_value=True), \
+                patch.object(runner.combat, 'run_combat', return_value='战斗画面消失') as fight:
+            self._daily()
+        self.assertEqual(pages, ['world', 'settings'])
+        fight.assert_called_once()
+
+    def test_focus_loss_before_the_fight_never_says_it_may_have_paid(self):
+        """一直没切回来，或反复切走：停下整轮，写明没开打，不说可能已经扣了。"""
+        for name, times, back in (('没切回来', 1, False), ('反复切走', 9, True)):
+            with self.subTest(name):
+                self.setUp()
+                self._lose_focus_at('detail', times)
+                if not back:
+                    self.task.wait_window_ready = Mock(return_value=False)
+                with patch.object(runner.combat, 'run_combat') as fight:
+                    report, follower = self._daily()
+                fight.assert_not_called()
+                follower.run.assert_not_called()
+                self.task.recover_daily.assert_not_called()
+                weekly = report.modules[0]
+                self.assertIs(weekly.status, ModuleStatus.FAILED)
+                self.assertIn('没有消耗精力和次数', weekly.note)
+                self.assertFalse(report.pending)
+
+    def test_focus_loss_around_the_start_click(self):
+        """按下「开始战斗」之前切走照样重走一遍；可能已经按下就停，不重进。"""
+        from src.daily_flow.window_retry import blocked
+        self.addCleanup(INTERRUPTIONS.clear)
+        for pressed in (False, True):
+            with self.subTest(pressed=pressed):
+                self.setUp()
+                self.task.wait_window_ready = Mock(return_value=True)
+                click, starts = self.native.click_client, []
+
+                def start(action, point, guard, click=click, starts=starts, pressed=pressed):
+                    if action != 'weekly_start_battle' or starts:
+                        return click(action, point, guard)
+                    starts.append(action)
+                    if pressed:
+                        guard()
+                        raise blocked('目标被遮挡，停止点击。')
+                    with patch.object(self.native, 'check', side_effect=blocked('窗口失焦')):
+                        guard()
+                self.native.click_client = start
+                with patch.object(runner.combat, 'run_combat', return_value='战斗画面消失') as fight:
+                    report, _follower = self._daily()
+                self.assertEqual((fight.call_count, self.task.wait_window_ready.call_count),
+                                 (0, 0) if pressed else (1, 1))
+                self.assertEqual(report.pending, pressed)
 
     def test_swallowed_cancel_is_clicked_again_only_on_the_same_notice(self):
         """「精力不足」上的「取消」没点上：提示还在才再点，最多补 3 次；换成别的窗口就不点。"""
