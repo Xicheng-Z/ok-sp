@@ -21,6 +21,7 @@ class Timing:
     def __init__(self):
         self.count = self.total = self.largest = 0
         self.worst = {}
+        self.actual = deque(maxlen=8192)
 
     def late(self, axis, n, delay, reason):
         if delay <= 1e-7 or axis.at(n) is None:
@@ -34,6 +35,38 @@ class Timing:
         self.count += 1
         self.total += difference
         self.largest = max(self.largest, difference)
+
+    def mark_actual(self, event, at):
+        self.actual.append((event.n, event.key, event.down, at))
+
+    def step_report(self, axis):
+        events = list(self.actual)
+        if not events:
+            return []
+        base = events[0][3]
+        groups = []
+        for n, key, down, at in events:
+            if not groups or groups[-1][0] != n:
+                groups.append((n, []))
+            groups[-1][1].append((key, down, at))
+        entries = []
+        opening = len(axis.opening)
+        for n, group in groups:
+            step = axis.at(n)
+            if step is None:
+                label = 'after'
+            elif n < opening:
+                label = f'O{n+1}'
+            elif axis.loop:
+                label = f'L{(n-opening)//len(axis.loop)+1}.{(n-opening)%len(axis.loop)+1}'
+            else:
+                label = f'N{n+1}'
+            keys = '/'.join(dict.fromkeys(k for k, _, _ in group))
+            down = sum(d for _, d, _ in group)
+            up = len(group)-down
+            kind = step.kind if step else 'after'
+            entries.append(f'{label}:{kind}:{keys}:{group[0][2]-base:.3f}-{group[-1][2]-base:.3f}:d{down}/u{up}')
+        return ['AXIS_ACTUAL '+' | '.join(entries[i:i+12]) for i in range(0, len(entries), 12)]
 
     def report(self):
         mean = self.total/max(1, self.count)
@@ -272,6 +305,7 @@ class Sender:
             if sent:
                 delay = self.now()-event.at
                 self.timing.record(abs(delay))
+                self.timing.mark_actual(event, event.at+delay)
                 self.timing.late(self.play.axis, event.n, delay, '发键晚')
                 if event.key == 'left' and not event.down and not self.play.tapping:
                     # 旧格松晚了，或重排到计次格才补松。按时松开的长按仍照原计划接下一格。

@@ -1105,6 +1105,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
     full = None  # 倒计时消失后，上一帧读到的「10/10」
     fight_began = mode_note = None
     check_simple = getattr(native, 'identity', None) and not battle_mode.simple_seen(task, native)
+    auto_qte = getattr(rules, 'auto_qte', True)
     slow_shown = qte_turn = False
 
     def guard():
@@ -1203,7 +1204,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                 player = rules(prompt_regions(features, prefs.effective(task)), untimed=untimed)
                 handoff = player.handoff
 
-            qte_turn = untimed and not qte_turn  # 隔一帧找一次，把时间留给格挡和闪避
+            qte_turn = auto_qte and untimed and not qte_turn  # 隔一帧找一次，把时间留给格挡和闪避
             spot = qte.find(frame) if qte_turn else None
             if spot:
                 let_go()
