@@ -41,7 +41,7 @@ def card(liked=True, usable=True):
 def shown(row, today):
     """真的 gift_page，只替换读到的字：角色那一行和今日可赠送。"""
     texts = {ui.TITLE_AREA: '赠送礼物', ui.LEFT_AREA: row, ui.TODAY_AREA: f'今日可赠送：{today}'}
-    with patch.object(ui, 'read', lambda frame, task, area, **_: [(texts[area], (0, 0))]):
+    with patch.object(ui, 'read', lambda frame, task, area, **_: [(ui._norm(texts[area]), (0, 0))]):
         return ui.gift_page(np.zeros((1080, 1920, 3), np.uint8), None)
 
 
@@ -121,7 +121,9 @@ class GiftPageTests(unittest.TestCase):
 
     def test_gift_page_needs_title_and_both_counts(self):
         texts = {ui.TITLE_AREA: '赠送礼物', ui.LEFT_AREA: '2/3(+0)', ui.TODAY_AREA: '今日可赠送：11'}
-        read = lambda frame, task, area, **_: [(texts[area], (0, 0))] if texts[area] else []
+
+        def read(frame, task, area, **_):
+            return [(ui._norm(texts[area]), (0, 0))] if texts[area] else []
         with patch.object(ui, 'read', read):
             page = ui.gift_page(self.draw('爱'), None)
             self.assertEqual((page.left, page.today, len(page.cards)), (2, 11, 1))
@@ -131,11 +133,169 @@ class GiftPageTests(unittest.TestCase):
                     self.assertIsNone(ui.gift_page(self.draw('爱'), None))
 
     def test_extra_chances_in_the_brackets_are_taken_off(self):
-        for row, left in (('3/3(+0)', 3), ('3/30(+0)', 3), ('1/3', 1), ('3/3(+1)', 2), ('1/3(+1)', 0), ('1/3（+1）', 0),
-                          ('4/3(+1)', 3), ('0/3(+1)', -1)):
+        for row, left in (('3/3(+0)', 3), ('3/30(+0)', 3), ('3/30(+1)', 2), ('3/3○(+0)', 3), ('3/3ⓘ(+0)', 3), ('3/3①(+1)', 2),
+                          ('1/3', 1), ('3/3(+1)', 2), ('1/3(+1)', 0), ('1/3（+1）', 0),
+                          ('３／３（＋１）', 2), ('4/3(+1)', 3), ('0/3(+1)', -1)):
             self.assertEqual(shown(row, 9), ui.GiftPage(left, 9, ()), row)
-        for row in ('1/3(+D)', '1/3(+', '4/3(+0)'):  # 括号没读清就当这一页还没看清
+        for row in ('1/3(+D)', '1/3(+', '4/3(+0)', '3/30', '3/3①', '١/3(+1)'):  # 括号没读清就当这一页还没看清
             self.assertIsNone(shown(row, 9), row)
+
+    def test_read_normalizes_fullwidth_and_handles_none_and_bgra(self):
+        frame = np.zeros((1080, 1920, 4), np.uint8)
+        task = Mock()
+        task.ocr.return_value = None
+        self.assertEqual(ui.read(frame, task, ui.TODAY_AREA), [])
+        self.assertEqual(task.ocr.call_args.kwargs['frame'].shape[2], 3)
+        task.ocr.return_value = [
+            SimpleNamespace(name=' 今日可赠送 ： １１ ', x=10, y=5, width=80, height=20),
+            SimpleNamespace(name='｜对话', x=10, y=5, width=40, height=20),
+            SimpleNamespace(name='²', x=10, y=5, width=10, height=20),
+            SimpleNamespace(name='a´b', x=10, y=5, width=20, height=20),
+            SimpleNamespace(name='   ', x=10, y=5, width=10, height=20),
+        ]
+        words = [text for text, _ in ui.read(frame, task, ui.TODAY_AREA)]
+        self.assertEqual(len(words), 4)
+        self.assertEqual(words[:3], ['今日可赠送:11', '|对话', '²'])
+        self.assertNotIn(' ', words[3])
+        task.ocr.return_value = [SimpleNamespace(name='阿芙已被任务占用，请取消任务追踪后再试', x=10, y=5, width=200, height=20)]
+        self.assertTrue(ui.occupied(ui.banner(frame, task), '阿芙'))
+
+    def test_gift_page_tolerates_split_and_relaxed_today_without_truncating(self):
+        frame = self.draw('爱')
+        base = {
+            ui.TITLE_AREA: [('·赠送礼物', (150, 60))],
+            ui.LEFT_AREA: [('1/3(+1)', (1760, 760))],
+            ui.TODAY_AREA: [('今日可赠送：11', (1750, 805))],
+        }
+        with patch.object(ui, 'read', lambda f, t, area, **_: [(word, pt) for text, pt in base[area] if (word := ui._norm(text))]):
+            for today_boxes, expected in (
+                ([('今日可赠送11', (1750, 805))], 11),
+                ([('今日可赠送：１１', (1750, 805))], 11),
+                ([('今日可赠送：11次', (1750, 805))], 11),
+                ([('今日可赠送：11件', (1750, 805))], 11),
+                ([('今日可赠送：11.', (1750, 805))], 11),
+                ([('今日可赠送：', (1700, 805)), ('11', (1830, 805))], 11),
+                ([('11', (1830, 805)), ('今日可赠送：', (1700, 805))], 11),
+                ([('可', (1700, 805)), ('赠送：11', (1760, 805))], 11),
+                ([('今日可赠送：0', (1750, 805))], 0),
+                ([('0', (1640, 805)), ('今日可赠送：11', (1750, 805))], 11),
+                ([('今日可赠送：11', (1750, 805)), ('①', (1865, 805))], 11),
+            ):
+                with self.subTest(today=today_boxes), patch.dict(base, {ui.TODAY_AREA: today_boxes}):
+                    page = ui.gift_page(frame, None)
+                    self.assertEqual((page.left, page.today), (0, expected))
+            for bad_today in (
+                [('今日可赠送：1?', (1750, 805))],
+                [('今日可赠送：1Z', (1750, 805))],
+                [('今日可赠送：1O', (1750, 805))],
+                [('今日可赠送：1/2', (1750, 805))],
+                [('今日可赠送：1次2', (1750, 805))],
+                [('今日可赠送：-1', (1750, 805))],
+                [('今日可赠送：05', (1750, 805))],
+                [('今日可赠送：²', (1750, 805))],
+                [('今日可赠送：11', (1700, 805)), ('9', (1830, 805))],
+                [('今日可赠送：11', (1700, 805)), ('今日可赠送：10', (1800, 805))],
+            ):
+                with self.subTest(bad_today=bad_today), patch.dict(base, {ui.TODAY_AREA: bad_today}):
+                    self.assertIsNone(ui.gift_page(frame, None))
+            for left_boxes, expected_left in (
+                ([('１／３（＋１）', (1760, 760))], 0),
+                ([('剩余1/3', (1760, 760))], 1),
+                ([('(+1)', (1860, 760)), ('1/3', (1750, 760))], 0),
+            ):
+                with self.subTest(left=left_boxes), patch.dict(base, {ui.LEFT_AREA: left_boxes}):
+                    self.assertEqual(ui.gift_page(frame, None).left, expected_left)
+            for bad_left in (
+                [('12/3', (1760, 760))],
+                [('(+1)1/3', (1760, 760))],
+                [('1/3/3(+0)', (1760, 760))],
+                [('1/30', (1760, 760))],
+                [('١/3(+1)', (1760, 760))],
+                [('²/3', (1760, 760))],
+                [('-1/3', (1760, 760))],
+                [('－1/3', (1760, 760))],
+                [('−1/3(+0)', (1760, 760))],
+                [('剩余-1/3', (1760, 760))],
+                [('-', (1740, 760)), ('1/3', (1760, 760))],
+            ):
+                with self.subTest(bad_left=bad_left), patch.dict(base, {ui.LEFT_AREA: bad_left}):
+                    self.assertIsNone(ui.gift_page(frame, None))
+
+    def test_prompt_matches_rare_names_and_rejects_short_or_wrong_people(self):
+        confirm_pt = (1130, 644)
+
+        def read_with(prompt_boxes, confirm_boxes=(('确认', confirm_pt),)):
+            return lambda f, t, area, **_: [(word, pt) for text, pt in (prompt_boxes if area == ui.PROMPT_AREA else confirm_boxes)
+                                            if (word := ui._norm(text))]
+
+        for name, boxes, confirm in (
+            ('厄什栗', [('是否返回事务所，向厄什粟赠送礼物？', (900, 525))], [('确认', confirm_pt)]),
+            ('考狄莱', [('是否返回事务所，向考秋莱赠送礼物。', (900, 525))], [('「确认」', confirm_pt)]),
+            ('汀思黎', [('向丁思黎赠送礼物！', (1100, 525)), ('是否返回事务所，', (700, 525))], [('●确认', confirm_pt)]),
+            ('咯噔队长', [('是否返回事务所，向咯瞪队长赠送礼物）', (900, 525))], [('确认', confirm_pt)]),
+            ('馨西亚二世', [('是否返回事务所，向馨西亚二士赠送礼物？', (900, 525))], [('确认', confirm_pt)]),
+            ('阿芙', [('是否返回事务所，向丝阿芙赠送礼物？', (900, 525))], [('确认', confirm_pt)]),
+            ('乙', [('是否前往向阳街，向乙赠送礼物？', (900, 525))], [('确认', confirm_pt)]),
+            ('格林先生', [('是否返回事务所，向格林先生赠送礼物？', (900, 525))], [('确认', confirm_pt)]),
+            ('小阿芙', [('是否返回事务所，向小阿芙赠送礼物？', (900, 525))], [('确认', confirm_pt)]),
+            ('馨西亚二世', [('是否返回事务所，', (960, 510)), ('向馨西亚二世赠送礼物？', (950, 540))], [('确认', confirm_pt)]),
+            ('馨西亚二世', [('向馨西亚二世赠送礼物？', (950, 540)), ('是否返回事务所，', (960, 510))], [('确认', confirm_pt)]),
+            # 折行且第二行行内碎片 y 差 1px 跨旧 20px 分桶边界（519 vs 520）：动态同行聚类仍按行内 x 从左到右拼接。
+            ('阿芙', [('是否返回事务所，', (960, 500)), ('赠送礼物？', (920, 519)), ('向阿芙', (800, 520))], [('确认', confirm_pt)]),
+        ):
+            with self.subTest(ok=(name, boxes)), patch.object(ui, 'read', read_with(boxes, confirm)):
+                self.assertEqual(ui.prompt(None, None, name), confirm_pt)
+
+        # 折行负例：覆盖跨行边界（12/13/14/15/19/20px）下否定词、行界歧义与错误对象，一律拒认。
+        for name, boxes in (
+            ('阿芙', [('是否返回事务所，', (960, 510)), ('不', (780, 524)), ('向阿芙赠送礼物？', (910, 525))]),
+            ('阿芙', [('是否返回事务所，', (960, 510)), ('不', (780, 522)), ('向阿芙赠送礼物？', (910, 523))]),
+            ('阿芙', [('是否返回事务所，', (960, 510)), ('向阿芙', (780, 522)), ('赠送礼物？', (910, 523))]),
+            ('阿芙', [('是否返回事务所，', (960, 510)), ('不', (780, 529)), ('向阿芙赠送礼物？', (910, 530))]),
+            ('阿芙', [('是否返回事务所，', (960, 500)), ('赠送礼物？', (920, 519)), ('不向阿芙', (800, 520))]),
+            ('阿芙', [('是否返回事务所，', (960, 500)), ('赠送礼物？', (920, 519)), ('向法索', (800, 520))]),
+            ('阿芙', [('是否返回事务所，', (960, 500)), ('向法索赠送礼物？', (950, 535)), ('向阿芙', (780, 534))]),
+        ):
+            with self.subTest(bad_wrap=(name, boxes)), patch.object(ui, 'read', read_with(boxes)):
+                self.assertIsNone(ui.prompt(None, None, name))
+
+        for name, text, confirm in (
+            ('甲', '是否返回事务所，向乙赠送礼物？', [('确认', confirm_pt)]),
+            ('阿芙', '是否返回事务所，向阿花赠送礼物？', [('确认', confirm_pt)]),
+            ('阿芙', '是否返回事务所，向芙阿赠送礼物？', [('确认', confirm_pt)]),
+            ('阿芙', '是否返回事务所，向法索赠送礼物？', [('确认', confirm_pt)]),
+            ('阿芙', '是否返回事务所，向阿芙和法索赠送礼物？', [('确认', confirm_pt)]),
+            ('阿芙', '是否返回事务所，向甲、阿芙赠送礼物？', [('确认', confirm_pt)]),
+            ('阿芙', '是否返回事务所，向甲／阿芙赠送礼物？', [('确认', confirm_pt)]),
+            ('阿芙', '是否返回事务所，向阿芙、赠送礼物？', [('确认', confirm_pt)]),
+            ('厄什栗', '是否返回事务所，向厄、什栗赠送礼物？', [('确认', confirm_pt)]),
+            ('阿芙', '是否返回事务所，向阿芙不赠送礼物？', [('确认', confirm_pt)]),
+            ('阿芙', '是否返回事务所，向阿芙未赠送礼物？', [('确认', confirm_pt)]),
+            ('阿芙', '是否返回事务所，向阿芙1赠送礼物？', [('确认', confirm_pt)]),
+            ('阿芙', '是否返回事务所，向阿芙⑩赠送礼物？', [('确认', confirm_pt)]),
+            ('阿芙', '是否返回事务所，向不阿芙赠送礼物？', [('确认', confirm_pt)]),
+            ('阿芙', '是否返回事务所，不向阿芙赠送礼物？', [('确认', confirm_pt)]),
+            ('阿芙', '是否返回事务所，向法索赠送礼物，还是向阿芙赠送礼物？', [('确认', confirm_pt)]),
+            ('阿芙', '是否返回事务所，向阿芙拒绝赠送礼物？', [('确认', confirm_pt)]),
+            ('厄什栗', '是否返回事务所，向厄什不赠送礼物？', [('确认', confirm_pt)]),
+            ('厄什栗', '是否返回事务所，向厄什未赠送礼物？', [('确认', confirm_pt)]),
+            ('厄什栗', '是否返回事务所，向不什栗赠送礼物？', [('确认', confirm_pt)]),
+            ('厄什栗', '是否返回事务所，向栗什厄赠送礼物？', [('确认', confirm_pt)]),
+            ('厄什栗', '是否返回事务所，向厄什赠送礼物？', [('确认', confirm_pt)]),
+            ('咯噔队长', '是否返回事务所，向长队噔咯赠送礼物？', [('确认', confirm_pt)]),
+            ('咯噔队长', '是否返回事务所，向咯噔长队赠送礼物？', [('确认', confirm_pt)]),
+            ('馨西亚二世', '是否返回事务所，向馨西亚世二赠送礼物？', [('确认', confirm_pt)]),
+            ('馨西亚二世', '是否返回事务所，向馨西亚二世拒绝赠送礼物？', [('确认', confirm_pt)]),
+            ('馨西亚二世', '是否返回事务所，向馨西亚二世无法赠送礼物？', [('确认', confirm_pt)]),
+            ('馨西亚二世', '是否返回事务所，向馨西亚二世三世赠送礼物？', [('确认', confirm_pt)]),
+            ('馨西亚二世', '是否返回事务所，向馨西亚二世12赠送礼物？', [('确认', confirm_pt)]),
+            ('甲', '是否返回事务所，向甲赠送礼物失败', [('确认', confirm_pt)]),
+            ('甲', '是否向甲赠送礼物并消耗1000', [('确认', confirm_pt)]),
+            ('甲', '是否返回事务所，向甲赠送礼物？', [('取消确认', confirm_pt)]),
+            ('甲', '是否返回事务所，向甲赠送礼物？', [('10确认', confirm_pt)]),
+        ):
+            with self.subTest(bad=(name, text, confirm)), patch.object(ui, 'read', read_with([(text, (900, 525))], confirm)):
+                self.assertIsNone(ui.prompt(None, None, name))
 
 
 @unittest.skipIf(np is None, '需要 NumPy 和 OpenCV')
@@ -145,7 +305,8 @@ class ShopPageTests(unittest.TestCase):
     def task(self, *words):
         def read(frame, task, area, **_):
             x0, y0, x1, y1 = area
-            return [(text, (x, y)) for text, x, y in words if x0 <= x < x1 and y0 <= y < y1]
+            return [(word, (x, y)) for text, x, y in words
+                    if x0 <= x < x1 and y0 <= y < y1 and (word := ui._norm(text))]
         return patch.object(ui, 'read', read)
 
     def test_goods_join_two_line_names_and_ignore_the_coin_icon(self):
@@ -156,6 +317,32 @@ class ShopPageTests(unittest.TestCase):
                                                     (rules.Good('科学前沿合订本', 2000), (545, 587))))
         with self.task(('010000', 148, 394), ('永生花束', 146, 465)):
             self.assertEqual(ui.goods(None, None), ())  # 不在内幕交换
+
+    def test_number_and_goods_reject_mixed_non_ascii_digits_but_keep_fullwidth(self):
+        title = ('内幕交换', 157, 78)
+        with self.task(('１２０', 1560, 60)):
+            self.assertEqual(ui.number(None, None, ui.COINS_AREA), 120)
+        with self.task(title, ('©２０００', 148, 394), ('永生花束', 146, 465)):
+            self.assertEqual(ui.goods(None, None), ((rules.Good('永生花束', 2000), (146, 284)),))
+        for bad in ('١20', '12٠', '²20', '©١20', '𝟙20', '⑩20', 'Ⅰ20', '½20'):
+            with self.subTest(bad=bad):
+                with self.task((bad, 1560, 60)):
+                    self.assertIsNone(ui.number(None, None, ui.COINS_AREA))
+                with self.task(title, (bad, 1560, 60)):
+                    self.assertIsNone(ui.coins(None, None))
+                with self.task(title, (bad, 148, 394), ('永生花束', 146, 465)):
+                    self.assertEqual(ui.goods(None, None), ())
+                order_page = [('道具详情', 543, 290), ('永生花束', 897, 352),
+                              ('兑换数量：3', 911, 591), (bad, 1356, 591), ('确认', 1130, 764)]
+                with self.task(*order_page):
+                    self.assertIsNone(ui.order(None, None))
+                order_bad_count = [('道具详情', 543, 290), ('永生花束', 897, 352),
+                                   (f'兑换数量：{bad}', 911, 591), ('30000', 1356, 591), ('确认', 1130, 764)]
+                with self.task(*order_bad_count):
+                    self.assertIsNone(ui.order(None, None))
+        for bad_prog in ('١20/800', '120/80١'):
+            with self.task((bad_prog, 660, 440)):
+                self.assertIsNone(ui.progress(None, None))
 
     def test_stock_needs_the_name_and_the_count(self):
         page = [('道具详情', 543, 246), ('大耳兔奶糖', 908, 311), ('当前拥有数量', 646, 596), ('12', 646, 630)]
@@ -218,12 +405,106 @@ class ShopPageTests(unittest.TestCase):
     def test_the_line_beside_the_icon_is_not_part_of_an_option(self):
         """落地窗前「对话」常读成「|对话」。只去掉两头的竖线，多了别的字或有两个仍然不认。"""
         read = lambda *words: self.task(*((text, 1070, 524+76*i) for i, text in enumerate(words)))
-        for word in ('对话', '|对话', '丨对话', '｜对话'):
+        for word in ('对话', '|对话', '丨对话', '｜对话', '●对话', '「对话」'):
             with self.subTest(word=word), read('互动', word):
                 self.assertEqual(ui.find(None, None, ui.OPTIONS_AREA, '对话'), (1070, 600))
-        for words in (('互动',), ('对话', '|对话'), ('结束对话',)):
+        for words in (('互动',), ('对话', '|对话'), ('结束对话',), ('继续对话',), ('任务对话',), ('对话中',), ('●●●对话',)):
             with self.subTest(words=words), read(*words):
                 self.assertIsNone(ui.find(None, None, ui.OPTIONS_AREA, '对话'))
+
+    def test_find_allows_bounded_symbol_noise_but_rejects_words_and_digits(self):
+        for target, area, x, y, good, bads in (
+            ('确认', ui.ORDER_CONFIRM_AREA, 1130, 764, ('确认', '「确认」', '●确认'),
+             ('取消确认', '无法确认', '未确认', '确认取消', '10确认', 'x2确认', '确认30', '²确认')),
+            ('赠礼', ui.INVITE_AREA, 822, 245, ('赠礼', '★赠礼', '·赠礼'),
+             ('无法赠礼', '不可赠礼', '已赠礼', '赠礼已满')),
+            ('内幕交换', ui.TRADE_AREA, 900, 540, ('内幕交换', '◇内幕交换', '内幕交换>'),
+             ('无法内幕交换', '内幕交换10')),
+            ('赠送礼物', ui.TALK_AREA, 1500, 640, ('赠送礼物', '·赠送礼物', '|赠送礼物'),
+             ('无法赠送礼物', '不再赠送礼物')),
+        ):
+            for word in good:
+                with self.subTest(good=(target, word)), self.task((word, x, y)):
+                    self.assertEqual(ui.find(None, None, area, target), (x, y))
+            for word in bads:
+                with self.subTest(bad=(target, word)), self.task((word, x, y)):
+                    self.assertIsNone(ui.find(None, None, area, target))
+        with self.task(('确认', 1100, 764), ('●确认', 1160, 764)):
+            self.assertIsNone(ui.find(None, None, ui.ORDER_CONFIRM_AREA, '确认'))
+
+    def test_stock_handles_merged_split_and_three_digit_counts(self):
+        import cv2
+        head = [('道具详情', 543, 246), ('大耳兔奶糖', 908, 311)]
+        for owned_boxes, expected in (
+            ([('当前拥有数量12', 646, 610)], 12),
+            ([('当前拥有数量：105', 646, 610)], 105),
+            ([('当前拥有数量:0', 646, 610)], 0),
+            ([('当前拥有数量：１２３', 646, 610)], 123),
+            ([('当前拥有数量：', 646, 596), ('105', 646, 630)], 105),
+            ([('当前拥有', 610, 596), ('数量', 680, 596), ('12', 646, 630)], 12),
+            ([('12', 646, 630), ('当前拥有数量', 646, 596)], 12),
+        ):
+            with self.subTest(ok=owned_boxes), self.task(*head, *owned_boxes):
+                self.assertEqual(ui.stock(None, None), ui.Stock('大耳兔奶糖', expected))
+
+        task = Mock()
+        read = task.executor.ocr_lib.return_value.ocr
+        frame = np.zeros((652, 730, 3), np.uint8)
+        for bad_boxes in (
+            [('当前拥有数量1?', 646, 610)],
+            [('当前拥有数量1a', 646, 610)],
+            [('当前拥有数量05', 646, 610)],
+            [('当前拥有数量', 646, 596), ('²', 646, 630)],
+            [('当前拥有数量', 646, 596), ('12', 646, 630), ('34', 670, 630)],
+            [('当前拥有数量12', 646, 610), ('34', 646, 630)],
+        ):
+            with self.subTest(bad=bad_boxes), self.task(*head, *bad_boxes):
+                self.assertIsNone(ui.stock(frame, task))
+        read.assert_not_called()
+
+        # 单独数字兜底沿用原有 1–2 位宽度门禁，三位库存宽度未校准时先拒认，绝不调用 OCR 误猜。
+        page = [*head, ('当前拥有数量', 646, 596)]
+        for digits in ('0', '9', '12', '99'):
+            frame.fill(0)
+            for i, digit in enumerate(digits):
+                x = 646 - 8*len(digits) + 16*i
+                cv2.putText(frame, digit, (x, 639), cv2.FONT_HERSHEY_SIMPLEX, .75, (240, 240, 240), 2)
+            with self.subTest(one_or_two_digit=digits), self.task(*page):
+                read.return_value = [[(digits, .97)]]
+                self.assertEqual(ui.stock(frame, task), ui.Stock('大耳兔奶糖', int(digits)))
+                for bad in ('100', '１２３'):
+                    read.return_value = [[(bad, .99)]]
+                    self.assertIsNone(ui.stock(frame, task))
+        read.reset_mock()
+        for digits in ('100', '231', '999'):
+            frame.fill(0)
+            for i, digit in enumerate(digits):
+                x = 646 - 8*len(digits) + 16*i
+                cv2.putText(frame, digit, (x, 639), cv2.FONT_HERSHEY_SIMPLEX, .75, (240, 240, 240), 2)
+            with self.subTest(reject_three_digit=digits), self.task(*page):
+                read.return_value = [[(digits, .99)]]
+                self.assertIsNone(ui.stock(frame, task))
+        read.assert_not_called()
+
+    def test_order_sorts_count_boxes_and_rejects_corrupt_tail(self):
+        base = [('道具详情', 543, 290), ('永生花束', 897, 352), ('30000', 1356, 591), ('确认', 1130, 764)]
+        for count_boxes, expected in (
+            ([('3', 1020, 591), ('兑换数量：', 900, 591)], 3),
+            ([('兑换', 880, 591), ('数量：3', 950, 591)], 3),
+            ([('兑换数量：３', 911, 591)], 3),
+            ([('兑换数量3', 911, 591)], 3),
+        ):
+            with self.subTest(ok=count_boxes), self.task(*base, *count_boxes):
+                self.assertEqual(ui.order(None, None), ui.Order('永生花束', expected, 30000, (1130, 764)))
+        for bad_count in (
+            [('兑换数量：3?', 911, 591)],
+            [('兑换数量：²', 911, 591)],
+            [('兑换数量：', 900, 591), ('3', 1000, 591), ('2', 1040, 591)],
+        ):
+            with self.subTest(bad=bad_count), self.task(*base, *bad_count):
+                self.assertIsNone(ui.order(None, None))
+        with self.task(*base[:-1], ('兑换数量：3', 911, 591), ('取消确认', 1130, 764)):
+            self.assertIsNone(ui.order(None, None))
 
     def test_maxed_people_have_no_progress(self):
         with self.task(('(400/1200)', 685, 440)):
@@ -825,7 +1106,7 @@ class GiveGame:
     PAGE = (3, 12)
 
     def give(self, after, owned=(2, 5), want=3, taps=(), blind=False, late=False, pages=0, home=False, journal=None,
-             account=UID, left=3, when=NOW):
+             account=UID, left=3, when=NOW, buttons=(('清空选择', (1488, 988)), ('赠送', (1752, 988)))):
         """owned: 每个格子有几件。taps: 每次点击让「已选」多几件，没写的都是一件；blind 时点过就看不清；
         late 时选完以后又多出一件。pages: 送出后先演一段、再弹出「已获得」，一共几次；home 时演完就回到大世界。"""
         journal = journal or Mock(begin=Mock(return_value='t'), assert_clear=Mock(),
@@ -834,6 +1115,7 @@ class GiveGame:
                            rules.settings({}))
         cards = tuple(ui.Card((111 + 95*i, 892), True, True) for i in range(len(owned)))
         chosen, sent, clock, taps = dict.fromkeys(cards, 0), [], iter(range(10_000)), iter(taps)
+        self.submit_reads = 0
 
         def click(name, point):
             nonlocal pages, scene
@@ -849,8 +1131,9 @@ class GiveGame:
 
         def read(*_):
             nonlocal late
+            self.submit_reads += 1
             chosen[cards[0]], late = chosen[cards[0]] + late, False
-            return [('清空选择', (1488, 988)), ('赠送', (1752, 988))]
+            return [(word, point) for text, point in buttons if (word := ui._norm(text))]
         scene = 300  # 一段表演有多少帧，每帧 0.1 秒
 
         def received(*_):
@@ -961,6 +1244,31 @@ class GiveTests(GiveGame, unittest.TestCase):
             self.assertEqual((len(sent), run.given), (1, {}))
             journal.mark_uncertain.assert_called_once()
             journal.confirm.assert_not_called()
+
+    def test_ready_tolerates_symbol_noise_and_rejects_negated_or_duplicate_submit(self):
+        for good_boxes in (
+            [('·清空选择', (1488, 988)), ('|赠送', (1752, 988))],
+            [('「清空选择」', (1488, 988)), ('●赠送', (1752, 988))],
+            [('清空选择', (1488, 988)), ('｜赠送', (1752, 988))],
+        ):
+            with self.subTest(ok=good_boxes):
+                after, _, journal, sent, _ = self.give(ui.GiftPage(2, 11, ()), owned=(1,), want=1, buttons=good_boxes)
+                self.assertEqual((after.today, sent, self.submit_reads), (11, [(1752, 988)], 2))
+                journal.confirm.assert_called_once()
+
+        for bad_boxes in (
+            [('清空选择', (1488, 988)), ('无法赠送', (1752, 988))],
+            [('清空选择', (1488, 988)), ('不可赠送', (1752, 988))],
+            [('清空选择', (1488, 988)), ('已赠送', (1752, 988))],
+            [('清空选择', (1488, 988)), ('赠送50', (1752, 988))],
+            [('清空选择', (1488, 988)), ('赠送', (1752, 988)), ('|赠送', (1760, 988))],
+            [('清空选择', (1488, 988)), ('·清空选择', (1490, 988)), ('赠送', (1752, 988))],
+            [('清空选择赠送', (1620, 988))],
+        ):
+            with self.subTest(bad=bad_boxes):
+                error, _, journal, sent, _ = self.give(None, owned=(1,), want=1, buttons=bad_boxes)
+                self.assertEqual((str(error), sent), ('没能选中礼物', []))
+                journal.begin.assert_not_called()
 
 
 @unittest.skipIf(np is None, '需要 NumPy 和 OpenCV')

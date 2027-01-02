@@ -477,8 +477,10 @@ class GiftRun(PageSession):
         task = self.task
 
         def ready(frame):
-            texts = dict(ui.read(frame, task, ui.SUBMIT_AREA))
-            return texts.get('赠送') if '清空选择' in texts else None
+            boxes = ui.read(frame, task, ui.SUBMIT_AREA)
+            clear = sum(ui.match_label(text, '清空选择') for text, _ in boxes)
+            submit = [point for text, point in boxes if ui.match_label(text, '赠送')]
+            return submit[0] if clear == 1 and len(submit) == 1 else None
         chosen = self.select(cards, want)
         count = sum(now.chosen for _, now in chosen)
         submit = self.wait(ready, 3, '没能选中礼物')
