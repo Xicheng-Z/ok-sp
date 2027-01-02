@@ -76,6 +76,20 @@ class FeatureSetScaleTests(TestCase):
         self.assertEqual(len(hits), 1)
         self.assertEqual(hits[0].name, NAME)
 
+    def test_char_recog_keeps_4k_compensation_for_normalized_frame_and_resets_on_native_1080p(self):
+        from src.daily_flow.char_recog import CharacterRecognizer
+
+        recog = CharacterRecognizer()
+        norm_4k = res.normalize_frame(np.full((2160, 3840, 3), 40, np.uint8))
+        recog.recognize_wheel(norm_4k)
+        self.assertEqual(res.source_size(), (3840, 2160))
+        self.assertIsNotNone(unique_hit(self.frame, self.fs, self.spec))
+
+        native_1080 = np.full((1080, 1920, 3), 40, np.uint8)
+        recog.recognize_wheel(native_1080)
+        self.assertEqual(res.source_size(), res.BASE)
+        self.assertIsNone(unique_hit(self.frame, self.fs, self.spec))
+
 
 @skipIf(FeatureSet is None, '需要 OK 运行库')
 class AmbiguityAcrossScalesTests(TestCase):
