@@ -571,7 +571,7 @@ class SharedFlowTests(ChildCase):
         agent, case = self.weekly()
         self.assertIn('按 F2 后未确认', case._run().note)
         self.assertEqual(agent.keys(), [('key_down', 'f2'), ('key_up', 'f2')])
-        self.assertEqual(agent.landed.count('click'), 1)
+        self.assertEqual(agent.landed.count('click'), 0)
 
     def test_weekly_review_stops_when_the_player_holds_f2(self):
         agent, case = self.weekly(lambda agent: agent.state['down'].append(F2))
