@@ -159,6 +159,7 @@ class Shop:
             status = run_activity(task, native, NS(assert_valid=Mock()), journal, 'coffee',
                                   coffee_idle.IdlePlayer if idle else coffee.Player, ())
             self.pending = journal.coffee_reward().has_pending()
+        self.played = task.coffee_played
         return status
 
 
@@ -250,6 +251,26 @@ class IdleFailureTest(unittest.TestCase):
 
 
 class CoffeeFirstClearTest(unittest.TestCase):
+    def test_only_a_round_seen_from_the_kitchen_counts_as_played(self):
+        """看到制作画面再到结算页，才算本轮打完。启动时就停在结算页的，不算。"""
+        for page, played in (('list', True), ('making', True), ('first', False), ('full', False)):
+            shop = Shop(stage=6, page=page)
+            if page == 'making':
+                shop.go('first')
+            with self.subTest(page):
+                shop.run()
+                self.assertIs(shop.played, played)
+
+    def test_back_on_the_list_the_last_round_no_longer_counts(self):
+        shop, player, seen = Shop(stage=6, page='making'), coffee.Player(), []
+        task = NS(ocr=shop.ocr, config={})
+        with (patch.object(coffee, 'read_region_words', shop.read), patch.object(coffee_business, '_read', shop.read),
+              patch.object(coffee_reward, '_read', shop.read)):
+            for shop.page in ('making', 'first', 'gift', 'list', 'first'):
+                player.step(shop.frame(), task, shop.hit)
+                seen.append(player.played)
+        self.assertEqual(seen, [True, True, True, False, False])
+
     def test_first_run_goes_through_every_level_and_claims_nothing(self):
         """实机：入门指南第一次拿满后停在「跳过」「领取奖励」，下一页是「退出」「重新挑战」，两页都没认出来。"""
         shop = Shop()
@@ -543,13 +564,14 @@ class FirstClearHomeTest(unittest.TestCase):
         INTERRUPTIONS.clear()
         self.addCleanup(INTERRUPTIONS.clear)
 
-    def daily(self, shop, *, kind=Kind.FINISHED, claims=0, locks=()):
+    def daily(self, shop, *, kind=Kind.FINISHED, claims=0, locks=(), played=True):
         """按一键日常的顺序跑咖啡和自动悬赏，中间走真实的退回大世界。返回（跑过的任务，能否交还给日常，报告）。"""
         seen = []
 
         def extra(name, kind, **values):
             def run(task):
                 seen.append(name)
+                task.coffee_played |= played
                 task.outcome = Failure('任务', '', kind, '原因')
             return type(name, (), dict(outcome=None, within=None, run=run, **values))()
 
@@ -592,6 +614,26 @@ class FirstClearHomeTest(unittest.TestCase):
                 self.assertEqual((seen, done), (['CoffeeTask', 'BountyTask'] if goes_on else ['CoffeeTask'], goes_on))
                 self.assertEqual(shop.page, 'gone' if goes_on else page)
                 self.assertEqual(report.modules[1].status, ModuleStatus.COMPLETED if goes_on else ModuleStatus.PENDING)
+
+    def test_old_settlement_is_left_alone_when_coffee_never_got_going(self):
+        """咖啡没开始就停了，眼前却是上次遗留的首通页：不管设没设领奖，都不替玩家点「跳过」。"""
+        for case in (dict(kind=Kind.UNRECOGNIZED), dict(kind=Kind.NOT_RUN), dict(kind=Kind.STOPPED, locks=['estate']),
+                     dict(kind=Kind.FINISHED), dict(kind=Kind.FINISHED, claims=1)):
+            shop = HomeShop()
+            with self.subTest(case):
+                seen, done, _ = self.daily(shop, played=False, **case)
+                self.assertEqual((seen, done, shop.page, shop.clicks), (['CoffeeTask'], False, 'first', []))
+
+    def test_evidence_of_last_time_does_not_carry_over(self):
+        """上一轮打完过，这一轮没开始：旧的证据不算数。"""
+        class CoffeeTask:
+            outcome, coffee_played = None, True
+
+            def run(self):
+                self.outcome = Failure('任务', '', Kind.NOT_RUN, '原因')
+        task = CoffeeTask()
+        extras.run_one(NS(executor=NS(onetime_tasks=[task])), '咖啡工坊')
+        self.assertIs(task.coffee_played, False)
 
     def test_pages_without_permission_or_not_first_clear_are_left_alone(self):
         for page, allowed in (('first', dict(skip_coffee=False)), ('first', dict(leave=False)), ('making', {})):

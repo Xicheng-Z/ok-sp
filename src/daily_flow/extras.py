@@ -78,7 +78,7 @@ def run_one(daily, key, *, task=None):
         task = task_of(daily, key)
     if task is None:
         return result(key, ModuleStatus.NOT_IMPLEMENTED, '没有找到这个任务'), True
-    task.outcome, task.within = None, daily
+    task.outcome, task.within, task.coffee_played = None, daily, False
     try:
         task.run()
     except Exception as error:
@@ -128,9 +128,10 @@ def run(daily, report, keys, *, on_progress=None, active_locks=None, expired=Non
 
     def back(when):
         try:
-            leave, coffee = quiet and not locks, found is not None and found.module_id == 'extra_coffee'
-            if (coffee and found.status is not ModuleStatus.UNCERTAIN
-                    and getattr(task_of(daily, '咖啡工坊'), 'will_claim', None) is False):
+            shop = task_of(daily, '咖啡工坊') if found is not None and found.module_id == 'extra_coffee' else None
+            # 本轮见过制作画面，停着的才是本轮的结算。没开始、没认出入口时，可能是上次遗留的。
+            leave, coffee = quiet and not locks, getattr(shop, 'coffee_played', False) is True
+            if coffee and found.status is not ModuleStatus.UNCERTAIN and getattr(shop, 'will_claim', None) is False:
                 # 设了不领奖就没有奖励可丢：咖啡没正常结束、别的项目待核，都不耽误离开结算页接着做后面的。
                 leave = True
             # 首通页只有本轮刚打完的咖啡能点「跳过」，不碰启动前遗留的结算。

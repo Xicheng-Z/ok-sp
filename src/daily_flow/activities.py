@@ -590,6 +590,8 @@ def _play(task, native, lease, journal, mode, player_cls, templates):
 
     def read_state(sample, find):
         current = player.step(sample, task, find)
+        if mode == 'coffee':
+            task.coffee_played = getattr(player, 'played', False)     # 一键日常据此决定要不要离开结算页
         if current['page'] in ('unknown', 'transition') and wait_reconnect(sample):
             raise Reconnected
         return current

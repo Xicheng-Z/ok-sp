@@ -250,6 +250,7 @@ class Player:
         self.campaign_played = self.campaign_won = self.next_was_locked = False
         self.or_next = False    # 只知道是同价的两关之一：campaign_level 或它的后一关
         self.stars_since = None
+        self.played = False     # 见过制作画面，还没回到列表：接下来的结算页是本轮的，不是启动前遗留的
 
     def resume_after_pause(self, seconds):
         if self.order:
@@ -362,6 +363,7 @@ class Player:
         if _list_title(frame, find, task):
             self.entered = True
             self.order = None
+            self.played = False
             opened = self.campaign_level is not None and self.next_level is None
             if opened and self.campaign_played:
                 return {'page': 'transition'}
@@ -392,6 +394,7 @@ class Player:
         extras = find('extras', 1426, 135, 1613, 200, .86)
         if beans or extras:
             self.entered, self.opening, self.stars_since = True, None, None
+            self.played = True
             self.campaign_played |= self.next_level is None
             if (beans and extras) or not find('cups' if beans else 'syrup', 1427, 355, 1544, 423, .86):
                 return {'page': 'transition'}
@@ -454,6 +457,7 @@ class Player:
         heat = find('heat', 1305, 396, 1464, 497, .85)
         if heat and find('powder', 1640, 800, 1810, 955, .81):
             self.order = self.opening = self.stars_since = None
+            self.played = True
             self.campaign_played |= self.next_level is None
             # 刚出现的按钮是暗的。空槽、亮按钮和精确火候同时成立才允许单次按住。
             empty = (frame[516:777, 1271:1287, 2] < 70).mean() > .97
@@ -466,6 +470,7 @@ class Player:
 
         if find('foam', 1640, 800, 1810, 955, .81):
             self.order = None
+            self.played = True
             offset = _foam_offset(frame)
             if offset is not None:
                 if abs(offset) > 40:

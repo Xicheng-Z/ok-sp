@@ -92,12 +92,17 @@ class ExtraTests(unittest.TestCase):
         self.assertEqual(self.leaves, [True, False, False, True])       # 没有正常结束的，停在结算页就留给用户
 
     def test_only_just_finished_coffee_can_skip_the_first_clear_screen(self):
-        """正常结束，或设了不领奖，才在首通页点「跳过」。结果没看清的不点。"""
-        for claims, kind, skips in ((False, Kind.FINISHED, True), (True, Kind.FINISHED, True), (False, Kind.STOPPED, True),
-                                    (True, Kind.STOPPED, False), (False, Kind.UNCLEAR, None)):
-            daily = self.daily(**{COFFEE: ending(kind)})
+        """本轮见过制作画面，并且正常结束或设了不领奖，才在首通页点「跳过」。没开始过、结果没看清的不点。"""
+        for played_now, claims, kind, skips in (
+                (True, False, Kind.FINISHED, True), (True, True, Kind.FINISHED, True), (True, False, Kind.STOPPED, True),
+                (True, True, Kind.STOPPED, False),
+                (False, False, Kind.FINISHED, False), (False, False, Kind.NOT_RUN, False), (False, False, Kind.STOPPED, False),
+                (True, False, Kind.UNCLEAR, None)):
+            def played(task, played_now=played_now, kind=kind):
+                task.coffee_played, task.outcome = played_now, ending(kind)
+            daily = self.daily(**{COFFEE: played})
             self.tasks[COFFEE].will_claim = claims
-            with self.subTest(claims=claims, kind=kind), patch.object(extras, 'go_home') as back:
+            with self.subTest(played_now=played_now, claims=claims, kind=kind), patch.object(extras, 'go_home') as back:
                 extras.run(daily, self.report, [COFFEE, HOTEL])
                 self.assertEqual([c.kwargs.get('skip_coffee', False) for c in back.call_args_list],
                                  [False] if skips is None else [False, skips, False])
