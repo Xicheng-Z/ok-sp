@@ -778,6 +778,7 @@ def _retry_cta(frame, task):
     return None, None
 
 
+CUT_OFF = '核对副本后断过线，不能确认旁边的奖励属于所选副本，未领取'
 HALF_PROMPT = '看到了开启历练，没认出交互键', '看到了交互键，没认出开启历练'     # 已经走到门口，只是有一样没认准
 
 
@@ -1140,6 +1141,13 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         if before is not None and (energy < before if all_energy else not regenerated(before, energy)):
             return f'精力读数对不上，上一页 {before}，现在 {energy}，{action}'
 
+    claim_trip = None   # 直接领取旁边的奖励时，记下核对副本那一刻的断线次数
+
+    def same_trip():
+        """提示和领奖窗口都不写副本名，只有从列表核对到领取一直没断过线，才算所选副本的奖励。"""
+        if claim_trip is not None and claim_trip != recoveries():
+            raise RuntimeError(CUT_OFF)
+
     player = None
 
     def check_player():
@@ -1154,6 +1162,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         guard()
         if not can_pay():
             raise RuntimeError('未授权消耗精力或领取倍率变化，已停止')
+        same_trip()
 
     def check_shared(balance):
         if shared is None or not can_pay():
@@ -1764,7 +1773,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     def approach_gate(view, arrivals):
         """与战后宝箱共用持键和松键流程。看到开启提示就松键，入场前再复核。
 
-        arrivals 里有 reward_prompt 时，走到上次没领的奖励旁也算到达。"""
+        arrivals 里有 reward_prompt 时，走到可领取的奖励旁也算到达。"""
         if view.page != 'gate_walk':
             return view
         remaining = 18 * .12  # 沿用原有累计前进上限，丢标后重新确认不重置。
@@ -1779,9 +1788,11 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             return False
 
         def at_leftover():
-            nonlocal reward
+            nonlocal reward, claim_trip
+            claim_trip = trip
+            check_budget()
             reward = True   # 之后按战后的画面认，走过头时往回退
-            return settled('reward_prompt', guard, '走到上次没领的奖励旁，没停在能领取的地方')
+            return settled('reward_prompt', check_budget, '走到可领取的奖励旁，没停在能领取的地方')
 
         reason = '已落地，没看到开启历练，停止移动' if landing else '看到了入口，没看到开启历练，停止移动'
         for _ in range(3):
@@ -2137,10 +2148,11 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 return '未授权精力，未确认快速移动'
             send(view, True)
 
+    trip = recoveries()
     if reason := travel_to_target():
         return reason
     travelled = view.page == 'travel'
-    # 刚从列表核对过副本并传送过来，旁边的「领取」才算这个副本上次没领的。连续挑战的下一场不接受。
+    # 刚从列表核对过副本并传送过来，才接受旁边的「领取」，常见于重启前没领。连续挑战的下一场不接受。
     checked = travelled and start_page in ('prep', 'scroll', 'list') and expected_energy is None
     arrivals = {'open_prompt', 'reward_prompt'} if checked else {'open_prompt'}
     if travelled:
@@ -2155,12 +2167,15 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     landing = False
     leftover = view.page == 'reward_prompt'
     if leftover:
-        if reason := unpaid(baseline, '有上次没领的奖励，未领取'):
+        if not checked or trip != recoveries():
+            return skip(CUT_OFF)
+        claim_trip = trip
+        if reason := unpaid(baseline, '旁边有可领取的奖励，未领取'):
             return skip(reason)
         if below_reserve(baseline):
-            return skip(reserve_reason(baseline, '有上次没领的奖励，未领取'), LimitReached)
+            return skip(reserve_reason(baseline, '旁边有可领取的奖励，未领取'), LimitReached)
         check_shared(baseline)
-        task.info_set('历练导航', '目标旁有上次没领的奖励，直接领取，不开新的一场')
+        task.info_set('历练导航', '目标旁有可领取的奖励，直接领取，不开新的一场')
         receipt.energy_before = baseline
         if on_entry is not None:
             on_entry(baseline, True)
@@ -2710,8 +2725,11 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         reason = f'；提前松手原因：{stopped[0]}' if stopped[0] else ''
         raise hard_stop(f'领奖点对中并冲刺 {walked:.1f} 秒后未确认领奖页；连点 F {taps[0]} 次，最后页面 {last}，未提交领取{reason}')
 
-    view = wait(reward_routes | search_pages, 14, choose_route=bool(prepare and auto_rate),
-                reason='未确认战后大世界或奖励指引，未转动或领奖')
+    if leftover:    # 提示不见了就停，不到处找，也不再传送
+        view = wait({'reward_prompt'}, 3, reason='走到可领取的奖励旁，没停在能领取的地方')
+    else:
+        view = wait(reward_routes | search_pages, 14, choose_route=bool(prepare and auto_rate),
+                    reason='未确认战后大世界或奖励指引，未转动或领奖')
     # 只在第一次战后观察时选路。开始对中后，交互或画面不明时停手。
     use_star = auto_rate and view.reward_star_checked and view.page != 'reward_prompt'
     if use_star:
@@ -2841,9 +2859,11 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     reward_click = ClaimClick()
 
     def submit_reward():
+        nonlocal claim_trip
         if auto_rate or charge_limit is not None:
             receipt.charged = limit
         reward_click.send(native, 'training_confirm', view.point, confirm_guard)
+        claim_trip = None   # 已经点下，之后只核对结果
 
     result = _confirm_reward(
         journal, receipt, plan, label, check_budget=check_budget, wait=wait, hold=hold, charge=charge,

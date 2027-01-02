@@ -175,9 +175,130 @@ class ReturnToRewardTests(unittest.TestCase):
             self.play()
         self.assertEqual(self.actions, self.CLAIMED)
 
+    def test_reconnect_anywhere_after_the_list_check_drops_the_claim(self):
+        """核对副本之后断过线，就不能证明旁边的「领取」还是这个副本的。逐次取帧都断一回，领取前的哪一次都不能领。"""
+        def run(cut, arrival):
+            self.setUp()
+            self.arrival, count, frames = arrival, [0], [0]
+            read, click = type(self).sample.__get__(self), type(self).click.__get__(self)
+            clicked_at = []
+
+            def sample(*args, **kwargs):
+                frames[0] += 1
+                if frames[0] == cut:
+                    count[0] += 1
+                return read(*args, **kwargs)
+
+            def record(name, point, guard):
+                click(name, point, guard)
+                if name == 'training_confirm':
+                    clicked_at.append(frames[0])
+
+            def follow(native, look, guard, **_):
+                look()
+                self.state = Scene('reward_prompt')
+                return look(True)
+
+            self.sample, self.click = sample, record
+            error = None
+            with patch.object(tr, 'recoveries', lambda: count[0]), patch.object(tr.marker_walk, 'follow', follow):
+                try:
+                    self.play()
+                except (RuntimeError, tr.TrainingSkip) as stop:
+                    error = str(stop)
+            return clicked_at, error, frames[0]
+
+        for name, arrival in (('landed', Scene('reward_prompt')), ('walked', Scene('gate_walk'))):
+            clicked, error, _ = run(0, arrival)
+            self.assertEqual((len(clicked), error), (1, None))
+            listed = 3      # 前几帧还在列表上核对卡片，断线后重新核对
+            self.assertGreater(clicked[0], listed + 8)
+            for cut in range(listed + 1, clicked[0] + 1):
+                with self.subTest(name, cut=cut):
+                    got, error, _ = run(cut, arrival)
+                    self.assertEqual(got, [], self.actions)
+                    self.assertNotIn('battle', self.actions)
+                    self.assertIsNotNone(known_cause(error), error)
+                    self.assertFalse(self.journal.has_pending())
+                    self.assertFalse(self.receipt.submitted)
+            with self.subTest(name, cut='after the claim'):     # 领取后断线照旧只核对结果，不重复领
+                got, error, _ = run(clicked[0] + 1, arrival)
+                self.assertEqual((len(got), error), (1, None))
+                self.assertTrue(self.receipt.verified)
+
+    def execute_with_reconnect(self, when, **options):
+        """when 在每次取帧时判断要不要断一回线，只断一回。"""
+        count, read = [0], type(self).sample.__get__(self)
+
+        def sample(reward=False, **kwargs):
+            if not count[0] and when():
+                count[0] = 1
+            return read(reward, **kwargs)
+
+        native = SimpleNamespace(click_client=self.click, activity_keys=lambda keys, seconds, check: self.click(keys[0], None, check))
+        with patch.object(tr, 'monotonic', self.clock), patch.object(tr, 'recoveries', lambda: count[0]):
+            message = tr.execute(self.task, native, Mock(spec=['assert_valid']), self.journal, sample, lambda: None,
+                                 target='凶手的执意', receipt=self.receipt, direct_only=True, **options)
+        self.assertEqual(count, [1])
+        return message
+
+    def test_reconnect_while_landing_skips_only_the_training(self):
+        """还没碰奖励，只放弃这一项，后面的日常照常做。"""
+        self.arrival = Scene('reward_prompt')
+        with self.assertRaisesRegex(tr.TrainingSkip, '断过线'):
+            self.execute_with_reconnect(lambda: self.actions[-1:] == ['training_travel'])
+        self.assertFalse(self.receipt.entered)
+        self.assertEqual(self.actions, ['training_list', 'training_travel'])
+
+    def test_reconnect_after_the_claim_does_not_block_the_next_fight(self):
+        """已经领到了，断线只影响领取前的判断，「再来一次」照旧。"""
+        self.arrival, click = Scene('reward_prompt'), type(self).click.__get__(self)
+
+        def press(name, point, guard):
+            if name == 'training_retry':
+                guard()
+                self.actions.append(name)
+                self.state = Scene('battle')
+                return
+            click(name, point, guard)
+            if name == 'training_confirm':
+                self.state = Scene('result', (708, 988), retry_point=(1214, 989), retry_label_cost=30)
+
+        self.click = press
+        message = self.execute_with_reconnect(lambda: self.actions[-1:] == ['training_confirm'], retry_next=True)
+        self.assertIn('再来一次', message)
+        self.assertEqual(self.actions, ['training_list', 'training_travel', 'f', 'training_confirm', 'training_retry'])
+
+    def test_prompt_seen_before_the_travel_page_is_not_taken(self):
+        """点了列表卡片，但没看到这个副本的传送页：目标没有确认。"""
+        for daily in (True, False):
+            with self.subTest(daily=daily):
+                self.setUp()
+                self.travel = self.map_after = Scene('reward_prompt')
+                with self.assertRaises((RuntimeError, tr.TrainingSkip)):
+                    self.play(daily=daily)
+                self.assertEqual(self.actions, ['training_list'])
+
+    def test_prompt_that_disappears_is_not_searched_for(self):
+        """「领取」不见了就停，不像战后那样到处找，也不再传送一次。"""
+        for after in ('reward_world', 'reward_adjacent', 'unknown'):
+            with self.subTest(after):
+                self.setUp()
+                self.arrival, real = Scene('reward_prompt'), type(self).sample.__get__(self)
+
+                def sample(reward=False, *, page=after, read=real, **kwargs):
+                    if reward:
+                        self.state = Scene(page)
+                    return read(reward, **kwargs)
+
+                self.sample = sample
+                with self.assertRaises((RuntimeError, tr.TrainingSkip)):
+                    self.play()
+                self.assertEqual(self.actions, ['training_list', 'training_travel'])
+
     def test_every_new_stop_has_advice(self):
-        for text in ('走到上次没领的奖励旁，没停在能领取的地方', '没读到当前精力，有上次没领的奖励，未领取',
-                     '当前精力 20，不够这一场的 30，有上次没领的奖励，未领取', '没有打开「允许消耗精力领奖」，有上次没领的奖励，未领取'):
+        for text in ('走到可领取的奖励旁，没停在能领取的地方', '没读到当前精力，旁边有可领取的奖励，未领取',
+                     '当前精力 20，不够这一场的 30，旁边有可领取的奖励，未领取', '没有打开「允许消耗精力领奖」，旁边有可领取的奖励，未领取'):
             with self.subTest(text):
                 self.assertIsNotNone(known_cause(text))
 
