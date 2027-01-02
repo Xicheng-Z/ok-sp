@@ -268,15 +268,15 @@ def match_running(view: Overview, reports: tuple[Done, ...]) -> tuple[tuple[int,
 
 
 def _unread_slot(frame, y: int, dark_names: list[int]) -> bool:
-    """没有读到亮地名时查相同行位的图标。透出的暗地图文字单独不能证明有一行。"""
+    """没有读到亮地名时查相同行位的图标。透出的暗地图文字或背景微弱纹理单独或部分出现时不能证明有一行。"""
     icons = (*DONE_FACES, DONE_REWARD)
     if any(_portrait(frame, x, y + down) is not None for x, down in icons):
         return True
-    # 整行淡入时连地名也可能漏读，至少要同时有暗头像和暗奖励，或暗地名与其中一项。
+    # 整行淡入时暗地名、暗头像、暗奖励三项齐全才拦截；只有部分微弱痕迹时留到点击后和总览核对。
     dim_name = any(abs(other - y) <= 12 for other in dark_names)
     dim_face = any(_icon_texture(_cut(frame, x, y + down), lit=False) for x, down in DONE_FACES)
     dim_reward = _icon_texture(_cut(frame, DONE_REWARD[0], y + DONE_REWARD[1]), lit=False)
-    return sum((dim_name, dim_face, dim_reward)) >= 2
+    return dim_name and dim_face and dim_reward
 
 
 def report(frame, task) -> tuple[Done, ...]:

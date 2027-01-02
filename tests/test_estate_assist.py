@@ -595,14 +595,14 @@ class ClaimTests(Fakes):
                 self.assertNotIn('已领取滨河公园', result.note)
 
     def test_repeat_rejects_dark_or_unnamed_report_rows_above_and_below(self):
-        for row, defect in ((1, '暗行'), (1, '暗行缺地名'), (1, '缺地名'), (0, '缺地名'), (1, '只有奖励'), (1, '缺头像')):
+        for row, defect in ((1, '暗行'), (1, '缺地名'), (0, '缺地名'), (1, '只有奖励'), (1, '缺头像')):
             with self.subTest(row=row, defect=defect):
                 game = Game('召回', '召回', done=(0, 1), again='overview')
                 game.report = lambda: [(i, 165*i) for i in game.back]
                 words, screenshot = game.words, game.picture
 
                 def partial_words():
-                    if game.page == 'report' and defect in ('缺地名', '暗行缺地名', '只有奖励'):
+                    if game.page == 'report' and defect in ('缺地名', '只有奖励'):
                         return [word for word in words() if word[0] != ESTATES[row]]
                     return words()
 
@@ -610,7 +610,7 @@ class ClaimTests(Fakes):
                     frame = screenshot()
                     if game.page == 'report':
                         y = 165 * row
-                        if defect.startswith('暗行'):
+                        if defect == '暗行':
                             frame[290+y:420+y, 500:1300] //= 2
                         if defect in ('只有奖励', '缺头像'):
                             frame[313+y:389+y, 1050:1250] = 46
@@ -621,6 +621,53 @@ class ClaimTests(Fakes):
                 self.assertNotIn('again', game.clicks)
                 self.assertEqual((result.status, result.verified_actions), (ModuleStatus.PARTIAL, 1))
                 self.assertNotIn('已领取滨河公园', result.note)
+
+    def test_repeat_allows_faint_background_texture_and_partial_dim_traces(self):
+        yy, xx = np.indices((130, 800))
+        faint_map = (46 + ((yy + xx) % 4)).astype(np.uint8)[:, :, None]
+
+        # 空行处透出暗色地图约 1 级灰度起伏（暗头像与暗奖励纹理均会触发），无暗地名时不拦截，正常续派。
+        with self.subTest(case='空行微弱背景纹理'):
+            game = Game('召回', '召回', done=(0,), again='overview')
+            screenshot = game.picture
+
+            def textured_picture():
+                frame = screenshot()
+                if game.page == 'report':
+                    frame[455:585, 500:1300] = faint_map
+                return frame
+
+            game.picture = textured_picture
+            game.page = 'report'
+            sample = textured_picture()
+            y_empty = 307 + ui.DONE_STEP
+            self.assertTrue(any(ui._icon_texture(ui._cut(sample, x, y_empty + down), lit=False) for x, down in ui.DONE_FACES))
+            self.assertTrue(ui._icon_texture(ui._cut(sample, ui.DONE_REWARD[0], y_empty + ui.DONE_REWARD[1]), lit=False))
+            game.page = 'world'
+
+            result = self.play(game)
+            self.assertIn('again', game.clicks)
+            self.assertEqual((result.status, result.verified_actions), (ModuleStatus.COMPLETED, 2))
+            self.assertIn('已领取滨河公园，原来的人接着去了', result.note)
+
+        # 暗行缺地名仅有暗头像与暗奖励（未凑齐三项），不拦截点击，留到点击后与总览核对。
+        with self.subTest(case='暗行缺地名'):
+            game = Game('召回', '召回', done=(0, 1), again='overview')
+            game.report = lambda: [(i, 165*i) for i in game.back]
+            words, screenshot = game.words, game.picture
+            game.words = lambda: [word for word in words() if not (game.page == 'report' and word[0] == ESTATES[1])]
+
+            def dim_unnamed_picture():
+                frame = screenshot()
+                if game.page == 'report':
+                    frame[290+165:420+165, 500:1300] //= 2
+                return frame
+
+            game.picture = dim_unnamed_picture
+            result = self.play(game)
+            self.assertIn('again', game.clicks)
+            self.assertEqual((result.status, result.verified_actions), (ModuleStatus.COMPLETED, 2))
+            self.assertIn('已领取滨河公园，原来的人接着去了', result.note)
 
     def test_repeat_waits_for_both_report_rows_to_return(self):
         game = Game('召回', '召回', done=(0, 1), again='overview')
