@@ -119,6 +119,7 @@ CLAIM_SCAN_STEP, CLAIM_SCAN_STEPS = 40, 9   # 每次 40 度，9 次一圈；画�
 # 《永恒与瞬息》的光点刚进画面时只是零散粒子，实机约 1.6 秒后才聚成能认的光团，转得快会错过。
 # 第一圈没找到就再转一圈，每步多停这么多秒：光点会连着两三步都在画面里，合计够它成形。
 CLAIM_GLOW_FORM_SECONDS = .7
+CLAIM_SLOW_SCAN_UNITS = 800  # 没量出转角时，慢转那一圈每次转多少鼠标单位，约 24 度，15 次一圈
 CLAIM_OCCLUSION_ANGLE = 12  # 光点被角色挡住时，每次向左让开多少度
 # 光点从边缘进入后需多次收口；实机 21:56 已对到 x=927（距中线仅 33px），
 # 但 12 次预算耗尽被判失败。24 次只增加几秒，覆盖大角度进入后的收口。
@@ -654,10 +655,10 @@ class WeeklyReviewModule:
             return True
 
         def scan(locate, remaining, pause=0):
-            if measured:
+            if measured or pause:       # 连着转的那种中途停不下来，要等光点成形就一段一段转
                 still_there()
-                for _ in range(CLAIM_SCAN_STEPS):
-                    swing(CLAIM_SCAN_STEP)
+                for _ in range(CLAIM_SCAN_STEPS if measured else remaining // CLAIM_SLOW_SCAN_UNITS):
+                    swing(CLAIM_SCAN_STEP) if measured else native.weekly_scan_turn(guard, CLAIM_SLOW_SCAN_UNITS)
                     if pause:
                         task.sleep(pause)
                     for _ in range(2):

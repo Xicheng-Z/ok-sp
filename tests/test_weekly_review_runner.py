@@ -1565,7 +1565,9 @@ class WeeklyClaimTests(_FakeGameCase):
         self.assertIn('旋转两圈', result.note)
         self.assertEqual([c for c in self.native.calls if c == ('continuous_scan',
                                                                 runner.CLAIM_SCAN_UNITS)],
-                         [('continuous_scan', runner.CLAIM_SCAN_UNITS)] * 2)
+                         [('continuous_scan', runner.CLAIM_SCAN_UNITS)])
+        slow = [c[1] for c in self.native.calls if c[0] == 'smooth_turn']      # 第二圈一段一段慢转，合计正好一圈
+        self.assertEqual((set(slow), sum(slow)), ({runner.CLAIM_SLOW_SCAN_UNITS}, runner.CLAIM_SCAN_UNITS))
         self.assertFalse([c for c in self.native.calls if c[0] == 'look_up'])
         self.assertFalse(self._activities('w'))
         self.assertFalse(self._activities('f'))
@@ -1866,7 +1868,7 @@ class WeeklyClaimTests(_FakeGameCase):
                     self.assertLessEqual(turns, (runner.CLAIM_SCAN_STEPS+2)*(3 if rate < .001 else 1))
                     self.assertFalse([c for c in self.native.calls if c[0] in ('smooth_turn', 'continuous_scan', 'look_up')])
 
-    def eternal_world(self, bearing, form):
+    def eternal_world(self, bearing, form, measured=True):
         """光点在 bearing 度方向，连着在画面里待满 form 秒才聚成能认的光团，转出画面就重新算。返回结果和转过几次。"""
         self.game.title = wr.DUNGEONS[0]
         self.task.config['重案回顾副本'] = wr.DUNGEONS[0]
@@ -1880,12 +1882,23 @@ class WeeklyClaimTests(_FakeGameCase):
                 since[0] = self.clock[0]
             return off
 
+        rate = .0062 if measured else 360/runner.CLAIM_SCAN_UNITS
+
         def view(units, guard):
             guard()
             place()
             turns.append(units)
-            yaw[0] += units*.0062
+            yaw[0] += units*rate
             place()
+
+        def circle(guard, observe, *, max_units, progress):
+            """没量出转角时的第一圈：10 秒连着转完，边转边看。"""
+            for _ in range(100):
+                guard()
+                yaw[0] += max_units*rate/100
+                self.clock[0] += .1
+                if (found := observe()) is not None:
+                    return found
 
         def seen(_frame):
             off = place()
@@ -1893,9 +1906,15 @@ class WeeklyClaimTests(_FakeGameCase):
                 return None
             return round(960+960*tan(radians(off))), 440
         self.native.view_turn = view
+
+        def segment(guard, units):
+            view(units, guard)
+            self.clock[0] += .41        # 真实输入回中、转动和等停合计的时间
+        self.native.weekly_scan_turn = segment
+        self.native.weekly_scan_for_glow = circle
         turn = runner.turn_rate.TurnRate()
         with patch.object(runner.turn_rate, 'TURN', turn), patch.object(runner, '_eternal_glow_point', side_effect=seen), \
-                patch.object(runner.turn_rate, 'ready', side_effect=lambda *_: turn.learn(1, .0062)):
+                patch.object(runner.turn_rate, 'ready', side_effect=lambda *_: turn.learn(1, rate) if measured else False):
             return self._run_claim(glow=None, roof=None, prompt_at=2.), len(turns)
 
     def test_eternal_light_that_forms_slowly_is_found_on_the_second_circle(self):
@@ -1906,6 +1925,35 @@ class WeeklyClaimTests(_FakeGameCase):
                 self.assertIs(result.status, ModuleStatus.COMPLETED, result.note)
                 self.assertGreater(turns, runner.CLAIM_SCAN_STEPS)
                 self.assertLessEqual(turns, 2*runner.CLAIM_SCAN_STEPS+2)
+
+    def test_eternal_second_circle_also_waits_when_the_turn_rate_is_unknown(self):
+        """没量出转角时，第一圈连着转看不到成形的光点，第二圈也要一段一段停下来等。"""
+        for bearing in (60, 100, 180, -100, -60):
+            with self.subTest(bearing=bearing):
+                self.setUp()
+                result, turns = self.eternal_world(bearing, 2.9, measured=False)
+                self.assertIs(result.status, ModuleStatus.COMPLETED, result.note)
+                self.assertGreater(turns, 0)
+        self.setUp()
+        result, turns = self.eternal_world(100, 999, measured=False)
+        self.assertIs(result.status, ModuleStatus.UNCONFIRMED)
+        self.assertEqual((turns, self.game.walked, self.game.claim_clicks), (15, 0, 0))
+        self.assertFalse(self._activities('f'))
+
+    def test_eternal_unknown_turn_rate_stops_once_the_arena_is_gone(self):
+        self.game.title = wr.DUNGEONS[0]
+        self.task.config['重案回顾副本'] = wr.DUNGEONS[0]
+        turned = []
+
+        def turn(guard, units):
+            turned.append(units)
+            if len(turned) == 3:
+                self.game.state = 'elsewhere'
+        self.native.weekly_scan_turn = turn
+        with patch.object(runner, '_eternal_glow_point', return_value=None):
+            result = self._run_claim(glow=None, roof=None)
+        self.assertEqual((len(turned), self.game.walked, self.game.claim_clicks), (3, 0, 0))
+        self.assertIn('接近目标时页面变化，停止移动', result.note)
 
     def test_eternal_light_already_formed_needs_no_second_circle(self):
         result, turns = self.eternal_world(100, 0)
