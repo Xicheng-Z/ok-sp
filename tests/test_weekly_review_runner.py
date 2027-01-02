@@ -881,6 +881,35 @@ class WeeklyRunnerFlowTests(_FakeGameCase):
                 self.assertEqual(state, expected_state)
                 self.assertIsNone(view)
 
+    def test_normal_entry_card_guard_rechecks_target_after_reconnect(self):
+        """正常入口双帧确认目标卡后，若点前发生重连且目标卡消失，绝不跨重连用旧证据盲点。"""
+        base_read = self._read
+        base_click = self._click
+        epoch = [0]
+        lost_second = [False]
+
+        def custom_read(task, frame, region):
+            if frame.state == 'cards' and lost_second[0]:
+                if tuple(region) == runner.CARDS_REGION:
+                    return self._words(wr.DUNGEONS[0], '前往', '60')
+                if tuple(region) == runner.CATEGORY_REGION:
+                    return self._words('重案回顾')
+            return base_read(task, frame, region)
+
+        def click_with_reconnect(action, point, guard):
+            if action == 'weekly_card':
+                epoch[0] += 1
+                lost_second[0] = True
+            return base_click(action, point, guard)
+
+        self.native.click_client = click_with_reconnect
+        with patch.object(runner, '_read', side_effect=custom_read), \
+                patch.object(runner, 'recoveries', side_effect=lambda: epoch[0]):
+            result = self._run(重案回顾副本=wr.DUNGEONS[1], 重案回顾阶段='最高已解锁')
+        self.assertIs(result.status, ModuleStatus.FAILED)
+        self.assertNotIn('weekly_card', self._clicks())
+        self.assertIn('未重新确认目标副本卡片', result.note)
+
 
 @skipIf(tr is None, '需要 NumPy')
 class WeeklyOrchestratorTests(_FakeGameCase):
@@ -2121,6 +2150,65 @@ class WeeklySharedBudgetTests(_FakeGameCase):
         self.assertTrue(self.journal.has_pending())
         self.assertEqual((self.shared.spent, self.game.claim_clicks), (0, 1))
         self.assertNotIn(('esc',), self.native.calls)
+
+    def test_direct_world_review_with_only_first_card_skips_click_and_keeps_hold(self):
+        """复查路径目标第二卡但始终只看到首卡时，绝不点击 weekly_card，保留待核验安全停手。"""
+        base_read = self._read
+
+        def custom_read(task, frame, region):
+            if self.game.result_clicks and frame.state == 'cards':
+                if tuple(region) == runner.CARDS_REGION:
+                    return self._words(wr.DUNGEONS[0], '前往', '60')
+                if tuple(region) == runner.CATEGORY_REGION:
+                    return self._words('重案回顾')
+            return base_read(task, frame, region)
+
+        self.game.result_returns_detail = False
+        with patch('src.daily_flow.mode_prompt.dialog_buttons', return_value=False), \
+                patch.object(runner, '_read', side_effect=custom_read):
+            result = self._run_claim()
+        self.assertIs(result.status, ModuleStatus.UNCERTAIN, result.note)
+        self.assertFalse(result.returned_home)
+        self.assertTrue(self.journal.has_pending() and self.shared.pending)
+        self.assertEqual((self.shared.spent, self.game.claim_clicks, self.game.result_clicks), (0, 1, 1))
+        clicks = [c[1] for c in self.native.calls if c[0] == 'click']
+        self.assertEqual(clicks[clicks.index('weekly_claim_result_confirm')+1:], ['weekly_category'])
+
+    def test_direct_world_review_waits_for_second_card_before_clicking_detail(self):
+        """复查路径先只看到首卡、等待恢复看到第二卡后再点击进入详情页完成核验。"""
+        original = self.task.executor.next_frame
+        base_read = self._read
+        review_card_reads = [0]
+
+        def frame():
+            current = original()
+            if self.game.result_clicks and current.state == 'detail':
+                current.state = 'claim_return_detail'
+            return current
+
+        def custom_read(task, current, region):
+            if self.game.result_clicks and current.state == 'cards':
+                if tuple(region) == runner.CARDS_REGION:
+                    review_card_reads[0] += 1
+                    # 前 3 次读卡片区（包含 _classify 与 _visible_cards）只露出首卡，之后两卡恢复
+                    if review_card_reads[0] <= 4:
+                        return self._words(wr.DUNGEONS[0], '前往', '60')
+                if tuple(region) == runner.CATEGORY_REGION:
+                    return self._words('重案回顾')
+            return base_read(task, current, region)
+
+        self.task.next_frame = self.task.executor.next_frame = frame
+        self.game.result_returns_detail = False
+        with patch('src.daily_flow.mode_prompt.dialog_buttons', return_value=False), \
+                patch.object(runner, '_read', side_effect=custom_read):
+            result = self._run_claim()
+        self.assertIs(result.status, ModuleStatus.COMPLETED, result.note)
+        self.assertTrue(result.returned_home)
+        self.assertFalse(self.journal.has_pending())
+        self.assertEqual((self.shared.spent, self.game.claim_clicks, self.game.result_clicks), (60, 1, 1))
+        self.assertGreater(review_card_reads[0], 4)
+        clicks = [c[1] for c in self.native.calls if c[0] == 'click']
+        self.assertEqual(clicks[clicks.index('weekly_claim_result_confirm')+1:], ['weekly_category', 'weekly_card'])
 
     def test_focus_lost_leaving_verified_detail_never_restarts_or_runs_follower(self):
         from src.daily_flow.window_retry import INTERRUPTIONS, blocked

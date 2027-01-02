@@ -1195,12 +1195,20 @@ class WeeklyReviewModule:
                     return UNKNOWN
                 return _classify(task, frame)[0]
 
-            def still(page):
+            def review_target_card(task, frame):
+                if recoveries() != check_epoch or dialog_buttons(frame):
+                    return UNKNOWN
+                page = _classify(task, frame)[0]
+                if page != CARDS:
+                    return page
+                return CARDS if dungeon in _visible_cards(task, frame) else UNKNOWN
+
+            def still(page, read=review_page):
                 """每次输入前核对页面。单张没认出来时还没按，接着看；认成别的页面、断线或记录变了立即停。"""
                 until, needed = monotonic() + RECHECK_SECONDS, 1
                 for look in range(RECHECK_FRAMES):
                     guard_inflight()
-                    now = review_page(task, capture_inflight())
+                    now = read(task, capture_inflight())
                     if (INTERRUPTIONS.hard_stop or INTERRUPTIONS.blocked or recoveries() != check_epoch
                             or gateway.journal.current is None or gateway.journal.current.token != token
                             or now not in (page, UNKNOWN) or look and monotonic() >= until):
@@ -1217,9 +1225,12 @@ class WeeklyReviewModule:
             landing = page_after(lambda p: p in (TODO, CARDS), 5, read=review_page)
             if landing == TODO:
                 native.click_client('weekly_category', CATEGORY_POINT, lambda: still(TODO))
-                landing = page_after(lambda p: p == CARDS, 5, read=review_page)
+                landing = page_after(lambda p: p == CARDS, 5, read=review_target_card)
+            elif landing == CARDS:
+                landing = page_after(lambda p: p == CARDS, 5, read=review_target_card)
             if landing == CARDS:
-                native.click_client('weekly_card', CARD_POINTS[dungeon], lambda: still(CARDS))
+                native.click_client('weekly_card', CARD_POINTS[dungeon],
+                                    lambda: still(CARDS, read=review_target_card))
                 landing = page_after(lambda p: p == DETAIL, 5, read=review_page)
             if landing != DETAIL:
                 note = '重案回顾没看清结果，本轮跳过。重新打开后未确认周本详情页。'
@@ -1519,7 +1530,10 @@ class WeeklyReviewModule:
 
             def target_cards():
                 nonlocal seen_cards
-                cards = _visible_cards(task, capture())
+                frame = capture()
+                if gate.resumed:
+                    return ()
+                cards = _visible_cards(task, frame)
                 if cards:
                     seen_cards = cards
                 return cards
@@ -1532,8 +1546,27 @@ class WeeklyReviewModule:
                         f'（仅识别到{"、".join(seen_cards)}，可能尚未解锁），已停止（未继续点击）。'
                     )
                 return give_up(f'点击副本卡片「{dungeon}」前未确认目标副本卡片，已停止（未继续点击）。')
+            confirmed_epoch = recoveries()
+
+            def card_visible_now():
+                before = recoveries()
+                frame = capture()
+                if before != recoveries() or gate.resumed:
+                    return False
+                return dungeon in _visible_cards(task, frame)
+
+            def card_guard():
+                guard()
+                if recoveries() != confirmed_epoch or gate.resumed:
+                    if _wait_for(task, card_visible_now, lambda ok: ok is True,
+                                 limit=CARD_TARGET_FRAMES) is None:
+                        raise RuntimeError(f'点击副本卡片「{dungeon}」前连接恢复后未重新确认目标副本卡片')
+                    return
+                if not _still(task, card_visible_now, True):
+                    raise RuntimeError(f'点击副本卡片「{dungeon}」前未确认目标副本卡片')
+
             guard()
-            native.click_client('weekly_card', CARD_POINTS[dungeon], guard)
+            native.click_client('weekly_card', CARD_POINTS[dungeon], card_guard)
             view = _wait_for(task, lambda: read_weekly_view(task, capture()),
                              lambda value: isinstance(value, WeeklyView), limit=WAIT_FRAMES)
             if view is None:
