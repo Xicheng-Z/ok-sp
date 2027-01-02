@@ -192,8 +192,8 @@ class HotelTask(CombatTask):
                 and energy_refill.can_cover(self, lease, left, BUTTONS[multiple][0], shared=shared)):
             return ''
         if (multiple == double and self.config.get(hotel_special.CFG_SINGLE_FALLBACK) is True
-                and left is not None and BUTTONS[single][0] <= left < BUTTONS[double][0]):
-            multiple = single
+                and left is not None and BUTTONS[single][0] <= left + 1 < BUTTONS[double][0] + 1):
+            multiple = single  # 扣后余额可能没算上刚恢复的 1 点
         return shared.cannot_start(BUTTONS[multiple][0]) if shared is not None and multiple in BUTTONS else ''
 
     def run_flow(self, native, lease, journal):

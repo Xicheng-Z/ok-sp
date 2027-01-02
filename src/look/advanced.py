@@ -57,8 +57,12 @@ def sections(category, tasks):
             keys = []
             if daily.config.get(reward_budget.ENERGY_RESERVE):
                 keys.append(reward_budget.ENERGY_RESERVE)
+            # 关掉后旧的上限或预留还在，开关要留着才能再打开。没用过的玩家不显示。
+            if any(daily.config.get(k) for k in (reward_budget.TRIP_ENABLED, reward_budget.TRIP_LIMIT,
+                                                 reward_budget.TRIP_RESERVE)):
+                keys.append(reward_budget.TRIP_ENABLED)
             if daily.config.get(reward_budget.TRIP_ENABLED):
-                keys.extend((reward_budget.TRIP_ENABLED, reward_budget.TRIP_LIMIT, reward_budget.TRIP_RESERVE))
+                keys.extend((reward_budget.TRIP_LIMIT, reward_budget.TRIP_RESERVE))
             if keys:
                 yield '玩法与资源', daily, keys
         yield '运行与控制', daily, [TIME, '保存执行报告']

@@ -325,8 +325,9 @@ def replenish(task, native, lease, journal, guard, balance, point, *, detail_bal
                 dismissed = True
                 click('energy_obtained', (960, 900), screen)
                 continue
-            if screen.page == 'unknown' and read_back(image) == state.energy:
-                return state.energy.amount
+            back = read_back(image) if screen.page == 'unknown' else None
+            if back and back.cap == state.energy.cap and 0 <= back.amount - state.energy.amount <= 1:
+                return back.amount  # 关闭弹窗时可能恰好自然恢复 1 点
             task.sleep(.15)
         raise RuntimeError('用药后未确认返回，停止')
     return state.energy.amount

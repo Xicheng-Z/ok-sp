@@ -1,3 +1,4 @@
+import importlib.util
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -7,7 +8,40 @@ from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules import energy_refill as er
 
 
+HAS_OK = importlib.util.find_spec('ok') is not None
+
+
 class RefillTest(unittest.TestCase):
+    def test_closing_page_allows_one_recovered_point(self):
+        before = er.Refill('choose', 5, Balance(1, 240))
+        after = er.Refill('choose', 4, Balance(61, 240))
+        for back, ok in ((61, True), (62, True), (63, False), (60, False)):
+            with self.subTest(back=back):
+                task = SimpleNamespace(config={er.LIMIT: 1}, sleep=Mock(), info_set=Mock())
+                native, sent = Mock(point=None), []
+                native.click_client.side_effect = lambda name, *_a, **_k: sent.append(name)
+                clock = iter(range(0, 1000))
+
+                def read(*_):
+                    if 'energy_close' in sent:
+                        return er.Refill()
+                    return after if 'energy_choose' in sent else before
+
+                def offer(_image):
+                    return Balance(back, 240) if 'energy_close' in sent else before.energy
+
+                with (patch.object(er, 'reader', return_value=Mock()), patch.object(er, 'read', side_effect=read),
+                      patch.object(er, 'monotonic', side_effect=lambda: next(clock) * .1)):
+                    def drink():
+                        return er.replenish(task, native, SimpleNamespace(), Mock(spec=ActionJournal), Mock(),
+                                            before.energy, (1131, 763), offer_balance=offer)
+                    if ok:
+                        self.assertEqual(drink(), back)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, '未确认返回'):
+                            drink()
+                self.assertEqual(sent.count('energy_choose'), 1)
+
     def test_only_first_selected_purple_card(self):
         import numpy as np
         image = np.zeros((1080, 1920, 3), dtype=np.uint8)
@@ -534,6 +568,7 @@ class RefillTest(unittest.TestCase):
                 self.assertEqual(spent, expected_spent)
                 self.assertLessEqual(spent, 220)
 
+    @unittest.skipUnless(HAS_OK, '需要 ok-script')
     def test_duplicate_daily_start_never_resets_bottles_or_exceeds_cap(self):
         """一键日常运行中重复启动被拒时，不得清零已用瓶数；原轮次结束后新轮次才从 0 重计。"""
         import tempfile
@@ -644,6 +679,7 @@ class RefillTest(unittest.TestCase):
                 entry.DailyUnifiedTask.run(task)
             self.assertEqual(seen_fresh, [0])
 
+    @unittest.skipUnless(HAS_OK, '需要 ok-script')
     def test_daily_shares_bottles_across_three_modes_and_standalone_resets(self):
         """一键日常里历练、重案、旅馆共用瓶数；单次/独立入口各自从 0 重新计数。"""
         from src.daily_flow import reward_budget as rb

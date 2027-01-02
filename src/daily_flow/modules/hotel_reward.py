@@ -183,8 +183,9 @@ def claim_once(task, native, journal, read, guard, *, receipt=None, lease=None):
                 price=current.cost, offer_balance=balance)
             used_potion = True
             fresh = quote()
-            if (not fresh or not energy_refill.GAIN <= updated-current.energy <= energy_refill.GAIN+1
-                    or fresh != replace(current, energy=updated)):
+            # 打开、补充、关闭三步各自最多容许恢复 1 点，复读再容许 1 点。
+            if (not fresh or not energy_refill.GAIN <= updated-current.energy <= energy_refill.GAIN+3
+                    or fresh not in (replace(current, energy=updated), replace(current, energy=updated+1))):
                 raise RuntimeError('用药后未确认原住宿激励、费用和精力，停止领取')
             current = fresh
         return current, used_potion

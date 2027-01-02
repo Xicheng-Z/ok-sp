@@ -596,12 +596,24 @@ class SavedConfigTests(unittest.TestCase):
                          {GOAL: False, ONLY: True}, {GOAL: False, ONLY: False}):
             with self.subTest(switches=switches):
                 self.write(name, {**saved, **switches})
-                expected = {**saved, GOAL: False, ONLY: True, **switches}   # 自己选过副本的不替他换
+                # 自己选过副本的不替他换；旧瓶数只授权过日常历练，共用后须重新选
+                expected = {**saved, GOAL: False, ONLY: True, tr.energy_refill.LIMIT: 0, **switches}
                 task = self.load(name)
                 self.assertEqual(self.daily_cap(task.config), (2, 120))
                 disk = json.loads(self.path(name).read_text(encoding='utf-8'))
                 for config in (task.config, disk, self.load(name).config):
                     self.assertEqual({key: config[key] for key in expected}, expected)
+
+    def test_old_bottles_need_a_new_choice_once_shared(self):
+        """旧独立历练 0 瓶、日常 2 瓶：升级后都不喝；重新选过以后重启不再清掉。"""
+        limit = tr.energy_refill.LIMIT
+        self.write('TrainingTask', {limit: 0, tr.BUDGET: 180})
+        self.write('DailyUnifiedTask', {AUTO: True, limit: 2, tr.BUDGET: 120})
+        self.assertNotIn(limit, self.load('TrainingTask').config)
+        task = self.load('DailyUnifiedTask')
+        self.assertEqual(task.config[limit], 0)
+        task.config[limit] = 3
+        self.assertEqual(self.load('DailyUnifiedTask').config[limit], 3)
 
     def test_daily_goal_is_on_after_an_update_when_no_dungeon_was_chosen(self):
         from src.daily_flow import consumption_plan as cp
@@ -972,7 +984,7 @@ class SavedConfigTests(unittest.TestCase):
             self.write('DailyUnifiedTask', old)
             for _ in range(2):
                 config = self.load('DailyUnifiedTask').config
-                self.assertEqual({key: config[key] for key in old}, old)
+                self.assertEqual({key: config[key] for key in old}, {**old, refill.LIMIT: 0})
                 self.assertIs(config[rb.TRIP_ENABLED], enabled)
 
     def test_standalone_budget_becomes_affordable_rounds_once(self):

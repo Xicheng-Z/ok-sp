@@ -1603,6 +1603,27 @@ class WeeklyClaimTests(_FakeGameCase):
         self.assertEqual(self.game.energy, 1)
         self.assertEqual(self.game.claim_clicks, 1)
 
+    def test_refill_allows_only_one_recovered_point(self):
+        for place in ('detail', 'panel'):
+            for gain, done in ((1, True), (2, False)):
+                with self.subTest(place=place, gain=gain):
+                    self.setUp()
+
+                    def refill(*args, **kwargs):
+                        self.game.energy += 60 + gain
+                        return self.game.energy - gain
+
+                    def detail(*_):
+                        if place == 'detail':
+                            return runner.energy_refill.Balance(self.game.energy, self.game.cap)
+
+                    with (patch.object(runner.energy_refill, 'remaining', return_value=1),
+                          patch.object(runner, '_claim_detail_energy', side_effect=detail),
+                          patch.object(runner.energy_refill, 'replenish', side_effect=refill) as use):
+                        result = self._run_claim(energy=1)
+                    use.assert_called_once()
+                    self.assertEqual(self.game.claim_clicks, int(done), result.note)
+
     def _check_refill_last_look(self, action, field, value):
         # 真 replenish + 真调用方回调；模拟移动鼠标后、实际按下前一帧发生变化。
         original_click = self.native.click_client

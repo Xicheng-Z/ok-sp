@@ -100,7 +100,12 @@ def migrate_config(raw, config):
             dict.__setitem__(config, options.GOAL, False)
             notes.append(f'已选过副本，「{options.GOAL}」保持关闭')
         notes += consumption.migrate_training(raw, config)
-        notes += reward_budget.migrate(raw, config)
+        split = reward_budget.migrate(raw, config)
+        notes += split
+        if split and config.get(energy_refill.LIMIT):
+            # 旧瓶数只授权给日常里的历练。现在重案、旅馆和单独运行共用，须由玩家在第一格重新选。
+            config[energy_refill.LIMIT] = 0
+            notes.append('体力药改为多个玩法共用，旧瓶数未沿用，请在日常第一格重新选择')
     notes += consumption.migrate_weekly(raw, config)
     # 旧版的装配开关打开或值损坏时，进场前就会停止。不能在删掉开关时放行原计划。
     assembly = (weekly_review_runner.ASSEMBLE_KEY, weekly_review_runner.LEGACY_ASSEMBLE_KEY)

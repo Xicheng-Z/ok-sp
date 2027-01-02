@@ -433,6 +433,55 @@ class DailyPlanExecutorTests(TestCase):
                     self.assertEqual(game.fees, [60, 30])
                     self.assertEqual(fight.call_args.kwargs['remaining_authorization'], 30)
 
+    def test_all_energy_keeps_going_with_authorised_bottles(self):
+        """全部消耗：自带精力打完后继续按瓶数喝药补打，不超瓶数、共享额度和预留。"""
+        for balance, bottles, shared, reserve, fees, drunk in (
+                (60, 0, None, 0, [60], 0),
+                (60, 1, None, 0, [60, 60], 1),
+                (60, 1, 240, 0, [60, 60], 1),
+                (60, 1, 60, 0, [60], 0),
+                (90, 1, None, 0, [60, 30, 60], 1),
+                (0, 2, None, 0, [60, 60], 2),
+                (90, 1, None, 30, [60], 0)):  # 余额正好等于预留时停下，不为预留喝药
+            self.task.config.update({cp.TRAIN_MODE_KEY: cp.MODE_ALL, tr.RESERVE: reserve, tr.energy_refill.LIMIT: bottles,
+                                     cp.TRAIN_ALL_PLAN_KEY: cp.training_all_to_config((tr.EXERCISE,)),
+                                     reward_budget.ENABLED: shared is not None, reward_budget.ENERGY_LIMIT: shared or 0})
+            self.task.shared_budget = reward_budget.SharedBudget.start(self.task.config)
+            self.task._sp_bottles = 0
+            game = PlanGame(balance)
+            session = SimpleNamespace(sample=lambda **_: tr.Scene('list', energy=game.balance, energy_cap=240),
+                                      guard=lambda: None, turn_probe=None, measure_turn=None)
+
+            def execute(task, native, lease, journal, sample, guard, *, receipt, expected_energy=None,
+                        reserve=0, single_only=False, charge_limit=None, **kwargs):
+                account = reward_budget.shared_resource(task, 'energy')
+                refill = tr.energy_refill
+                if (game.balance - reserve < 30
+                        and refill.can_cover(task, lease, game.balance, 30, reserve, account)):
+                    task._sp_bottles += 1
+                    game.balance += refill.GAIN
+                    expected_energy = None
+                fee = 30 if single_only or charge_limit == 30 or tr.available_energy(game.balance, reserve, account) < 60 else 60
+                text = game.execute(task, native, lease, journal, sample, guard, receipt=receipt,
+                                    expected_energy=expected_energy, charge_limit=fee, **kwargs)
+                receipt.energy_cap = 240
+                if account is not None:
+                    token = f'all-{len(game.fees)}'
+                    self.assertTrue(account.begin(token, fee, balance=receipt.energy_before, authorized=fee))
+                    self.assertTrue(account.confirm(token, balance=game.balance, verified=True))
+                return text
+
+            with self.subTest(balance=balance, bottles=bottles, shared=shared, reserve=reserve), \
+                    acquire_window_lease() as lease, patch.object(tr, 'open_session', return_value=session), \
+                    patch.object(daily_training.training_nav, 'prepare'), \
+                    patch.object(daily_training.training_return, 'back', return_value='world'), \
+                    patch.object(tr, 'execute', side_effect=execute), \
+                    patch.object(daily_training, '_back_in_world', return_value=True):
+                result = daily_training.DailyTrainingAll((tr.EXERCISE,)).run(self.task, lease, self.gateway)
+                self.assertEqual(game.fees, fees, result.note)
+                self.assertEqual(self.task._sp_bottles, drunk)
+                self.assertEqual(result.status, ModuleStatus.COMPLETED, result.note)
+
     def test_target_all_and_unread_balance_at_training_entry(self):
         targets = (tr.EXERCISE,)
         self.task.config.update({tr.RATE: tr.SINGLE, tr.RUNS: 3, tr.BUDGET: 90, tr.energy_refill.LIMIT: 3,

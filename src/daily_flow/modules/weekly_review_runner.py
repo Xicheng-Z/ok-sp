@@ -1208,7 +1208,7 @@ class WeeklyReviewModule:
                                             check_claim, energy_refill.Balance(panel.energy, panel.cap), CLAIM_POINT,
                                             offer_balance=offer_balance, price=panel.cost)
             fresh = _claim_panel(task, capture())
-            if not fresh or fresh.cost != CLAIM_COST or fresh.cap != panel.cap or fresh.energy != after:
+            if not fresh or fresh.cost != CLAIM_COST or fresh.cap != panel.cap or fresh.energy not in (after, after + 1):
                 return stop(ModuleStatus.UNCONFIRMED, '用药后未确认周本领奖面板，已停止')
             panel = fresh
         if panel.energy < CLAIM_COST:
@@ -1895,7 +1895,7 @@ class WeeklyReviewModule:
                         task, native, lease, gateway.journal.for_module('training'), potion_guard,
                         energy_refill.Balance(*reading), energy_refill.PLUS['difficulty'], detail_balance=detail_balance)
                     frame = capture()
-                    if detail_balance(frame) != (after, reading.cap):
+                    if detail_balance(frame) not in ((after, reading.cap), (after + 1, reading.cap)):
                         raise RuntimeError('补充后未确认原周本和精力，停止入场')
             guard()
             opened.add(FORMATION)

@@ -122,6 +122,21 @@ class ClaimOnceTests(TestCase):
                     self.claim(*[offer(1)]*3, lease=NS(), settings={er.LIMIT: 2})
                 self.assertEqual(self.pressed, [('energy_reward_open', (1355, 760))])
 
+    def test_hotel_allows_only_one_recovered_point_after_refill(self):
+        er = reward.energy_refill
+        self.config[special.CFG_REWARD_MULT] = DOUBLE
+        for seen, ok in ((125, True), (126, True), (127, False)):
+            with self.subTest(seen=seen):
+                self.pressed.clear()
+                pages = [offer(65)]*3 + [offer(seen)]*4 + [GOT, GOT]
+                with patch.object(er, 'replenish', return_value=125) as use:
+                    if ok:
+                        self.assertEqual(self.claim(*pages, lease=NS(), settings={er.LIMIT: 1}), (120, ''))
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, '用药后未确认'):
+                            self.claim(*pages, lease=NS(), settings={er.LIMIT: 1})
+                use.assert_called_once()
+
     def test_hotel_no_partial_refill(self):
         er = reward.energy_refill
         self.config[special.CFG_REWARD_MULT] = DOUBLE
