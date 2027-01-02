@@ -25,8 +25,9 @@ REREADS = 3         # 写记录后，点击前复核缺失读数的次数上限�
 REGEN = reward_budget.TRIP_REGEN
 # 与旅馆领奖的 10 秒窗口一致，也容纳旧逻辑在慢机器上每帧约 0.4 秒识别加 0.1 秒等待的耗时。
 RECEIPT_POLL = .1
-# 到账页的道具数量、金币图标和免费退出按钮。
-AMOUNT_BOX, COIN_BOX, EXIT_BOX = (894, 578, 1032, 633), (856, 436, 1071, 603), (595, 948, 811, 1020)
+# 到账页的默认居中数量框、整排道具区的金币搜索框和免费退出按钮。
+AMOUNT_BOX, COIN_BOX, EXIT_BOX = (894, 578, 1032, 633), (420, 436, 1500, 603), (595, 948, 811, 1020)
+COIN_CENTER_X = 960  # 单道具居中时金币图标中心 x（模板位于 905..1015）
 MISMATCH = -1       # 到账道具数量读到了数字，但不是整份数
 # 一次领取多份而道具数量没读到时，连续这么多帧都如此才以行程为准，给数字留出显示时间。
 UNREAD_FRAMES = 8
@@ -155,6 +156,17 @@ def _preview_reason(quantity, fee):
     return 'unstable'
 
 
+def _amount_box(coin):
+    """根据唯一命中的金币图标中心定位其正下方的数量框；未命中或替身返回框外坐标时回退居中框。"""
+    if not (isinstance(coin, tuple) and len(coin) == 2 and all(type(v) is int for v in coin)):
+        return AMOUNT_BOX
+    cx, cy = coin
+    if not (COIN_BOX[0] <= cx <= COIN_BOX[2] and COIN_BOX[1] <= cy <= COIN_BOX[3]):
+        return AMOUNT_BOX
+    dx = cx - COIN_CENTER_X
+    return max(0, AMOUNT_BOX[0] + dx), AMOUNT_BOX[1], min(1920, AMOUNT_BOX[2] + dx), AMOUNT_BOX[3]
+
+
 def _seen_amount(frame, task, hit):
     """到账页证据不全时，单独看道具数量框，返回 _paid_shares 的折合份数；不像到账页或没有数字时为 0。
 
@@ -167,7 +179,8 @@ def _seen_amount(frame, task, hit):
     from src.daily_flow.ocr import read_region_words as _read
     if frame is None or frame.shape[:2] != (1080, 1920):
         return 0
-    words = _read(frame, task, *AMOUNT_BOX)
+    coin = hit('vine_reward_coin', *COIN_BOX, threshold=.88)
+    words = _read(frame, task, *_amount_box(coin))
     shares = _paid_shares(words)
     text = ''.join(words)
     if not shares or re.fullmatch(r'[0-9]{1,3}/[0-9]{1,3}', text):
@@ -179,7 +192,7 @@ def _seen_amount(frame, task, hit):
             or '领取' in ''.join(_read(frame, task, *THREE_LABELS[2]))
             or '消耗' in ''.join(_read(frame, task, *THREE_FEE))):
         return 0
-    return shares if ('退出' in left or '重新挑战' in right or hit('vine_reward_coin', *COIN_BOX, threshold=.88)
+    return shares if ('退出' in left or '重新挑战' in right or coin
                       or hit('vine_exit_free', *EXIT_BOX)) else 0
 
 
@@ -300,7 +313,7 @@ def _read_page(frame, task, hit, why, many):
     # 到账后只剩退出和重新挑战。鼠标可能遮住重试文字，不把它当成必须点击的操作。
     if coin and not (claim or cost or preview) and hit('vine_exit_free', *EXIT_BOX):
         if ''.join(_read(frame, task, 883, 371, 1040, 456)) == '获得道具':
-            amount = _read(frame, task, *AMOUNT_BOX)
+            amount = _read(frame, task, *_amount_box(coin))
             if ''.join(amount) == str(AMOUNT):
                 return Reward('paid', title, energy, cap)
             if many:
