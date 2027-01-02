@@ -1,5 +1,5 @@
 """只从已核验的官方入口启动。不直接执行游戏客户端或读取进程命令行。"""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import logging
 import os
@@ -26,6 +26,10 @@ EPIC_URL = ('com.epicgames.launcher://apps/'
             + EPIC_APP_ID + '?action=launch&silent=true')
 
 PLAY_LABEL, PLAY_CLASS = '开始游戏', 'GameStatusButton'
+# 显卡驱动过旧时，启动器在点「开始游戏」之后弹出「设备配置提示」，两个按钮就是这两个名称（#1000）。
+IGNORE_LABEL, UPDATE_LABEL = '忽略', '前往更新'
+DRIVER_WORDS = '设备配置提示', '驱动'  # 别的提示可能也有这两个按钮，同一个弹窗里还要看得见带其中一个词的文字
+NOTICE_LEVELS = 12  # 从按钮往上最多找这么多级
 GLOBAL_EXE = GLOBAL_ROOT + '.exe'
 GLOBAL_TITLE = '白银之城Global'
 CLOSE_LAUNCHER_SWITCH = '游戏关闭后关闭启动器'
@@ -1103,6 +1107,7 @@ STATES = {
     'closed': GAME_EXITED,
     'invoked': '已点击「开始游戏」，但没有出现游戏窗口。没有重复点击，请查看启动器的提示。',
     'uncertain': '已尝试点击「开始游戏」，但无法确认结果，也没有出现游戏窗口。没有重复点击，请查看启动器。',
+    'driver': '启动器提示显卡驱动过旧，助手没能点掉。请在启动器点「忽略」，游戏才会继续打开。',
 }
 NOT_A_PROBLEM = {'recent', 'invoked', 'uncertain'}  # 正常等待，或点击时已另行提示
 
@@ -1121,6 +1126,9 @@ class LauncherPlay:
         self.attempted = False
         self.state, self.label = 'missing', ''
         self._outcome = ''
+        self._target = None    # 点「开始游戏」的那个启动器窗口
+        self._ignored = False  # 驱动提示上的「忽略」已按下，或可能已按下，不再点
+        self._refusals = set()  # 没点驱动提示的原因，已写进日志的
         self._signed = {}
         self._ran = False  # 等待窗口时出现过游戏进程
         self._seen = None
@@ -1326,7 +1334,7 @@ class LauncherPlay:
         return self._outcome
 
     def poll(self, stop, *, expected=None):
-        """未就绪时可以反复调用。只有真正调用过按钮才返回 'invoked' 或 'uncertain'。"""
+        """未就绪时可以反复调用。只有真正调用过按钮才返回 'invoked' 或 'uncertain'，点掉驱动提示时返回 'ignored'。"""
         now = time.monotonic()
         if now < self._next_poll:
             return None
@@ -1336,7 +1344,9 @@ class LauncherPlay:
                 self._ran = True
                 return self._wait('running')
             if self._ran or self.attempted:
-                return self._wait('closed' if self._ran else self._outcome)
+                notice = None if self._ran or self._ignored else self._ignore_driver_notice(stop)
+                self._wait('closed' if self._ran else 'driver' if notice == 'driver' else self._outcome)
+                return 'ignored' if notice == 'ignored' else None
             target = self.find()
             if expected is not None and target != expected:
                 return self._wait('region')
@@ -1350,6 +1360,7 @@ class LauncherPlay:
                 return None
             if stop():
                 return None
+            self._target = target
             try:
                 _run_uia(lambda automation, api: self._inspect(automation, api, target, stop))
             except Exception as exc:
@@ -1376,6 +1387,117 @@ class LauncherPlay:
             self._outcome = 'uncertain'  # 报错时也可能已送达，绝不再点第二次
         self._wait(self._outcome)
         return self._outcome
+
+    def _ignore_driver_notice(self, stop):
+        """启动器弹出驱动过旧的提示时，不点掉就不会打开游戏。只点「忽略」，一次启动最多点一次。
+
+        点了返回 'ignored'，认出了但没点返回 'driver'，没有提示或读不到时返回 None。"""
+        if self._target not in _launcher_windows()[0]:
+            return None
+        try:
+            return _run_uia(lambda automation, api: self._click_ignore(automation, api, stop))
+        except Exception as exc:
+            return self._refuse(f'读取界面时出错（{exc if isinstance(exc, UiaError) else type(exc).__name__}）')
+
+    def _refuse(self, why):
+        """把没点的原因写进日志，每种只写一次。只写固定的话，启动器里的其他文字可能带账号。"""
+        if why not in self._refusals:
+            self._refusals.add(why)
+            logger.info(f'查看启动器的驱动提示，没有点击: {why}')
+
+    def _click_ignore(self, automation, api, stop):
+        from src.child_session_agent import _click_launcher_button
+        import win32gui
+
+        buttons = self._driver_notice(automation, api)
+        if not buttons:
+            return None
+        found, pressed = self._ignore_position(*buttons), []
+        if found is None or stop():
+            return 'driver'
+
+        def before_down():
+            """光标已经移过去，按下之前从头再认一遍。"""
+            again = self._driver_notice(automation, api)
+            if (again and self._ignore_position(*again) == found and tuple(win32gui.GetCursorPos()) == found[1]
+                    and not _game_process_present() and not stop()):
+                pressed.append(found)
+            return bool(pressed)
+
+        try:
+            _click_launcher_button(*found, before_down=before_down)
+        except Exception as exc:
+            if pressed:     # 核对通过后就可能已经按下，说不准也不再点第二次
+                self._ignored = True
+                self._refuse(f'点「忽略」时出错（{type(exc).__name__}），不确定有没有点到，不再点')
+            elif isinstance(exc, RuntimeError):     # 还没有按下，下次再看
+                self._refuse(str(exc))
+            else:
+                raise
+            return 'driver'
+        if not pressed:
+            self._refuse('按下之前鼠标、窗口、提示或游戏进程有变化，或按了 F10')
+            return 'driver'
+        self._ignored = True
+        logger.info('已在启动器的驱动提示上点了「忽略」')
+        return 'ignored'
+
+    def _driver_notice(self, automation, api):
+        """驱动提示上的「忽略」和「前往更新」，各是一组同名的控件。没有这个提示时返回 None。"""
+        root = automation.ElementFromHandle(self._target.hwnd)
+        if not root or root.CurrentProcessId != self._target.pid:
+            return None
+
+        def read(condition):
+            found = root.FindAll(api.TreeScope_Descendants, condition)
+            return [found.GetElement(i) for i in range(found.Length)] if found else []
+        every = read(automation.CreateOrCondition(
+            automation.CreatePropertyCondition(api.UIA_NamePropertyId, IGNORE_LABEL),
+            automation.CreatePropertyCondition(api.UIA_NamePropertyId, UPDATE_LABEL)))
+        shown = [button for button in every if not button.CurrentIsOffscreen]
+        ignore = [button for button in shown if button.CurrentName == IGNORE_LABEL]
+        update = [button for button in shown if button.CurrentName == UPDATE_LABEL]
+        if not ignore or not update:
+            return self._refuse(f'显示着 {len(ignore)} 个「忽略」、{len(update)} 个「前往更新」，'
+                                f'没显示的共 {len(every)-len(shown)} 个') if every else None
+        if not self._same_notice(automation, api, root, ignore[0]):
+            return self._refuse('有「忽略」和「前往更新」，但同一个弹窗里没看到「设备配置提示」或「驱动」')
+        return ignore, update
+
+    @staticmethod
+    def _same_notice(automation, api, root, ignore):
+        """从「忽略」逐级往上，第一个带驱动文字的上级就是弹窗，里面还要有「前往更新」。
+
+        一直找到整个启动器窗口，或者带「开始游戏」的那一页，说明文字在弹窗外面，不算。"""
+        level = ignore
+        for _ in range(NOTICE_LEVELS):
+            level = automation.RawViewWalker.GetParentElement(level)
+            if not level or automation.CompareElements(level, root) or play_controls(level, automation, api):
+                return False
+            found = level.FindAll(api.TreeScope_Subtree, automation.CreateTrueCondition())
+            items = [found.GetElement(i) for i in range(found.Length)] if found else []
+            names = [item.CurrentName or '' for item in items if not item.CurrentIsOffscreen]
+            if any(word in name for name in names for word in DRIVER_WORDS):
+                return UPDATE_LABEL in names
+        return False
+
+    def _ignore_position(self, ignore, update):
+        """「忽略」所在的窗口和中心。现在不能点时返回 None。"""
+        import win32gui
+
+        for name, buttons in ((UPDATE_LABEL, update), (IGNORE_LABEL, ignore)):
+            x, y = point = launcher_button_center(buttons[0].CurrentBoundingRectangle)
+            for button in buttons:
+                rect = button.CurrentBoundingRectangle
+                if button.CurrentProcessId != self._target.pid or not button.CurrentIsEnabled:
+                    return self._refuse(f'「{name}」不可用，或不属于启动器')
+                if not (rect.left <= x < rect.right and rect.top <= y < rect.bottom):
+                    return self._refuse(f'有两处「{name}」')      # 按钮和里面的文字同名，那样会叠在一起
+        # 提示可能画在启动器窗口里，也可能是它的另一个窗口，以鼠标会点到的那个为准。
+        top = win32gui.GetAncestor(win32gui.WindowFromPoint(point), 2)
+        if win32gui.GetForegroundWindow() != top or not _exposed(ignore[0], replace(self._target, hwnd=top)):
+            return self._refuse('启动器不在前台，或「忽略」被挡住')
+        return top, point
 
     def _in_front(self, target):
         import win32gui

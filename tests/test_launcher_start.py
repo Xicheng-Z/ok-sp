@@ -33,7 +33,8 @@ API = SimpleNamespace(
     UIA_NamePropertyId='CurrentName', UIA_ControlTypePropertyId='CurrentControlType',
     UIA_ClassNamePropertyId='CurrentClassName', UIA_WindowIsModalPropertyId='modal',
     UIA_ButtonControlTypeId=50000, UIA_InvokePatternId='invoke', IUIAutomationInvokePattern='pattern',
-    TreeScope_Descendants='descendants', TreeScope_Children='children', CUIAutomation8='c', IUIAutomation2='i')
+    TreeScope_Descendants='descendants', TreeScope_Children='children', TreeScope_Subtree='subtree',
+    CUIAutomation8='c', IUIAutomation2='i')
 
 
 class Element:
@@ -66,7 +67,8 @@ class Element:
             yield from child.walk()
 
     def FindAll(self, scope, condition):
-        rows = [e for e in (self.walk() if scope == 'descendants' else self.children) if condition(e)]
+        below = self.children if scope == 'children' else self.walk()
+        rows = [e for e in ([self, *below] if scope == 'subtree' else below) if condition(e)]
         return SimpleNamespace(Length=len(rows), GetElement=rows.__getitem__)
 
     def FindFirst(self, scope, condition):
@@ -96,6 +98,9 @@ class Automation:
 
     def ElementFromHandle(self, hwnd):
         return self.world.windows[hwnd].tree
+
+    def CompareElements(self, a, b):
+        return a is b
 
     def CreatePropertyCondition(self, prop, value):
         return lambda e: getattr(e, prop) == value
@@ -1393,6 +1398,226 @@ class OutcomeTest(LauncherCase):
         self.at(3, lambda: setattr(button.children[0], 'name', PLAY))
         self.assert_started()
         self.assertFalse(any('设备校验中' in text for text in self.notices()))
+
+
+@unittest.skipIf(np is None, '需要 NumPy 与 OpenCV')
+class DriverNoticeTest(LauncherCase):
+    """点「开始游戏」之后弹出显卡驱动过旧的提示（#1000）：只点「忽略」，最多一次，点掉后游戏才打开。"""
+
+    def start_world(self, **options):
+        world = super().start_world(**options)
+        self.clicks, self.cursor = [], None
+        self.on_show = self.before = self.on_click = lambda: None  # 提示弹出时、按下之前、按下之后发生的变化
+        sys.modules['win32gui'].GetCursorPos = lambda: self.cursor
+        self.enterContext(patch('src.child_session_agent._click_launcher_button', self.click))
+        return world
+
+    def click(self, hwnd, point, *, before_down):
+        """替换真实鼠标。和原函数一样，移动光标后、按下之前再核对一遍。"""
+        self.assertEqual(hwnd, self.world.front)
+        self.cursor = point
+        self.before()
+        if before_down():
+            self.clicks.append((hwnd, point))
+            self.on_click()
+
+    @staticmethod
+    def item(name, kind=50000, *children, left=600, **options):
+        element = Element(name, kind, 'QPushButton', *children, **options)
+        element.CurrentBoundingRectangle = SimpleNamespace(left=left, top=500, right=left+100, bottom=540)
+        return element
+
+    @staticmethod
+    def box(*children):
+        return Element('', 50033, 'QWidget', *children)
+
+    def notice(self, *items, text='设备配置提示', hidden=False, window=None, layout=None, **timing):
+        """点「开始游戏」2 秒后弹出提示，点掉才会打开游戏。window 有值时，提示是启动器的另一个窗口。
+
+        layout 收到 [文字, 按钮…]，返回要挂到启动器窗口下的控件；不给时都在同一个弹窗里，按钮另在底栏。"""
+        items = (self.item(text, 50020, offscreen=hidden),
+                 *(items or (self.item('忽略'), self.item('前往更新', left=800))))
+        self.start_world(**timing)
+        self.show(own_label())
+        tree, opens = self.world.windows[MAIN].tree, self.button.on_invoke
+        shown = layout(*items) if layout else [
+            self.box(items[0], self.box(*items[1:]))]
+
+        def pop_up():
+            for element in shown:
+                element.parent = tree
+            tree.children.extend(shown)
+            if window:
+                self.world.windows[window] = SimpleNamespace(
+                    **{**vars(self.world.windows[MAIN]), 'title': '设备配置提示', 'owner': MAIN})
+                self.world.front = window
+            self.on_show()
+
+        def dismissed():
+            del tree.children[-len(shown):]
+            opens()
+        self.button.on_invoke = lambda: self.at(self.desktop.now+2, pop_up)
+        self.on_click = dismissed
+
+    def assert_not_ignored(self, pattern, why):
+        """没有点任何东西，到时间后告诉玩家。没点的原因在日志里只写一次。"""
+        with self.assertLogs('src.game_start', 'INFO') as logs:
+            self.assertFalse(self.start())
+        self.assertEqual((self.clicks, self.button.invoked), ([], 1))
+        self.assertRegex(self.error(), pattern)
+        self.assertEqual(sum(why in line for line in logs.output), 1, logs.output)
+
+    def test_ignored_once_and_the_game_opens(self):
+        text = self.item('忽略', 50020)
+        for window, items in ((None, ()), (501, ()), (None, (self.item('忽略', 50000, text),
+                                                            self.item('前往更新', left=800)))):
+            with self.subTest(window=window, nested=bool(items)):
+                self.notice(*items, window=window)
+                self.assert_started()
+                self.assertEqual(self.clicks, [(window or MAIN, (650, 520))])
+                self.assertEqual(sum('点了「忽略」' in text for text in self.notices()), 1)
+                self.assertFalse(any('没能点掉' in text for text in self.notices()))
+
+    def test_anything_else_is_not_this_notice(self):
+        """少一个按钮，或者按钮没有显示出来，都不算这个提示，也不提驱动。"""
+        hidden = [self.item(name, offscreen=True) for name in ('忽略', '前往更新')]
+        for items, seen in (((self.item('忽略'),), (1, 0, 0)), ((self.item('前往更新'),), (0, 1, 0)),
+                            ((self.item('忽略更新'), self.item('前往更新')), (0, 1, 0)),
+                            (hidden, (0, 0, 2)), ((self.item('忽略'), hidden[1]), (1, 0, 1))):
+            with self.subTest([(item.name, item.CurrentIsOffscreen) for item in items]):
+                self.notice(*items, timeout=20)
+                self.assert_not_ignored('已点击「开始游戏」，但没有出现游戏窗口',
+                                        '显示着 {} 个「忽略」、{} 个「前往更新」，没显示的共 {} 个'.format(*seen))
+                self.assertFalse(any('驱动' in text for text in self.notices()))
+
+    def test_same_buttons_without_the_driver_text_are_left_alone(self):
+        """别的提示也可能有这两个按钮：看不到提示的标题或「驱动」就不点，仍请玩家自己看启动器。"""
+        for text, hidden, clicks in (('当前显卡驱动版本过低，推荐更新', False, 1), ('发现新版本', False, 0),
+                                     ('', False, 0), ('设备配置提示', True, 0)):
+            with self.subTest(text=text, hidden=hidden):
+                self.notice(text=text, hidden=hidden, timeout=20)
+                if clicks:
+                    self.assert_started()
+                    self.assertEqual(len(self.clicks), 1)
+                    continue
+                self.assert_not_ignored('已点击「开始游戏」，但没有出现游戏窗口',
+                                        '有「忽略」和「前往更新」，但同一个弹窗里没看到「设备配置提示」或「驱动」')
+                self.assertFalse(any('驱动' in text for text in self.notices()))
+
+    def test_driver_text_outside_the_popup_does_not_count(self):
+        """别处写着「驱动」，前面是另一个有同样两个按钮的提示；或者两个按钮不在同一个弹窗里：都不点。"""
+        box = self.box
+        layouts = {
+            '文字在后面的页面': lambda text, *buttons: [box(text), box(self.item('发现新版本', 50020), box(*buttons))],
+            '和「开始游戏」同在一页': lambda text, *buttons: [
+                box(box(text, own_label(offscreen=True)), box(self.item('发现新版本', 50020), *buttons))],
+            '都直接挂在窗口下': lambda *items: [*items],
+            '都挂在窗口下，「开始游戏」也没了': lambda *items: [*items],
+            '「前往更新」在另一个弹窗': lambda text, ignore, update: [box(text, ignore), box(update)],
+            '文字在另一个弹窗': lambda text, ignore, update: [box(text, update), box(ignore)],
+        }
+        for name, layout in layouts.items():
+            with self.subTest(name):
+                self.notice(text='显卡驱动设置', layout=layout, timeout=20)
+                if '也没了' in name:
+                    self.on_show = lambda: self.world.windows[MAIN].tree.children.remove(self.button)
+                self.assert_not_ignored('已点击「开始游戏」，但没有出现游戏窗口', '但同一个弹窗里没看到')
+
+    def test_error_after_the_press_never_clicks_again(self):
+        """核对通过后才报错，可能已经按下，不管哪种错误都不再点；提示还在，也只请玩家看启动器。"""
+        for error in (OSError('D:/secret'), RuntimeError('launcher start button is covered')):
+            with self.subTest(type(error).__name__):
+                self.notice(timeout=30)
+                self.on_click = Mock(side_effect=error)
+                with self.assertLogs('src.game_start', 'INFO') as logs:
+                    self.assertFalse(self.start())
+                self.assertEqual(len(self.clicks), 1)
+                said = [line.split('没有点击: ')[1] for line in logs.output if '没有点击: ' in line]
+                self.assertEqual(said, [f'点「忽略」时出错（{type(error).__name__}），不确定有没有点到，不再点'])
+                self.assertRegex(self.error(), '已点击「开始游戏」，但没有出现游戏窗口')
+                self.assertFalse(any('点了「忽略」' in text for text in self.notices()))
+
+    def test_unreadable_interface_is_noted_by_error_type_only(self):
+        self.notice(timeout=20)
+        self.on_show = lambda: self.enterContext(
+            patch.object(Automation, 'ElementFromHandle', side_effect=OSError('D:/secret')))
+        self.assert_not_ignored('已点击「开始游戏」，但没有出现游戏窗口', '没有点击: 读取界面时出错（OSError）')
+
+    def test_unsafe_notice_is_left_to_the_player(self):
+        def update(**options):
+            return self.item('前往更新', left=800, **options)
+        cases = {
+            '两处': ((self.item('忽略'), self.item('忽略', left=900), update()), lambda: None, '有两处「忽略」'),
+            '两处更新': ((self.item('忽略'), update(), self.item('前往更新', left=1000)), lambda: None, '有两处「前往更新」'),
+            '别的进程': ((self.item('忽略', pid=9), update()), lambda: None, '「忽略」不可用，或不属于启动器'),
+            '不可用': ((self.item('忽略', enabled=False), update()), lambda: None, '「忽略」不可用，或不属于启动器'),
+            '被别的窗口挡住': ((), lambda: setattr(self.world, 'cover', TAPTAP), '启动器不在前台，或「忽略」被挡住'),
+            '不在前台': ((), lambda: setattr(self.world, 'front', HELPER), '启动器不在前台，或「忽略」被挡住'),
+        }
+        for name, (items, change, why) in cases.items():
+            with self.subTest(name):
+                self.notice(*items, timeout=20)
+                self.world.add(TAPTAP, 'TapTap/TapTap.exe', title='TapTap', cls='Chrome_WidgetWin_1')
+                self.on_show = change
+                self.assert_not_ignored('显卡驱动过旧，助手没能点掉。请在启动器点「忽略」', why)
+                self.assertEqual(sum('没能点掉' in text for text in self.notices()), 1)
+
+    def test_changes_right_before_the_press_cancel_it(self):
+        def moved():
+            self.cursor = (1, 1)
+        for name, change in (('鼠标被移开', moved), ('F10', lambda: setattr(self, 'pressed', True)),
+                             ('取消', lambda: setattr(self, 'cancelled', True)),
+                             ('失焦', lambda: setattr(self.world, 'front', HELPER)),
+                             ('游戏自己开了', lambda: setattr(self.world, 'game_process', True)),
+                             ('提示没了', lambda: self.world.windows[MAIN].tree.children.pop()),
+                             ('启动器关了', self.world_closed)):
+            with self.subTest(name):
+                self.notice(timeout=20)
+                self.before = change
+                self.assertFalse(self.start())
+                self.assertEqual(self.clicks, [])
+
+    def world_closed(self):
+        self.world.windows.pop(MAIN)
+
+    def test_a_refused_press_is_tried_again_but_a_real_one_is_not(self):
+        """玩家动着鼠标就先不点，按着键时原函数会报错，都还没有按下，下次再点。点过以后提示还在，也不再点。"""
+        tries = []
+
+        def busy():
+            tries.append(1)
+            if len(tries) == 1:
+                self.cursor = (1, 1)
+            elif len(tries) == 2:
+                raise RuntimeError('manual key/button pressed')
+        self.notice()
+        self.before = busy
+        with self.assertLogs('src.game_start', 'INFO') as logs:
+            self.assert_started()
+        self.assertEqual((len(tries), len(self.clicks)), (3, 1))
+        said = [line.split('没有点击: ')[1] for line in logs.output if '没有点击: ' in line]
+        self.assertEqual(said, ['按下之前鼠标、窗口、提示或游戏进程有变化，或按了 F10', 'manual key/button pressed'])
+
+        self.notice()
+        self.on_click = lambda: None
+        self.assertFalse(self.start())
+        self.assertEqual(len(self.clicks), 1)
+        self.assertRegex(self.error(), '已点击「开始游戏」，但没有出现游戏窗口')
+        self.assertLess(self.desktop.now, 121)
+
+    def test_late_notice_still_gets_time_for_the_game(self):
+        """临近截止才点掉提示时再等 60 秒，只延长这一次。"""
+        for opens in (True, False):
+            with self.subTest(opens=opens):
+                self.notice(timeout=10)
+                self.world.add(TAPTAP, 'TapTap/TapTap.exe', title='TapTap', cls='Chrome_WidgetWin_1')
+                self.on_show = lambda: setattr(self.world, 'cover', TAPTAP)
+                self.at(55, lambda: setattr(self.world, 'cover', None))
+                if not opens:
+                    self.on_click = lambda: None
+                self.assertEqual(self.start(), opens, self.error())
+                self.assertEqual(len(self.clicks), 1)
+                self.assertLess(self.desktop.now, 120)
 
 
 class ReleaseOrderTest(unittest.TestCase):
