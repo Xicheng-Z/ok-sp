@@ -14,7 +14,7 @@ from src.daily_flow.reward_result import (
 )
 from src.daily_flow.key_runtime import hold_keys
 from src.daily_flow.modules import bounty_ui as ui, combat, fight_icon, people, street_map, street_ui
-from src.daily_flow.modules.bounty import AGAIN, FIGHT, FIGHT_LOST, BountyRun
+from src.daily_flow.modules.bounty import AGAIN, FIGHT, FIGHT_LOST, UNWALKABLE, BountyRun, _UnwalkableJump
 from src.daily_flow.modules.marker_vision import PATROL, Stillness, find_marker
 from src.daily_flow.modules.marker_walk import ARRIVED, LAND, SLANT, Eyes, Limits, Sight, Walker, walk_to, wrap
 from src.daily_flow.modules.reward_types import HOME, MENU
@@ -430,7 +430,12 @@ class HuntRun(BountyRun):
                 if not side:
                     angle = way.jump(t, at, allowed, lambda: street_ui.can_climb(frame, self.task))
                     if angle is not None:
-                        self.jump(frame, angle)
+                        try:
+                            self.jump(frame, angle)
+                        except _UnwalkableJump:
+                            lost = True
+                            way.landing = None
+                            return True
                         sent, watch_horse = None, monotonic()+HORSE
                         return False
                 if way.dodge:
@@ -542,9 +547,6 @@ class HuntRun(BountyRun):
                     self.patrol = route, ground
         return result
 
-    def walkable(self, frame):
-        return self.world(frame) and not watching(frame)
-
     def checked(self, degrees, at, sent):
         """要转 degrees 度之前，先看上一次真的转了多少：和想的不一样就改比例；看不出来的，这次最多转 40 度。"""
         rate = turn_rate.TURN
@@ -571,8 +573,11 @@ class HuntRun(BountyRun):
                 return 0 if last is not None and last <= GONE else None
             self.check_turn()
             # 对不上小地图时，画面里的动作也会变。按住 W 快 3 秒仍没近一米就试跳。
-            way = walk_to(self.native, Eyes(self.frame, self.task, PATROL), self.guard, Walker(Limits(idle=2.7)), near,
-                          jump=self.jump)
+            way = self.walk_retry(
+                lambda total, walker: walk_to(self.native, Eyes(self.frame, self.task, PATROL), self.guard,
+                                      walker(Limits(idle=2.7, total=total)), near, jump=self.jump),
+                Limits().total,
+            )
             if last is not None and AT < last <= reach and self.wait(self.marked, 0):
                 return last
             if way.action == ARRIVED and monotonic() < end:
@@ -583,18 +588,21 @@ class HuntRun(BountyRun):
 
     def along(self, side, until):
         """让巡逻点一直在左手边（side 为 1）或右手边，绕着它走。外圈变红、到时间、走到它跟前或怎么也走不动就停。"""
-        still, count, seen = Still(), 0, monotonic()
+        def run(total, walker):
+            still, count, seen = Still(), 0, monotonic()
 
-        def see():
-            nonlocal count, seen
-            frame, now, count = self.frame(), monotonic(), count+1
-            marker = find_marker(frame, kind=PATROL)
-            seen = now if marker else seen
-            # 20 只用来控制步长。图标在小地图外圈时没有米数，进圈后用实际距离排除近点。
-            close = marker is None or marker.metres is not None and marker.metres <= AT
-            return Sight(now, count, (marker.bearing+side*BROAD+180) % 360-180 if marker else 0, 20, still(frame), rough=close,
-                         arrived=now >= until or now-seen > 1 or self.alarmed(frame), picture=frame, by_motion=True)
-        return walk_to(self.native, see, self.guard, Walker(Limits(total=300., idle=1e9)), jump=self.jump)
+            def see():
+                nonlocal count, seen
+                frame, now, count = self.frame(), monotonic(), count+1
+                marker = find_marker(frame, kind=PATROL)
+                seen = now if marker else seen
+                # 20 只用来控制步长。图标在小地图外圈时没有米数，进圈后用实际距离排除近点。
+                close = marker is None or marker.metres is not None and marker.metres <= AT
+                return Sight(now, count, (marker.bearing+side*BROAD+180) % 360-180 if marker else 0, 20, still(frame), rough=close,
+                             arrived=now >= until or now-seen > 1 or self.alarmed(frame), picture=frame, by_motion=True)
+            return walk_to(self.native, see, self.guard, walker(Limits(total=total, idle=1e9)), jump=self.jump)
+
+        return self.walk_retry(run, 300.)
 
     def visit(self, spot):
         """去一个巡逻点找人，抓到一个就走。"""
@@ -687,16 +695,30 @@ class HuntRun(BountyRun):
         return True
 
     def walk_for(self, key, seconds, halt, resume):
-        """只在重连打断持键时核对能否继续。目标变了就提前结束这一趟。"""
+        """重连或试跳前单帧未确认大世界时先松键等恢复；目标变了就提前结束这一趟。"""
+        deadline = monotonic() + max(seconds, 0.) + 6.
         while seconds > 0:
             start = monotonic()
-            with release_on_reconnect():
-                self.native.activity_keys((key,), seconds, self.guard, release_when=halt)
-                return False
+            unwalkable = False
+            try:
+                with release_on_reconnect():
+                    self.native.activity_keys((key,), seconds, self.guard, release_when=halt)
+                    return False
+            except _UnwalkableJump:
+                unwalkable = True
             seconds -= monotonic()-start
-            frame = self.frame()
-            if not self.walkable(frame):
-                raise RuntimeError('没有确认能自由走动的大世界画面，已停下')
+            if unwalkable:
+                left = deadline - monotonic()
+                if left <= 0:
+                    raise RuntimeError(UNWALKABLE)
+                frame = self.wait_walkable(min(2., left))
+            else:
+                frame = self.frame()
+                if not self.walkable(frame):
+                    left = deadline - monotonic()
+                    if left <= 0:
+                        raise RuntimeError(UNWALKABLE)
+                    frame = self.wait_walkable(min(2., left))
             if not resume(frame):
                 return True
         return False
@@ -742,20 +764,23 @@ class HuntRun(BountyRun):
 
     def follow(self, color, there):
         """照外圈的尖角走过去，there(画面, 外圈) 说到了就停，返回走路的结果。"""
-        self.face(color)
-        still, count, ring, seen = Still(), 0, None, 0.
+        def run(total, walker):
+            self.face(color)
+            still, count, ring, seen = Still(), 0, None, 0.
 
-        def see():
-            nonlocal count, ring, seen
-            frame, now, count = self.frame(), monotonic(), count+1
-            found = self.ring(frame)
-            if found and found.color == color and found.reach:
-                ring, seen = found, now
-            else:
-                ring = Ring(color, ring.reach) if ring and now-seen <= KEEP else None
-            return Sight(now, count, None if ring is None else ring.angle or 0, ring and ABOUT[ring.reach], still(frame),
-                         rough=ring is not None and ring.angle is None, arrived=there(frame, ring), picture=frame, by_motion=True)
-        return walk_to(self.native, see, self.guard, Walker(Limits(total=CHASE, idle=CHASE)), jump=self.jump)
+            def see():
+                nonlocal count, ring, seen
+                frame, now, count = self.frame(), monotonic(), count+1
+                found = self.ring(frame)
+                if found and found.color == color and found.reach:
+                    ring, seen = found, now
+                else:
+                    ring = Ring(color, ring.reach) if ring and now-seen <= KEEP else None
+                return Sight(now, count, None if ring is None else ring.angle or 0, ring and ABOUT[ring.reach], still(frame),
+                             rough=ring is not None and ring.angle is None, arrived=there(frame, ring), picture=frame, by_motion=True)
+            return walk_to(self.native, see, self.guard, walker(Limits(total=total, idle=total)), jump=self.jump)
+
+        return self.walk_retry(run, CHASE)
 
     # ---- 抓 ----
     def catch(self, spot):

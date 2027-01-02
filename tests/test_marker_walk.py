@@ -193,6 +193,34 @@ class WalkerTest(unittest.TestCase):
         said = [walker.decide(sight(n, metres=14, by_motion=True), walking=True) for n in range(24)]
         self.assertNotIn(mw.JUMP, [i.action for i in said])
 
+    def test_unsent_detour_jump_does_not_refund_a_previous_jump(self):
+        old = Walker()
+        old.decide(sight(0))
+        old.detour = [1, 90, 7., True]
+        old.jumps, old.jump_at = 2, 60
+        for n in range(1, 11):
+            action = old.decide(sight(n, -90, every=.5, still=n >= 5), walking=True)
+            if action.action == mw.JUMP:
+                break
+        self.assertEqual(action.action, mw.JUMP)
+        old.jump_unsent()
+        fresh = Walker()
+        fresh.resume(old)
+        self.assertEqual((fresh.jumps, fresh.jump_at), (2, 60))
+
+    def test_unsent_second_jump_keeps_the_real_takeoff_distance(self):
+        old = Walker()
+        old.jumps, old.jump_at = 1, 20
+        old.metres = 24
+        old._jump(sight(1, metres=24))
+        old.jump_unsent()
+        fresh = Walker()
+        fresh.resume(old)
+        fresh.decide(sight(2, metres=19))
+        self.assertEqual((fresh.jumps, fresh.jump_at), (1, 20))
+        fresh.decide(sight(6, metres=15))
+        self.assertEqual(fresh.jumps, 0)
+
     def test_lost_marker_releases_at_once_and_stops_after_a_while(self):
         walker = Walker()
         self.assertEqual(walker.decide(sight(1)).action, WALK)

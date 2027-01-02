@@ -660,3 +660,29 @@ class RoundTests(TestCase):
         self.info.assert_any_call('旅馆速刷', '已确认退出战斗，等待结算或返回大厅')
         self.info.assert_any_call('旅馆复核', '等待返回旅馆或大世界')
         self.assertFalse(self.receipt.complete)
+
+    def test_speedrun_retries_swallowed_quit_click_on_pause_menu(self):
+        pages = [('battle', None), ('chest', 1), ('popup', None), ('seen', 1)] + [('pause', None)]*20 + [
+            ('confirm', None), ('ended', None), ('unknown', None), ('register', None)]
+        message, actions = self.play(pages)
+        self.assertIn('四层速刷完成', message)
+        self.assertGreaterEqual(actions.count('hotel_退出战斗'), 2)
+        self.assertEqual(actions[-2:], ['hotel_确认退出战斗', 'hotel_四层速刷退出'])
+        self.assertTrue(self.receipt.complete)
+
+    def test_speedrun_stops_retrying_quit_after_pause_menu_closes(self):
+        pages = [('battle', None), ('chest', 1), ('popup', None), ('seen', 1), ('pause', None)] + [
+            ('unknown', None)]*3 + [('pause', None)]*20 + [
+            ('confirm', None), ('ended', None), ('unknown', None), ('register', None)]
+        message, actions = self.play(pages)
+        self.assertIn('四层速刷完成', message)
+        self.assertEqual(actions.count('hotel_退出战斗'), 1)
+        self.assertEqual(actions[-2:], ['hotel_确认退出战斗', 'hotel_四层速刷退出'])
+        self.assertTrue(self.receipt.complete)
+
+    def test_speedrun_caps_quit_retries_at_three(self):
+        pages = [('battle', None), ('chest', 1), ('popup', None), ('seen', 1)] + [('pause', None)]*550
+        message, actions = self.play(pages)
+        self.assertIn('四层速刷退出超时', message)
+        self.assertEqual(actions.count('hotel_退出战斗'), 4)
+        self.assertFalse(self.receipt.complete)

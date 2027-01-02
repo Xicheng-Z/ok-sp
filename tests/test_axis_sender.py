@@ -75,6 +75,12 @@ class ClockTests(unittest.TestCase):
         self.fight('2A 5x', scene, local=('combat_dodge_prompt',))
         self.assertEqual(self.sim.events, [(.04, 'down', 'left'), (.08, 'up', 'left')])
 
+    def test_ambiguous_combat_frame_releases_and_cancels_old_plan_then_reconfirms(self):
+        scene = {**entries.HUD, 'combat_objective': RuntimeError('视觉目标存在多个匹配')}
+        self.assertEqual(self.fight('2A x 2R 2A 2R', scene), [.04, .24])
+        self.assertEqual(self.sim.events, [(.04, 'down', 'left'), (.08, 'up', 'left'),
+                                           (.24, 'down', 'left'), (.29, 'up', 'left')])
+
     def test_gap_keeps_old_taps_but_new_layout_needs_two_frames(self):
         moved = {name: (x+60 if x > 1700 else x, y) for name, (x, y) in entries.HUD.items()}
         planned = self.fight('2A 2R 2x 2A', moved)

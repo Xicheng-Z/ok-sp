@@ -324,6 +324,9 @@ def run_hotel(task, native, lease, journal, receipt=None):
     speedrun_state = None
     speedrun_deadline = 0.
     speedrun_last_action = 0.
+    speedrun_quit_button = None
+    speedrun_quit_retries = 0
+    speedrun_quit_misses = 0
     pause = None
     speedrun_confirmed = False
     event_room = None  # 随机事件的对白已经开始过的房间
@@ -431,6 +434,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
 
     def wait_pause(frame, raw, tier, cards, battle=None):
         nonlocal pause, changed, previous, speedrun_state, speedrun_deadline, speedrun_last_action
+        nonlocal speedrun_quit_button, speedrun_quit_retries, speedrun_quit_misses
         saving = door_wait.phase == 'pause'
         if saving:
             diagnose('保留进度重进', raw, tier=tier)
@@ -485,6 +489,9 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 speedrun_state = 'quit_sent'
                 speedrun_deadline = now + LOAD_SECONDS
                 speedrun_last_action = now
+                speedrun_quit_button = action
+                speedrun_quit_retries = 0
+                speedrun_quit_misses = 0
                 task.info_set('旅馆速刷', '已点击「退出战斗」，等待结算或返回旅馆大厅')
         task.sleep(decision.delay)
 
@@ -1214,6 +1221,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     leave_deadline += loader.delay
                 elif speedrun_state:
                     speedrun_deadline += loader.delay
+                    speedrun_quit_button = None
                 elif door_wait.phase in ('saved', 'renew_sent'):
                     door_wait.deadline += loader.delay
                     door_wait.button = None  # 见过加载就不再补点保留进度或续订
@@ -1342,29 +1350,61 @@ def run_hotel(task, native, lease, journal, receipt=None):
                                 or hotel_special.summary_exit(frame, task, run.room)
                                 or hotel_special.summary_exit(frame, task))
                     if exit_btn and now - speedrun_last_action >= .6:
+                        speedrun_quit_button = None
                         native.click_client('hotel_四层速刷退出', exit_btn[1], guard)
                         task.info_set('旅馆操作', '四层速刷退出结算页')
                         leave(f'四层速刷完成：{receipt.short or "已按设置处理奖励"}，已退出结算页。')
                         continue
                     if not speedrun_confirmed:
                         conf = hotel_special.quit_confirm_action(frame, task)
-                        if conf and now - speedrun_last_action >= .6:
-                            def before_confirm():
-                                guard()
-                                if getattr(native, 'point', None) is not None:
-                                    fresh, _ = sample()
-                                    if not _same_target(conf, hotel_special.quit_confirm_action(fresh, task)):
-                                        raise _ChangedBeforeClick
+                        if conf:
+                            speedrun_quit_button = None
+                            if now - speedrun_last_action >= .6:
+                                def before_confirm():
                                     guard()
-                            try:
-                                native.click_client('hotel_确认退出战斗', conf[1], before_confirm)
-                            except _ChangedBeforeClick:
+                                    if getattr(native, 'point', None) is not None:
+                                        fresh, _ = sample()
+                                        if not _same_target(conf, hotel_special.quit_confirm_action(fresh, task)):
+                                            raise _ChangedBeforeClick
+                                        guard()
+                                try:
+                                    native.click_client('hotel_确认退出战斗', conf[1], before_confirm)
+                                except _ChangedBeforeClick:
+                                    continue
+                                speedrun_confirmed = True
+                                speedrun_last_action = step_time()
+                                task.info_set('旅馆速刷', '已确认退出战斗，等待结算或返回大厅')
+                                task.sleep(.45)
                                 continue
-                            speedrun_confirmed = True
-                            speedrun_last_action = now
-                            task.info_set('旅馆速刷', '已确认退出战斗，等待结算或返回大厅')
-                            task.sleep(.45)
-                            continue
+                        elif speedrun_quit_button is not None and not loader.spent:
+                            again = (hotel_special.pause_quit_action(frame, task)
+                                     if not hotel_special.pause_cover(frame, task) and not hotel_special.stop_reason(frame, task)
+                                     else None)
+                            if again == speedrun_quit_button:
+                                speedrun_quit_misses = 0
+                                if speedrun_quit_retries < 3 and now - speedrun_last_action >= 2.:
+                                    def before_quit():
+                                        guard()
+                                        if getattr(native, 'point', None) is not None:
+                                            fresh, _ = sample()
+                                            if (hotel_special.pause_quit_action(fresh, task) != again
+                                                    or hotel_special.pause_cover(fresh, task)
+                                                    or hotel_special.stop_reason(fresh, task)):
+                                                raise _ChangedBeforeClick
+                                            guard()
+                                    try:
+                                        native.click_client('hotel_' + again[0], again[1], before_quit)
+                                    except _ChangedBeforeClick:
+                                        continue
+                                    speedrun_quit_retries += 1
+                                    speedrun_last_action = step_time()
+                                    task.info_set('旅馆速刷', f'已再次点击「{again[0]}」，等待结算或返回旅馆大厅')
+                                    task.sleep(.45)
+                                    continue
+                            else:
+                                speedrun_quit_misses += 1
+                                if speedrun_quit_misses >= 2:
+                                    speedrun_quit_button = None
                     elif raw is None and hotel_entry.outside_run(frame, task, hit):
                         leave(f'四层速刷完成：{receipt.short or "已按设置处理奖励"}，已退出。')
                     task.sleep(.18)

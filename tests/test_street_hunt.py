@@ -1250,6 +1250,133 @@ class FlowTests(Records):
                 run.jump(NS(page='world', watch=None), 25)
             self.assertNotIn('space', street.log)
 
+    def test_ahead_jump_unwalkable_frame_releases_w_waits_and_recovers_or_times_out(self):
+        # 1) 试跳前单帧不可走：先松 W 等恢复，恢复后障碍已消失则直接继续走，不按空格
+        street = Street()
+        blocked = [True]
+        orig_go = street.go
+        street.go = lambda far: None if blocked[0] else orig_go(far)
+        glitch = [False]
+        with stage(street) as native:
+            run = self.hunter(street, native)
+            orig_world = run.world
+
+            def world(frame):
+                if street.now >= 1. and not glitch[0]:
+                    glitch[0] = True
+                    blocked[0] = False
+                    return False
+                return orig_world(frame)
+
+            run.world = world
+            self.assertFalse(run.ahead(3.))
+        self.assertTrue(glitch[0])
+        self.assertIsNone(street.held)
+        self.assertNotIn('space', street.log)
+
+        # 2) 试跳前一直不可走：先松 W，等满 2 秒才停，不按空格
+        street = Street()
+        street.go = lambda _: None
+        with stage(street) as native:
+            run = self.hunter(street, native)
+            orig_world = run.world
+            run.world = lambda frame: False if street.now >= 1. else orig_world(frame)
+            with self.assertRaisesRegex(RuntimeError, '没有确认能自由走动的大世界画面，已停下'):
+                run.ahead(3.)
+        self.assertIsNone(street.held)
+        self.assertNotIn('space', street.log)
+        self.assertGreaterEqual(street.now, 3.)
+
+    def test_follow_jump_unwalkable_frame_releases_w_waits_and_replans_without_jumping(self):
+        # 1) 追尖角试跳前单帧不可走：先松 W 等待恢复，恢复后重新判断直接到达，不按空格
+        street = Street(wolf(SPOTS[0]))
+        street.x, street.y = SPOTS[0].x, SPOTS[0].y + 10.
+        street.people[0].x, street.people[0].y = SPOTS[0].x, SPOTS[0].y
+        street.people[0].pace = (0., 0.)
+        street.go = lambda _: None
+        glitch = [False]
+        with stage(street) as native:
+            run = self.hunter(street, native)
+            run.check_turn = lambda: None
+            orig_world = run.world
+
+            def world(frame):
+                if street.now >= 1.2 and not glitch[0]:
+                    glitch[0] = True
+                    return False
+                return orig_world(frame)
+
+            run.world = world
+            end = run.follow(RED, lambda frame, ring: glitch[0] and orig_world(frame))
+        self.assertEqual(end.action, hunt.ARRIVED)
+        self.assertTrue(glitch[0])
+        self.assertIsNone(street.held)
+        self.assertNotIn('space', street.log)
+
+        # 2) 追尖角试跳前持续不可走：松 W 后等满 2 秒才停，不按空格
+        street = Street(wolf(SPOTS[0]))
+        street.x, street.y = SPOTS[0].x, SPOTS[0].y + 10.
+        street.people[0].x, street.people[0].y = SPOTS[0].x, SPOTS[0].y
+        street.people[0].pace = (0., 0.)
+        street.go = lambda _: None
+        with stage(street) as native:
+            run = self.hunter(street, native)
+            run.check_turn = lambda: None
+            orig_world = run.world
+            run.world = lambda frame: False if street.now >= 1.2 else orig_world(frame)
+            with self.assertRaisesRegex(RuntimeError, '没有确认能自由走动的大世界画面，已停下'):
+                run.follow(RED, lambda frame, ring: False)
+        self.assertIsNone(street.held)
+        self.assertNotIn('space', street.log)
+        self.assertGreaterEqual(street.now, 3.2)
+
+    def test_walk_for_after_reconnect_recovers_from_single_bad_frame_and_stops_on_timeout(self):
+        from src.daily_flow import reconnect
+
+        # 1) 重连恢复后首帧漏认，紧接着恢复大世界并走完剩余时间
+        street = Street()
+        interrupted, bad_left = [False], [1]
+        with stage(street) as native:
+            run = self.hunter(street, native)
+            orig_walkable = run.walkable
+
+            def halt():
+                if not interrupted[0]:
+                    interrupted[0] = True
+                    reconnect.after_release(lambda: None)
+                return False
+
+            def walkable(frame):
+                if interrupted[0] and bad_left[0] > 0:
+                    bad_left[0] -= 1
+                    return False
+                return orig_walkable(frame)
+
+            run.walkable = walkable
+            resumed = []
+            self.assertFalse(run.walk_for('w', 1., halt, lambda frame: resumed.append(frame) or True))
+        self.assertEqual((bad_left[0], len(resumed)), (0, 1))
+        self.assertIsNone(street.held)
+        self.assertNotIn('space', street.log)
+
+        # 2) 重连恢复后一直不是大世界，等满 2 秒超时才停
+        street = Street()
+        interrupted = [False]
+        with stage(street) as native:
+            run = self.hunter(street, native)
+
+            def halt():
+                if not interrupted[0]:
+                    interrupted[0] = True
+                    reconnect.after_release(lambda: None)
+                return False
+
+            run.walkable = lambda frame: False
+            with self.assertRaisesRegex(RuntimeError, '没有确认能自由走动的大世界画面，已停下'):
+                run.walk_for('w', 1., halt, lambda frame: True)
+        self.assertIsNone(street.held)
+        self.assertGreaterEqual(street.now, 2.)
+
     def test_terrace_without_metres_jumps_twice_then_routes_around(self):
         # 16:47:32 起。图标在外圈，镜头在动，位置没变。定位中间漏读几张。
         places = [(3.910, -4.661, 111.5), (3.883, -4.661, 112.), (3.911, -4.655, 111.5),

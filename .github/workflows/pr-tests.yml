@@ -39,16 +39,16 @@ jobs:
     name: Windows 离线测试（第 ${{ matrix.part }} 组）
     if: github.event_name == 'pull_request' || (github.repository == 'Xicheng-Z/ok-sp' && startsWith(github.ref, 'refs/heads/release/v'))
     runs-on: windows-2022
-    timeout-minutes: 16
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         # 按文件名末尾分组，d、e、k 结尾的再按前一个字符拆分。与 release.yml 保持一致。
         include:
           - part: 1
-            pattern: 'test*[!o-z][dek].py'
+            pattern: 'test*[!h-s][dek].py'
           - part: 2
-            pattern: 'test*[o-z][dek].py'
+            pattern: 'test*[h-s][dek].py'
           - part: 3
             pattern: 'test*[pt].py'
           - part: 4

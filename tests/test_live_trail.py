@@ -122,6 +122,24 @@ class Navigation(TestCase):
     def test_no_repeat_jump(self):
         self.railing(False, True, True)
 
+    def test_slow_fix_while_vaulting_only_gives_up_this_jump(self):
+        city, answers = City(bounds=[(-10,3,10,4)]), []
+        fix, slow = city.sample, []
+
+        def sample():
+            if slow:
+                city.now += slow.pop()
+            return fix()
+
+        def jump(step, keys, guard, observe):
+            slow.append(.7)
+            answers.append(observe(step))
+        city.sample, city.run_route_action = sample, Mock(side_effect=jump)
+        self.assertFalse(self.follow(city, [(0,0),(0,12)], (0,12), lambda *_: True))
+        # 太慢就要求松键，驱动不会因此报错；同一处不再跳第二次。
+        self.assertEqual(answers, [None])
+        self.assertFalse(city.held)
+
     def test_no_landing(self):
         self.railing(False, False, True)
 

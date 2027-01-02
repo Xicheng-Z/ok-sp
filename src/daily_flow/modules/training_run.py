@@ -210,9 +210,10 @@ def _opening_energy(task, sample, seconds=5.):
         if seen != recoveries():        # 断线前后的读数不算连续
             last = None
             continue
-        if energy is not None and energy == last:
+        current = energy, seen
+        if energy is not None and current == last:  # 两次读数还须来自同一个恢复代次
             return energy if monotonic() < until else None
-        last = energy
+        last = current
     return None
 
 

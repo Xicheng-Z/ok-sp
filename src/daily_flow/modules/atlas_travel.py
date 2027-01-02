@@ -87,9 +87,12 @@ class Atlas:
                 raise RuntimeError('拖图后未接近目标，请检查地图边界或缩小地图')
             previous = point
 
+            def same(live):
+                current = self.matcher.locate(live) if self.page.ready(live) else None
+                return None if current is None else compatible(transform, current)
+
             def guard():
-                live = self.page.frame()
-                if not self.page.ready(live) or not compatible(transform, self.matcher.locate(live)):
+                if not gather_travel.still(self.page, self.task, same):
                     raise RuntimeError('拖动前地图发生变化，已停止')
             self.task.info_set('全图定位', f'{item["title"]} · 拖图 {step+1}')
             atlas_drag.drag(self.task, self.native, self.lease, (960-point[0], 540-point[1]), guard)
@@ -147,10 +150,14 @@ class Atlas:
         return seen
 
     def close_detail(self, evidence):
+        def same(fresh):
+            if map_travel.confirm_button(fresh):
+                raise RuntimeError('地图详情已变化，停止核验')
+            return (map_travel.panel_open(fresh)
+                    and map_travel.same_title(evidence, map_travel.title_mark(fresh))) or None
+
         def guard():
-            fresh = self.page.frame()
-            if not map_travel.panel_open(fresh) or map_travel.confirm_button(fresh) or not map_travel.same_title(
-                    evidence, map_travel.title_mark(fresh)):
+            if not gather_travel.still(self.page, self.task, same):
                 raise RuntimeError('地图详情已变化，停止核验')
             self.page.guard()
         self.native.send_reward_esc(guard)
@@ -171,10 +178,17 @@ class Atlas:
                 self.close_detail(evidence)
             self.view()
             return result
-        live = self.page.frame()
-        detail = gather_travel._detail(live, self.task)
-        if (not detail or not self.matches(item, detail[0])
-                or not map_travel.same_title(evidence, map_travel.title_mark(live))):
+        detail = None
+
+        def same(live):
+            nonlocal detail
+            if map_travel.confirm_button(live):
+                raise RuntimeError('传送前地点或按钮发生变化，已停止')
+            detail = gather_travel._detail(live, self.task)
+            return (detail and self.matches(item, detail[0])
+                    and map_travel.same_title(evidence, map_travel.title_mark(live))) or None
+
+        if not gather_travel.still(self.page, self.task, same):
             raise RuntimeError('传送前地点或按钮发生变化，已停止')
         gather_travel.depart(self.page, self.task, self.native, *detail, self.note)
         return None
@@ -218,11 +232,13 @@ class Atlas:
 
         def check(frame):
             current = self.matcher.locate(frame)
+            if current is None:
+                return None
             if not compatible(transform, current):
                 return False
             # 悬停时可能高亮，仍须在同一坐标确认同一图标。
             value, at = icons.recognize(db.ROOT, frame, item, point, 6)
-            return value == state and at is not None and dist(at, point) <= 4
+            return None if at is None else value == state and dist(at, point) <= 4
 
         return state, point, check
 

@@ -113,9 +113,11 @@ class WeeklyPlanModule:
                 if result.status is not ModuleStatus.COMPLETED:
                     self.halt_on_failure = getattr(single, 'halt_on_failure', True)  # 没领到但已安全退出来时，不挡后面的项目
                     status = ModuleStatus.PARTIAL if (completed and result.status is ModuleStatus.NOT_AUTHORIZED) else result.status
-                    return self._result(status, '\n'.join([*notes, result.note]),
-                                        home=bool(result.returned_home),
-                                        actions=actions, verified=verified)
+                    stopped = self._result(status, '\n'.join([*notes, result.note]),
+                                           home=bool(result.returned_home),
+                                           actions=actions, verified=verified)
+                    stopped.navigation_only = result.navigation_only
+                    return stopped
                 completed += 1
                 run_progress = single.run_progress
                 if single.remaining_after is not None:

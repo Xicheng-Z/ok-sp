@@ -2034,7 +2034,8 @@ class LiveInput(PynputInteraction):
                 time.sleep(.008)
                 before = time.monotonic()
                 current = next_keys(step)
-                if time.monotonic()-before > .6:
+                # 取位太慢时，调用方可以要求松键，随后自己重看。还要接着按才算出错。
+                if current and time.monotonic()-before > .6:
                     raise RuntimeError('移动动作取位过慢，已停止')
 
     @one_action

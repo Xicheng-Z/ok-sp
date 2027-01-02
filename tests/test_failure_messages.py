@@ -14,7 +14,7 @@ from unittest.mock import patch
 import numpy as np
 
 from src import tasks
-from src.daily_flow import activities
+from src.daily_flow import activities, failure as messages
 from src.daily_flow.actions import ActionGateway, WindowLeaseManager
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.journal import ActionJournal, NoPendingJournal, PendingOperationError
@@ -407,6 +407,71 @@ class Step:
 
 def outcome(status, note, title='邮件', **fields):
     return ModuleResult('mail', status, title, EvidenceLevel.LIVE_VERIFIED, note=note, returned_home=True, **fields)
+
+
+class MaybePaidTests(unittest.TestCase):
+    """#1015：付费领取没看清结果时，提醒重新启动前先核对，不锁定也不写文件。"""
+    NOTICE = '这笔可能已经扣了'
+
+    def failure(self, task, step='', kind=messages.Kind.UNCLEAR, **fields):
+        return messages.Failure(task, step, kind, '无法确认刚才的操作是否已发出', **{'pending': True, **fields})
+
+    def test_paid_claims_warn_before_a_restart(self):
+        for task, step in (('自动历练', '领奖'), ('一键日常', '历练 · 按培养目标 · 燃烧实验'), ('一键日常', '重案回顾'),
+                           ('希尔伯特旅馆', '旅馆宝箱'), ('咖啡工坊', '结算领奖'), ('红藤秘弈', '结算领奖'), ('一键日常', '自动刷狼人')):
+            for kind in (messages.Kind.UNCLEAR, messages.Kind.SUBMITTED, messages.Kind.TAKEOVER, messages.Kind.FOCUS,
+                         messages.Kind.TIMEOUT):
+                with self.subTest(task=task, step=step, kind=kind):
+                    found = self.failure(task, step, kind)
+                    self.assertEqual(found.headline().count(self.NOTICE), 1)
+                    self.assertIn('重新启动会从头计数', found.headline())
+                    self.assertIn('核对余额和奖励', found.headline())
+                    self.assertEqual(found.report().count(self.NOTICE), 1)
+
+    def test_free_unsent_or_settled_items_do_not_warn(self):
+        for found in (self.failure('一键日常', '邮件'), self.failure('一键日常', '城市地产'),
+                      self.failure('一键日常', '自动历练', messages.Kind.NOT_SUBMITTED),
+                      self.failure('一键日常', '自动历练', messages.Kind.NOT_RUN),
+                      self.failure('自动历练', '领奖', messages.Kind.STOPPED, pending=False),
+                      self.failure('自动历练', '本轮结束', messages.Kind.VERIFIED, pending=False),
+                      self.failure('红藤秘弈', '局内商店')):
+            with self.subTest(step=found.step, kind=found.kind):
+                self.assertNotIn(self.NOTICE, found.headline() + found.report())
+
+    def test_each_item_is_judged_on_its_own_when_merged(self):
+        """首项没执行、没点击，或只是局内商店时，不能把另一笔已提交的付费一起盖住；反过来也不能误加。"""
+        paid = self.failure('一键日常', '自动历练', messages.Kind.SUBMITTED)
+        free = self.failure('一键日常', '邮件')
+        unsent = self.failure('一键日常', '重案回顾', messages.Kind.NOT_SUBMITTED)
+        broken = messages.Failure('一键日常', '自动历练', messages.Kind.STOPPED, '没有入场')
+        idle = messages.Failure('一键日常', '咖啡速清', messages.Kind.NOT_RUN, '未执行')
+        shop = self.failure('红藤秘弈', '局内商店')
+        for top, claims, warns in ((idle, [paid], True), (unsent, [paid], True), (shop, [paid], True), (free, [paid], True),
+                                   (paid, [free], True), (paid, [shop], True), (broken, [free], False),
+                                   (idle, [free], False), (shop, [free], False), (unsent, [free], False)):
+            with self.subTest(top=(top.step, top.kind), claims=[item.step for item in claims]):
+                found = messages.with_claims(top, claims, False)
+                self.assertEqual(found.headline().count(self.NOTICE), int(warns))
+                self.assertEqual(found.report().count(self.NOTICE), int(warns))
+                again = messages.with_claims(found, [free], False)     # 再合并一次也不丢
+                self.assertEqual(again.headline().count(self.NOTICE), int(warns))
+
+    def test_gift_warns_only_when_the_purchase_is_unclear(self):
+        from src.daily_flow.report import module_failure
+        for note, warns in (('每日送礼购买没看清结果，本轮跳过。', True), ('每日送礼没看清结果，本轮跳过。', False)):
+            with self.subTest(note):
+                gift = ModuleResult('gift', ModuleStatus.UNCERTAIN, '每日送礼', EvidenceLevel.LIVE_VERIFIED, note=note)
+                report = DailyReport.create()
+                report.modules = [gift]
+                found = module_failure(report, gift)
+                self.assertEqual(found.headline().count(self.NOTICE), int(warns))
+                mail = messages.with_claims(self.failure('一键日常', '邮件'), [found], False)
+                self.assertEqual(mail.headline().count(self.NOTICE), int(warns))
+
+    def test_paid_item_named_next_to_another_failure_still_warns(self):
+        top = messages.Failure('一键日常', '邮件', messages.Kind.UNRECOGNIZED, '没有读清')
+        found = messages.with_claims(top, [self.failure('一键日常', '自动历练')], False)
+        self.assertEqual(found.headline().count(self.NOTICE), 1)
 
 
 class DailyTests(unittest.TestCase):

@@ -27,6 +27,30 @@ class TrainingRunTest(unittest.TestCase):
         self.clicks = []
         self.first = tr.Scene('enter', (1675,987),240,4)
 
+    def test_opening_energy_cannot_join_frames_across_recovery_between_reads(self):
+        for fresh_energy in (None, 101):
+            with self.subTest(fresh_energy=fresh_energy):
+                now, epoch, sleeps = [0.], [0], [0]
+                readings = iter([None, 100, 100, fresh_energy, fresh_energy])
+                samples = []
+
+                def sleep(seconds):
+                    now[0] += seconds
+                    sleeps[0] += 1
+                    if sleeps[0] == 2:
+                        epoch[0] += 1
+
+                def sample():
+                    energy = next(readings, None)
+                    samples.append((epoch[0], energy))
+                    return SimpleNamespace(energy=energy)
+
+                with patch.object(tr, 'monotonic', lambda: now[0]), \
+                        patch.object(tr, 'recoveries', lambda: epoch[0]):
+                    self.assertEqual(tr._opening_energy(SimpleNamespace(sleep=sleep), sample), fresh_energy)
+                if fresh_energy is not None:
+                    self.assertEqual(samples, [(0, None), (0, 100), (1, 100), (1, 101), (1, 101)])
+
     def test_gate_holds_w_until_first_prompt_and_rechecks_before_f(self):
         gate = tr.Scene('gate_walk')
         prompt = tr.Scene('open_prompt')
