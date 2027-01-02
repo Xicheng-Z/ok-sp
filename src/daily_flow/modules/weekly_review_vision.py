@@ -114,20 +114,28 @@ def victory_visible(task, frame, *, read=None, visual_state=None):
     return state(frame) == 'victory'
 
 
-def glow_line(frame):
+def _bgr_to_hsv(frame):
+    """校验 1920x1080 三通道 BGR 帧并转一次 HSV，供同帧多个白光检测共用。"""
+    if getattr(frame, 'dtype', None) is None or getattr(frame, 'shape', None) is None:
+        return None
+    if tuple(frame.shape[:2]) != (1080, 1920) or len(frame.shape) != 3:
+        return None
+    import cv2
+    return cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+
+
+def glow_line(frame, *, hsv=None):
     """找光球中央那根低饱和高亮竖线的精确中心 x。
 
     ∞ 环在近处会被切成多块，面积质心会左右跳；中央竖线是一条连续窄线，
     它上下端的背景不同，但线本身仍是低饱和高亮。取最长竖向 run 及其相邻
     同高度列做加权，返回 (x, y)。不看形状中心，也不依赖整团光晕的面积。
     """
-    if getattr(frame, 'dtype', None) is None or getattr(frame, 'shape', None) is None:
-        return None
-    if tuple(frame.shape[:2]) != (1080, 1920) or len(frame.shape) != 3:
-        return None
-    import cv2
+    if hsv is None:
+        hsv = _bgr_to_hsv(frame)
+        if hsv is None:
+            return None
     import numpy as np
-    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
     mask = ((hsv[:, :, 2] > GLOW_V_MIN) & (hsv[:, :, 1] < GLOW_S_MAX)
             & (hsv[:, :, 0] >= GLOW_H_MIN) & (hsv[:, :, 0] <= GLOW_H_MAX)).astype(np.uint8)
     x0, y0, x1, y1 = GLOW_REGION
@@ -178,7 +186,7 @@ def _glow_parts(mask):
     return parts
 
 
-def glow_point(frame, *, line=None):
+def glow_point(frame, *, line=None, hsv=None):
     """返回战后白色领奖光球的中心；只认 1920x1080 的 BGR 新帧。
 
     实机验证（2026-12-22 20:48/20:55）：光球在远处/边缘时是小而扁的蓝白 ∞
@@ -187,13 +195,11 @@ def glow_point(frame, *, line=None):
     画面边缘进入时也只能按完整亮核定位，不能用画面中央凑巧存在的竖线代替。
     给测试的假帧不是 ndarray，这里返回 None，测试会 patch 这个函数。
     """
-    if getattr(frame, 'dtype', None) is None or getattr(frame, 'shape', None) is None:
-        return None
-    if tuple(frame.shape[:2]) != (1080, 1920) or len(frame.shape) != 3:
-        return None
-    import cv2
+    if hsv is None:
+        hsv = _bgr_to_hsv(frame)
+        if hsv is None:
+            return None
     import numpy as np
-    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
     mask = ((hsv[:, :, 2] > GLOW_V_MIN) & (hsv[:, :, 1] < GLOW_S_MAX)
             & (hsv[:, :, 0] >= GLOW_H_MIN) & (hsv[:, :, 0] <= GLOW_H_MAX)).astype(np.uint8)
     x0, y0, x1, y1 = GLOW_REGION
@@ -225,7 +231,7 @@ def glow_point(frame, *, line=None):
     total = sum(p[0] for p in group)
     cx = sum(p[0] * p[1] for p in group) / total
     cy = sum(p[0] * p[2] for p in group) / total
-    found_line = (glow_line if line is None else line)(frame)
+    found_line = glow_line(frame, hsv=hsv) if (line is None or line is glow_line) else line(frame)
     # 中央竖线可在近处把 ∞ 中心报得更准，但必须是这个已经验收的亮核自己的线；
     # 旧版任取全画面竖线，曾把白发/远处柱线当作光球中心。
     if (found_line is not None
@@ -362,13 +368,15 @@ def _glow_shape(half):
     return cv2.resize(image, (image.shape[1]//k, image.shape[0]//k), interpolation=cv2.INTER_AREA)
 
 
-def far_glow(frame):
+def far_glow(frame, *, hsv=None):
     """站在场地边上时远处的小光点；近处的由 glow_point 和 glow_line 认。"""
-    if getattr(frame, 'dtype', None) is None or tuple(getattr(frame, 'shape', ())[:2]) != (1080, 1920):
-        return None
+    if hsv is None:
+        hsv = _bgr_to_hsv(frame)
+        if hsv is None:
+            return None
     import cv2
     import numpy as np
-    hue, saturation, value = cv2.split(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV))
+    hue, saturation, value = cv2.split(hsv)
     mask = ((value > GLOW_EDGE_V_MIN-5) & (saturation < GLOW_EDGE_S_MAX+5)
             & (hue >= GLOW_EDGE_H_MIN) & (hue <= GLOW_EDGE_H_MAX)).astype(np.uint8)
     x0, y0, x1, y1 = GLOW_REGION
@@ -405,17 +413,24 @@ def _shape_at(frame, x, y, half):
 
 def current_glow(frame, *, point=None, line=None, far=None):
     """前进中找回白光的当前方位：完整亮核优先，远/半挡时取已验证的中央亮线，再远的按小光点认。"""
-    found_point = (glow_point if point is None else point)(frame)
+    point_fn = glow_point if point is None else point
+    line_fn = glow_line if line is None else line
+    far_fn = far_glow if far is None else far
+    hsv = (_bgr_to_hsv(frame)
+           if (point_fn is glow_point or line_fn is glow_line or far_fn is far_glow)
+           else None)
+    found_point = (glow_point(frame, line=line_fn, hsv=hsv)
+                   if (point_fn is glow_point and hsv is not None) else point_fn(frame))
     if found_point is not None:
         return found_point
-    found_line = (glow_line if line is None else line)(frame)
+    found_line = glow_line(frame, hsv=hsv) if (line_fn is glow_line and hsv is not None) else line_fn(frame)
     if found_line is not None and abs(found_line[0] - 960) <= 900:
         # 实机 04:31:54：松开冲刺后白光已在 (982,418)，glow_point 仍因
         # 区域门槛返回 None；这里若再排除距中线 ≤24px 的线，就会把已经
         # 对中的真实白光丢掉并开始反向扫视。glow_line 自身已限定中央带、
         # 低饱和高亮与最小竖向长度；它是见光后的收口依据。
         return found_line
-    return (far_glow if far is None else far)(frame)
+    return far_glow(frame, hsv=hsv) if (far_fn is far_glow and hsv is not None) else far_fn(frame)
 
 
 def recovery_target(frame, *, glow=None, roof=None):
@@ -520,23 +535,28 @@ def claim_detail_energy(task, frame, *, read=None):
         return None
 
 
-def claim_panel(task, frame, *, read=None, visual_state=None):
-    """领奖面板：真实画面先用纯像素分型，再从已确认的面板读消耗和精力。"""
+def claim_panel_visible(task, frame, *, read=None, visual_state=None):
+    """只确认领奖面板是否仍在画面上，不读取消耗与精力数值。"""
     if not hasattr(frame, 'astype'):
         # 仅兼容旧单测的非像素假帧；生产截屏不走此分支。
         title = compact_text(joined_text(task, frame, PANEL_TITLE_REGION, read=read))
         if '领取奖励' not in title:
-            return None
+            return False
         desc = compact_text(joined_text(task, frame, PANEL_DESC_REGION, read=read))
         if '可消耗精力领取对应奖励' not in desc or '请确认是否领取' not in desc:
-            return None
+            return False
         buttons = compact_text(joined_text(task, frame, PANEL_BUTTONS_REGION, read=read))
-        if '放弃奖励' not in buttons or '领取奖励' not in buttons:
-            return None
-        return ClaimPanel(*claim_panel_readings(task, frame, read=read))
+        return '放弃奖励' in buttons and '领取奖励' in buttons
     state = claim_visual_state if visual_state is None else visual_state
-    if state(frame) != 'reward_panel':
+    return state(frame) == 'reward_panel'
+
+
+def claim_panel(task, frame, *, read=None, visual_state=None):
+    """领奖面板：真实画面先用纯像素分型，再从已确认的面板读消耗和精力。"""
+    if not claim_panel_visible(task, frame, read=read, visual_state=visual_state):
         return None
+    if not hasattr(frame, 'astype'):
+        return ClaimPanel(*claim_panel_readings(task, frame, read=read))
     try:
         return ClaimPanel(*claim_panel_readings(task, frame, read=read), visually_confirmed=True)
     except RuntimeError:

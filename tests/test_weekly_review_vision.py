@@ -234,6 +234,49 @@ class VisionPixelBehaviorAndSafetyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             vision.claim_detail_energy(task, panel_frame, read=raise_value)
 
+    def test_claim_panel_visible_uses_visual_state_without_ocr_on_pixel_frames(self):
+        """C8：等待领奖面板关闭时只查面板外观，不调用 OCR 读数。"""
+        task = SimpleNamespace()
+        panel_frame = _visual_frame('reward_panel')
+        other_frame = _visual_frame('other')
+
+        def forbid_ocr(*_args):
+            raise AssertionError('等待面板关闭不应触发 OCR')
+
+        self.assertTrue(vision.claim_panel_visible(task, panel_frame, read=forbid_ocr))
+        self.assertFalse(vision.claim_panel_visible(task, other_frame, read=forbid_ocr))
+
+    def test_glow_detection_converts_bgr_to_hsv_only_once_per_frame(self):
+        """C11：同帧找光球时 glow_point 与 current_glow 只做一次全屏 BGR->HSV 转换。"""
+        orb_frame = _synthetic_orb_frame(960, 390)
+        empty_frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        real_cvt = cv2.cvtColor
+
+        def count_hsv(fn, frame):
+            hsv_calls = 0
+
+            def counting_cvt(src, code, *args, **kwargs):
+                nonlocal hsv_calls
+                if code == cv2.COLOR_BGR2HSV:
+                    hsv_calls += 1
+                return real_cvt(src, code, *args, **kwargs)
+
+            with patch.object(cv2, 'cvtColor', side_effect=counting_cvt):
+                result = fn(frame)
+            return result, hsv_calls
+
+        found, calls = count_hsv(vision.glow_point, orb_frame)
+        self.assertIsNotNone(found)
+        self.assertEqual(calls, 1)
+
+        found_cur, calls_cur = count_hsv(vision.current_glow, empty_frame)
+        self.assertIsNone(found_cur)
+        self.assertEqual(calls_cur, 1)
+
+        found_runner, calls_runner = count_hsv(runner._current_glow, empty_frame)
+        self.assertIsNone(found_runner)
+        self.assertEqual(calls_runner, 1)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -188,7 +188,9 @@ class DailyOrchestrator:
                     and getattr(module, 'halt_on_failure', False) is True):
                 return result, True, resumes
             if (not INTERRUPTIONS.resumable() or result.status in _DONE
-                    or result.status is ModuleStatus.UNCERTAIN or not callable(wait)
+                    or result.status is ModuleStatus.UNCERTAIN
+                    or (result.status is ModuleStatus.UNCONFIRMED and result.actions > result.verified_actions)
+                    or not callable(wait)
                     or (isinstance(self.actions.journal, ActionJournal) and self.actions.journal.skipped(module.module_id))
                     or self.actions.journal.has_pending() or self.actions.expired()):
                 return result, False, resumes

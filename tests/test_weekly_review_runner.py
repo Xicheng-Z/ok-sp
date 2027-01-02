@@ -905,10 +905,58 @@ class WeeklyRunnerFlowTests(_FakeGameCase):
         self.assertIs(result.returned_home, True)       # 一直在大世界，不用按 Esc
         self.assertIs(self.module.halt_on_failure, False)
         self.assertIn('F2', result.note)
-        self.assertEqual(self.native.calls, [('key', 'f2'),
-                                              ('click', 'weekly_training_tab',
-                                               runner.TODO_TAB_POINT)])
+        self.assertEqual(self.native.calls, [('key', 'f2')])
         self.assertEqual(self.game.state, 'world')
+
+    def test_f2_switches_from_roam_tab_only_after_confirming_unique_training_tab(self):
+        """A2：F2 打开待办事项默认落在其他页签时，先确认待办页和唯一「历练」页签再点击切页。"""
+        self.game.remaining = 0
+        self.game.f2_works = False
+        orig_send = self._send_key
+        orig_click = self._click
+
+        def send_to_roam(key, down_time=None):
+            orig_send(key, down_time=down_time)
+            if key == 'f2' and self.game.state == 'world':
+                self.game.state = 'todo_roam'
+
+        def click_with_tab(action, point, guard):
+            orig_click(action, point, guard)
+            if action == 'weekly_training_tab' and self.game.state == 'todo_roam':
+                self.game.state = 'todo'
+
+        self.native.send_key = send_to_roam
+        self.native.click_client = click_with_tab
+        with patch.object(runner, '_todo_training_tab',
+                          side_effect=lambda _t, frame: (668, 236) if frame.state == 'todo_roam' else None):
+            result = self._run()
+        self.assertIs(result.status, ModuleStatus.SKIPPED_COOLDOWN)
+        self.assertIn(('click', 'weekly_training_tab', (668, 236)), self.native.calls)
+
+    def test_slow_f2_loading_waits_without_blind_click(self):
+        """A2：F2 加载超过 0.45 秒时不盲点固定坐标，等页面就绪后正常进入。"""
+        self.game.remaining = 0
+        self.game.f2_works = False
+        f2_at = [None]
+        orig_send = self._send_key
+        orig_frame = self._frame
+
+        def delayed_send(key, down_time=None):
+            orig_send(key, down_time=down_time)
+            if key == 'f2':
+                f2_at[0] = self.clock[0]
+
+        def delayed_frame():
+            if f2_at[0] is not None and self.game.state == 'world' and self.clock[0] - f2_at[0] >= 0.7:
+                self.game.state = 'todo'
+                f2_at[0] = None
+            return orig_frame()
+
+        self.native.send_key = delayed_send
+        self.task.next_frame = delayed_frame
+        result = self._run()
+        self.assertIs(result.status, ModuleStatus.SKIPPED_COOLDOWN)
+        self.assertNotIn('weekly_training_tab', [c[1] for c in self.native.calls if c[0] == 'click'])
 
     def test_menu_start_escapes_to_world_then_runs(self):
         self.game.state = 'menu'
@@ -2265,6 +2313,63 @@ class WeeklySharedBudgetTests(_FakeGameCase):
         self.assertIs(second.status, ModuleStatus.COMPLETED, second.note)
         self.assertEqual(self.shared.spent, 120)
         self.assertIsNone(self.shared.balance)
+        self.assertIsNone(self.shared.pending)
+        self.assertFalse(self.journal.has_pending())
+
+    def test_focus_loss_before_claim_click_withdraws_receipt_and_energy_budget(self):
+        """A5：登记回执后、发点击前失焦，撤回回执与共享预算占用，不锁死精力。"""
+        from src.daily_flow.window_retry import INTERRUPTIONS
+
+        self.game.energy = 120
+        orig_check = self.native.check
+
+        def lose_focus_before_click():
+            if self.journal.has_pending():
+                INTERRUPTIONS.blocked = '窗口失焦'
+                raise RuntimeError('窗口失焦')
+            return orig_check()
+
+        self.native.check = lose_focus_before_click
+        try:
+            result = self._run_claim()
+        finally:
+            INTERRUPTIONS.clear()
+
+        self.assertIs(result.status, ModuleStatus.UNCONFIRMED)
+        self.assertIn('未发出点击', result.note)
+        self.assertEqual(self.game.claim_clicks, 0)
+        self.assertFalse(self.journal.has_pending())
+        self.assertIsNone(self.shared.pending)
+        self.assertFalse(self.task.shared_budget.locked)
+        self.assertEqual((self.shared.spent, self.shared.remaining), (0, 120))
+        self.task.shared_budget.check_records(self.journal)
+        self.assertFalse(self.shared.journal_locked)
+
+    def test_reserve_shortfall_on_detail_page_stops_before_battle(self):
+        """A6：首场余额 80、预留 30 时，入场前在详情页复读余额直接停手，不白打一场。"""
+        self.game.energy = 80
+        self._set_budget(120, reserve=30)
+        original_read = self._read
+
+        def detail_energy_read(task, frame, region):
+            if frame.state == 'detail' and tuple(region) == runner.DETAIL_ENERGY_REGION:
+                return [SimpleNamespace(text=f'{self.game.energy}/{self.game.cap}', x=.90, y=.055)]
+            return original_read(task, frame, region)
+
+        battle = self._battle()
+        with patch.object(runner, '_read', side_effect=detail_energy_read), \
+                patch.object(runner.combat, 'run_combat', battle):
+            with acquire_window_lease() as lease:
+                result = self.module.run(self.task, lease, self.gateway)
+
+        self.assertIs(result.status, ModuleStatus.SKIPPED_NO_WORK)
+        self.assertIs(result.returned_home, True)
+        self.assertEqual((result.actions, result.verified_actions), (0, 0))
+        self.assertIn('余额 80 扣除 60 后低于预留 30', result.note)
+        battle.assert_not_called()
+        self.assertNotIn('weekly_enter', [c[1] for c in self.native.calls if c[0] == 'click'])
+        self.assertEqual(self.game.state, 'world')
+        self.assertEqual(self.shared.spent, 0)
         self.assertIsNone(self.shared.pending)
         self.assertFalse(self.journal.has_pending())
 

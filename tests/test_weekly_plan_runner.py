@@ -254,6 +254,91 @@ class WeeklyPlanModuleTests(unittest.TestCase):
         self.assertIs(done.status, ModuleStatus.NOT_IMPLEMENTED)
         self.assertEqual(len(FakeSingle.calls), 1)
 
+    def test_resume_after_focus_loss_on_second_battle_only_runs_remaining_quota(self):
+        """A1：设 2 场时第 2 场首帧失焦，窗口恢复重进只补差额 1 场，不重复领 3 次。"""
+        from src.daily_flow.actions import ActionGateway, WindowLeaseManager
+        from src.daily_flow.journal import ActionJournal
+        from src.daily_flow.orchestrator import DailyOrchestrator
+        from src.daily_flow.window_retry import INTERRUPTIONS
+
+        self.task.config = {**config(2, 0), '自动执行授权': True, '重案回顾（每周）': True}
+        self.task.wait_window_ready = lambda lease, gateway: True
+        observed_progress = []
+
+        class ProgressFakeSingle(FakeSingle):
+            def run(self, task, lease, gateway, *, keep_menu=False):
+                observed_progress.append(self.run_progress)
+                outcome = FakeSingle.script.pop(0)
+                if callable(outcome):
+                    outcome = outcome(self, task)
+                return outcome
+
+        wpr.weekly_review_runner.WeeklyReviewModule = ProgressFakeSingle
+
+        def first_ok(single, _task):
+            single.run_progress = ('cn:owner', {D0: 1})
+            single.remaining_after = 2
+            single.dungeon_claims = 1
+            return result(ModuleStatus.COMPLETED)
+
+        def second_unfocused(_single, _task):
+            INTERRUPTIONS.blocked = '窗口失焦'
+            return result(ModuleStatus.FAILED, actions=0, verified=0, home=False, note='窗口失焦')
+
+        def second_ok(single, _task):
+            single.run_progress = ('cn:owner', {D0: 2})
+            single.remaining_after = 1
+            single.dungeon_claims = 2
+            return result(ModuleStatus.COMPLETED)
+
+        FakeSingle.script = [first_ok, second_unfocused, second_ok,
+                             lambda *_: self.fail('失焦恢复后不应多领第 3 场')]
+        module = wpr.WeeklyPlanModule(((D0, 2),), ledger=self.ledger)
+        journal = ActionJournal(self.ledger.path.with_name('pending.json'))
+        gateway = ActionGateway(self.task, journal)
+        try:
+            report = DailyOrchestrator(
+                self.task, [module], gateway,
+                config=self.task.config, lease_manager=WindowLeaseManager(),
+            ).run()
+        finally:
+            INTERRUPTIONS.clear()
+
+        self.assertEqual(report.overall_status, 'completed')
+        self.assertEqual(len(FakeSingle.calls), 3)  # 第1场成功 + 第2场失焦中断 + 第2场恢复补完
+        self.assertEqual((report.action_count, report.verified_count), (2, 2))
+        self.assertEqual(observed_progress, [None, ('cn:owner', {D0: 1}), ('cn:owner', {D0: 1})])
+
+    def test_resume_after_focus_loss_skips_already_completed_first_dungeon(self):
+        """A1：多副本计划中首副本已领满，次副本首帧失焦恢复后跳过首副本，只补次副本。"""
+        from src.daily_flow.actions import ActionGateway, WindowLeaseManager
+        from src.daily_flow.journal import ActionJournal
+        from src.daily_flow.orchestrator import DailyOrchestrator
+        from src.daily_flow.window_retry import INTERRUPTIONS
+
+        self.task.config = {**config(1, 1), '自动执行授权': True, '重案回顾（每周）': True}
+        self.task.wait_window_ready = lambda lease, gateway: True
+
+        def second_unfocused(_task):
+            INTERRUPTIONS.blocked = '窗口失焦'
+            return result(ModuleStatus.FAILED, actions=0, verified=0, home=False, note='窗口失焦')
+
+        FakeSingle.script = [result(ModuleStatus.COMPLETED), second_unfocused, result(ModuleStatus.COMPLETED)]
+        module = wpr.WeeklyPlanModule(((D0, 1), (D1, 1)), ledger=self.ledger)
+        journal = ActionJournal(self.ledger.path.with_name('pending.json'))
+        gateway = ActionGateway(self.task, journal)
+        try:
+            report = DailyOrchestrator(
+                self.task, [module], gateway,
+                config=self.task.config, lease_manager=WindowLeaseManager(),
+            ).run()
+        finally:
+            INTERRUPTIONS.clear()
+
+        self.assertEqual(report.overall_status, 'completed')
+        self.assertEqual([call[1] for call in FakeSingle.calls], [D0, D1, D1])
+        self.assertEqual((report.action_count, report.verified_count), (2, 2))
+
 
 if __name__ == '__main__':
     unittest.main()

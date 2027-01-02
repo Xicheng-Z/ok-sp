@@ -28,6 +28,10 @@ class WeeklyPlanModule:
         self.entries = tuple((dungeon, count) for dungeon, count in entries if count > 0)
         self.ledger = ledger or WeeklyLedger()
         self.title = '重案回顾（每周）'
+        # 按副本保存本轮已核验领奖次数与进度：窗口失焦恢复重进时只补差额，不重复领奖。
+        self._claimed: dict[str, int] = {}
+        self._run_progress: tuple[str, dict[str, int]] | None = None
+        self._available = consumption.WEEKLY_MAX_COUNT
 
     def _result(self, status, note, *, home=True, actions=0, verified=0):
         return ModuleResult(self.module_id, status, self.title, self.evidence_level,
@@ -66,19 +70,22 @@ class WeeklyPlanModule:
         # 分关次数要等绑定客户端、账号和详情页都核对后才能抵扣。
         task._weekly_owner = ''
         self.ledger.owner = ''
-        run_progress = None
-        available = consumption.WEEKLY_MAX_COUNT
+        run_progress = self._run_progress
+        available = self._available
         remaining = self.entries
-        actions = verified = completed = 0
+        actions = verified = 0
+        completed_total = sum(self._claimed.values())
         notes = []
         budget_note = None
         for entry_index, (dungeon, count) in enumerate(remaining):
-            for _index in range(count):
+            already = self._claimed.get(dungeon, 0)
+            need = max(0, count - already)
+            for _index in range(need):
                 # 每场开战前重新核对入口授权与清单：关闭日常总开关、改动次数/模式
                 # 都在新一场开战前立即停手；独立入口不受日常总开关限制。
                 allowed, problem = self._claim_authorized(task, started)
                 if not allowed:
-                    status = ModuleStatus.PARTIAL if completed else ModuleStatus.NOT_AUTHORIZED
+                    status = ModuleStatus.PARTIAL if completed_total else ModuleStatus.NOT_AUTHORIZED
                     return self._result(status, '\n'.join([*notes, problem]),
                                         actions=actions, verified=verified)
                 # 共享预算在结算页才拦住的话，这一场已经白打且只能按未确认硬停。
@@ -104,7 +111,7 @@ class WeeklyPlanModule:
                 verified += result.verified_actions
                 if result.status is ModuleStatus.SKIPPED_COOLDOWN:
                     if single.remaining_after == 0:
-                        available = completed
+                        available = self._available = completed_total
                     notes.append(result.note)
                     break
                 if result.status is ModuleStatus.SKIPPED_NO_WORK:
@@ -112,42 +119,43 @@ class WeeklyPlanModule:
                     break
                 if result.status is not ModuleStatus.COMPLETED:
                     self.halt_on_failure = getattr(single, 'halt_on_failure', True)  # 没领到但已安全退出来时，不挡后面的项目
-                    status = ModuleStatus.PARTIAL if (completed and result.status is ModuleStatus.NOT_AUTHORIZED) else result.status
+                    status = ModuleStatus.PARTIAL if (completed_total and result.status is ModuleStatus.NOT_AUTHORIZED) else result.status
                     stopped = self._result(status, '\n'.join([*notes, result.note]),
                                            home=bool(result.returned_home),
                                            actions=actions, verified=verified)
                     stopped.navigation_only = result.navigation_only
                     return stopped
-                completed += 1
-                run_progress = single.run_progress
+                self._claimed[dungeon] = self._claimed.get(dungeon, 0) + 1
+                completed_total = sum(self._claimed.values())
+                run_progress = self._run_progress = single.run_progress
                 if single.remaining_after is not None:
-                    available = min(available, completed + single.remaining_after)
-                notes.append(f'第 {completed} 场 · {dungeon}：{result.note}')
-                if completed == available:
+                    available = self._available = min(available, completed_total + single.remaining_after)
+                notes.append(f'第 {completed_total} 场 · {dungeon}：{result.note}')
+                if completed_total == available:
                     notes.append(weekly_review.FULL_NOTE)
                     break
                 # 固定价格领奖使用到账核验 confirm_charge 后不会保留精确扣后余额（自然恢复
                 # 1–2 点也会使精确相减不成立）。此时不能把余额未知当成可再开一场：在已经
                 # 有核验成功的场次后，把计划正常收尾，不进入下一场。
-                dungeon_done = max(_index + 1, single.dungeon_claims) >= count
+                dungeon_done = max(self._claimed[dungeon], single.dungeon_claims) >= count
                 has_next = not dungeon_done or entry_index + 1 < len(remaining)
                 if shared is not None and shared.balance is None and has_next:
                     budget_note = ('扣费已核验、余额读数受自然恢复影响，无法精确预检下一场，未进入下一场。')
                     break
                 if dungeon_done:
                     break
-            if budget_note or completed == available:
+            if budget_note or completed_total == available:
                 break
         if budget_note:
             notes.append(budget_note)
         planned = min(available, sum(count for _, count in remaining))
-        if completed == 0:
+        if completed_total == 0:
             if any(weekly_review.PLAN_DONE in note or '用尽' in note or '为 0' in note for note in notes):
                 return self._result(ModuleStatus.SKIPPED_COOLDOWN, '\n'.join(notes))
             return self._result(ModuleStatus.SKIPPED_NO_WORK,
                                 '\n'.join(notes) or '周本计划没有可执行场次。')
         return self._result(
             ModuleStatus.COMPLETED,
-            f'重案回顾（每周）：按计划最多 {planned} 场，已核验领奖并回到大世界 {completed} 场。\n'
+            f'重案回顾（每周）：按计划最多 {planned} 场，已核验领奖并回到大世界 {completed_total} 场。\n'
             + '\n'.join(notes),
             actions=actions, verified=verified)
