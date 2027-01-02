@@ -279,24 +279,30 @@ def _wait_for(task, sample, accept, *, limit=WAIT_FRAMES, sleep=.1):
     return None
 
 
-def _still(task, sample, wanted):
-    """点之前的最后一眼。对不上时还没点，接着看，连着两张都对上才算；一直对不上返回 False。
+class _PageChanged(Exception):
+    """按下前的最后一眼对不上，这一下没有发出去。"""
+
+
+def _glance(sample, wanted):
+    """看一眼，对得上就返回当时的恢复代次，否则返回 None。
 
     取一张画面用了太久，看到的已经旧了，不算对上。"""
-    def matched_epoch():
-        began, before = monotonic(), recoveries()
-        if sample() == wanted and before == recoveries() and monotonic()-began < RECHECK_SECONDS:
-            return before
-        return None
+    began, before = monotonic(), recoveries()
+    if sample() == wanted and before == recoveries() and monotonic()-began < RECHECK_SECONDS:
+        return before
+    return None
 
-    if matched_epoch() is not None:
+
+def _still(task, sample, wanted):
+    """点之前的最后一眼。对不上时还没点，接着看，连着两张都对上才算；一直对不上返回 False。"""
+    if _glance(sample, wanted) is not None:
         return True
     until, previous = monotonic()+RECHECK_SECONDS, None
     for _ in range(RECHECK_FRAMES):
         task.sleep(.1)
         if monotonic() >= until:
             break
-        current = matched_epoch()
+        current = _glance(sample, wanted)
         # 连续两帧不仅各自未断线，还必须来自同一个恢复代次。
         if current is not None and current == previous:
             return monotonic() < until
@@ -1349,6 +1355,17 @@ class WeeklyReviewModule:
             def wait_state(accept, *, limit=WAIT_FRAMES, classify_frame=classify):
                 return _wait_for(task, lambda: classify_frame(capture())[0], accept, limit=limit)
 
+            def unchanged(sample, wanted):
+                """给驱动用的 guard：真正按下前再看一眼，页面换了或断过线就不按，由调用方接着看。"""
+                epoch = recoveries()
+
+                def check():
+                    guard()
+                    if _glance(sample, wanted) != epoch:
+                        raise _PageChanged
+                    guard()
+                return check
+
             def escape_to_world():
                 """从已确认的页面按 Esc 逐级回退，确认到大世界为止。
 
@@ -1372,12 +1389,15 @@ class WeeklyReviewModule:
                     stuck = state == pressed and again > 0
                     if (not gate.resumed and state == previous
                             and (expected or stuck and loader.now() >= retry_at)):
-                        guard()
-                        native.send_reward_esc(guard)
+                        previous = _MISSING
+                        try:
+                            native.send_reward_esc(unchanged(lambda: classify(capture())[0], state))
+                        except _PageChanged:
+                            task.sleep(.1)
+                            continue
                         again -= stuck
                         pressed, allowed = state, ESC_NEXT[state]
                         retry_at, looks = loader.now() + CLAIM_ESC_WAIT, WAIT_FRAMES
-                        previous = _MISSING
                         task.sleep(.1)
                         continue
                     previous = state if expected or stuck else _MISSING
@@ -1527,8 +1547,11 @@ class WeeklyReviewModule:
             entered = entry_page(lambda value: value != UNKNOWN)
             if entered in UNREWARDED:
                 for _ in range(1 + ESC_AGAIN):
-                    guard()
-                    native.click_client('weekly_entry_cancel', CANCEL_POINT, guard)
+                    try:
+                        native.click_client('weekly_entry_cancel', CANCEL_POINT,
+                                            unchanged(lambda: _entry_page(task, capture()), entered))
+                    except _PageChanged:
+                        pass    # 没点出去，照样往下看是换了页还是只认错一张
                     # 提示刚弹出来时会吞点击。过一会儿看清还是它才再点，不是它或认不清就不点。
                     if (entry_page(lambda value: value != entered, CANCEL_LOOKS) is not None
                             or entry_page(lambda value: value == entered, 3) is None):

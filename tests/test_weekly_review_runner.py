@@ -463,7 +463,7 @@ class WeeklyRunnerFlowTests(_FakeGameCase):
         self.task.executor.next_frame = next_frame
         result = self._run(重案回顾阶段='最高已解锁')
         self.assertTrue(result.returned_home)
-        self.assertEqual(len(reads), 4)
+        self.assertEqual(len(reads), 5)     # 连着两张认出后，按下前还要再看一眼
 
     def test_zero_remaining_records_and_returns_world(self):
         self.game.remaining = 0
@@ -811,6 +811,40 @@ class WeeklyRunnerFlowTests(_FakeGameCase):
                 self.assertTrue(all(after-before >= 2 for (before, page), (after, same) in zip(pressed, pressed[1:])
                                     if page == same))
 
+    def test_esc_is_held_back_when_the_page_changes_just_before_the_press(self):
+        """补按前一刻页面才切走或断过线：这一下不发，重新看清了再按。迟到的 Esc 不会多退一页，也不会在大世界打开菜单。"""
+        def late(page):
+            self.game.state = page
+
+        for name, before, expected in (
+                ('迟到的 Esc 刚退了一页', lambda: late('cards'), ['detail', 'cards', 'todo']),
+                ('已经回到大世界', lambda: late('world'), ['detail']),
+                ('取这一张时断过线', lambda: setattr(self, 'drop', True), ['detail', 'detail', 'cards', 'todo'])):
+            with self.subTest(name):
+                self.setUp()
+                self.drop = False
+                self.game.title, self.game.lost_escapes = wr.DUNGEONS[0], 1
+                escape, original = self.native.send_reward_esc, self.task.executor.next_frame
+                tries, sent = [], []
+
+                def frame(original=original):
+                    if self.drop:
+                        self.drop = False
+                        reconnect.recovered()
+                    return original()
+
+                def press(guard, escape=escape, before=before):
+                    tries.append(1)
+                    if len(tries) == 2:
+                        before()
+                    page = self.game.state
+                    escape(guard)
+                    sent.append(page)
+                self.task.executor.next_frame, self.native.send_reward_esc = frame, press
+                result = self._run(重案回顾副本=wr.DUNGEONS[1])
+                self.assertEqual((sent, self.game.state), (expected, 'world'))
+                self.assertIs(result.returned_home, True)
+
     def test_swallowed_esc_on_the_menu_is_pressed_again(self):
         """上一项刚退回主菜单就轮到周本，第一下 Esc 常常没按上。"""
         for simple in (True, False):
@@ -967,6 +1001,27 @@ class WeeklyOrchestratorTests(_FakeGameCase):
                 report, follower = self._daily(entry_notice='poor')
                 self.assertEqual(len(sent), clicks)
                 self.assertTrue(all(after-before >= 2 for before, after in zip(sent, sent[1:])))
+                self.assertIs(self.task.recover_daily.called, not home)
+                follower.run.assert_called_once()
+
+    def test_cancel_is_held_back_when_the_notice_changes_just_before_the_click(self):
+        """第一下「取消」没点上，补点前一刻提示才关掉或换成别的窗口：这一下不点。"""
+        for page, home in (('detail', True), ('leaving', False)):
+            with self.subTest(page=page):
+                self.setUp()
+                click, tries, sent = self.native.click_client, [], []
+
+                def press(action, point, guard, click=click, page=page):
+                    if action != 'weekly_entry_cancel':
+                        return click(action, point, guard)
+                    tries.append(1)
+                    if len(tries) == 2:
+                        self.game.state = page
+                    guard()
+                    sent.append(self.game.state)
+                self.native.click_client = press
+                report, follower = self._daily(entry_notice='poor')
+                self.assertEqual((len(tries), sent), (2, ['poor']))
                 self.assertIs(self.task.recover_daily.called, not home)
                 follower.run.assert_called_once()
 
