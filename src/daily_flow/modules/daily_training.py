@@ -488,6 +488,13 @@ class DailyTrainingAll(_Training):
                 if previous_remaining is None:
                     messages.append('结算后精力没读清或和扣费对不上，没有追加历练')
                     task.info_set('历练停止', messages[-1])
+                elif (previous_remaining < 30 and last.energy_after is not None
+                      and last.energy_after + training_run.energy_refill.GAIN <= last.energy_cap
+                      and training_run.energy_refill.can_cover(
+                          task, lease, last.energy_after, 30, original_reserve, shared)):
+                    previous_remaining = training_run.available_energy(
+                        last.energy_after + training_run.energy_refill.GAIN, original_reserve, shared)
+                    task.info_set('历练余额', '下一场领奖时复核精力，按需使用稳定剂')
                 if previous_remaining is None or previous_remaining < 30:
                     if training_return.back(task, native, lease, gateway, target,
                                             keep_menu=False, home_only=False, settings=back_guard) != 'world':

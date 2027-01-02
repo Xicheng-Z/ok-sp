@@ -8,6 +8,218 @@ from src.daily_flow.modules import energy_refill as er
 
 
 class RefillTest(unittest.TestCase):
+    def test_only_first_selected_purple_card(self):
+        import numpy as np
+        image = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        image[410:465, 870:900] = (200, 80, 140)
+        image[401:512, [822, 955]] = 240
+        self.assertTrue(er.purple_selected(image))
+        image[401:512, [967, 1097]] = 240
+        self.assertFalse(er.purple_selected(image))
+        image[401:512, [822, 955]] = 0
+        self.assertFalse(er.purple_selected(image))
+        image[401:512, [822, 955]] = 240
+        image[401:512, [967, 1097]] = 0
+        image[410:465, 870:900] = (30, 180, 240)
+        self.assertFalse(er.purple_selected(image))
+
+    def test_reward_refill_and_limit(self):
+        task = SimpleNamespace(config={er.LIMIT: 2}, sleep=Mock(), info_set=Mock())
+        lease = SimpleNamespace()
+        for second in (False, True):
+            journal, native = Mock(spec=ActionJournal), Mock()
+            before = er.Refill('choose', 5, Balance(1, 240))
+            amount = er.Refill('amount', 5, before.energy)
+            back = er.Refill('back', energy=Balance(61, 240))
+            pages = iter([before]*3 + [amount]*3*second + [back]*2)
+            with patch.object(er, 'reader', return_value=Mock()), patch.object(er, 'read', lambda *_: next(pages)):
+                result = er.replenish(task, native, lease, journal, Mock(), before.energy, (1131, 763),
+                                      offer_balance=lambda _: before.energy)
+            self.assertEqual(result, 61)
+            journal.confirm.assert_called_once()
+            self.assertEqual([c.args[0] for c in native.click_client.call_args_list],
+                             ['energy_reward_open', 'energy_choose'] + ['energy_confirm']*second)
+        self.assertFalse(er.can_cover(task, lease, 1, 60))
+        self.assertFalse(er.can_cover(task, SimpleNamespace(), 60, 60))
+        task.config[er.LIMIT] = 0
+        self.assertFalse(er.can_cover(task, SimpleNamespace(), 1, 60))
+
+    def test_card_authorization_and_shared_counter(self):
+        owner = SimpleNamespace(config={er.LIMIT: 4}, _sp_bottles=1)
+        task = SimpleNamespace(config={}, within=owner)
+        self.assertEqual(er.remaining(task, SimpleNamespace()), 3)
+        # 补足迹传入 LIMIT: 0 时覆盖日常卡片，不喝药。
+        topup = SimpleNamespace(config={er.LIMIT: 0}, within=owner)
+        self.assertEqual(er.remaining(topup, SimpleNamespace()), 0)
+        owner._sp_bottles = 4
+        self.assertEqual(er.remaining(task, SimpleNamespace()), 0)
+
+    def test_daily_count_survives_new_window_lease(self):
+        task = SimpleNamespace(config={er.LIMIT: 2}, _sp_bottles=1)
+        self.assertEqual(er.remaining(task, SimpleNamespace()), 1)
+        self.assertFalse(er.can_cover(task, SimpleNamespace(), 1, 60, reserve=10))
+        task._sp_bottles += 1
+        self.assertFalse(er.can_cover(task, SimpleNamespace(), 1, 60))
+
+    def test_reward_open_interruption_keeps_pending_and_never_retries(self):
+        task = SimpleNamespace(config={er.LIMIT: 1}, sleep=Mock())
+        native, journal = Mock(), Mock(spec=ActionJournal)
+        def interrupt(*args):
+            journal.begin.assert_called_once()
+            raise RuntimeError('窗口变化')
+
+        native.click_client.side_effect = interrupt
+        with patch.object(er, 'reader', return_value=Mock()), self.assertRaisesRegex(RuntimeError, '窗口变化'):
+            er.replenish(task, native, SimpleNamespace(), journal, Mock(), Balance(59, 240), (1131, 763),
+                         offer_balance=lambda _: Balance(59, 240))
+        native.click_client.assert_called_once()
+        journal.mark_uncertain.assert_called_once()
+        journal.confirm.assert_not_called()
+
+    def test_round_receipt_and_budget_at_open_press(self):
+        from contextlib import nullcontext
+        from src.daily_flow import reward_budget as rb
+
+        for change in ('before_press', 'after_press', 'sibling_budget'):
+            with self.subTest(change=change):
+                cfg = {rb.ENABLED: True, rb.ENERGY_LIMIT: 60, er.LIMIT: 1}
+                owner = SimpleNamespace(config=cfg, shared_budget=rb.SharedBudget.start(cfg), _sp_bottles=0)
+                task = SimpleNamespace(config={}, within=owner, sleep=Mock())
+                root = ActionJournal()
+                journal = root.for_module('training')
+                sibling = root.for_module('weekly_review')
+                initial = Balance(1, 240)
+                page = [initial]
+                sent = []
+                budget = owner.shared_budget.energy
+
+                class Native:
+                    point = None
+
+                    def click_client(driver, name, point, guard, *, once=None):
+                        guard()
+                        driver.point = point
+                        if change == 'before_press':
+                            page[0] = None
+                        if change == 'sibling_budget':
+                            self.assertTrue(budget.begin('other', 30, balance=60, authorized=30))
+                        guard()
+                        with once if once is not None else nullcontext():
+                            sent.append(name)
+                        if change == 'after_press':
+                            page[0] = None
+                            guard()
+                        raise RuntimeError('unexpected dispatch')
+
+                    click_client.tracks_press = True
+
+                native = Native()
+                with patch.object(er, 'reader', return_value=lambda: page[0]):
+                    with self.assertRaises(RuntimeError):
+                        er.replenish(task, native, SimpleNamespace(), journal, lambda: None,
+                                     initial, (1, 2), offer_balance=lambda image: image)
+                owner.shared_budget.check_records(root)
+                self.assertEqual(sent, ['energy_reward_open'] if change == 'after_press' else [])
+                self.assertEqual(bool(sibling.pending_message()), change == 'after_press')
+                self.assertEqual(budget.journal_locked, change == 'after_press')
+                self.assertEqual(budget.pending, 'other' if change == 'sibling_budget' else None)
+                self.assertEqual(owner._sp_bottles, 0)
+                if change == 'after_press':
+                    self.assertTrue(journal.current.uncertain)
+                    with self.assertRaises(RuntimeError):
+                        sibling.assert_clear()
+
+    def test_changed_selection_never_confirms(self):
+        task = SimpleNamespace(config={er.LIMIT: 1}, sleep=Mock())
+        before = er.Refill('choose', 5, Balance(1, 240))
+        native, journal = Mock(), Mock(spec=ActionJournal)
+        with (patch.object(er, 'reader', return_value=Mock()),
+              patch.object(er, 'read', side_effect=[before, before, er.Refill()]),
+              patch.object(er, '_text', return_value=''), self.assertRaises(RuntimeError)):
+            er.replenish(task, native, SimpleNamespace(), journal, Mock(), before.energy, (1131, 763),
+                         offer_balance=lambda _: before.energy)
+        self.assertEqual(native.click_client.call_count, 1)
+        journal.mark_uncertain.assert_called_once()
+
+    def test_only_matching_source_can_open_refill(self):
+        for entry in ('offer_balance', 'detail_balance'):
+            for change in ('page', 'balance', 'permission', 'shared_limit'):
+                with self.subTest(entry=entry, change=change):
+                    settings = {er.LIMIT: 1}
+                    task = SimpleNamespace(config=settings, sleep=Mock())
+                    lease = SimpleNamespace()
+                    original = Balance(1, 240)
+                    screen = {'page': 'source', 'balance': original}
+                    sent = []
+                    native = SimpleNamespace(point=None)
+
+                    def source(image):
+                        if change == 'permission' and native.point is not None:
+                            settings[er.LIMIT] = 0  # 授权在核对最新画面期间被撤销。
+                        return image['balance'] if image['page'] == 'source' else None
+
+                    def press(name, point, guard):
+                        guard()
+                        if change == 'page':
+                            screen['page'] = 'popup'
+                        elif change == 'balance':
+                            screen['balance'] = Balance(2, 240)
+                        elif change == 'shared_limit':
+                            lease._sp_bottles = 1
+                        native.point = point
+                        guard()
+                        sent.append(name)
+                        raise AssertionError('guard did not stop the send')
+
+                    native.click_client = press
+                    journal = Mock(spec=ActionJournal, wraps=ActionJournal().for_module('training'))
+                    with (patch.object(er, 'reader', return_value=lambda: screen),
+                          self.assertRaises(RuntimeError)):
+                        er.replenish(task, native, lease, journal,
+                                     Mock(), original, (1131, 763), **{entry: source})
+                    self.assertEqual(sent, [])
+                    journal.withdraw_unsent.assert_called_once()
+                    journal.mark_uncertain.assert_not_called()
+
+    def test_dismissing_refill_requires_the_same_page_at_press(self):
+        initial, topped = Balance(1, 240), Balance(61, 240)
+        for stopped in ('obtained_before_close', 'close', 'obtained_after_close'):
+            with self.subTest(stopped=stopped):
+                task = SimpleNamespace(config={er.LIMIT: 1}, sleep=Mock(), info_set=Mock())
+                screen = [initial]
+                sent = []
+                before, after = er.Refill('choose', 3, initial), er.Refill('choose', 2, topped)
+                got = er.Refill('obtained')
+                native, journal = SimpleNamespace(point=None), Mock(spec=ActionJournal)
+                forbidden = 'energy_close' if stopped == 'close' else 'energy_obtained'
+
+                def press(name, point, guard):
+                    native.point = None
+                    guard()
+                    if name == forbidden:
+                        screen[0] = er.Refill()  # 在悬停期间换页。
+                    native.point = point
+                    guard()
+                    sent.append(name)
+                    if name == forbidden:
+                        raise AssertionError('clicked on a different screen')
+                    screen[0] = {'energy_reward_open': before, 'energy_choose':
+                                 got if stopped == 'obtained_before_close' else after,
+                                 'energy_close': got}[name]
+
+                native.click_client = press
+                with (patch.object(er, 'reader', return_value=lambda: screen[0]),
+                      patch.object(er, 'read', side_effect=lambda image, _: image if isinstance(image, er.Refill) else er.Refill()),
+                      self.assertRaises(RuntimeError)):
+                    er.replenish(task, native, SimpleNamespace(), journal, Mock(), initial, (1131, 763),
+                                 offer_balance=lambda image: image if isinstance(image, Balance) else None)
+                self.assertNotIn(forbidden, sent)
+                if stopped == 'obtained_before_close':
+                    journal.mark_uncertain.assert_called_once()
+                    journal.confirm.assert_not_called()
+                else:
+                    journal.confirm.assert_called_once()  # (+60, -1) 已确认，未乱点关闭。
+
     def test_obtained_hint(self):
         words = {(890, 208, 1030, 262): '已获得'}
         with patch.object(er, '_text', lambda f, t, box: words.get(box, '')):
@@ -23,7 +235,7 @@ class RefillTest(unittest.TestCase):
         amount = {(565, 312, 732, 362): er.TITLE, (830, 486, 892, 518): '1/3',
                   (790, 524, 890, 556): '稳定剂', (870, 574, 1050, 612): '兑换次数:1',
                   (1060, 694, 1204, 746): '确认', (1788, 36, 1880, 86): '117/350'}
-        with patch.object(er, '_text', lambda frame, task, box: frame.get(box, '')):
+        with patch.object(er, '_text', lambda frame, task, box: frame.get(box, '')), patch.object(er, 'purple_selected', return_value=True):
             for page in (choose, amount):
                 self.assertEqual(er.read(page, None).energy, (117, 350))
 

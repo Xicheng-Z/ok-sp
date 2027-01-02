@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from src.daily_flow import consumption_plan as consumption, reward_budget
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
-from src.daily_flow.modules import weekly_review, weekly_review_runner
+from src.daily_flow.modules import energy_refill, weekly_review, weekly_review_runner
 from src.daily_flow.modules.weekly_review import WeeklyLedger
 from src.daily_flow.window_retry import INTERRUPTIONS
 
@@ -145,7 +145,8 @@ class WeeklyPlanModule:
                 # 已低于预留时，这是可预见的计划边界，不再进入下一场。
                 shared = reward_budget.shared_resource(task, 'energy')
                 budget_stop = shared.cannot_start(weekly_review_runner.CLAIM_COST) if shared is not None else ''
-                if budget_stop:
+                if budget_stop and not energy_refill.can_cover(
+                        task, lease, getattr(shared, 'balance', None), weekly_review_runner.CLAIM_COST, shared=shared):
                     budget_note = (f'共享精力预算不允许再领一场（{budget_stop}），'
                                    '未进入下一场；按已核验场次收尾。')
                     break

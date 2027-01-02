@@ -710,7 +710,7 @@ class EnergyEditor(QWidget):
     def __init__(self, sheet):
         super().__init__(sheet.rows)
         self.sheet = sheet
-        self.resize(sheet.WIDE - 16, 246)
+        self.resize(sheet.WIDE - 16, 226)
         self.mode = Segments(['设上限', '不限'], 0, 40, self.width() - 20, self)
         self.mode.move(10, 2)
         self.limit = Stepper(0, 0, reward_budget.MAXIMUM[reward_budget.ENERGY_LIMIT], energy_refill.GAIN, str, self)
@@ -782,8 +782,6 @@ class EnergyEditor(QWidget):
             text(14 + max(96, 4 * step), 172, f'药 {count}×60' if count else '不喝药',
                  color='link' if count else 'text_secondary')
             text(14, 199, '先花自带的，不够再喝药', 12.5, 'text')
-            hint = '目前只有「自动历练」会喝药，旅馆和周本只算上限'
-            text(14, 219, hint, min(12, 12 * (width + 4) / wide(hint, 12)))
 
 
 class PlanButton(QPushButton):
