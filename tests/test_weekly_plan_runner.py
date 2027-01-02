@@ -202,6 +202,16 @@ class WeeklyPlanModuleTests(unittest.TestCase):
                 self.assertEqual((done.actions, done.verified_actions, done.returned_home), (2, 1, False))
                 self.assertIn('未确认/未确认结果', done.note)
 
+    def test_stuck_before_the_fight_keeps_the_return_handover(self):
+        """单场没开战就退不回去时，把「只放弃周本」和「可以退页」原样交给一键日常。"""
+        stuck = result(ModuleStatus.FAILED, actions=0, verified=0, home=False, note='没退回大世界')
+        stuck.navigation_only = True
+        for outcome, expected in ((stuck, True), (result(ModuleStatus.FAILED, home=False), False)):
+            FakeSingle.script = [outcome]
+            done = self.run_module()
+            self.assertIs(done.navigation_only, expected)
+            self.assertIs(done.returned_home, False)
+
     def test_setting_change_mid_run_stops_before_any_more_input(self):
         def turn_off(task):
             task.config[cp.WEEK_MODE_KEY] = cp.MODE_NONE
