@@ -628,6 +628,47 @@ class DetectiveReviewFixTests(StageHarness):
         self.assertStopped(result, '未发出领取；另一项操作的结果还没看清')
         self.assertNotIn('已发出领取', result.note)
 
+    def test_pass_tab_switch_ignores_xp_jitter_but_claim_stays_strict(self):
+        track_a = page(TRACK, (Target('pass_tasks_tab', (888, 64)),),
+                       ('done', 17, 200, 11200, False, True, 'inactive_bulk'))
+        track_xp_jitter = page(TRACK, (Target('pass_tasks_tab', (888, 64)),),
+                               ('done', None, None, None, False, True, 'inactive_bulk'))
+        tasks_a = page(TASKS, (Target('pass_track_tab', (797, 64)),),
+                       ('done', 17, 200, 11200, False, False, 'inactive_bulk'))
+        tasks_xp_jitter = page(TASKS, (Target('pass_track_tab', (797, 64)),),
+                               ('done', 17, 201, None, False, False, 'inactive_bulk'))
+        result = self.run_flow([MENU_VIEW], [track_a, track_a, track_xp_jitter],
+                               [tasks_a, tasks_a, tasks_xp_jitter], [TRACK_DONE], [HOME_VIEW])
+        self.assertEqual(self.driver.sent, ['pass_entry', 'pass_tasks_tab', 'pass_track_tab', ESC])
+        self.assertEqual(result.status, ModuleStatus.SKIPPED_NO_WORK)
+        self.assertTrue(result.returned_home)
+        self.assertFalse(self.journal.has_pending())
+
+        # 纯切页仍校验同页且目标页签未消失或偏移。
+        moved_tab = page(TRACK, (Target('pass_tasks_tab', (888, 80)),), track_a.payload)
+        missing_tab = page(TRACK, (), track_a.payload)
+        for bad, expected in ((moved_tab, ['pass_entry', ESC]),
+                              (missing_tab, ['pass_entry', ESC]),
+                              (OVERLAY_VIEW, ['pass_entry'])):
+            with self.subTest(bad=bad):
+                self.setUp()
+                stopped = self.run_flow([MENU_VIEW], [track_a, track_a, bad], [HOME_VIEW])
+                self.assertEqual(self.driver.sent, expected)
+                self.assertNotIn('pass_tasks_tab', self.driver.calls)
+                self.assertEqual(stopped.status, ModuleStatus.FAILED)
+                self.assertFalse(self.journal.has_pending())
+
+        # 领取点击绝不放宽：经验 OCR 波动时提交前复核仍严格拦截。
+        claim_xp_jitter = Snapshot(TASKS, TASKS_READY.targets,
+                                   ('ready', 17, 201, 11200, False, False, 'active_bulk'))
+        self.setUp()
+        blocked_claim = self.run_flow([MENU_VIEW], [TASKS_READY, TASKS_READY, claim_xp_jitter], [HOME_VIEW])
+        self.assertEqual(self.driver.sent, ['pass_entry', ESC])
+        self.assertNotIn('pass_tasks_claim', self.driver.calls)
+        self.assertEqual(blocked_claim.status, ModuleStatus.FAILED)
+        self.assertStopped(blocked_claim, '领取阶段停止：预期页面状态变化，与提交前确认不一致', '未发出领取')
+        self.assertFalse(self.journal.has_pending())
+
 
 @unittest.skipUnless(np is not None, 'NumPy required for FrameGate frames')
 class DetectiveClaimRecordTests(StageHarness):

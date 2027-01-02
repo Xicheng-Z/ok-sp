@@ -1,6 +1,5 @@
 """一键日常做完后接着跑勾上的单独任务。只用替身，不启动任务，不碰游戏。"""
 import importlib.util
-import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
@@ -219,7 +218,6 @@ class ExtraTests(unittest.TestCase):
 
     def test_only_the_vine_task_with_a_shop_record_of_a_past_game(self):
         """只勾红藤，上一局商店留了一笔：红藤照跑，开了新局那笔自己留档。用真的记录文件和整轮编排。"""
-        from tests.test_pending_records import vine_record
         journal = self.journal_in_folder()
         shop = journal.vine_shop()
         from src.daily_flow.contracts import ActionPlan
@@ -274,7 +272,6 @@ class ExtraTests(unittest.TestCase):
         from src.tasks.ActivityTask import CoffeeIdleTask, VineTask
         from src.tasks.HotelTask import HotelTask
         from src.tasks.StreetHuntTask import StreetHuntTask
-        from tests.test_pending_records import coffee_record
 
         coffee = self.journal_in_folder().coffee_reward()
         from src.daily_flow.contracts import ActionPlan
@@ -304,7 +301,6 @@ class ExtraTests(unittest.TestCase):
                     self.assertIn('咖啡工坊领奖有一笔没核清', self.rows()[key])
 
     def test_coffee_blocks_idle_and_paid_hunt_but_not_free_hunt(self):
-        from tests.test_pending_records import coffee_record
         coffee = self.journal_in_folder().coffee_reward()
         from src.daily_flow.contracts import ActionPlan
         coffee.begin(ActionPlan('coffee','coffee_reward','result','coffee_claim','领奖',mutating=True))
@@ -324,7 +320,6 @@ class ExtraTests(unittest.TestCase):
                 self.assertTrue(coffee.has_pending())
 
     def test_free_vine_can_run_after_paid_coffee_was_held(self):
-        from tests.test_pending_records import coffee_record
         coffee = self.journal_in_folder().coffee_reward()
         from src.daily_flow.contracts import ActionPlan
         coffee.begin(ActionPlan('coffee','coffee_reward','result','coffee_claim','领奖',mutating=True))
@@ -340,7 +335,6 @@ class ExtraTests(unittest.TestCase):
 
     def test_two_locks_skip_own_task_and_shared_energy_without_moving_for_them(self):
         from tests.test_daily_scopes import DOUBLE
-        from tests.test_pending_records import coffee_record
         journal = self.journal_in_folder()
         journal.for_module('training').begin(DOUBLE)
         from src.daily_flow.contracts import ActionPlan
@@ -432,21 +426,21 @@ class ExtraTests(unittest.TestCase):
             config.update({HOTEL: True, VINE: True, COFFEE: False, IDLE: '是'})
             self.assertEqual(extras.chosen(config), [HOTEL, VINE])
         with patch.object(daily_order, 'shown', False):
-            self.assertEqual(extras.chosen(config), [VINE, HOTEL])      # 原版界面按默认先后
+            self.assertEqual(extras.chosen(config), [HOTEL, VINE])      # 原版界面按默认先后
 
     def test_every_one_has_an_id_and_a_task(self):
         self.assertEqual(list(extras.TASKS), list(daily_order.EXTRAS.values()))
         self.assertFalse(set(daily_order.EXTRAS) & set(daily_order.MODULES))
 
-    def test_hunt_before_hotel_unless_the_user_reordered_them(self):
+    def test_hotel_before_hunt_unless_the_user_reordered_them(self):
         config = {'自动刷狼人': True, '希尔伯特旅馆': True, daily_order.KEY: []}
         with patch.object(daily_order, 'shown', True):
-            self.assertEqual(extras.chosen(config), ['自动刷狼人', '希尔伯特旅馆'])
-            order = daily_order.arranged(config)
-            order.remove('自动刷狼人')
-            order.append('自动刷狼人')
-            daily_order.save(config, order)
             self.assertEqual(extras.chosen(config), ['希尔伯特旅馆', '自动刷狼人'])
+            order = daily_order.arranged(config)
+            order.remove('希尔伯特旅馆')
+            order.append('希尔伯特旅馆')
+            daily_order.save(config, order)
+            self.assertEqual(extras.chosen(config), ['自动刷狼人', '希尔伯特旅馆'])
             self.assertEqual(config[daily_order.KEY], order)
 
 

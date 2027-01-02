@@ -315,7 +315,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
     reward_misses = 0
     reward_done = False
     reward_seen = reward_scanned = False
-    claim_on = bool(task.config.get(hotel_special.CFG_CLAIM_REWARD, False))
+    claim_on = task.config.get(hotel_special.CFG_CLAIM_REWARD) is True
     check_weekly_back = receipt.between_rounds and not claim_on
     previous_weekly = None
     weekly_stop = None
@@ -837,7 +837,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
 
     def win(room):
         receipt.won.add(room)
-        if not claim_on:
+        if not claim_on and room not in receipt.claimed:
             receipt.skipped.add(room)
 
     def claim_pending():
@@ -1335,7 +1335,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 outside_frames = (outside_frames+1 if raw is None and hotel_entry.outside_run(frame, task, hit) else 0)
                 if outside_frames >= 2:
                     receipt.left = True
-                    if receipt.complete and receipt.collect_free:
+                    collect = receipt.collect_free or (receipt.stop_after_checkout and task.config.get(hotel_free.CFG_FREE, True) is True)
+                    if receipt.complete and collect:
                         note = hotel_free.collect(task, native, journal, lambda: sample()[0], guard)
                         chest = f'住宿激励已领取 {len(receipt.claimed)} 次。' if receipt.claimed else ''
                         return f'旅馆已完成，{note}。{chest}' + (receipt.short and receipt.short+'。')
@@ -1865,7 +1866,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
             elif reward_move:
                 if target == 'reward_claim':
                     spent, problem = hotel_reward.claim_once(
-                        task, native, journal, lambda: sample(window_guard)[0], window_guard)
+                        task, native, journal, lambda: sample(window_guard)[0], window_guard, receipt=receipt)
                     if spent is None and hotel_reward.decline(
                             task, native, lambda: sample(window_guard)[0], window_guard,
                             lambda frame: (hotel_door.read_progress(frame, task) == run.room
@@ -1880,6 +1881,9 @@ def run_hotel(task, native, lease, journal, receipt=None):
                         return stop(problem)
                     reward_done = True
                     receipt.claimed[run.room] = spent
+                    if receipt.next_short:
+                        # 5/12 已用完可花的精力时，按原路线退房，不再找末房宝箱。
+                        claim_on = False
                     changed = step_time()
                     task.info_set('旅馆奖励', f'{run.room[0]}/{run.room[1]} 住宿激励已领取，费用为 {spent} 精力')
                     continue

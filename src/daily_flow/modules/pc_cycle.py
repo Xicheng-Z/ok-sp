@@ -230,6 +230,9 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
         send(view, key)
         return stable(pages if callable(pages) else lambda v: v.page in pages, budget=52)
 
+    def leave(view, destinations):
+        return leave_with_retry(view, destinations, stable, send, gateway, module)
+
     def move(view, key, arrived):
         # 发送途中退出或驱动报错仍留记录。正常发出的纯翻页不算领取。
         receipt = send(view, key, claim=True)
@@ -308,7 +311,7 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
 
     opened_here = False  # 只有从主菜单直接打开的漫游页才当作从列表顶部看起（#169）
     if module.collect:
-        current, note, partial = module.collect(current, counts, goto, move, claim)
+        current, note, partial = module.collect(current, counts, goto, move, claim, leave=leave)
         notes.append(note)
     elif current.page in module.resume_pages:
         notes.append('从已确认的当前页面接手')

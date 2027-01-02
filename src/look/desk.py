@@ -65,7 +65,7 @@ def deal_rows(owner, parent, keys, kind):
             if kind == 'card':
                 field.lit.heard.append(owner.update)
             yield
-        elif key == weekly.PANEL:
+        elif key in (weekly.PANEL, '刷取次数'):  # 旅馆切换模式时，原值 0 的显示文字也要随之更新。
             field.refresh()
         fields.append(field)
     for i, field in enumerate(owner.fields):
@@ -1869,6 +1869,8 @@ class Desk(QWidget):
         self.save_plan()
         if self.board:
             self.arrange()
+        elif not self.trigger and getattr(self.task, 'weekly_only', False) is not True:
+            self.sub.put(summary(self.task))
         if self.sheet and self.sheet.once:
             self.prepare_once(self.sheet.once, self.sheet.tile)
         elif isinstance(self.came, Today.make):

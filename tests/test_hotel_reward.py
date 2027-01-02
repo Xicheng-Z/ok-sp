@@ -236,7 +236,11 @@ class ClaimOnceTests(TestCase):
     def test_every_digit_is_inside_the_strip_that_is_read(self):
         """数字靠右排：位数多一位就往左多伸十来个像素，左边的图标不能截进来。"""
         seen = []
-        ocr = lambda strip, det: seen.append(strip) or [[('150/240', .99)]]
+
+        def ocr(strip, det):
+            seen.append(strip)
+            return [[('150/240', .99)]]
+
         task = NS(executor=NS(ocr_lib=lambda name: NS(ocr=ocr)))
         for digits, icon, text in ((2, 1718, 1760), (3, 1705, 1750), (4, 1693, 1738)):
             for light in (230, 120):        # 淡出时字变暗
@@ -482,13 +486,15 @@ class ClaimOnceTests(TestCase):
             self.claim(*[offer()]*2, energy(119), last=GOT)
 
 
-def after_popup(result):
+def after_popup(result, *, next_short=''):
     """领奖替身：读到弹窗关掉为止，再给出结果。"""
-    def claim_once(task, native, journal, read, guard):
+    def claim_once(task, native, journal, read, guard, *, receipt=None):
         while read()[0] == 'popup':
             pass
         if isinstance(result, Exception):
             raise result
+        if next_short:
+            receipt.next_short = next_short
         return result
     return Mock(side_effect=claim_once)
 
@@ -564,6 +570,23 @@ class ResumeChestTests(TestCase):
         _, actions = self.play(room, ['seen']*5 + ['mark', 'chest', 'popup', 'paid'], other)
         self.assertEqual(actions, [('to', '住宿激励'), 'f'])
         self.assertEqual((self.claim.call_count, other.claimed), (2, {room: 120}))
+
+    def test_last_affordable_chest_on_floor_five_skips_the_final_chest(self):
+        scene, receipt = flows.scene, HotelRound(until_empty=True)
+        self.case.direction = flows.HotelFlowTests.direction
+        self.claim.side_effect = after_popup((120, ''), next_short='共享额度剩余 0，不足 120').side_effect
+        pages = [scene('chest', (5, 12), 'IV'), scene('popup')]
+        for room in range(5, 12):
+            pages.extend([scene('door', (room, 12), 'IV'), scene('unknown')])
+        pages.extend([scene('start', (12, 12), 'IV'), scene('battle'), scene('seen', (12, 12), 'IV'),
+                      scene('end'), scene('unknown'), scene('register')])
+        self.case.simulate(pages, receipt=receipt, config={
+            special.CFG_CLAIM_REWARD: True, special.CFG_REWARD_MULT: DOUBLE,
+            hotel.hotel_difficulty.MODE: '难度 IV', hotel.hotel_free.CFG_FREE: False})
+        self.claim.assert_called_once()
+        self.assertTrue(receipt.complete)
+        self.assertEqual(receipt.claimed, {(5, 12): 120})
+        self.assertEqual(receipt.skipped, {(12, 12)})
 
     def test_mark_seen_once_then_lost_is_not_an_empty_room(self):
         for before in (0, 4):
@@ -762,12 +785,14 @@ class RoundTests(TestCase):
             return '没认出旅馆大厅，未领免费奖励'
         with patch.object(hotel.hotel_free, 'collect', collect):
             self.leave_checkout((), collect_free=True)
+            self.leave_checkout((), until_empty=True)
 
             self.leave_checkout((), claimed=(None, reward.UNREAD[0]), collect_free=True)     # 没认清的宝箱不连累免费奖励
 
-    def leave_checkout(self, gift, claimed=(60, ''), collect_free=False):
+    def leave_checkout(self, gift, claimed=(60, ''), collect_free=False, until_empty=False):
         scene, room, case = flows.scene, (12, 12), flows.HotelFlowTests()
-        receipt, real = HotelRound(collect_free=collect_free), hotel.run_hotel
+        receipt, real = HotelRound(collect_free=collect_free, until_empty=until_empty), hotel.run_hotel
+        claim = after_popup(claimed, next_short='共享额度剩余 0，不足 60' if until_empty else '')
         with patch.object(hotel, 'run_hotel', lambda *a: real(*a, receipt)), \
              patch.object(special, 'reward_interact_action', side_effect=lambda f, *a, **k: (
                  ('领取宝箱奖励', 'f') if f[0] == 'chest' else None)), \
@@ -777,7 +802,7 @@ class RoundTests(TestCase):
              patch.object(special, 'summary_exit', side_effect=lambda f, *a: f[0] == 'end' and special.SUMMARY_EXIT), \
              patch.object(special, 'blank_overlay_action', side_effect=lambda f, *a: f[0] == 'gift' and special.BLANK_CONTINUE), \
              patch.object(hotel.hotel_reward, 'popup', side_effect=lambda f, *a: f[0] == 'popup'), \
-             patch.object(hotel.hotel_reward, 'claim_once', after_popup(claimed)), \
+             patch.object(hotel.hotel_reward, 'claim_once', claim), \
              patch.object(hotel.hotel_reward, 'decline', self.decline):
             message, actions = case.simulate(
                 [scene('start', room, 'I'), scene('battle'), scene('chest', room, 'I'), scene('popup')]
@@ -785,7 +810,7 @@ class RoundTests(TestCase):
                 config={special.CFG_CLAIM_REWARD: True})
         paid, reason = claimed
         end = '住宿激励已领取 1 次。' if paid else reason+'。'
-        self.assertEqual(message, '旅馆已完成，没认出旅馆大厅，未领免费奖励。'+end if collect_free else
+        self.assertEqual(message, '旅馆已完成，没认出旅馆大厅，未领免费奖励。'+end if collect_free or until_empty else
                          '已点击退房结算页退出，住宿激励已领取 1 次，未重新挑战。')
         self.assertEqual(actions, ['f', 'combat', 'f', 'f'] + ['hotel_点击空白处关闭']*len(gift) + ['hotel_退出退房结算'])
         self.assertEqual((receipt.won, receipt.claimed, receipt.complete), ({room}, {room: paid} if paid else {}, True))

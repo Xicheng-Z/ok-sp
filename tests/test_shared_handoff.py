@@ -186,7 +186,10 @@ class DailyHandoffTests(unittest.TestCase):
         def orchestrator(*args, **kwargs):
             rounds.append(cafe.page)
             return NS(run=lambda: first if len(rounds) == 1 else again)
-        clock = lambda: cafe.now
+
+        def clock():
+            return cafe.now
+
         self.extra = extra
         with patch.object(module, 'DailyOrchestrator', orchestrator), patch.object(module.og, 'my_app', MagicMock(), create=True), \
                 patch.object(module, 'ActionJournal', self.journal), patch.object(extras, 'ActionJournal', self.journal), \
@@ -735,6 +738,61 @@ class LossHandoffTests(unittest.TestCase):
 
 
 class HotelHandoffTests(unittest.TestCase):
+    @unittest.skipUnless(HAS_OK, '需要 OK')
+    def test_until_empty_uses_verified_chests_and_stops_before_an_unaffordable_round(self):
+        from src.tasks import HotelTask as module
+        from src.daily_flow.modules import hotel_reward as reward
+
+        for limit, balance, reserve, expected in (
+                (119, 480, 0, 0), (240, 480, 0, 2), (None, 359, 0, 2), (480, 240, 1, 1)):
+            with self.subTest(limit=limit, balance=balance, reserve=reserve):
+                task = module.HotelTask(executor=MagicMock(), app=None)
+                task.config = {**task.default_config, '刷取次数': 0, '自动领取宝箱奖励': True, '领奖倍率': '双倍领取',
+                               '精力不足双倍时改领单倍': False}
+                task.sleep = Mock()
+                if limit is not None:
+                    config = {reward_budget.ENABLED: True, reward_budget.ENERGY_LIMIT: limit, reward_budget.ENERGY_RESERVE: reserve}
+                    task.within = NS(config=config, shared_budget=reward_budget.SharedBudget.start(config))
+                native = NS(click_client=Mock())
+                journal = ActionJournal(Path(self.enterContext(TemporaryDirectory())) / 'pending.json')
+                room = (12, 12)
+
+                def run(task, native, lease, journal, receipt):
+                    self.assertLess(native.click_client.call_count, expected)
+                    energy = balance - native.click_client.call_count * 120
+                    quote = reward.Offer(energy, 480, 120, (1355, 760))
+                    with patch.object(reward, 'read_offer', return_value=quote), patch.object(reward, 'energy', return_value=None), \
+                            patch.object(reward, '_text', return_value='已获得'):
+                        spent, why = reward.claim_once(task, native, journal, Mock(), Mock(), receipt=receipt)
+                    self.assertEqual((spent, why), (120, ''))
+                    receipt.left = True
+                    receipt.won.add(room)
+                    receipt.claimed[room] = spent
+                    return '已点击退房结算页退出，住宿激励已领取 1 次，未重新挑战。'
+
+                with patch.object(module, 'run_hotel', run):
+                    result = task.run_flow(native, None, journal)
+                self.assertEqual(native.click_client.call_count, expected)
+                self.assertIs(failure.known_cause(result).kind, failure.Kind.FINISHED if expected else failure.Kind.NOT_RUN)
+                self.assertFalse(journal.has_pending())
+
+    @unittest.skipUnless(HAS_OK, '需要 OK')
+    def test_zero_never_repeats_a_stay_without_a_paid_chest(self):
+        from src.tasks import HotelTask as module
+        task = module.HotelTask(executor=MagicMock(), app=None)
+        task.sleep = Mock()
+
+        def run(task, native, lease, journal, receipt):
+            receipt.left = True
+            receipt.won.add((12, 12))
+            receipt.skipped.update(receipt.won)
+            return '已点击退房结算页退出，未操作奖励或重新挑战。'
+        for claim in (False, True):
+            task.config = {**task.default_config, '刷取次数': 0, '自动领取宝箱奖励': claim}
+            with patch.object(module, 'run_hotel', side_effect=run) as play:
+                task.run_flow(None, None, None)
+            play.assert_called_once()
+
     def test_a_chest_the_budget_cannot_pay_ends_the_stay_normally(self):
         why = '共享额度剩余 0，不足 60，未领取住宿激励'
         for text in (f'已点击退房结算页退出，未操作奖励或重新挑战。{why}。', f'已点击退房结算页退出，住宿激励已领取 1 次，未重新挑战。{why}。',

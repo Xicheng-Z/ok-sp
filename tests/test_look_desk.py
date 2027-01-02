@@ -539,6 +539,9 @@ class DeskTests(unittest.TestCase):
 
     def test_daily_board_partial_sheet_and_return(self):
         from PySide6.QtCore import QRectF
+        from src.daily_flow import daily_order
+        # 特意把旅馆放在末行，验证只露出一部分时打开再返回能保留滚动位置。
+        self.daily.config[daily_order.KEY] = [*[k for k in daily_order.DEFAULT if k != '希尔伯特旅馆'], '希尔伯特旅馆']
         b = self.full_board()
         self.size_window(900, 600)
         clock.settle()
@@ -745,7 +748,7 @@ class DeskTests(unittest.TestCase):
         clock.settle()
         self.assertIs(d.cards, cards)
         self.assertIn(field, d.cards.body.fields)
-        self.assertTrue(field.control.isChecked())
+        self.assertEqual(field.control.index, 1)
         self.assertIn('领奖倍率', [f.key for f in d.cards.body.fields])
         self.assertNotIn('精力不足双倍时改领单倍', [f.key for f in d.cards.body.fields])
         self.hotel.config['领奖倍率'] = '双倍领取'
@@ -962,6 +965,46 @@ class DeskTests(unittest.TestCase):
                 self.assertEqual(d.go.accessibleName(), '运行')
                 self.assertEqual(positions, [b.geometry() for b in buttons])
 
+    def test_daily_hotel_modes_and_zero_count(self):
+        board = self.desk.board
+        tile = next(t for t in board.tiles if t.key == '希尔伯特旅馆')
+        self.hotel.config['刷取次数'] = 3
+        self.assertEqual(tile.words(), '每周报酬 3 轮，不领宝箱')
+        board.open(tile)
+        clock.settle()
+        body = self.desk.cards.body
+        field = body.fields[0]
+        self.assertEqual(field.name, '旅馆模式')
+        self.assertEqual(field.control.options, ['只打每周报酬（不领宝箱）', '刷宝箱领奖（花精力）'])
+        fields = {f.key: f.control for f in body.fields}
+        self.assertNotIn('领奖倍率', fields)
+        runs = fields['刷取次数']
+        self.assertEqual(runs.text.text, '3 次')
+        self.assertEqual(self.hotel.config['刷取次数'], 3)
+        runs.turn(-1)
+        self.assertEqual(tile.words(), '每周报酬 2 轮，不领宝箱')
+        runs.turn(-1)
+        field.control.picked.emit(1)
+        clock.settle()
+        fields = {f.key: f.control for f in body.fields}
+        self.assertEqual(fields['领奖倍率'].options, ['单倍 60 精力', '双倍 120 精力'])
+        fields['领奖倍率'].picked.emit(1)
+        fields['刷取次数'].turn(-1)
+        self.assertEqual(fields['刷取次数'].text.text, '刷到精力用完')
+        self.assertEqual(tile.words(), '刷宝箱领奖 · 双倍 · 刷到精力用完')
+        field.control.picked.emit(0)
+        clock.settle()
+        self.assertIs(self.hotel.config[field.key], False)
+        fields = {f.key: f.control for f in body.fields}
+        self.assertNotIn('领奖倍率', fields)
+        self.assertEqual(fields['刷取次数'].text.text, '0（刷 1 次）')
+        self.assertEqual(tile.words(), '每周报酬 1 轮，不领宝箱')
+        self.assertEqual(self.hotel.config['刷取次数'], 0)
+        field.control.picked.emit(1)
+        clock.settle()
+        self.assertEqual(fields['刷取次数'].text.text, '刷到精力用完')
+        self.assertEqual(tile.words(), '刷宝箱领奖 · 双倍 · 刷到精力用完')
+
     def test_daily_hotel_lead_is_the_same_setting(self):
         board = self.desk.board
         tile = next(t for t in board.tiles if t.key == '希尔伯特旅馆')
@@ -1042,7 +1085,7 @@ class DeskTests(unittest.TestCase):
         self.pick(self.hotel)
         clock.settle()
         self.assertIsNotNone(d.stage.last)
-        next(f for f in d.cards.body.fields if f.key == '自动领取宝箱奖励').control.click()
+        next(f for f in d.cards.body.fields if f.key == '自动领取宝箱奖励').control.picked.emit(1)
         self.assertIsNone(d.stage.last)
 
     def test_only_a_few_pages_without_running_timers_are_kept(self):
@@ -1152,7 +1195,7 @@ class DeskTests(unittest.TestCase):
             self.tab(n)
             self.assertEqual(before, d.stage.grab().toImage())
         field = next(f for f in d.cards.body.fields if f.key == '自动领取宝箱奖励')
-        field.control.click()
+        field.control.picked.emit(1)
         self.assertTrue(self.hotel.config[field.key])
         self.assertTrue(d.stage.isHidden())
         clock.settle()

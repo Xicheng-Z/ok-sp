@@ -50,13 +50,20 @@ class HotelTask(CombatTask):
         self.default_config[CFG_RUN_COUNT] = 1
         self.default_config[CFG_FREE] = True
         self.default_config[CFG_PERKS] = True
-        self.config_type[CFG_RUN_COUNT] = {'min': 1, 'max': 99}
+        self.config_type[CFG_RUN_COUNT] = {'min': 0, 'max': 99}
         self.default_config[hotel_special.CFG_CLAIM_REWARD] = False
+        self.config_type[hotel_special.CFG_CLAIM_REWARD] = {
+            'title': '旅馆模式',
+            'choice_labels': {False: '只打每周报酬（不领宝箱）', True: '刷宝箱领奖（花精力）'},
+            'sub_configs': {True: [hotel_special.CFG_REWARD_MULT]},
+        }
         self.default_config[hotel_special.CFG_SINGLE_FALLBACK] = True
         self.default_config[hotel_special.CFG_REWARD_MULT] = hotel_special.REWARD_MULT_SINGLE
         self.config_type[hotel_special.CFG_REWARD_MULT] = {
             'type': 'drop_down',
             'options': list(hotel_special.REWARD_MULT_OPTIONS),
+            'choice_labels': {name: f'{name.removesuffix("领取")} {BUTTONS[name][0]} 精力'
+                              for name in hotel_special.REWARD_MULT_OPTIONS},
         }
         self.default_config[hotel_special.CFG_FOUR_FLOOR] = False
         self.default_config[hotel_strategy.CFG_SMART_CARDS] = True
@@ -72,10 +79,9 @@ class HotelTask(CombatTask):
             hotel_roster.CFG_LINEUP, hotel_roster.CFG_AUTO_REGISTER, hotel_policy.TRACK, hotel_policy.WISHLIST)
             if key in descriptions}
         task_settings.arrange(
-            self, [hotel_difficulty.LEVEL, hotel_difficulty.MODE, hotel_roster.CFG_AUTO_ROSTER,
-                   hotel_roster.CFG_LEAD, hotel_policy.MODE],
-            [CFG_RUN_COUNT, CFG_PERKS, CFG_FREE, hotel_special.CFG_CLAIM_REWARD, hotel_special.CFG_REWARD_MULT,
-             hotel_special.CFG_SINGLE_FALLBACK, hotel_special.CFG_FOUR_FLOOR,
+            self, [hotel_special.CFG_CLAIM_REWARD, CFG_RUN_COUNT, hotel_difficulty.LEVEL, hotel_difficulty.MODE,
+                   hotel_roster.CFG_AUTO_ROSTER, hotel_roster.CFG_LEAD, hotel_policy.MODE],
+            [CFG_PERKS, CFG_FREE, hotel_special.CFG_SINGLE_FALLBACK, hotel_special.CFG_FOUR_FLOOR,
              hotel_roster.CFG_LINEUP, '配队推荐',
              hotel_roster.CFG_AUTO_REGISTER, hotel_strategy.CFG_SMART_CARDS, hotel_strategy.CFG_AUTO_REFRESH, hotel_policy.TRACK,
              hotel_policy.WISHLIST, hotel_support.AUTO, hotel_support.ORDER, TIMEOUT],
@@ -84,11 +90,11 @@ class HotelTask(CombatTask):
                 hotel_roster.CFG_AUTO_ROSTER: '按主 C 自动配队，跟随队伍时保留已有队伍。',
                 hotel_policy.MODE: '伤害先输出与联动，平衡成型后补辅助保命，保守优先防御保命。',
                 CFG_PERKS: '打完攒的会员印章自动加点，不花别的货币',
-                CFG_FREE: '退房后领每周报酬和积分兑换；不开宝箱时满额停刷，有红点先领一次。',
-                CFG_RUN_COUNT: '连续刷取次数（1~99），1 只刷一轮；中途停机则终止。',
-                hotel_special.CFG_CLAIM_REWARD: '开启后按领奖倍率领取 5/12、12/12 宝箱（消耗精力）。',
+                CFG_FREE: '退房后领每周报酬和积分兑换；不领宝箱时满额停刷，有红点先领一次。',
+                CFG_RUN_COUNT: '设为 0 时，不领宝箱刷一轮，领宝箱刷到精力用完。设为 1 只刷一轮。',
+                hotel_special.CFG_CLAIM_REWARD: '打每周积分不领宝箱。刷宝箱时每箱消耗精力。',
                 hotel_special.CFG_SINGLE_FALLBACK: '默认开启。精力只够单倍（60～119）时改领单倍，关掉则不领。',
-                hotel_special.CFG_REWARD_MULT: '自动领奖倍率：单倍 60 精力，双倍 120 精力。',
+                hotel_special.CFG_REWARD_MULT: '每个宝箱消耗的精力。',
                 hotel_special.CFG_FOUR_FLOOR: '开启后在第四层精英房（5/12）自动结束本局。',
                 hotel_roster.CFG_LINEUP: '按 1~4 号位填写角色名，留空则自动选人。',
                 hotel_roster.CFG_AUTO_REGISTER: '关闭后选完人停在「选择角色」页。',
@@ -133,7 +139,7 @@ class HotelTask(CombatTask):
                 hotel_policy.WISHLIST: (
                     '支持礼宾卡和催化剂名，逗号分隔；忽略中间点/括号噪音并兼容旧别名，命中时直接优先于三档评分。'
                 ),
-                CFG_RUN_COUNT: '打赢、按设置处理完宝箱并确认退出后才算一轮。不开宝箱时，确认每周报酬已满就不再开新局。',
+                CFG_RUN_COUNT: '设为 0 时，不领宝箱只刷 1 轮，领宝箱则刷到精力或共享额度不够下一箱。最多 99 轮；不领宝箱时确认每周报酬已满不再开新局。',
                 hotel_special.CFG_CLAIM_REWARD: '开启后在 5/12 与 12/12 自动靠近紫色宝箱「住宿激励」按 F 并按「领奖倍率」领取（消耗精力）；关闭时 5/12 仅借紫箱定位后跳过、12/12 直接找退房离店门。',
                 hotel_special.CFG_REWARD_MULT: '开启自动领取宝箱奖励时生效：单倍领取消耗 60 精力，双倍领取消耗 120 精力。',
                 hotel_special.CFG_SINGLE_FALLBACK: (
@@ -181,32 +187,44 @@ class HotelTask(CombatTask):
         if (multiple == double and self.config.get(hotel_special.CFG_SINGLE_FALLBACK) is True
                 and left is not None and BUTTONS[single][0] <= left < BUTTONS[double][0]):
             multiple = single
-        return shared.exhausted(BUTTONS[multiple][0]) if shared is not None and multiple in BUTTONS else ''
+        return shared.cannot_start(BUTTONS[multiple][0]) if shared is not None and multiple in BUTTONS else ''
 
     def run_flow(self, native, lease, journal):
-        total = max(1, min(99, int(self.config.get(CFG_RUN_COUNT, 1) or 1)))
+        runs = self.config.get(CFG_RUN_COUNT, 1)
+        # 只有领宝箱时 0 才表示刷到精力用完。不领宝箱时按 1 轮执行，保留原值供切回使用。
+        until_empty = self.will_claim and type(runs) is int and runs == 0
+        total = 99 if until_empty else max(1, min(99, int(runs or 1)))
+        multiple = self.config.get(hotel_special.CFG_REWARD_MULT, hotel_special.REWARD_MULT_SINGLE)
         timeout = int(self.config['总超时（秒）'])
         last_result = ''
         completed = missed = misses = 0     # misses：连着几轮一个宝箱都没领、还有没认清的
         perks_failed = False
         try:
             for idx in range(1, total + 1):
-                if idx > 1 and (why := self.shared_short()):
-                    return f'已完成 {completed}/{total} 轮旅馆（末轮：{last_result}）；{why}，不再开下一轮。'
+                if until_empty and (not self.will_claim or self.config.get(CFG_RUN_COUNT) != 0
+                                    or self.config.get(hotel_special.CFG_REWARD_MULT, hotel_special.REWARD_MULT_SINGLE) != multiple):
+                    return '领奖设置已变化，未领取住宿激励'
+                if (idx > 1 or until_empty) and (why := self.shared_short()):
+                    if idx == 1:
+                        return f'{why}，没有开始'
+                    done = f'{completed}' if until_empty else f'{completed}/{total}'
+                    return f'已完成 {done} 轮旅馆（末轮：{last_result}）；{why}，不再开下一轮。'
                 self._hotel_deadline = monotonic() + timeout
-                self.info_set('旅馆轮次', f'{idx}/{total}')
+                self.info_set('旅馆轮次', str(idx) if until_empty else f'{idx}/{total}')
                 receipt = HotelRound(collect_free=idx == total and self.config.get(CFG_FREE, True) is True,
-                                     between_rounds=idx > 1, perks_failed=perks_failed)
+                                     between_rounds=idx > 1, perks_failed=perks_failed, until_empty=until_empty)
                 last_result = run_hotel(self, native, lease, journal, receipt)
                 if receipt.weekly_full:
                     self.info_set('旅馆轮次', f'{completed}/{total}')
                     return f'已完成 {completed}/{total} 轮旅馆，{last_result}'
                 perks_failed = receipt.perks_failed
-                if not receipt.complete:  # 没打赢、没按设置领完或没确认退出，都停在本局，不开下一轮
-                    return last_result if total == 1 else f'第 {idx}/{total} 轮中止：{last_result}'
+                if receipt.short or not receipt.complete:  # 没打赢、没按设置领完或没确认退出，都不开下一轮
+                    return last_result if until_empty or total == 1 else f'第 {idx}/{total} 轮中止：{last_result}'
                 completed += 1
                 missed += len(receipt.unread)
                 misses = misses+1 if receipt.unread and not receipt.claimed else 0
+                if why := receipt.stop_after_checkout:
+                    return f'已完成 {completed} 轮旅馆（末轮：{last_result}）；{why}，不再开下一轮。'
                 if idx < total:
                     if misses == 2:
                         return f'已完成 {completed}/{total} 轮旅馆（末轮：{last_result}）；连着两轮没认清宝箱，不再开下一轮。'

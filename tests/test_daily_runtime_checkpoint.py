@@ -976,7 +976,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
         mail = _ScriptModule('mail', '邮件', '邮件', 30, lambda *_: _ok_result('mail', '邮件'))
         with patch.object(task, 'build_modules', return_value=[mail]):
             task.run()
-        self.assertEqual(calls, [IDLE, HOTEL])
+        self.assertEqual(calls, [HOTEL, IDLE])
         self.assertIn('完成', task.info['任务结果'])
         self.assertFalse(estate.path.exists())
         self.assertIs(estate.current, raw)
@@ -993,7 +993,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
         with patch.object(task, 'build_modules', return_value=[seed_mod]):
             task.run()
         path = self.tmp / 'daily-resume.json'
-        seed_bytes = path.read_bytes()
+        self.assertTrue(path.read_bytes())
 
         task.config['城市地产'] = False
         task.config['咖啡工坊'] = True
@@ -1195,7 +1195,9 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
         from src.overview import Overview
         from src.tasks import DailyUnifiedTask as mod
 
-        journal_factory = lambda: ActionJournal(self.tmp / 'daily-pending.json', self.tmp / 'estate-pending.txt')
+        def journal_factory():
+            return ActionJournal(self.tmp / 'daily-pending.json', self.tmp / 'estate-pending.txt')
+
         cp_path = self.tmp / 'daily-resume.json'
 
         with patch.object(Config, 'config_folder', str(self.tmp)), \
