@@ -11,6 +11,7 @@ from src.daily_flow import consumption_plan as consumption, reward_budget
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.modules import weekly_review, weekly_review_runner
 from src.daily_flow.modules.weekly_review import WeeklyLedger
+from src.daily_flow.window_retry import INTERRUPTIONS
 
 
 DAILY_WEEKLY_TOGGLE_KEY = '自动重案回顾'
@@ -28,10 +29,15 @@ class WeeklyPlanModule:
         self.entries = tuple((dungeon, count) for dungeon, count in entries if count > 0)
         self.ledger = ledger or WeeklyLedger()
         self.title = '重案回顾（每周）'
-        # 按副本保存本轮已核验领奖次数与进度：窗口失焦恢复重进时只补差额，不重复领奖。
+        # 按副本保存本轮已核验领奖次数与身份/周次锚点：窗口失焦恢复重进时先核对同客户端、
+        # 同账号、同周次，确认一致后才沿用本轮进度只补差额；未知或变化立即停止。
         self._claimed: dict[str, int] = {}
         self._run_progress: tuple[str, dict[str, int]] | None = None
         self._available = consumption.WEEKLY_MAX_COUNT
+        self._started = None
+        self._owner = ''
+        self._client = ''
+        self._week_key: str | None = None
 
     def _result(self, status, note, *, home=True, actions=0, verified=0):
         return ModuleResult(self.module_id, status, self.title, self.evidence_level,
@@ -66,15 +72,48 @@ class WeeklyPlanModule:
         plan, problem = self._current_plan(task)
         if plan is None:
             return self._result(ModuleStatus.NOT_AUTHORIZED, problem)
-        started = weekly_review.local_now()
+        if self._started is None:
+            self._started = weekly_review.local_now()
+        started = self._started
         # 分关次数要等绑定客户端、账号和详情页都核对后才能抵扣。
         task._weekly_owner = ''
         self.ledger.owner = ''
+        completed_total = sum(self._claimed.values())
+        if completed_total:
+            # 恢复重进：在跳过任何副本或继续执行前，必须核对原轮次的客户端、账号与周次。
+            if not self._owner or not self._client:
+                return self._result(
+                    ModuleStatus.PARTIAL,
+                    '周本恢复前未绑定原轮次客户端或账号，已停止（未沿用旧进度）。',
+                )
+            current_week = weekly_review.week_key(weekly_review.local_now(), server=self._client)
+            if self._week_key is None or current_week is None or current_week != self._week_key:
+                return self._result(
+                    ModuleStatus.PARTIAL,
+                    '周本恢复前周次未知或已跨周，已停止（未沿用上一轮进度）。',
+                )
+            try:
+                current_owner = weekly_review_runner.current_weekly_owner(task, lease, gateway, self.ledger)
+            except RuntimeError as error:
+                if INTERRUPTIONS.resumable():
+                    return self._result(ModuleStatus.FAILED, str(error), home=False)
+                return self._result(
+                    ModuleStatus.PARTIAL,
+                    f'周本恢复前核对客户端/账号失败（{error}），已停止（未沿用旧进度）。',
+                    home=False,
+                )
+            current_client = current_owner.partition(':')[0] if ':' in current_owner else ''
+            if not current_owner or current_client != self._client or current_owner != self._owner:
+                return self._result(
+                    ModuleStatus.PARTIAL,
+                    '周本恢复前检测到客户端/账号未知或已变化，已停止（未沿用旧进度）。',
+                )
+            self.ledger.owner = current_owner
+            task._weekly_owner = current_owner
         run_progress = self._run_progress
         available = self._available
         remaining = self.entries
         actions = verified = 0
-        completed_total = sum(self._claimed.values())
         notes = []
         budget_note = None
         for entry_index, (dungeon, count) in enumerate(remaining):
@@ -128,6 +167,14 @@ class WeeklyPlanModule:
                 self._claimed[dungeon] = self._claimed.get(dungeon, 0) + 1
                 completed_total = sum(self._claimed.values())
                 run_progress = self._run_progress = single.run_progress
+                if not self._owner:
+                    bound = ((run_progress[0] if run_progress else '')
+                             or self.ledger.owner
+                             or getattr(task, '_weekly_owner', ''))
+                    if bound and ':' in bound:
+                        self._owner = bound
+                        self._client = bound.partition(':')[0]
+                        self._week_key = weekly_review.week_key(started, server=self._client)
                 if single.remaining_after is not None:
                     available = self._available = min(available, completed_total + single.remaining_after)
                 notes.append(f'第 {completed_total} 场 · {dungeon}：{result.note}')

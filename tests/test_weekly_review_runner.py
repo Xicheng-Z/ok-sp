@@ -2373,6 +2373,45 @@ class WeeklySharedBudgetTests(_FakeGameCase):
         self.assertIsNone(self.shared.pending)
         self.assertFalse(self.journal.has_pending())
 
+    def test_detail_budget_shortfall_followed_by_unknown_or_reconnect_does_not_enter(self):
+        """A6 边界：首次读到余额不足预留后，后续帧读不到余额或恢复代次变化时绝不错误推进进本。"""
+        for mode in ('unknown', 'reconnect'):
+            with self.subTest(mode=mode):
+                self.game.state = 'world'
+                self.game.energy = 80
+                self.native.calls.clear()
+                self._set_budget(120, reserve=30)
+                original_read = self._read
+                energy_reads = [0]
+                epoch = [0]
+
+                def flaky_read(task, frame, region):
+                    if frame.state == 'detail' and tuple(region) == runner.DETAIL_ENERGY_REGION:
+                        energy_reads[0] += 1
+                        if energy_reads[0] == 1:
+                            return [SimpleNamespace(text='80/240', x=.90, y=.055)]
+                        if mode == 'unknown':
+                            return []
+                        epoch[0] += 1
+                        return [SimpleNamespace(text='80/240', x=.90, y=.055)]
+                    return original_read(task, frame, region)
+
+                battle = self._battle()
+                with patch.object(runner, '_read', side_effect=flaky_read), \
+                        patch.object(runner, 'recoveries', side_effect=lambda: epoch[0]), \
+                        patch.object(runner.combat, 'run_combat', battle):
+                    with acquire_window_lease() as lease:
+                        result = self.module.run(self.task, lease, self.gateway)
+
+                self.assertIs(result.status, ModuleStatus.FAILED)
+                self.assertIs(result.returned_home, True)
+                self.assertIn('复核详情页精力余额未确认', result.note)
+                battle.assert_not_called()
+                self.assertNotIn('weekly_enter', [c[1] for c in self.native.calls if c[0] == 'click'])
+                self.assertEqual(self.shared.spent, 0)
+                self.assertIsNone(self.shared.pending)
+                self.assertFalse(self.journal.has_pending())
+
 
 
     def test_panel_records_the_real_cap_and_confirms_overflow_energy(self):

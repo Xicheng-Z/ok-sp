@@ -475,6 +475,48 @@ def _weekly_owner(task, native, capture, ledger) -> str:
     return f'{client}:{mark}' if mark else ''
 
 
+def current_weekly_owner(task, lease, gateway, ledger) -> str:
+    """只读复核当前绑定客户端与两帧一致的 UID，返回 'client:mark'，无法确认时返回 ''。"""
+    interaction = getattr(getattr(task, 'executor', None), 'interaction', None)
+    foreground = getattr(interaction, 'foreground_input', None)
+    if not callable(foreground):
+        return ''
+    lease.assert_valid()
+    gateway.journal.assert_clear()
+    if gateway.expired():
+        raise RuntimeError('本轮总超时已到，未核对周本账号')
+    native = foreground()
+    gate = FrameGate()
+    deadline = monotonic() + RECHECK_SECONDS
+    try:
+        def guard():
+            lease.assert_valid()
+            check_task_runtime(task)
+            check_key_runtime(task)
+            gateway.journal.assert_clear()
+            native.check()
+            if monotonic() >= deadline or gateway.expired():
+                raise RuntimeError('核对周本账号超时')
+            if (not supported_size(native.size)
+                    or task.executor.method.hwnd_window is not native.hwnd_window
+                    or native.hwnd_window.hwnd != native.target):
+                raise RuntimeError('核对周本账号期间窗口或客户区变化')
+
+        def capture():
+            guard()
+            frame = read_frame(gate, task, native, guard)
+            if frame.shape[:2] != (1080, 1920):
+                raise RuntimeError('周本流程只验证了 1920x1080 客户区')
+            guard()
+            return frame
+
+        return _weekly_owner(task, native, capture, ledger)
+    finally:
+        monitors = getattr(getattr(native, 'hwnd_window', None), 'visible_monitors', None)
+        if monitors is not None and native in monitors:
+            monitors.remove(native)
+
+
 class WeeklyReviewModule:
     """在 DailyTraining 之前检查并进入一次周本；失败/未确认时由编排器硬停。
 
@@ -1727,24 +1769,33 @@ class WeeklyReviewModule:
             # ---- 5c. 共享精力预算开启时，入场前复读详情页余额并检查预留，避免白打一场 ----
             shared = reward_budget.shared_resource(task, 'energy')
             if shared is not None:
-                def detail_budget_stop():
+                def detail_budget_state():
+                    before = recoveries()
                     frame = capture()
+                    if before != recoveries() or gate.resumed:
+                        return None
                     if read_weekly_view(task, frame) != view:
                         return None
                     energy = _claim_detail_energy(task, frame)
                     if energy is None:
-                        return ''
-                    return shared.exhausted(CLAIM_COST, balance=energy.amount)
+                        return None
+                    reason = shared.exhausted(CLAIM_COST, balance=energy.amount)
+                    return ('stop', reason) if reason else ('ok', '')
 
-                if detail_budget_stop():
-                    confirmed_stop = _wait_for(
+                first_state = detail_budget_state()
+                if first_state is not None and first_state[0] == 'stop':
+                    # 首次读到余额不足预留时，必须由同一恢复代次连续两帧明确复核：
+                    # 仍不足则正常跳过；明确充足才放行；未知或重连代次变化绝不错误推进。
+                    confirmed = _wait_for(
                         task,
-                        detail_budget_stop,
-                        lambda reason: bool(reason),
-                        limit=4,
+                        detail_budget_state,
+                        lambda item: item is not None,
+                        limit=6,
                     )
-                    if confirmed_stop:
-                        note = f'共享精力预算不允许领奖（{confirmed_stop}），未进入战斗，'
+                    if confirmed is None:
+                        return give_up('入场前复核详情页精力余额未确认（画面读数缺失或连接恢复），未进入战斗，已停止。')
+                    if confirmed[0] == 'stop':
+                        note = f'共享精力预算不允许领奖（{confirmed[1]}），未进入战斗，'
                         if not escape_to_world():
                             return self._not_back(ModuleStatus.NOT_RETURNED, note + '未确认回到大世界。')
                         return self._result(ModuleStatus.SKIPPED_NO_WORK, note + '已回到大世界。', home=True)

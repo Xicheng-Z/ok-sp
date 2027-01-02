@@ -255,7 +255,9 @@ class WeeklyPlanModuleTests(unittest.TestCase):
         self.assertEqual(len(FakeSingle.calls), 1)
 
     def test_resume_after_focus_loss_on_second_battle_only_runs_remaining_quota(self):
-        """A1：设 2 场时第 2 场首帧失焦，窗口恢复重进只补差额 1 场，不重复领 3 次。"""
+        """A1：设 2 场时第 2 场首帧失焦，同客户端/同账号/同周次恢复重进只补差额 1 场。"""
+        from datetime import datetime, timedelta, timezone
+        from unittest.mock import patch
         from src.daily_flow.actions import ActionGateway, WindowLeaseManager
         from src.daily_flow.journal import ActionJournal
         from src.daily_flow.orchestrator import DailyOrchestrator
@@ -264,6 +266,8 @@ class WeeklyPlanModuleTests(unittest.TestCase):
         self.task.config = {**config(2, 0), '自动执行授权': True, '重案回顾（每周）': True}
         self.task.wait_window_ready = lambda lease, gateway: True
         observed_progress = []
+        cn_tz = timezone(timedelta(hours=8))
+        now = datetime(2027, 1, 2, 12, 0, tzinfo=cn_tz)
 
         class ProgressFakeSingle(FakeSingle):
             def run(self, task, lease, gateway, *, keep_menu=False):
@@ -297,10 +301,13 @@ class WeeklyPlanModuleTests(unittest.TestCase):
         journal = ActionJournal(self.ledger.path.with_name('pending.json'))
         gateway = ActionGateway(self.task, journal)
         try:
-            report = DailyOrchestrator(
-                self.task, [module], gateway,
-                config=self.task.config, lease_manager=WindowLeaseManager(),
-            ).run()
+            with patch.dict(weekly_review.SERVER_RESETS, {'cn': (cn_tz, 5)}, clear=False), \
+                    patch.object(weekly_review, 'local_now', return_value=now), \
+                    patch.object(wpr.weekly_review_runner, 'current_weekly_owner', return_value='cn:owner'):
+                report = DailyOrchestrator(
+                    self.task, [module], gateway,
+                    config=self.task.config, lease_manager=WindowLeaseManager(),
+                ).run()
         finally:
             INTERRUPTIONS.clear()
 
@@ -310,7 +317,9 @@ class WeeklyPlanModuleTests(unittest.TestCase):
         self.assertEqual(observed_progress, [None, ('cn:owner', {D0: 1}), ('cn:owner', {D0: 1})])
 
     def test_resume_after_focus_loss_skips_already_completed_first_dungeon(self):
-        """A1：多副本计划中首副本已领满，次副本首帧失焦恢复后跳过首副本，只补次副本。"""
+        """A1：多副本计划中首副本已领满，次副本首帧失焦恢复后核对身份与周次一致才跳过首副本。"""
+        from datetime import datetime, timedelta, timezone
+        from unittest.mock import patch
         from src.daily_flow.actions import ActionGateway, WindowLeaseManager
         from src.daily_flow.journal import ActionJournal
         from src.daily_flow.orchestrator import DailyOrchestrator
@@ -318,6 +327,15 @@ class WeeklyPlanModuleTests(unittest.TestCase):
 
         self.task.config = {**config(1, 1), '自动执行授权': True, '重案回顾（每周）': True}
         self.task.wait_window_ready = lambda lease, gateway: True
+        cn_tz = timezone(timedelta(hours=8))
+        now = datetime(2027, 1, 2, 12, 0, tzinfo=cn_tz)
+
+        class OwnerFakeSingle(FakeSingle):
+            def run(self, task, lease, gateway, *, keep_menu=False):
+                self.run_progress = ('cn:owner', {D0: 1})
+                return super().run(task, lease, gateway, keep_menu=keep_menu)
+
+        wpr.weekly_review_runner.WeeklyReviewModule = OwnerFakeSingle
 
         def second_unfocused(_task):
             INTERRUPTIONS.blocked = '窗口失焦'
@@ -328,16 +346,90 @@ class WeeklyPlanModuleTests(unittest.TestCase):
         journal = ActionJournal(self.ledger.path.with_name('pending.json'))
         gateway = ActionGateway(self.task, journal)
         try:
-            report = DailyOrchestrator(
-                self.task, [module], gateway,
-                config=self.task.config, lease_manager=WindowLeaseManager(),
-            ).run()
+            with patch.dict(weekly_review.SERVER_RESETS, {'cn': (cn_tz, 5)}, clear=False), \
+                    patch.object(weekly_review, 'local_now', return_value=now), \
+                    patch.object(wpr.weekly_review_runner, 'current_weekly_owner', return_value='cn:owner'):
+                report = DailyOrchestrator(
+                    self.task, [module], gateway,
+                    config=self.task.config, lease_manager=WindowLeaseManager(),
+                ).run()
         finally:
             INTERRUPTIONS.clear()
 
         self.assertEqual(report.overall_status, 'completed')
         self.assertEqual([call[1] for call in FakeSingle.calls], [D0, D1, D1])
         self.assertEqual((report.action_count, report.verified_count), (2, 2))
+
+    def test_resume_stops_when_account_client_or_week_changes_or_unknown(self):
+        """恢复前若客户端/账号变化或未知、跨周、或服务器刷新周次未知，立即停止不沿用旧进度。"""
+        from datetime import datetime, timedelta, timezone
+        from unittest.mock import patch
+        from src.daily_flow.actions import ActionGateway, WindowLeaseManager
+        from src.daily_flow.journal import ActionJournal
+        from src.daily_flow.orchestrator import DailyOrchestrator
+        from src.daily_flow.window_retry import INTERRUPTIONS
+
+        cn_tz = timezone(timedelta(hours=8))
+        sunday = datetime(2027, 1, 3, 23, 50, tzinfo=cn_tz)
+        monday_after_reset = datetime(2027, 1, 4, 5, 10, tzinfo=cn_tz)
+
+        class BoundSingle(FakeSingle):
+            def run(self, task, lease, gateway, *, keep_menu=False):
+                self.run_progress = ('cn:owner_a', {D0: 1})
+                return super().run(task, lease, gateway, keep_menu=keep_menu)
+
+        cases = (
+            ('cross_account', {'cn': (cn_tz, 5)}, [sunday, sunday, sunday], 'cn:owner_b', '客户端/账号'),
+            ('cross_client', {'cn': (cn_tz, 5)}, [sunday, sunday, sunday], 'global:owner_a', '客户端/账号'),
+            ('unknown_owner', {'cn': (cn_tz, 5)}, [sunday, sunday, sunday], '', '客户端/账号'),
+            ('cross_week', {'cn': (cn_tz, 5)}, [sunday, sunday, monday_after_reset], 'cn:owner_a', '跨周'),
+            ('unknown_week_rule', {}, [sunday, sunday, sunday], 'cn:owner_a', '周次未知'),
+        )
+        for label, resets, times, resumed_owner, expected_note in cases:
+            with self.subTest(case=label):
+                FakeSingle.calls = []
+                wpr.weekly_review_runner.WeeklyReviewModule = BoundSingle
+                self.task.config = {**config(1, 1), '自动执行授权': True, '重案回顾（每周）': True}
+                self.task.wait_window_ready = lambda lease, gateway: True
+
+                def second_unfocused(_task):
+                    INTERRUPTIONS.blocked = '窗口失焦'
+                    return result(ModuleStatus.FAILED, actions=0, verified=0, home=False, note='窗口失焦')
+
+                FakeSingle.script = [
+                    result(ModuleStatus.COMPLETED),
+                    second_unfocused,
+                    lambda _: self.fail(f'{label} 恢复前应已停止，不应继续执行'),
+                ]
+                clock = iter(times)
+                last_t = [times[-1]]
+
+                def fake_now():
+                    try:
+                        last_t[0] = next(clock)
+                    except StopIteration:
+                        pass
+                    return last_t[0]
+
+                module = wpr.WeeklyPlanModule(((D0, 1), (D1, 1)), ledger=self.ledger)
+                journal = ActionJournal(self.ledger.path.with_name(f'pending-{label}.json'))
+                gateway = ActionGateway(self.task, journal)
+                try:
+                    with patch.dict(weekly_review.SERVER_RESETS, resets, clear=True), \
+                            patch.object(weekly_review, 'local_now', side_effect=fake_now), \
+                            patch.object(wpr.weekly_review_runner, 'current_weekly_owner',
+                                         return_value=resumed_owner):
+                        report = DailyOrchestrator(
+                            self.task, [module], gateway,
+                            config=self.task.config, lease_manager=WindowLeaseManager(),
+                        ).run()
+                finally:
+                    INTERRUPTIONS.clear()
+
+                self.assertEqual(report.overall_status, 'partial')
+                self.assertEqual([call[1] for call in FakeSingle.calls], [D0, D1])
+                self.assertEqual((report.action_count, report.verified_count), (1, 1))
+                self.assertIn(expected_note, report.modules[0].note)
 
 
 if __name__ == '__main__':
