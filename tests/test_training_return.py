@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 
 from src.daily_flow.actions import ActionGateway, acquire_window_lease
 from src.daily_flow.contracts import ModuleStatus
+from src.daily_flow.failure import note_cause
 from src.daily_flow.journal import NoPendingJournal
 
 try:
@@ -51,7 +52,7 @@ class ReturnTests(TestCase):
         from pathlib import Path
         path = next((Path(__file__).resolve().parents[1]/'assets/templates').glob('sp_auto_todo_training_*.png'))
         title = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
-        features = NS(feature_exists=lambda name: True, feature_dict={'sp_auto_todo_training': NS(mat=title)})
+        features = NS(get_feature_by_name=lambda frame, name: NS(mat=title) if name == 'sp_auto_todo_training' else None)
         frame = np.zeros((1080, 1920, 3), np.uint8)
         frame[225:255, 540:600] = 200
         frame[38:95, 47:108] = title[:, :61]
@@ -79,13 +80,44 @@ class ReturnTests(TestCase):
         self.assertEqual(result.status, ModuleStatus.SKIPPED_NO_WORK)
         self.assertTrue(result.returned_home)
 
+    def test_list_menu_and_world_have_separate_confirmation_time(self):
+        now = 0.
+        def replay():
+            nonlocal now
+            for page in ['list'] * 3 + ['menu'] * 3 + ['world'] * 2:
+                now += 1.2
+                yield page, None
+        with patch.object(training_return, 'monotonic', lambda: now):
+            result = self.run_daily(replay(), False)
+        self.assertEqual(self.inputs, ['esc', 'esc'])
+        self.assertTrue(result.returned_home)
+        self.assertEqual(result.status, ModuleStatus.SKIPPED_NO_WORK)
+
+    def test_stuck_menu_reports_last_confirmed_page(self):
+        result = self.run_daily([('menu', None)] * 50, False)
+        self.assertEqual(self.inputs, ['esc'])
+        self.assertEqual(result.status, ModuleStatus.NOT_RETURNED)
+        self.assertIn('主菜单', note_cause(result.note).reason)
+
     def test_no_blind_escape_or_repeated_map_input(self):
         for states, expected in (([None]*48, []), ([('map', None)]*53, ['esc']),
-                                 ([('map', None)]*2+[None], [])):
+                                 ([('map', None)]*2+[None]*60, [])):
             self.inputs.clear()
             result = self.run_daily(states)
             self.assertEqual(result.status, ModuleStatus.NOT_RETURNED)
             self.assertEqual(self.inputs, expected)
+            if states[0] and not expected:
+                self.assertIn('最后确认：地图', note_cause(result.note).reason)
+
+    def test_one_bad_frame_or_small_shift_before_the_key_is_read_again(self):
+        menu = [('menu', None)]*2
+        result = self.run_daily([('map', None)]*2+[None]+[('map', None)]*3+menu)
+        self.assertEqual(self.inputs, ['esc'])
+        self.assertTrue(result.returned_menu)
+        self.inputs.clear()
+        result = self.run_daily([('pin', (789, 642)), ('pin', (790, 642)), ('pin', (788, 641))]+menu)
+        self.assertEqual(self.inputs, [('training_cancel', (788, 641))])
+        self.assertTrue(result.returned_menu)
 
     def test_stop_on_stale_frame_focus_or_window_loss(self):
         for problem in ('stale', 'window', 'focus'):

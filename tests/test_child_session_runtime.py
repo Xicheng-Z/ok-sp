@@ -14,7 +14,130 @@ from src import child_session_runtime as rt
 from tests.child_agent_fakes import FakeAgentClient, WireClient
 
 
+@unittest.skipUnless(importlib.util.find_spec("ok"), "需要 ok-script")
 class TrainingTurnTests(unittest.TestCase):
+    def test_sizing_during_aim_watch_keeps_first_stop_across_focus_changes(self):
+        from src import child_session_agent as agent
+        player = SimpleNamespace(touched=False)
+        owner = SimpleNamespace(_ok_aim_player=player)
+        result = dict(exists=True, foreground=False, down=[])
+        agent._latch_if_unsafe(owner, result, sizing=True)
+        self.assertTrue(result['aim_watched'])
+        self.assertFalse(result['safety_stop'])
+        player.touched = True
+        agent._latch_if_unsafe(owner, result, sizing=True)
+        self.assertTrue(result['safety_stop'])
+        self.assertEqual(result['stop_reason'], 'manual')
+        player.touched = False
+        result.update(foreground=True, down=[agent.F10_VK])
+        agent._latch_if_unsafe(owner, result)
+        self.assertEqual(result['stop_reason'], 'manual')
+        result.update(down=[])
+        agent._latch_if_unsafe(owner, result)
+        self.assertTrue(result['safety_stop'])
+
+    def test_agent_latches_real_motion_only_while_watching(self):
+        from src import child_session_agent as agent
+        player = Mock(touched=False)
+        player.listener.is_alive.return_value = False
+        context = Mock()
+        context.__enter__ = Mock(return_value=player)
+        player.__exit__ = Mock()
+        owner = SimpleNamespace()
+        with patch('src.daily_flow.player_input.PlayerInput', return_value=context):
+            agent._aim_watch(owner, True)
+            result = dict(exists=True, foreground=True)
+            agent._latch_if_unsafe(owner, result)
+            self.assertFalse(result['safety_stop'])
+            player.touched = True
+            agent._latch_if_unsafe(owner, result)
+            self.assertTrue(result['safety_stop'])
+            self.assertTrue(agent._manual_pressed(owner))
+            agent._aim_watch(owner, False)
+            player.__exit__.assert_called_once()
+            self.assertFalse(agent._aim_taken(owner))
+
+    def test_takeover_during_shutdown_is_latched_before_reenable(self):
+        from src import child_session_agent as agent
+        player = Mock(touched=False)
+        player.__exit__ = Mock()
+        player.listener.join.side_effect = lambda _: setattr(player, 'touched', True)
+        player.listener.is_alive.return_value = False
+        owner = SimpleNamespace(_ok_aim_player=player)
+        self.assertTrue(agent._aim_watch(owner, False)['safety_stop'])
+        self.assertIsNone(owner._ok_aim_player)
+        self.assertTrue(owner._ok_stop_latch)
+
+    def test_listener_timeout_never_installs_a_second_listener(self):
+        from src import child_session_agent as agent
+        player = Mock()
+        player.__exit__ = Mock()
+        player.listener.is_alive.return_value = True
+        owner = SimpleNamespace(_ok_aim_player=player)
+        with self.assertRaises(TimeoutError):
+            agent._aim_watch(owner, False)
+        self.assertTrue(agent._aim_watch(owner, True)['safety_stop'])
+        self.assertIs(owner._ok_aim_player, player)
+
+    def test_watch_agent_error_is_specific_and_final_takeover_stops(self):
+        from ok.child_session.protocol import AgentError
+        adapter, client, _ = make_adapter()
+        driver = adapter.foreground_input()
+        def sweep():
+            driver.training_aim_sweep('right', lambda: None, lambda: None, max_seconds=1.)
+        with patch.object(client, 'call', side_effect=AgentError('unknown command ok_aim_watch')):
+            with self.assertRaisesRegex(RuntimeError, '旧版本'):
+                sweep()
+        with patch.object(client, 'call', side_effect=AgentError('connection failed')):
+            with self.assertRaises(AgentError):
+                sweep()
+        with (patch.object(driver, '_watched_aim', return_value=None),
+              patch.object(client, 'try_call', return_value=dict(aim_watched=False, safety_stop=True))):
+            with self.assertRaisesRegex(RuntimeError, rt.MANUAL_INPUT):
+                sweep()
+
+    def test_stop_during_probe_suppresses_move_and_acceleration_uses_real_cursor(self):
+        for stop in (True, False):
+            adapter, client, _ = make_adapter()
+            with self.subTest(stop=stop), patch.object(rt, '_f10_pressed', return_value=False):
+                driver = adapter.foreground_input()
+                def cycle(*, stop_event, send_step, **kwargs):
+                    probe = driver._probe
+                    def sample(*args):
+                        reply = probe(*args)
+                        if stop:
+                            stop_event.set()
+                        elif 'move_relative' in client.names() and not args:
+                            reply['cursor_client'] = [driver.size[0] - 1, 300]
+                        return reply
+                    with patch.object(driver, '_probe', side_effect=sample):
+                        send_step(1)
+                with patch.object(rt, 'training_aim_cycle', side_effect=cycle):
+                    driver.training_aim_sweep('right', lambda: None, lambda: None, max_seconds=1.)
+                self.assertEqual(client.names().count('move_relative'), int(not stop))
+                self.assertEqual(client.names().count('move'), 1 if stop else 2)
+                self.assertFalse(client.aim_watched)
+
+
+    def test_training_aim_worker_inherits_task_context(self):
+        from contextvars import ContextVar
+        from threading import current_thread
+        caller = current_thread()
+        marker = ContextVar('aim_task')
+        marker.set('caller')
+        adapter, client, _ = make_adapter()
+
+        def guard():
+            if current_thread() is not caller:
+                self.assertEqual(marker.get(None), 'caller')
+                raise RuntimeError('worker checked')
+
+        with patch.object(rt, '_f10_pressed', return_value=False):
+            driver = adapter.foreground_input()
+            with self.assertRaisesRegex(RuntimeError, 'worker checked'):
+                driver.training_aim_sweep('right', guard, lambda: None, max_seconds=1.)
+        self.assertNotIn('move_relative', client.names())
+
     def test_jump_while_running_releases_space_before_w_even_on_stop(self):
         from src.daily_flow.modules.marker_walk import jump_forward
         for stop in (False, True):
@@ -269,13 +392,14 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         cfg = build_config("test.exe", child_session=child_session_config())
         self.assertEqual(cfg["child_session"], {"resolution": (1920, 1080)})
         self.assertFalse(cfg["windows"]["start_exe"])
-        for bad in ((1280, 720), (1920,), "1920x1080", (1920, 1080, 1)):
+        self.assertEqual(child_session_config((1280, 720)), {'resolution': (1280, 720)})
+        for bad in ((1600, 900), (1920,), "1920x1080", (1920, 1080, 1)):
             with self.assertRaises(ValueError):
                 child_session_config(bad)
         from src.windows import connect_child_session
         full = connect_child_session()
         self.assertIn("child_session", full)
-        self.assertTrue(full["windows"]["start_exe"])
+        self.assertFalse(full["windows"]["start_exe"])
         from src.windows import 地产前台键鼠, 后台PostMessage, 后台WindowPos
         self.assertEqual(full["windows"]["capture_method"], ["WGC"])
         self.assertEqual(full["windows"]["interaction"], [地产前台键鼠, 后台PostMessage, 后台WindowPos])
@@ -354,6 +478,22 @@ class ChildSessionRuntimeTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     driver.click_client("activity_entry", (100, 100), lambda: None)
                 self.assertFalse(any(cmd == "click" for cmd in client.names()))
+
+    def test_claim_press_boundary_is_after_child_probe_but_before_transport(self):
+        from src.daily_flow.reward_result import ClaimClick
+        adapter, client, _ = make_adapter()
+        driver = adapter.foreground_input()
+        attempt = ClaimClick()
+        with patch.object(driver, '_probe', side_effect=RuntimeError('遮挡')):
+            with self.assertRaisesRegex(RuntimeError, '遮挡'):
+                attempt.send(driver, 'training_confirm', (600, 230), lambda: None)
+        self.assertFalse(attempt.possible)
+        self.assertNotIn('click', client.names())
+        with patch.object(driver, '_press_call', side_effect=RuntimeError('回执丢失')) as press:
+            with self.assertRaisesRegex(RuntimeError, '回执丢失'):
+                attempt.send(driver, 'training_confirm', (600, 230), lambda: None)
+        self.assertTrue(attempt.possible)
+        press.assert_called_once()
 
     def test_reward_area_whitelist_and_unknown_action_rejected(self):
         adapter, client, window = make_adapter()
@@ -505,47 +645,43 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.assertNotIn('move', client.names())
         self.assertNotIn('move_relative', client.names())
 
-    def test_estate_lock_written_before_click_and_pending_confirmation(self):
+    def test_estate_marks_before_click_and_requires_confirmation(self):
         adapter, client, window = make_adapter()
         driver = adapter.estate_input()
         btn = SimpleNamespace(name=BONUS, center=lambda: (110, 400))
         with tempfile.TemporaryDirectory() as tmp:
             lock = Path(tmp) / "pending.txt"
-            with patch.object(rt, "LOCK", lock):
+            with patch.object(Path, 'open', side_effect=AssertionError('不应操作文件')):
                 seen = []
                 def click(cmd, kw):
-                    seen.append(lock.exists() and driver.pending == BONUS)
+                    seen.append(driver.pending == BONUS)
                 client.on_click = click
                 driver.send(BONUS, (btn,))
                 self.assertEqual(seen, [True])
-                self.assertTrue(lock.exists())
+                self.assertIsNotNone(driver.pending)
                 self.assertEqual(driver.pending, BONUS)
                 with self.assertRaises(RuntimeError):
                     driver.send(INCOME, (SimpleNamespace(name=INCOME, center=lambda: (330, 110)),))
                 with self.assertRaises(RuntimeError):
                     driver.confirmed(INCOME)
-                self.assertTrue(lock.exists())
+                self.assertEqual(driver.pending, BONUS)
                 driver.confirmed(BONUS)
-                self.assertFalse(lock.exists())
+                self.assertIsNone(driver.pending)
                 self.assertIsNone(driver.pending)
                 client.on_click = None
                 client.fail_cmd = "click"
                 with self.assertRaises(RuntimeError):
                     driver.send(BONUS, (btn,))
-                self.assertTrue(lock.exists())
+                self.assertIsNotNone(driver.pending)
                 self.assertEqual(driver.pending, BONUS)
                 with self.assertRaisesRegex(RuntimeError, "尚未核验|不再发送输入"):
                     driver.send(BONUS, (btn,))
 
-    def test_existing_lock_blocks_driver_creation(self):
+    def test_existing_files_do_not_block_driver_creation(self):
         adapter, client, window = make_adapter()
-        with tempfile.TemporaryDirectory() as tmp:
-            lock = Path(tmp) / "pending.txt"
-            lock.write_text("pending", encoding="utf8")
-            with patch.object(rt, "LOCK", lock):
-                with self.assertRaisesRegex(RuntimeError, "未核实"):
-                    adapter.estate_input()
-        self.assertFalse(any(cmd in ("move", "key_down", "mouse_down", "click") for cmd in client.names()))
+        with patch.object(Path, 'exists', side_effect=AssertionError('不应检查旧文件')):
+            self.assertIsNone(adapter.estate_input().pending)
+        self.assertFalse(any(cmd in ('move', 'key_down', 'mouse_down', 'click') for cmd in client.names()))
 
     def test_send_reward_esc_and_receipt_guard(self):
         adapter, client, window = make_adapter()
@@ -1163,6 +1299,46 @@ class ChildSessionRuntimeTests(unittest.TestCase):
                 else:
                     self.assertEqual(commands, ["launcher_info", "launch", "launcher_info", "launcher_start"])
 
+    def test_enabled_resolution_backup_gates_launcher_and_resize(self):
+        from ok.child_session import host
+        from src import child_game_settings as sizes, child_startup_isolation as iso
+        import threading
+        calls = []
+        for mocker in start_parts(calls):
+            self.enterContext(mocker)
+        controller = SimpleNamespace(start_timeout=5, exit_event=threading.Event(), _cancelled=lambda: False)
+        device = {'device': 'windows'}
+        dm = SimpleNamespace(**APPLIED, get_exe_path=lambda d: 'D:/Game/' + GAME_EXE)
+        client = LauncherClient()
+        def call(cmd, **kwargs):
+            calls.append((cmd, kwargs))
+            if cmd == 'launcher_info':
+                return {'ok': True, 'launcher_found': found, 'startable': True, 'status': '开始游戏'}
+            if cmd == 'launcher_start':
+                return {'ok': True, 'invoked': True}
+            if cmd == 'ok_size_probe':
+                return {'session': 2}
+            raise AssertionError(cmd)
+        client.call = call
+        with (patch('ok.og', SimpleNamespace(device_manager=dm)), patch.object(iso, 'TAKEOVER', True),
+              patch.object(host, '_settings', {'backup_resolution': True}),
+              patch.object(rt, 'find_launcher', return_value='D:/Game/launcher.exe'),
+              patch.object(rt, '_launcher_conflict', return_value=None),
+              patch.object(rt, '_emit_start_error') as error, patch.object(rt, '_apply_game_size') as resize,
+              patch.object(sizes, 'save_before', side_effect=OSError('disk full')) as save,
+              patch.object(sizes, 'mark', side_effect=ValueError('missing'))):
+            for found in (False, True):
+                calls.clear()
+                self.assertFalse(rt.start_game_via_launcher(controller, client, device))
+                self.assertEqual([cmd for cmd, _ in calls], ['launcher_info'])
+                self.assertIn('备份', error.call_args.args[1])
+            save.side_effect = None
+            calls.clear()
+            self.assertFalse(rt.start_game_via_launcher(controller, client, device))
+            self.assertIn('launcher_start', [cmd for cmd, _ in calls])
+            self.assertIn('备份', error.call_args.args[1])
+            resize.assert_not_called()
+
     def test_launcher_start_flow_launches_waits_and_clicks_only_when_startable(self):
         calls = []
         for mocker in start_parts(calls):
@@ -1352,6 +1528,104 @@ class ChildSessionRuntimeTests(unittest.TestCase):
                     self.assertGreaterEqual(seen[0][0], rt.CHILD_START_TIMEOUT)
                 self.assertEqual(controller.start_timeout, 60)
 
+    def test_game_size_and_mute(self):
+        from ok.child_session import host
+        from ok.ui.qt.child_session import child_session_tab as ui
+        self.save_host_hooks()
+        rt.install()
+        tab = SimpleNamespace(settings={}, _update_audio=Mock())
+        cls = ui.ChildSessionTab
+        cls._set_game_mute(tab, True)
+        tab._update_audio.assert_called_once()
+        self.assertFalse(cls._audible(tab))
+        request = Mock(stopped=lambda: False, identity=SimpleNamespace(session=2, agent_pid=42))
+        window = dict(width=1280, height=720, hwnd=5, game_pid=11)
+        request.client.call.return_value = dict(window, session=2, agent_pid=42, visible=True, foreground=True,
+                                                target_matches_spec=True, match_count=1)
+        with patch.object(host, '_settings', tab.settings):
+            for value in ('保持原尺寸', '1280×720', 'invalid'):
+                cls._set_game_size(tab, value)
+                rt._apply_game_size(request)
+            request.send.assert_not_called()
+            cls._set_game_size(tab, '1600×900')
+            rt._apply_game_size(request)
+            request.send.assert_called_once_with('ok_game_size', size='1600×900', expected_window=window)
+            tab.settings['game_fullscreen'] = True
+            rt._apply_game_size(request)
+            request.send.assert_called_with('ok_game_size', fullscreen=True, expected_window=window)
+
+    def test_size_probe_does_not_latch_launcher_focus_but_preserves_stops(self):
+        from src import child_session_agent as agent
+        state = SimpleNamespace(_ok_stop_latch=False)
+        probe = dict(exists=True, foreground=False, down=[])
+        agent._latch_if_unsafe(state, probe, sizing=True)
+        self.assertFalse(probe['safety_stop'])
+        agent._latch_if_unsafe(state, probe)
+        self.assertTrue(probe['safety_stop'])
+        probe['foreground'] = True
+        agent._latch_if_unsafe(state, probe, sizing=True)
+        self.assertTrue(probe['safety_stop'])
+        for vk in (agent.F10_VK, 1, 65):
+            state._ok_stop_latch = False
+            probe['down'] = [vk]
+            agent._latch_if_unsafe(state, probe, sizing=True)
+            self.assertTrue(probe['safety_stop'])
+
+    def test_size_waits_for_stable_child_and_refuses_replacement(self):
+        from ok.child_session import host
+        request = Mock(stopped=lambda: False, identity=SimpleNamespace(session=2, agent_pid=42))
+        window = dict(width=1280, height=720, hwnd=5, game_pid=11)
+        probe = dict(window, session=2, agent_pid=42, visible=True, foreground=False,
+                     target_matches_spec=True, match_count=1)
+        with (patch.object(host, '_settings', {'game_fullscreen': True}),
+              patch.object(rt, 'time', Mock(monotonic=Mock(side_effect=[0,0,.5,.8,1.2,2,2,2.2])))):
+            request.client.call.side_effect = [dict(probe, width=800), probe, probe, probe]
+            rt._apply_game_size(request)
+            request.send.assert_called_once_with('ok_game_size', fullscreen=True, expected_window=window)
+            request.client.call.side_effect = [probe, dict(probe, game_pid=12)]
+            with self.assertRaisesRegex(RuntimeError, '窗口已更换'):
+                rt._apply_game_size(request)
+            self.assertEqual(request.send.call_count, 1)
+
+    def test_agent_resize_checks_identity_and_space(self):
+        from src import child_session_agent as agent
+        window = dict(width=1280, height=720, hwnd=5, game_pid=11)
+        probe = dict(window, exists=True, visible=True, iconic=False, foreground=True, safety_stop=False,
+                     match_count=1, target_matches_spec=True, game_age=10)
+        req = dict(size='1600×900', expected_window=window)
+        with (patch.object(agent, '_agent_probe', return_value=probe),
+              patch.object(agent, '_manual_pressed', return_value=False),
+              patch('win32gui.GetWindowRect', return_value=(0, 0, 1296, 759)),
+              patch('win32gui.GetWindowPlacement', return_value=(0, 1)),
+              patch('win32process.GetWindowThreadProcessId', return_value=(1, 11)),
+              patch('win32gui.GetClientRect', return_value=(0, 0, 1600, 900)),
+              patch('win32api.GetSystemMetrics', side_effect=lambda i: (1920, 1080)[i]),
+              patch('ok.util.win32_window.resize_window') as resize):
+            for changes in (dict(game_pid=12), dict(safety_stop=True), dict(match_count=2), dict(iconic=True)):
+                with patch.dict(probe, changes):
+                    self.assertFalse(agent._resize_game(Mock(), req)['ok'])
+            self.assertFalse(agent._resize_game(Mock(), dict(req, size='1920×1080'))['ok'])
+            resize.assert_not_called()
+            self.assertTrue(agent._resize_game(Mock(), req)['ok'])
+            resize.assert_called_once_with(5, 1616, 939)
+            import win32con
+            flags = win32con.SWP_FRAMECHANGED | win32con.SWP_NOACTIVATE | win32con.SWP_NOZORDER
+            with (patch('win32gui.GetWindowLong', side_effect=[win32con.WS_CAPTION, 0, 0]),
+                  patch('win32gui.SetWindowLong') as style,
+                  patch('win32gui.SetWindowPos') as move,
+                  patch('win32gui.ClientToScreen', return_value=(0, 0)),
+                  patch('win32gui.GetClientRect', return_value=(0, 0, 1600, 900)) as client):
+                full = dict(fullscreen=True, expected_window=window)
+                probe['foreground'] = False
+                self.assertFalse(agent._resize_game(Mock(), full)['ok'])
+                style.assert_called_with(5, win32con.GWL_STYLE, win32con.WS_CAPTION)
+                move.assert_called_with(5, 0, 0, 0, 1296, 759, flags)
+                client.return_value = (0, 0, 1920, 1080)
+                self.assertTrue(agent._resize_game(Mock(), full)['ok'])
+                move.assert_called_with(5, 0, 0, 0, 1920, 1080, flags)
+            probe.update(game_age=900, foreground=False)
+            self.assertFalse(agent._resize_game(Mock(), full)['ok'])
+
     def test_auto_start_game_choice_survives_framework_config_cleanup(self):
         import json
         from ok.child_session import host
@@ -1360,7 +1634,12 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         host._settings = None
         rt.install()
         cases = (({'auto_start_game': False, 'elevate': False}, False), ({'auto_start_game': True}, True),
-                 ({'elevate': False}, True), ({'auto_start_game': 'false'}, True), (['bad'], True), (None, True))
+                 ({'elevate': False}, True), ({'auto_start_game': 'false'}, True), (['bad'], True), (None, True),
+                 ({'close_apps': []}, True), ({'close_apps': ['Manual.exe']}, True),
+                 ({'startup_isolation': True, 'auto_start_game': False}, False),
+                 ({'startup_isolation': 'true'}, True),
+                 ({'game_size': '1600×900', 'game_muted': True, 'desktop_size': '720p', 'game_fullscreen': True,
+                   'confirmed_startup_selection': 'a'*64}, True))
         for saved, expected in cases:
             with (self.subTest(saved=saved), tempfile.TemporaryDirectory() as folder,
                   patch.object(Config, 'config_folder', folder)):
@@ -1371,6 +1650,17 @@ class ChildSessionRuntimeTests(unittest.TestCase):
                     host._settings = None
                     current = host.settings()
                     self.assertIs(current['auto_start_game'], expected)
+                    self.assertIs(current['startup_isolation'],
+                                  isinstance(saved, dict) and saved.get('startup_isolation') is True)
+                    if isinstance(saved, dict):
+                        self.assertEqual(current['game_size'], saved.get('game_size', ''))
+                        self.assertIs(current['game_muted'], saved.get('game_muted', False))
+                        self.assertIs(current['game_fullscreen'], saved.get('game_fullscreen', False))
+                        self.assertEqual(current['desktop_size'], saved.get('desktop_size', ''))
+                        self.assertEqual(current['confirmed_startup_selection'], saved.get('confirmed_startup_selection', ''))
+                    if saved is None or isinstance(saved, dict):
+                        self.assertEqual(current['close_apps'], (saved or {}).get(
+                            'close_apps', ['QQ.exe', 'Weixin.exe', 'WeChat.exe']))
                     self.assertIs(host.settings(), current)
                     self.assertEqual(json.loads(path.read_text(encoding='utf-8')), dict(current))
                     self.assertEqual(current['elevate'], not isinstance(saved, dict) or saved.get('elevate', True))
@@ -1490,6 +1780,160 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         self.assertEqual(calls, ['launcher_info', 'launcher_start'])
         self.assertEqual(emitted, [])
 
+    def test_real_lab_button_only_no_shared_startup_writes(self):
+        from src import child_startup_isolation as isolation
+        from ok.child_session import host
+        from ok.ui.qt.kit import dialogs
+        self.save_host_hooks()
+        self.save_hooks(host, 'remove_autostart', 'StartupAppsLogonGuard')
+        with (patch.object(isolation,'LAB',True), patch.object(isolation,'MANUAL',True),
+              patch('src.child_msix_lab.recover_pending'), patch.object(dialogs,'confirm') as confirm):
+            rt.install()
+            from ok.ui.qt.child_session.child_session_tab import ChildSessionTab
+            tab = ChildSessionTab.__new__(ChildSessionTab)
+            tab.device_manager = fake_manager({"child_session": child_session_config()})
+            tab.view = SimpleNamespace(is_connected=False)
+            tab._starting = False
+            tab._launch_generation = 0
+            self.assertIsNone(host.StartupAppsLogonGuard())
+            self.assertFalse(host.remove_autostart('sample'))
+            with patch.object(ChildSessionTab.__base__, 'start_session') as connect:
+                tab.start_session()
+                confirm.assert_not_called()
+                confirm.return_value = False
+                tab.toggle_session()
+                connect.assert_not_called()
+                self.assertEqual(tab.device_manager.config["capture"], "WGC")
+                confirm.return_value = True
+                with patch.object(tab.device_manager, "set_capture"):
+                    tab.toggle_session()
+                    connect.assert_not_called()
+                tab.toggle_session()
+                self.assertEqual(tab.device_manager.config["capture"], "ChildSession")
+                connect.assert_called_once_with(tab, False)
+                self.assertFalse(tab._manual_button)
+
+    def test_normal_startup_isolation_requires_switch_selection_and_consent(self):
+        from src import child_takeover as t
+        from ok.ui.qt.child_session import child_session_tab as ui
+        self.save_host_hooks()
+        rt.install()
+        cls = ui.ChildSessionTab
+        tab = cls.__new__(cls)
+        tab.device_manager = fake_manager({"child_session": child_session_config()})
+        tab.view = SimpleNamespace(is_connected=False)
+        tab._starting = False
+        tab._launch_generation = 0
+        tab.settings = {'auto_start_game': True}
+        rows = [('Run', 'Demo', 'Demo.exe')]
+        with (tempfile.TemporaryDirectory() as folder, patch.object(t, 'ROOT', Path(folder)),
+              patch.object(rt, '_confirm_child_start', return_value=False) as confirm,
+              patch.object(t, 'begin', return_value='ticket') as begin,
+              patch.object(t, 'release') as release, patch.object(cls.__base__, 'start_session') as connect):
+            tab.settings['startup_isolation'] = True
+            tab.toggle_session()
+            connect.assert_called_once()
+            t.guard.save(t.ROOT / 'selection.json', dict(version=1, rows=[list(r) for r in rows]))
+            tab.settings['startup_isolation'] = False
+            tab.toggle_session()
+            self.assertEqual(connect.call_count, 2)
+            confirm.assert_not_called()
+            tab.settings['startup_isolation'] = True
+            tab.toggle_session()
+            self.assertEqual(confirm.call_args.args[1], rows)
+            self.assertEqual(connect.call_count, 2)
+            begin.assert_not_called()
+            confirm.return_value = True
+            tab.toggle_session()
+            begin.assert_called_once_with(rows, tab)
+            self.assertEqual(connect.call_count, 3)
+            release.assert_called_once_with('ticket')
+            self.assertTrue(tab.settings['auto_start_game'])
+
+    def test_takeover_blocks_on_failure_and_releases_on_native_error(self):
+        from src import child_startup_isolation as iso, child_takeover as t
+        from ok.ui.qt.child_session import child_session_tab as ui
+        self.save_host_hooks()
+        rt.install()
+        cls=ui.ChildSessionTab
+        tab=cls.__new__(cls)
+        tab.device_manager = fake_manager({"child_session": child_session_config()})
+        tab.view=SimpleNamespace(is_connected=False)
+        tab._starting=False
+        tab._launch_generation=0
+        with (patch.object(iso,'LAB',True), patch.object(iso,'MANUAL',True), patch.object(iso,'TAKEOVER',True),
+              patch.object(t,'selected',return_value=[('Run','one','demo.exe')]),
+              patch.object(rt,'_confirm_child_start',return_value=True),patch.object(rt,'_switch_user_message'),
+              patch.object(t,'begin',side_effect=[RuntimeError(), 'ticket']) as begin,
+              patch.object(t,'release') as release,patch.object(cls.__base__,'start_session') as connect):
+            tab.toggle_session()
+            begin.assert_called_once_with([('Run', 'one', 'demo.exe')], tab)
+            connect.assert_not_called()
+            tab.toggle_session()
+            self.assertEqual(begin.call_count, 2)
+            connect.assert_called_once()
+            release.assert_called_once_with('ticket')
+
+    def test_cancel_connect_waits_for_native_disconnect_even_without_event(self):
+        from ok.ui.qt.child_session import child_session_tab as ui
+        from src import child_takeover as takeover
+        self.save_host_hooks()
+        rt.install()
+        cls = ui.ChildSessionTab
+        tab = cls.__new__(cls)
+        control = SimpleNamespace(Connected=2, Disconnect=Mock())
+        tab.view = SimpleNamespace(is_connected=False, _rdp=control, disconnect_session=Mock())
+        tab._starting = True
+        tab._takeover = 'ticket'
+        tab._launch_generation = 1
+        tab._startup_guard = None
+        tab._status = {}
+        tab._release_audio = Mock()
+        tab.refresh = Mock()
+        tab.device_manager = SimpleNamespace()
+        with (patch.object(takeover, 'release') as release, patch.object(ui.win_api, 'child_session_id', return_value=None),
+              patch.object(cls.__base__, '_apply_status'), patch.object(rt, 'maybe_auto_start_child_game') as auto,
+              patch.object(cls.__base__, '_on_connected') as launch):
+            tab.toggle_session()
+            self.assertFalse(tab._starting)
+            control.Disconnect.assert_called_once()
+            release.assert_not_called()
+            control.Disconnect.side_effect = OSError()
+            tab._apply_status({})
+            release.assert_not_called()
+            control.Connected = 1
+            tab.view.is_connected = True
+            tab._on_connected()
+            launch.assert_not_called()
+            release.assert_not_called()
+            control.Connected = 0
+            tab.view.is_connected = False
+            tab._apply_status({})
+            release.assert_called_once_with('ticket')
+            self.assertIsNone(tab._takeover)
+            auto.assert_not_called()
+            tab._apply_status({})
+            self.assertEqual(release.call_count, 1)
+
+    def test_isolation_lab_stops_before_session_and_credentials(self):
+        from src import child_startup_isolation as isolation
+        self.save_host_hooks()
+        rt.install()
+        from ok.ui.qt.child_session.child_session_tab import ChildSessionTab
+        tab = ChildSessionTab.__new__(ChildSessionTab)
+        tab.device_manager = fake_manager({"child_session": child_session_config()})
+        with (patch.object(isolation, 'LAB', True), patch.object(rt, '_switch_user_message') as notice,
+              patch.object(ChildSessionTab.__base__, 'start_session') as connect):
+            for password in (False, True):
+                ChildSessionTab.start_session(tab, password)
+                self.assertFalse(tab._ok_user_connect)
+                self.assertIsNone(tab._ok_consent_generation)
+            original = Mock()
+            self.assertFalse(rt._wrap_start_child_session(original)(object(), object()))
+            original.assert_not_called()
+            connect.assert_not_called()
+            self.assertEqual(notice.call_count, 3)
+
     def test_child_session_startup_is_manual_not_automatic(self):
         self.save_host_hooks()
         rt.install()
@@ -1543,6 +1987,7 @@ class ChildSessionRuntimeTests(unittest.TestCase):
         # Calling the installed explicit Start/Stop hooks records consent for the
         # actual new launch generation and clears it on Stop or a disconnect.
         class FakeTab:
+            _select_child_capture = ChildSessionTab._select_child_capture
             _error_toast = None; _startup_guard = None; _asking_password = False
             _used_saved_password = False; _tried_passwordless = False; _logged_in = False
             settings_group = SimpleNamespace(setVisible=lambda visible: None)
@@ -1552,7 +1997,8 @@ class ChildSessionRuntimeTests(unittest.TestCase):
                 self._launch_generation = 3; self._starting = False
                 self._ok_user_connect = False; self._ok_consent_generation = None
                 self.view = SimpleNamespace(is_connected=False, connect_session=Mock())
-                self.device_manager = SimpleNamespace(mark_child_session_started=Mock())
+                self.device_manager = fake_manager({"child_session": child_session_config()})
+                self.device_manager.mark_child_session_started = Mock()
                 self.settings = {'view_only': True}
             def window(self): return SimpleNamespace()
             def _clear_error_toast(self): self._error_toast = None
@@ -1737,8 +2183,19 @@ class ChildSessionRuntimeTests(unittest.TestCase):
                 from ok.task.TaskExecutor import TaskExecutor
                 self.task_executor = object.__new__(TaskExecutor)
                 self.app = SimpleNamespace(start_controller=object.__new__(StartController))
-                self.device_manager = fake_manager(config)
-                self.global_config = SimpleNamespace(get_config=lambda options: {"Start/Stop": "None"},
+                from ok.device import DeviceManager as devices
+                saved = dict(preferred='pc', capture='ChildSession', interaction='ChildSession')
+                with (patch.object(devices, 'Config', return_value=saved), patch.object(devices, 'Handler'),
+                      patch.object(devices, 'HwndWindow'), patch.object(devices, 'IS_WINDOWS', True),
+                      patch.object(devices, '_running_in_child_session', return_value=False)):
+                    self.device_manager = dm = devices.DeviceManager(config)
+                # 保留框架 set_capture / _sync_start，模拟设备异步队列，避免接触真实窗口。
+                dm.do_start = Mock()
+                dm.refresh = Mock(side_effect=lambda: dm.device_dict.update(pc={'device': 'windows', 'imei': 'pc'}))
+                dm.handler.post.side_effect = lambda fn, **kw: True if kw else (fn() or True)
+                self.args = {}
+                self.should_init_task_manager_headless = lambda: False
+                self.global_config = SimpleNamespace(get_config=lambda options: {"启动助手后自动运行一键日常": True},
                                                      config_options={"ok-sp": SimpleNamespace(config_type={})})
         def fake_ok(config):
             seen["config"] = config
@@ -1754,20 +2211,25 @@ class ChildSessionRuntimeTests(unittest.TestCase):
              patch("ok.ui.qt.common.config.cfg", SimpleNamespace(path="exists")), \
              patch("ok.ui.qt.common.config.Language", SimpleNamespace(CHINESE_SIMPLIFIED=1)), \
              patch.object(Path, "exists", return_value=True):
-            app = main.create_app(build_config("x.exe", child_session=child_session_config()))
+            from src.windows import connect_child_session
+            with patch('src.daily_timer_start.listen'):
+                app = main.create_app(connect_child_session())
+        self.assertEqual(app.args, {'task': 'DailyUnifiedTask'})
+        self.assertEqual(app.device_manager._ok_switch_applied_seq, 1)
+        app.device_manager.refresh.assert_called_once_with()
         self.assertTrue(seen["agent"].endswith("child_session_agent.py"))
         # The saved mode is switched through the guarded setter, never forced for the whole run.
-        self.assertEqual(app.device_manager.config["capture"], "ChildSession")
+        self.assertEqual(app.device_manager.config["capture"], "WGC")
         self.assertIsNone(app.device_manager._temp_capture)
         self.assertEqual(app.device_manager._ok_switch_seq, 1)
         # 尺寸不对时一律自动改，框架自己的开关不再起作用，不显示。
         self.assertEqual(app.global_config.config_options["ok-sp"].config_type,
                          {"Auto Resize Game Window": {"hidden": True}})
 
-    def test_main_child_session_flag_skips_host_window_discovery(self):
+    def test_main_normal_gui_skips_host_window_discovery(self):
         import importlib
         main = importlib.import_module("main")
-        argv = ["main.py", "--child-session", "--activities"]
+        argv = ["main.py"]
         launched = {}
         class FakeApp:
             def start(self):
@@ -2079,10 +2541,10 @@ class ChildInputPointerTests(unittest.TestCase):
         btn = Box(100, 390, 20, 20, name=BONUS)  # button() 用真实 Box 的 center()
         with tempfile.TemporaryDirectory() as tmp:
             lock = Path(tmp) / "pending.txt"
-            with patch.object(rt, "LOCK", lock):
+            with patch.object(Path, 'open', side_effect=AssertionError('不应操作文件')):
                 driver.send(BONUS, (btn,))
                 self.assertIsNone(driver.point)
-                self.assertTrue(lock.exists())
+                self.assertEqual(driver.pending, BONUS)
                 client.state["cursor_at_point"] = False
                 self.assertTrue(driver.check())
                 client.state["cursor_at_point"] = True

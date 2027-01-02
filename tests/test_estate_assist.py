@@ -1,4 +1,5 @@
 """地产协助：用一个小状态机代替游戏走完整流程，再单独核对几条读画面的规则。不启动游戏，不发真实输入。"""
+from tests.test_pending_records import snapshot, next_round
 from contextlib import ExitStack
 from dataclasses import replace
 from functools import cache
@@ -16,7 +17,7 @@ try:
     from src.daily_flow.contracts import ModuleResult, ModuleStatus
     from src.daily_flow.failure import note_cause
     from src.daily_flow.frame_gate import FrameGate, read_frame
-    from src.daily_flow.journal import ARCHIVE_DIR_NAME, ActionJournal, _ACTION_CHECK
+    from src.daily_flow.journal import ActionJournal
     from src.daily_flow import estate_runner, page_run
     from src.daily_flow.modules import estate, estate_assist as assist, estate_assist_ui as ui, gift_ui
     from src.daily_flow.orchestrator import DailyOrchestrator
@@ -217,7 +218,7 @@ class Game:
 
 
 class Fakes(unittest.TestCase):
-    """真的模块、流程、识别规则、输入入口和待核验记录，只换掉时间、截图、文字识别和键鼠。"""
+    """真的模块、流程、识别规则、输入入口和操作回执，只换掉时间、截图、文字识别和键鼠。"""
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -289,16 +290,49 @@ class Fakes(unittest.TestCase):
         self.assertEqual((result.status, result.note, result.actions, result.verified_actions), (status, note, actions, verified))
 
     def kept(self):
-        """留下的那笔记录：是哪个动作，待核验记录里怎么说明。"""
-        record = json.loads(self.own.path.read_text('utf8'))
+        """留下的那笔记录：是哪个动作，操作回执里怎么说明。"""
+        record = snapshot(self.own)
         self.assertTrue(record['uncertain'])
-        self.assertIn(f'{record["module_id"]}:{record["action_id"]}', _ACTION_CHECK)
-        self.own.path.unlink()
+        self.assertEqual(record['module_id'], 'estate_assist')
+        next_round(self.own)
         return record['action_id'], record['expected_effect']
 
 
 @unittest.skipIf(assist is None, '需要 NumPy 与 OpenCV')
 class DispatchTests(Fakes):
+    def test_loading_then_slow_city_confirmation_is_not_lost(self):
+        game = Game('召回', '召回')
+        game.page = 'estate'
+        task, native, lease, gateway = self.fakes(game)
+        run = assist.EstateAssistRun(task, native, lease, gateway)
+        loading = True
+
+        def place(frame):
+            nonlocal loading
+            if game.page == 'city':
+                game.now += 3
+                if loading:
+                    loading = False
+                    return None
+            return game.read_estate(task, frame, .75)[0].page
+
+        with self.patched(game), patch.object(run, 'place', place):
+            self.assertEqual(run.leave(), HOME)
+        self.assertEqual(game.escapes, 3)
+
+    def test_stuck_estate_reports_page_and_does_not_restart_escape_budget(self):
+        game = Game('召回', '召回')
+        original = game.esc
+        def stuck(guard):
+            if game.page != 'estate':
+                return original(guard)
+            guard()
+            game.escapes += 1
+        game.esc = stuck
+        result = self.play(game)
+        self.assertIn('最后确认：' + ESTATE, result.note)
+        self.assertEqual(game.escapes, 6)  # 打开主菜单一次，返回最多五次
+
     def test_everything_busy_ends_without_opening_the_overview(self):
         game = Game('召回', '召回')
         self.check(self.play(game), ModuleStatus.SKIPPED_NO_WORK, f'{NONE}；{NO_PLACE}')
@@ -343,7 +377,7 @@ class DispatchTests(Fakes):
             with self.subTest(**case):
                 game = Game('召回', '协助', **case)
                 self.check(self.play(game), ModuleStatus.UNCERTAIN, '点了「开始协助」，没看到「仲夏夜宴会厅」开始计时，没有再点；'
-                           f'领取或派遣结果不明，已保留待核验记录；{NONE}', 1, 0)
+                           f'领取或派遣结果不明，本轮跳过；{NONE}', 1, 0)
                 self.assertEqual((game.clicks.count('start'), game.escapes), (1, 1))  # 只在大世界按过一次 Esc
                 self.assertIn('结果不明', self.info['协助派遣'])
                 self.assertEqual(self.kept(), ('assist_start', '「仲夏夜宴会厅」开始计时，协助次数 1/2 → 2'))
@@ -575,7 +609,7 @@ class ClaimTests(Fakes):
 
     def test_a_claim_without_a_result_is_kept_and_not_repeated(self):
         game = Game('召回', '召回', done=(0,), icon='popup')
-        self.check(self.play(game), ModuleStatus.UNCERTAIN, '点了协助图标，没看到协助报告；领取或派遣结果不明，已保留待核验记录', 1, 0)
+        self.check(self.play(game), ModuleStatus.UNCERTAIN, '点了协助图标，没看到协助报告；领取或派遣结果不明，本轮跳过', 1, 0)
         self.assertEqual((game.clicks.count('claim'), self.kept()), (1, ('assist_claim', '协助奖励已领取')))
 
     def test_going_again_without_a_result_is_kept_and_not_repeated(self):
@@ -583,10 +617,10 @@ class ClaimTests(Fakes):
             with self.subTest(**case):
                 game = Game('召回', '召回', done=(0,), **case)
                 self.check(self.play(game), ModuleStatus.UNCERTAIN, '点了「一键协助」，没看到原来的人开始计时，没有再点；'
-                           '领取或派遣结果不明，已保留待核验记录；协助领取：已领取滨河公园', 2, 1)
+                           '领取或派遣结果不明，本轮跳过；协助领取：已领取滨河公园', 2, 1)
                 self.assertEqual((game.clicks.count('again'), self.kept()), (1, ('assist_again', '原来的人接着去协助')))
                 self.assertEqual(self.info['协助领取'], '已领取滨河公园；点了「一键协助」，没看到原来的人开始计时，没有再点；'
-                                 '领取或派遣结果不明，已保留待核验记录')
+                                 '领取或派遣结果不明，本轮跳过')
 
     def test_every_help_on_the_report_must_be_counting_again(self):
         game = Game('召回', '召回', done=(0, 1), swap=[7, 8])
@@ -926,7 +960,6 @@ class HandoverTests(Fakes):
         self.assertEqual((game.missing, report.overall_status), (0, 'completed'))
 
     def test_autofile_preserves_completed_shared_page_and_fresh_handover_guards(self):
-        self.journal.auto_file = True
         game = Town('召回', '召回')
         report = self.daily(game)
         self.assertEqual(game.pages, THERE + HOMEWARD)
@@ -944,23 +977,18 @@ class HandoverTests(Fakes):
         self.assertEqual(report.overall_status, 'completed')
 
         self.play(Game('召回', '协助', start='swallowed'))
-        # 上轮有效旧记录可留档，但它在交接决策时仍是锁，不得跳过独立进页与新证据。
-        original = self.own.path.read_bytes()
+        # 新启动创建独立内存，不会把上一轮的未确认操作视为成功。
         self.assertTrue(self.own.has_pending())
+        next_round(self.own)
         game = Town('召回', '召回')
         report = self.daily(game)
-        self.assertEqual(game.pages, ['world'] + (THERE[1:] + HOMEWARD)*2)
+        self.assertEqual(game.pages, THERE + HOMEWARD)
         self.assertIs(report.modules[1].status, ModuleStatus.SKIPPED_NO_WORK)
-        self.assertEqual(self.options, {'estate': {}, 'estate_assist': {}})
-        self.assertFalse(self.own.path.exists())
-        folder = self.own.path.parent / ARCHIVE_DIR_NAME
-        result, = folder.glob('*.result.json')
-        archived = json.loads(result.read_text(encoding='utf8'))
-        self.assertEqual(archived['status'], '已归档，结果未核对')
-        self.assertEqual((folder / archived['archived_file']).read_bytes(), original)
+        self.assertEqual(self.options['estate_assist'], {'start_page': ESTATE})
+        self.assertFalse(self.own.has_pending())
+        self.assertFalse(list(self.own.path.parent.glob('daily-pending*')))
 
     def test_autofile_current_uncertain_income_never_hands_over_or_repeats(self):
-        self.journal.auto_file = True
         game = Town('召回', '召回')
         sent = []
         original = game.press

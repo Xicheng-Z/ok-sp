@@ -128,11 +128,11 @@ class Topup:
         if 'roam' in report.unconfirmed_modules:
             return '足迹本轮结果未确认，没有补'
         if extras.stopped(report) or INTERRUPTIONS.blocked:
-            return '有结果待核验，没有补' if report.pending and not report.round_stopped else '本轮已停止'
+            return '有结果未确认，没有补' if report.pending and not report.round_stopped else '本轮已停止'
         if self.list_failed:
             return '任务列表没读清'
         if self.gateway.journal.for_module('roam').has_pending():
-            return '足迹有待核验记录'
+            return '足迹结果未确认'
         return ''
 
     def prepare(self, step):
@@ -151,12 +151,12 @@ class Topup:
             settings, cost = OVERRIDES[key], 20
             resource, module = 'idle_trip', 'coffee'
         if self.gateway.journal.for_module(module).has_pending():
-            return None, '上笔消费待核验'
+            return None, '上笔消费未确认'
         shared = self.daily.shared_budget
         if shared:
             account = getattr(shared, resource)
             if account.pending or account.journal_locked:
-                return None, '上笔消费待核验'
+                return None, '上笔消费未确认'
             reason = account.cannot_start(cost)
             if account.balance is not None:
                 reason = reason or account.blocked(cost, balance=account.balance, authorized=cost)
@@ -252,7 +252,7 @@ class Topup:
             settings, why = self.prepare(step)
             if why:
                 reason, failed, advice = why, key, ''
-                if why == '上笔消费待核验':
+                if why == '上笔消费未确认':
                     break
                 continue
             self.before = self.total

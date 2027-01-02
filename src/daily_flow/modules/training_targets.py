@@ -2,7 +2,7 @@
 import re
 from unicodedata import normalize
 
-from src.daily_flow.modules.training_catalog import GROUPS, category, list_target
+from src.daily_flow.modules.training_catalog import GROUPS, category, has_heading, list_target, norm_text
 from src.daily_flow.modules.training_vision import Scene, _balance, _read
 
 TARGET = '历练目标'
@@ -33,6 +33,9 @@ def _ordered_words(words):
     elif len(items) > 1 and all(hasattr(w, 'x') for w, _ in items):
         items.sort(key=lambda pair: pair[0].x)
     return tuple(text for _, text in items)
+
+
+NO_NAME = '没认出入口的副本名或分类'     # 左上角按键还在，人还在大世界
 
 
 def _gate_matches(seen, target):
@@ -109,19 +112,34 @@ def recognize(frame, task, hit, target, *, bright_key=None, landing=False):
     if target not in TARGETS or indirect(hit):
         return Scene()
 
+    has_ocr = frame is not None and callable(getattr(task, 'ocr', None))
+
     def words(box):
-        if frame is None or not callable(getattr(task, 'ocr', None)):
+        if not has_ocr:
             return ()
         return _ordered_words(_read(task, frame, box))
 
-    if hit('training_heading', 560,182,784,290,.90):
-        step = list_target(frame, hit, target, read=lambda box: [
-            (w.text.strip().replace(' ', ''), round(w.x*1920), round(w.y*1080)) for w in _read(task, frame, box)]
-            if callable(getattr(task, 'ocr', None)) else [])
+    def read_list():
+        if not has_ocr:
+            return None
+        cache = {}
+
+        def read(box):
+            if box not in cache:
+                cache[box] = [(norm_text(w.text), round(w.x*1920), round(w.y*1080))
+                              for w in _read(task, frame, box) or ()]
+            return cache[box]
+        return read
+
+    def catalog(read):
+        step = list_target(frame, hit, target, read=read)
         if step:
-            energy, cap = _balance(task,frame,1571)
+            energy, cap = _balance(task, frame, 1571)
             return Scene(*step, energy, energy_cap=cap)
         return Scene(detail='没认出历练分类或副本卡片')
+
+    if has_heading(frame, hit):
+        return catalog(read_list())
 
     if hit('training_travel_cost', 1482,851,1779,962,.86):
         point, detail = _button(frame, hit)
@@ -148,7 +166,11 @@ def recognize(frame, task, hit, target, *, bright_key=None, landing=False):
             return Scene('gate_walk')
         if _gate_matches(words((641,214,1056,464)), target):
             return Scene('gate_walk')
-        return Scene(detail='没认出入口的副本名或分类')
+        return Scene(detail=NO_NAME)
     if hit('training_travel', 1490, 932, 1793, 1035, .84):
         return Scene(detail='没认出快速移动的标价')
+
+    read = read_list()
+    if read is not None and has_heading(frame, hit, read):
+        return catalog(read)
     return Scene()

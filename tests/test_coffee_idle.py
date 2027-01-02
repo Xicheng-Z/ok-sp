@@ -317,7 +317,8 @@ class IdleTaskFlowTest(TestCase):
         task.next_frame = next_frame
         task._energy = energy
 
-        def claim(task_, *args):
+        def claim(task_, *args, retry):
+            self.assertTrue(callable(retry.remaining))
             task_._coffee_last_energy = Balance(task_._energy - coffee_reward.COST, 300)
             task_._energy -= coffee_reward.COST
             return coffee_reward.COST
@@ -468,12 +469,52 @@ class ClaimBudgetTest(TestCase):
         self.assertEqual(coffee_reward.claim_once(task, native, None, None, None, None, 40), 0)
         native.click_client.assert_not_called()
 
-    def test_skip_rechecks_after_hover(self):
-        native = NS(point=(618, 990), send_reward_esc=Mock())
-        native.click_client = lambda action, point, guard: guard()
-        with patch.object(coffee_idle, 'skip_point', side_effect=[(618, 990), (618, 990), None]):
-            with self.assertRaisesRegex(RuntimeError, '停止点击'):
-                coffee_idle.finish(Mock(), native, NS(assert_clear=Mock()), Mock(), Mock(), Mock(), skip_energy=Balance(19, 350))
+    def test_skip_rechecks_after_hover_recovers_and_uses_new_target_without_duplicate(self):
+        """finish 悬停复核一帧不符不抛 RuntimeError，放弃旧目标重新 stable 确认，恢复后只点一次。"""
+        clicks = []
+        native = NS(point=None, send_reward_esc=Mock())
+
+        def click_client(action, point, guard):
+            native.point = point
+            try:
+                guard()
+            finally:
+                native.point = None
+            clicks.append((action, point))
+
+        native.click_client = click_client
+        # skip: 稳定在 (618, 990) -> 悬停读到 None（放弃不点）-> 重新稳定在新坐标 (620, 990) -> 悬停通过只点一次
+        skips = iter([(618, 990), (618, 990), None, (620, 990), (620, 990), (620, 990)])
+        exits = iter([{'page': 'workshop_exit', 'click': (1131, 640)}] * 3)
+        with patch.object(coffee_idle, 'skip_point', side_effect=lambda *a, **k: next(skips, None)), \
+             patch.object(coffee.Player, 'step', return_value={'page': 'list'}), \
+             patch.object(coffee_business, 'end_step', side_effect=lambda *a, **k: next(exits, {'page': 'transition'})):
+            result = coffee_idle.finish(Mock(), native, NS(assert_clear=Mock()), Mock(),
+                                        lambda f: lambda *a: None, Mock(), skip_energy=Balance(19, 350))
+        self.assertEqual(result, '已点击「退出」')
+        self.assertEqual(clicks, [('activity_result', (620, 990)), ('activity_workshop_exit', (1131, 640))])
+        self.assertEqual(native.send_reward_esc.call_count, 1)
+
+    def test_skip_rechecks_after_hover_stops_at_limit_without_click(self):
+        """finish 悬停复核一直不符时，在上限内停止返回未确认，零点击、不发 Esc。"""
+        clicks = []
+        native = NS(point=None, send_reward_esc=Mock())
+
+        def click_client(action, point, guard):
+            native.point = point
+            try:
+                guard()
+            finally:
+                native.point = None
+            clicks.append((action, point))
+
+        native.click_client = click_client
+        seq = iter([(618, 990), (618, 990), None] * 10)
+        with patch.object(coffee_idle, 'skip_point', side_effect=lambda *a, **k: next(seq, None)):
+            result = coffee_idle.finish(Mock(), native, NS(assert_clear=Mock()), Mock(),
+                                        Mock(), Mock(), skip_energy=Balance(19, 350))
+        self.assertEqual(result, '未确认跳过并退出')
+        self.assertEqual(clicks, [])
         native.send_reward_esc.assert_not_called()
 
     def test_idle_task_only_allows_fifteen_claims(self):
@@ -594,8 +635,12 @@ class IdleStageGuardTest(TestCase):
         stuck = {'page': 'stuck', 'label': '未确认「理论与实践」已解锁'}
         wrong_stage = {'page': 'list', 'click': (1667, 932), 'level': 3}
         p = coffee_idle.IdlePlayer()
-        with patch.object(coffee.Player, 'step', return_value=dict(wrong_stage)), \
+        now = [10.0]
+        with patch.object(coffee_idle, 'monotonic', lambda: now[0]), \
+             patch.object(coffee.Player, 'step', return_value=dict(wrong_stage)), \
              patch.object(coffee_business, 'business', return_value=stuck):
+            self.assertEqual(p.step(None, NS(), Mock()), {'page': 'transition'})
+            now[0] = 15.0
             self.assertEqual(p.step(None, NS(), Mock()), stuck)
         # 确认结束等待结算页期间，列表闪回不得传播 stuck 或点击开始
         p.ending = 'reward'
@@ -637,3 +682,257 @@ class IdleStageGuardTest(TestCase):
             failed = p2.step(np.zeros((1080, 1920, 4), np.uint8), NS(ocr=Mock()),
                              lambda name, *a, **k: (705, 989) if name == 'coffee_exit' else None)
         self.assertEqual((failed['page'], failed['click']), ('campaign_exit', (705, 989)))
+
+    def _list_frame(self, lit_count, selected):
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        frame[101:142, 113:234] = 220
+        frame[912:952, 1613:1725] = 220
+        for i in range(lit_count):
+            y = round(270 + 106.67 * i)
+            frame[y - 38:y + 6, 280:337] = 220
+            for x in (97, 132, 168):
+                frame[y - 12:y + 12, x - 13:x + 13, 1] = 230
+                frame[y - 12:y + 12, x - 5:x + 5, 1] = 60
+        y_sel = round(270 + 106.67 * selected)
+        frame[y_sel - 42:y_sel - 2, 50:58, 1] = 245
+        return frame
+
+    def test_idle_waits_for_dim_last_stage_then_recovers_without_duplicate_click(self):
+        dim = self._list_frame(6, 5)
+        lit = self._list_frame(7, 5)
+        task = NS(config={}, ocr=Mock())
+        now = [100.0]
+
+        def words(frame, t, x, y, r, b):
+            if x == 104:
+                return ('咖啡工坊',)
+            if x == 64:
+                return ('日常营业',)
+            if x == 526:
+                return (coffee_business.STAGES[5], '15')
+            if x == 1560:
+                return ('开始制作',)
+            if x == 73:
+                return (coffee_business.STAGES[coffee_business.LAST],)
+            return ()
+
+        player = coffee_idle.IdlePlayer()
+        with patch.object(coffee_idle, 'monotonic', lambda: now[0]), \
+             patch.object(coffee, 'monotonic', lambda: now[0]), \
+             patch.object(coffee, 'read_region_words', side_effect=words), \
+             patch.object(coffee_business, '_read', side_effect=words):
+            first = player.step(dim, task, lambda *a, **k: None)
+            self.assertEqual(first, {'page': 'transition'})
+            self.assertNotIn('click', first)
+            now[0] = 101.0
+            second = player.step(lit, task, lambda *a, **k: None)
+        self.assertEqual(second['page'], 'select')
+        self.assertEqual(second['label'], '选择理论与实践')
+
+    def test_idle_dim_last_stage_stops_at_deadline_even_with_parent_step_and_flicker(self):
+        dim = self._list_frame(6, 5)
+        blank = np.zeros((1080, 1920, 3), np.uint8)
+        task = NS(config={}, ocr=Mock())
+        now = [200.0]
+
+        def words(frame, t, x, y, r, b):
+            return {104: ('咖啡工坊',), 64: ('日常营业',),
+                    526: (coffee_business.STAGES[5], '15'), 1560: ('开始制作',)}.get(x, ())
+
+        player = coffee_idle.IdlePlayer()
+        with patch.object(coffee_idle, 'monotonic', lambda: now[0]), \
+             patch.object(coffee, 'monotonic', lambda: now[0]), \
+             patch.object(coffee, 'read_region_words', side_effect=words), \
+             patch.object(coffee_business, '_read', side_effect=words):
+            # 第 0 秒未亮：等待，不立刻 stuck
+            self.assertEqual(player.step(dim, task, lambda *a, **k: None), {'page': 'transition'})
+            # 中间夹了一帧黑屏闪烁，不重置 5 秒截止时间
+            now[0] = 202.0
+            self.assertEqual(player.step(blank, task, lambda *a, **k: None), {'page': 'unknown'})
+            # 第 4 秒仍未亮（父类 super().step 每次成功读出列表，不应重置等待计时）
+            now[0] = 204.0
+            self.assertEqual(player.step(dim, task, lambda *a, **k: None), {'page': 'transition'})
+            # 到 5 秒截止时限，返回 stuck
+            now[0] = 205.0
+            self.assertEqual(player.step(dim, task, lambda *a, **k: None),
+                             {'page': 'stuck', 'label': '未确认「理论与实践」已解锁'})
+
+    def test_idle_dim_last_stage_does_not_reset_on_single_frame_lit_flicker(self):
+        """单帧亮起返回 select/list 或读不清时不重置 5 秒截止时间；真正点击进入下一步后才重置。"""
+        dim = self._list_frame(6, 5)
+        lit = self._list_frame(7, 5)
+        lit_last = self._list_frame(7, 6)
+        task = NS(config={}, ocr=Mock())
+        now = [200.0]
+
+        def words(frame, t, x, y, r, b):
+            if x == 104:
+                return ('咖啡工坊',)
+            if x == 64:
+                return ('日常营业',)
+            if x == 526:
+                selected_last = (frame[round(270 + 106.67 * 6) - 42:round(270 + 106.67 * 6) - 2, 50:58, 1] > 230).sum() >= 40
+                return (coffee_business.STAGES[6], '20') if selected_last else (coffee_business.STAGES[5], '15')
+            if x == 1560:
+                return ('开始制作',)
+            if x == 73:
+                return (coffee_business.STAGES[coffee_business.LAST],)
+            return ()
+
+        player = coffee_idle.IdlePlayer()
+        with patch.object(coffee_idle, 'monotonic', lambda: now[0]), \
+             patch.object(coffee, 'monotonic', lambda: now[0]), \
+             patch.object(coffee, 'read_region_words', side_effect=words), \
+             patch.object(coffee_business, '_read', side_effect=words):
+            self.assertEqual(player.step(dim, task, lambda *a, **k: None), {'page': 'transition'})
+            now[0] = 202.0
+            selected = player.step(lit, task, lambda *a, **k: None)
+            self.assertEqual(selected['page'], 'select')
+            now[0] = 203.0
+            self.assertEqual(player.step(dim, task, lambda *a, **k: None), {'page': 'transition'})
+            now[0] = 204.5
+            started = player.step(lit_last, task, lambda *a, **k: None)
+            self.assertEqual(started['page'], 'list')
+            now[0] = 205.0
+            self.assertEqual(player.step(dim, task, lambda *a, **k: None),
+                             {'page': 'stuck', 'label': '未确认「理论与实践」已解锁'})
+            # 真正点击进入下一步（选择末关）后，重新获得完整 5 秒窗口。
+            player.after_click(selected, task)
+            now[0] = 210.0
+            self.assertEqual(player.step(dim, task, lambda *a, **k: None), {'page': 'transition'})
+            now[0] = 214.5
+            self.assertEqual(player.step(dim, task, lambda *a, **k: None), {'page': 'transition'})
+            now[0] = 215.0
+            self.assertEqual(player.step(dim, task, lambda *a, **k: None),
+                             {'page': 'stuck', 'label': '未确认「理论与实践」已解锁'})
+
+    def test_idle_dim_last_stage_alternating_lit_flicker_stops_within_limit_in_run_activity(self):
+        """末关亮暗逐帧交替闪烁时，run_activity 不会点击也不会突破 5 秒上限。"""
+        from src.daily_flow.activities import run_activity
+
+        dim = self._list_frame(6, 5)
+        lit = self._list_frame(7, 5)
+        now = [300.0]
+        win = NS(hwnd=1)
+        clicks = []
+        idx = [0]
+
+        def click_client(key, point, guard):
+            guard()
+            clicks.append((key, point))
+
+        native = NS(hwnd_window=win, target=1, size=(1920, 1080), point=None,
+                    check=Mock(), click_client=click_client, activity_keys=Mock(), send_reward_esc=Mock())
+        ex = NS(method=NS(hwnd_window=win), feature_set=Mock(), _last_frame_time=0)
+
+        def next_frame():
+            now[0] += .1
+            ex._last_frame_time = now[0]
+            frame = dim if idx[0] % 2 == 0 else lit
+            idx[0] += 1
+            return frame.copy()
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        def words(frame, t, x, y, r, b):
+            if x == 104:
+                return ('咖啡工坊',)
+            if x == 64:
+                return ('日常营业',)
+            if x == 526:
+                return (coffee_business.STAGES[5], '15')
+            if x == 1560:
+                return ('开始制作',)
+            if x == 73:
+                return (coffee_business.STAGES[coffee_business.LAST],)
+            return ()
+
+        task = NS(config={'总超时（秒）': 60, '消耗模式': '部分', '部分领取次数': 1}, idle_clear=True,
+                  max_claims=15, executor=ex, next_frame=next_frame, sleep=sleep, info_set=Mock(), ocr=Mock())
+
+        with patch('src.daily_flow.activities.monotonic', lambda: now[0]), \
+             patch.object(coffee_idle, 'monotonic', lambda: now[0]), \
+             patch.object(coffee, 'monotonic', lambda: now[0]), \
+             patch('src.daily_flow.activities.unique_hit', return_value=None), \
+             patch.object(coffee, 'read_region_words', side_effect=words), \
+             patch.object(coffee_business, '_read', side_effect=words):
+            status = run_activity(task, native, NS(assert_valid=Mock()), NS(assert_clear=Mock()),
+                                  'coffee', coffee_idle.IdlePlayer, ())
+        self.assertEqual(status, '未确认「理论与实践」已解锁')
+        self.assertEqual(clicks, [])
+        self.assertLess(now[0] - 300.0, 7.0)
+
+    def test_idle_dim_last_stage_recovers_in_run_activity_without_duplicate_click(self):
+        from src.daily_flow.activities import run_activity
+
+        dim = self._list_frame(6, 5)
+        lit = self._list_frame(7, 5)
+        lit_last = self._list_frame(7, 6)
+        now = [300.0]
+        win = NS(hwnd=1)
+        clicks = []
+        stage = [5]
+
+        def click_client(key, point, guard):
+            guard()
+            clicks.append((key, point))
+            if key == 'activity_select':
+                stage[0] = 6
+
+        native = NS(hwnd_window=win, target=1, size=(1920, 1080), point=None,
+                    check=Mock(), click_client=click_client, activity_keys=Mock(), send_reward_esc=Mock())
+        frames = [dim, lit, lit, lit_last, lit_last]
+        idx = [0]
+
+        def next_frame():
+            now[0] += .1
+            ex._last_frame_time = now[0]
+            if idx[0] < len(frames):
+                frame = frames[idx[0]]
+                idx[0] += 1
+                return frame.copy()
+            return lit_last.copy()
+
+        ex = NS(method=NS(hwnd_window=win), feature_set=Mock(), _last_frame_time=0)
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        def words(frame, t, x, y, r, b):
+            if x == 104:
+                return ('咖啡工坊',)
+            if x == 64:
+                return ('日常营业',)
+            if x == 526:
+                return (coffee_business.STAGES[stage[0]], '20' if stage[0] == 6 else '15')
+            if x == 1560:
+                return ('开始制作',)
+            if x == 73:
+                return (coffee_business.STAGES[coffee_business.LAST],)
+            return ()
+
+        task = NS(config={'总超时（秒）': 60, '消耗模式': '部分', '部分领取次数': 1}, idle_clear=True,
+                  max_claims=15, executor=ex, next_frame=next_frame, sleep=sleep, info_set=Mock(), ocr=Mock())
+
+        class StopAfterStart(coffee_idle.IdlePlayer):
+            def after_click(self, state, t):
+                super().after_click(state, t)
+                if state['page'] == 'list':
+                    self._done = True
+
+            def step(self, frame, t, hit):
+                if getattr(self, '_done', False):
+                    return {'page': 'stuck', 'label': '已开始'}
+                return super().step(frame, t, hit)
+
+        with patch('src.daily_flow.activities.monotonic', lambda: now[0]), \
+             patch.object(coffee_idle, 'monotonic', lambda: now[0]), \
+             patch.object(coffee, 'monotonic', lambda: now[0]), \
+             patch('src.daily_flow.activities.unique_hit', return_value=None), \
+             patch.object(coffee, 'read_region_words', side_effect=words), \
+             patch.object(coffee_business, '_read', side_effect=words):
+            status = run_activity(task, native, NS(assert_valid=Mock()), NS(assert_clear=Mock()),
+                                  'coffee', StopAfterStart, ())
+        self.assertEqual(status, '已开始')
+        self.assertEqual([k for k, _ in clicks], ['activity_select', 'activity_list'])

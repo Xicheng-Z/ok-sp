@@ -98,8 +98,11 @@ class PlayerInput:
     def __init__(self, *, foreground_target=None):
         self.foreground_target = foreground_target
         self._touched = False
+        self.yield_on_press = False  # 需要单次按下就让开的入口显式开启
+        self.ignore_motion = False  # 仍更新真实移动时间，不累计接管距离
         self.any_input = False  # 设置页连一次轻触也要让开，战斗仍按持续操作判断
         self.clicked = False
+        self.movement_pressed = False  # 即便方向键在两次取帧之间已松开，也保留本次接管信号。
         self.held = {}
         self.taps = deque(maxlen=self.TAPS)
         self.moved = 0
@@ -126,6 +129,8 @@ class PlayerInput:
         if item.header.type == 1:
             self.any_input = True
             key = item.data.keyboard
+            if key.key in (65, 68, 83, 87) and not key.flags & 1:
+                self.movement_pressed = True
             if key.key not in self.IGNORED:
                 self._press(('key', key.key), not key.flags & 1, now)
         elif item.header.type == 0:
@@ -139,6 +144,10 @@ class PlayerInput:
                     self.clicked |= button == 1
             distance = abs(mouse.x) + abs(mouse.y)
             if distance:
+                if self.ignore_motion:
+                    self.move_from = self.move_last = now
+                    self.moved = 0
+                    return
                 if now - self.move_last > self.GAP:
                     self.move_from, self.moved = now, 0
                 self.move_last = now
@@ -150,9 +159,16 @@ class PlayerInput:
             began = self.held.pop(key, now)
             self._touched |= now - began >= self.HOLD
         elif key not in self.held:  # 按住时系统会反复报告按下，只算一次
+            if self.yield_on_press:
+                self._touched = True
             self.held[key] = now
             self.taps.append(now)
             self._touched |= len(self.taps) == self.TAPS and now - self.taps[0] <= self.SPAN
+
+    @property
+    def moving(self):
+        """最近一段真实鼠标移动还没停稳。和 feed 的时钟及分段间隔相同。"""
+        return time.monotonic() - self.move_last < self.GAP
 
     def acting(self, now=None):
         """玩家是否在持续操作。成立后一直为真，由外层让开后重新开始。"""
@@ -200,7 +216,8 @@ class PlayerInput:
     working = False
 
     def __enter__(self):
-        threading.Thread(target=self._listen, name='PlayerInput', daemon=True).start()
+        self.listener = threading.Thread(target=self._listen, name='PlayerInput', daemon=True)
+        self.listener.start()
         self.ready.wait(2)
         if not self.working:  # 听不到玩家操作就不能保证让开，宁可不接手
             raise RuntimeError('无法监听玩家的键盘鼠标，未接手')

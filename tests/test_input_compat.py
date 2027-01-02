@@ -31,7 +31,6 @@ class ChildInputTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch('ok.og', SimpleNamespace()))
         self.enterContext(patch.object(child, '_f10_pressed', return_value=False))
-        self.enterContext(patch.object(child, 'LOCK')).exists.return_value = False
         self.client = FakeAgentClient()
         window = SimpleNamespace(hwnd=0, visible_monitors=[])
         capture = SimpleNamespace(hwnd_window=window, client=self.client)
@@ -469,20 +468,21 @@ class DesktopInputTests(unittest.TestCase):
         from src.windows import 后台PostMessage, 后台WindowPos, 地产前台键鼠
 
         tasks = [object.__new__(cls) for cls in (TrainingTask, BountyTask, StreetHuntTask, HotelTask)]
-        executor = SimpleNamespace(onetime_tasks=tasks, interaction=地产前台键鼠)
-        task = SimpleNamespace(executor=executor, name='历练', config={}, log_warning=Mock())
+        executor = SimpleNamespace(onetime_tasks=tasks, interaction=地产前台键鼠, scene=None)
+        task = CombatTask(executor=executor, app=None)
+        task.config, task.log_warning = {}, Mock()
         for single in tasks:
             task.needs_camera = single.needs_camera
-            CombatTask.check_exit_policy(task)
+            task.check_exit_policy()
             for executor.interaction in (后台PostMessage, 后台WindowPos):
                 with self.assertRaises(TaskDisabledException):
-                    CombatTask.check_exit_policy(task)
+                    task.check_exit_policy()
                 self.assertIn('前台键鼠', task.log_warning.call_args.args[0])
                 self.assertTrue(task.log_warning.call_args.kwargs['notify'])
             executor.interaction = 地产前台键鼠
         executor.interaction = 后台WindowPos
         task.needs_camera = CombatTask.needs_camera
-        CombatTask.check_exit_policy(task)
+        task.check_exit_policy()
         daily(task, [], ['咖啡工坊', '红藤秘弈'], {'城中漫游/足迹': True})
         for key in ('自动悬赏', '自动刷狼人', '希尔伯特旅馆'):
             with self.assertRaises(TaskDisabledException):

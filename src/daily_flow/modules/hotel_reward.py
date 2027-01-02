@@ -1,6 +1,6 @@
 """住宿激励宝箱的单次领取。弹窗、倍率、费用和精力都核实后只点一次；连续两帧读到「已获得」才算领到。
 
-奖励页会盖住精力，读不到余额不要紧；同一个对不上的余额读到两次，就算有「已获得」也留待核验。"""
+奖励页会盖住精力，读不到余额不要紧；同一个对不上的余额读到两次，就算有「已获得」也留未确认。"""
 from dataclasses import dataclass, replace
 import re
 
@@ -161,32 +161,51 @@ def claim_once(task, native, journal, read, guard):
             native.click_client('hotel_'+multiple, offer.point, last_look)
             clicked = True
             deadline = monotonic()+10
-            deducted = False
-            got = wrong = 0
+            deducted = cap_odd = got_pair = recheck = False
+            got = wrong = deducted_frames = 0
             online = recoveries()
             odd = None                                   # 对不上的余额；同一个数读到几次记在 wrong 里
             while monotonic() < deadline:
                 frame = read()
                 if online != recoveries():
-                    got = wrong = 0
+                    got = wrong = deducted_frames = 0
+                    got_pair = deducted = False
+                    odd = None
                     online = recoveries()
                 reading = energy(frame, task)
                 if reading and reading.cap != offer.cap:
-                    raise RuntimeError('精力上限前后不一致')
-                now = reading.amount if reading else None
+                    cap_odd, recheck, deducted, deducted_frames, now = True, True, False, 0, None
+                else:
+                    now = reading.amount if reading else None
                 got = got+1 if _text(frame, task, RECEIVED) == '已获得' else 0
-                if now in (left, left+1, offer.energy, offer.energy+1):  # 期间可能自然恢复 1 点
-                    deducted, wrong = deducted or now in (left, left+1), 0
+                got_pair = got_pair or got >= 2
+                if now in (left, left+1):                # 期间可能自然恢复 1 点
+                    wrong, cap_odd = 0, False
+                    deducted_frames += 1
+                    if not recheck or deducted_frames >= 2:
+                        deducted, recheck = True, False
+                elif now in (offer.energy, offer.energy+1):
+                    if deducted or deducted_frames:
+                        recheck = True
+                    deducted, deducted_frames, wrong, cap_odd = False, 0, 0, False
                 elif now is not None:
+                    if deducted or deducted_frames:
+                        recheck = True
+                    deducted, deducted_frames = False, 0
                     wrong, odd = wrong+1 if now == odd else 1, now
+                else:
+                    deducted_frames = 0
                 if wrong == 3 or wrong == 2 and got >= 2:
                     raise RuntimeError(f'精力变为 {odd}，与费用不符')
-                if got >= 2 and (now is None or not wrong):  # 这一帧的余额对不上就再看一帧
+                if ((got >= 2 or got_pair and deducted_frames >= 2)
+                        and not cap_odd and not recheck and (now is None or not wrong)):
                     # 获得弹窗会盖住精力。沿用两帧回执与报价，不把预计余额当实读。
                     if shared is not None and not shared.confirm_charge(token, offer.cost, verified=True):
                         raise RuntimeError('住宿激励领奖结果不明，已保留记录，不重试')
                     journal.confirm(token, plan.expected_effect)
                     return offer.cost, ''
+            if cap_odd:
+                raise RuntimeError('精力上限前后不一致')
             if not deducted:
                 raise RuntimeError('未读到精力扣减')
             raise RuntimeError('未读到连续两帧「已获得」')

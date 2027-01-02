@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from typing import NamedTuple
 
 import numpy as np
+from src import combat_preferences as prefs
 from src.daily_flow import battle_mode
 from src.daily_flow.mode_prompt import dialog_buttons
 from src.daily_flow.modules import fight_icon, finisher, qte
@@ -42,7 +43,9 @@ def _patch(frame, x, y, r):
 def _icon(frame, x, y, r):
     h, w = frame.shape[:2]
     if r <= x < w-r and r <= y < h-r:
-        return frame[y-r:y+r+1, x-r:x+r+1, :3].astype(np.float32)
+        patch = frame[y-r:y+r+1, x-r:x+r+1, :3]
+        # 取通道极值无需浮点副本。模糊和中位数仍沿用 float32。
+        return patch if patch.dtype == np.uint8 else patch.astype(np.float32, copy=False)
     return _patch(frame, x, y, r)
 
 
@@ -77,11 +80,12 @@ def any_ultimate(frame, dx, dy):
     low = _darkest(icon)
     glow = float(np.percentile(_ring_mean(high, _HALO)-_ring_mean(high, _OUTER), 20))
     vivid = float(np.percentile(_ring_mean(high-low, _HALO), 20))
-    disc = low[_FAR < 30]
+    disc = low[_DISC].astype(np.float32, copy=False)
     drawn = np.count_nonzero(disc > 180) >= 260 or np.count_nonzero(disc > np.median(disc)+60) >= 300
     return bool(drawn and (glow >= 22 or glow >= 15 and vivid >= 40)), glow < 10 and vivid < 60
 
 
+_DISC = _FAR < 30
 _EIGHTHS = [(_FAR[28:109, 28:109] < 27) & (_SECTOR[28:109, 28:109]//2 == k) for k in range(8)]
 
 
@@ -93,18 +97,23 @@ def any_skill(frame, dx, dy):
     背景里的一道光也会这么亮，但盖不住整个图标：把圆盘分成八块，取第三暗的一块。亮着时它是键帽字的
     1.29 倍以上、比圆盘边缘亮 58 以上；灰图标最接近的一张是 1.24 倍、亮 38。"""
     import cv2
-    low = _darkest(_icon(frame, 1805+dx, 882+dy, 40))
+    low = _darkest(_icon(frame, 1805+dx, 882+dy, 40)).astype(np.float32, copy=False)
     far, soft = _FAR[28:109, 28:109], cv2.blur(low, (3, 3))
-    edge = float(np.percentile(low[(far > 30) & (far < 36)], 75))
     light = float(np.sort(soft[far < 27])[-150:].mean())
-    key = np.sort(_darkest(_icon(frame, 1768+dx, 898+dy, 8)), axis=None)
-    letter, cap = float(key[-40:].mean()), float(key[len(key)//2])
-    stroke = sorted(float(np.sort(soft[part])[-19:].mean()) for part in _EIGHTHS)[2]
-    lit = light >= 180 or letter-cap >= 30 and stroke >= 1.15*letter and stroke-edge >= 50
+    lit = light >= 180
+    if not lit:
+        key = np.sort(_darkest(_icon(frame, 1768+dx, 898+dy, 8)), axis=None).astype(np.float32, copy=False)
+        letter, cap = float(key[-40:].mean()), float(key[len(key)//2])
+        if not letter-cap >= 30:
+            return False, light <= 175
+    edge = float(np.percentile(low[(far > 30) & (far < 36)], 75))
+    if not lit:
+        stroke = sorted(float(np.sort(soft[part])[-19:].mean()) for part in _EIGHTHS)[2]
+        lit = stroke >= 1.15*letter and stroke-edge >= 50
     return lit and edge < 170, not lit and light <= 175
 
 
-SINGLE = '允许无计时单目标（0/1）'
+SINGLE = prefs.SINGLE
 SINGLE_MARKS = ('single_active', 'single_active_alt', 'single_done', 'single_done_alt')
 PARRY_MARKS = ('combat_parry_bright', 'combat_parry_dark')
 PARRY_PARTS = ('combat_parry_icon', 'combat_parry_text')
@@ -165,10 +174,9 @@ def frame_hit(frame, features):
     from src.daily_flow.template_match import Feature, unique_hit
 
     def hit(name, x, y, r, b, threshold=.90, scale=1.0):
-        feature = Feature('sp_auto_'+name, (x/1920, y/1080, r/1920, b/1080))
         if scale not in PROMPT_SCALES:
             return None
-        return unique_hit(frame, features, feature, threshold, scale=scale)
+        return unique_hit(frame, features, Feature.auto(name, x, y, r, b), threshold, scale=scale)
 
     def score(name, x, y, r, b):
         """搜索区内最高匹配分。只供两种样式互相比较，不能单独当作命中。"""
@@ -183,19 +191,22 @@ def frame_hit(frame, features):
     return hit
 
 
-def _timed_objective(frame, hit):
+def _timed_objective(frame, hit, swords=None):
     # 字的背后正好是浅色柱子或灯时，整行文字对不上；前面的红底交叉剑不透明，不受背景影响。
     # 同一行的字在浅色天空前会加深描边。几种认法均须同时看到计时器。
-    return (fight_icon.visible(frame)
+    if swords is None:
+        swords = fight_icon.visible(frame)
+    return (swords
             or hit('combat_objective', 54, 235, 275, 308, threshold=.67)
             or hit('combat_objective_light', 54, 235, 275, 308, threshold=.78))
 
 
 def training_visible(frame, hit):
     """历练入口和战斗循环共享同一套限时目标条件。"""
-    return bool(hit('combat_clock', 870, 140, 999, 214, threshold=.74)
-                and _timed_objective(frame, hit)
-                and (hit('combat_e_key', 1740, 870, 1855, 928, threshold=.71) or fight_icon.e_key(frame)))
+    return bool(_ambiguous_none(lambda: (
+        hit('combat_clock', 870, 140, 999, 214, threshold=.74)
+        and _timed_objective(frame, hit)
+        and (hit('combat_e_key', 1740, 870, 1855, 928, threshold=.71) or fight_icon.e_key(frame)))))
 
 
 # 目标行在泛红或过亮的背景上会低于正常门槛，字仍在原位（#168）。只在下列条件全部成立时，
@@ -208,16 +219,27 @@ DIM_OBJECTIVE = .60    # 目标行匹配分由正常的 0.78 放宽到 0.60；�
 # 10/10 中间也含有「0/1」字样，所以只在本场曾清楚读到 0/1 后，按目标行的实际位置比较；其他总数不衔接。
 DIM_ACTIVE = .45
 DIM_MARGIN = .12
-# unique_hit 读不清时的两种报错。只为衔接而做的读取遇到它们时放弃衔接，不能让本来会继续的战斗停止。
-UNREADABLE = ('视觉目标存在多个匹配', '无效视觉模板')
+# unique_hit 读不清时的两种报错。单帧多匹配按画面未确认处理，模板损坏仍照常中止（仅衔接项忽略）。
+AMBIGUOUS = '视觉目标存在多个匹配'
+UNREADABLE = (AMBIGUOUS, '无效视觉模板')
 
 
-def _readable(read):
+def _ambiguous_none(read):
+    """单帧模板多匹配时返回 None；模板损坏及其他错误照常抛出。"""
+    try:
+        return read()
+    except RuntimeError as error:
+        if str(error) != AMBIGUOUS:
+            raise
+        return None
+
+
+def _readable(read, *, ignored=UNREADABLE):
     """读不清时返回 None；其他错误照常抛出。"""
     try:
         return read()
     except RuntimeError as error:
-        if str(error) not in UNREADABLE:
+        if str(error) not in ignored:
             raise
         return None
 
@@ -257,7 +279,7 @@ class Player:
 
     def options(self, task):
         """这个玩法实际生效的开关。"""
-        return getattr(task, 'config', {})
+        return prefs.effective(task)
 
     def tap_sent(self, task, state, now):
         """玩法在 step 里给出 tap（短按 Attack）时，按键发出并松开后通知一次。"""
@@ -287,11 +309,22 @@ class Player:
             return None
         return dict(state, ultimate_ready=False, skill_ready=False, ultimate_dim=False, skill_dim=False)
 
+    def _unknown(self, reason):
+        self.reject = reason
+        return dict(page='unknown', label='未确认限时战斗', ultimate_ready=False,
+                    skill_ready=False, parry=False, dodge=False, ambiguous=True)
+
     def step(self, frame, task, hit, now=None):
         """now 为本帧时间，只有战斗循环和战斗回放提供；不提供时不衔接，每帧都须完整证据。"""
         self.reject, self.clock = '', False
         if now is None:
-            return self._read(frame, task, hit, None)
+            try:
+                return self._read(frame, task, hit, None)
+            except RuntimeError as error:
+                if str(error) != AMBIGUOUS:
+                    raise
+                self.clock = False
+                return self._unknown('多处匹配')
         again = self._second_look(frame, task, hit, now)
         if again:
             self.last_step, self.clock = now, again['timed']
@@ -302,12 +335,20 @@ class Player:
         recent = self.confirmed if self.confirmed and now - self.confirmed[0] <= BRIDGE_SECONDS else None
         bridge = recent[1] if recent and recent[2] and self.single else None
         self.bridging = False
+        ambiguous = False
         try:
             state = self._read(frame, task, hit, bridge)
         except RuntimeError as error:
-            if not self.bridging or str(error) not in UNREADABLE:
+            state = None
+            if self.bridging and str(error) == '无效视觉模板':
+                # 不衔接时目标行读不清即为未确认，不再读后面的项目
+                state = _ambiguous_none(lambda: self._read(frame, task, hit, None))
+            elif str(error) != AMBIGUOUS:
                 raise
-            state = self._read(frame, task, hit, None)  # 不衔接时目标行读不清即为未确认，不再读后面的项目
+            if state is None:
+                ambiguous = True
+                self.clock = False
+                state = self._unknown('多处匹配')
         if not self.clock:
             self.confirmed = None  # 倒计时消失：演出、结算、暂停菜单或战斗结束，须重新确认两次
         elif state['page'] == 'combat' and not state.get('bridged'):
@@ -316,7 +357,7 @@ class Player:
             self.single = self.single or bool(_readable(lambda: any(
                 hit('combat_'+key, 200, 243, 291, 298, threshold=.89) for key in SINGLE_MARKS[:2])))
         if state['page'] == 'unknown':
-            seen, local = self._sighted(task, hit)
+            seen, local = (None, None) if ambiguous else self._sighted(task, hit)
             state.update(clock=self.clock, sighted=seen or (), local_prompt=local,
                          prompts_valid=seen is not None and local is not None)
         elif state['page'] == 'combat' and state['parry'] != state['dodge'] and not state.get('bridged'):
@@ -326,8 +367,10 @@ class Player:
     @staticmethod
     def _dim_objective(hit):
         score = getattr(hit, 'score', None)
+        # 目标行出现多个匹配不能当成单纯漏字，否则发送线程仍会沿用上一帧的计划。
         line = score and _readable(
-            lambda: hit('combat_objective_light', 54, 235, 275, 308, threshold=DIM_OBJECTIVE))
+            lambda: hit('combat_objective_light', 54, 235, 275, 308, threshold=DIM_OBJECTIVE),
+            ignored=('无效视觉模板',))
         if not line:
             return False
         # 计数紧跟在目标行后面，随 HUD 一起晃动。模板原位：目标行中心 (144, 270)，计数左上角 (218, 259)、44×24，
@@ -379,22 +422,26 @@ class Player:
 
         # 先认目标行的交叉剑：图标还在就是没打完，不必再逐张比对完成标记和目标文字。
         # 那几张长条图在非 1080p 客户区要按多种比例各比一遍，4K 实测占每帧识别时间的一半以上。
-        fighting = (self.untimed or self.quick) and fight_icon.visible(frame)
+        # None 表示还没查，False 表示本帧已查但没找到。每次读新帧都重新取证。
+        if self.untimed:
+            fighting, cleared = fight_icon.swords_and_clear(frame)
+            if cleared:
+                return dict(base, page='cleared', label='敌人已全部击败')
+        else:
+            fighting = fight_icon.visible(frame) if self.quick else None
+        clock = find('clock', 870, 140, 999, 214, .74)
         # Matched locally against a verified completion mark, not generic HUD text.
         # 打完时倒计时先消失，还在就不必比：4K 下这几张长条图占历练每帧识别时间的三分之一以上。
-        if (not fighting and not find('clock', 870, 140, 999, 214, .74)
+        if (not fighting and not clock
                 and any(find(key, 54, 235, 395, 308, .97) for key in DONE_MARKS)):
             return dict(base, page='settlement', label='已识别目标完成')
 
-        if fighting and self.untimed and fight_icon.cleared(frame):
-            return dict(base, page='cleared', label='敌人已全部击败')
-
         # 单目标仅接受已观察到的完整标题和数字；不能从常驻按键提示推断正在战斗。
-        timed = self.clock = bool(find('clock', 870, 140, 999, 214, .74) or self.extra('clock', frame, task, find))
-        self.begun = self.begun or timed and fighting
+        timed = self.clock = bool(clock or self.extra('clock', frame, task, find))
+        self.begun = self.begun or timed and bool(fighting)
         bridged = False
         if timed:
-            if not (fighting or _timed_objective(frame, hit)  # 对决强敌：有倒计时，目标行仍是「击败所有敌人」
+            if not (_timed_objective(frame, hit, fighting)  # 对决强敌：有倒计时，目标行仍是「击败所有敌人」
                     or find('boss', 54, 235, 275, 308, .80)
                     or self.extra('objective', frame, task, find)):
                 bridged = self.bridging = bridge is not None and self._dim_objective(hit)
@@ -405,6 +452,11 @@ class Player:
         else:
             if self.options(task).get(SINGLE) is not True:
                 return unknown('倒计时')
+            # Missing optional marks must not block timed fights or allow a partial 0/1 match.
+            features = getattr(getattr(task, 'executor', None), 'feature_set', None)
+            if features is not None and not all(features.feature_exists('sp_auto_combat_'+k) for k in SINGLE_MARKS):
+                return unknown('单目标战斗模板不完整')
+
             def count_mark(keys):
                 return any(find(k, 200, 243, 291, 298, .89) for k in keys)
             if count_mark(SINGLE_MARKS[2:]):
@@ -469,17 +521,17 @@ class Player:
                     ultimate_dim=ultimate_dim, skill_dim=skill_dim, recast=self.untimed)
 
 
-ATTACK = '左键长按普攻'
+ATTACK = prefs.ATTACK
 MODE_WAIT = 3.  # 实时辅助开打这么久还没看到「简化模式」就提醒一次，不停手
 CLEARED_LOST = 1.5  # 数字已显示全部击败，图标又消失这么久就算打完，不必等满大招演出的时间
-LOCK_ONCE = '开场按一次中键锁敌（请从未锁定开始）'
-OPTIONAL = {'parry': '右键格挡（时缓中央化解提示）', 'dodge': 'Shift 闪避（时缓中央闪避提示）'}
+LOCK_ONCE = prefs.LOCK_ONCE
+OPTIONAL = {'parry': prefs.PARRY, 'dodge': prefs.DODGE}
 # 选项名是已保存配置的键。闪避旧名带过时的「需本地预警模板」，按 #142 改名，任务入口加载时迁移旧值。
-RENAMED = {'Shift 闪避（需本地预警模板）': OPTIONAL['dodge']}
+RENAMED = {prefs.OLD_DODGE: OPTIONAL['dodge']}
 PARRY_DESCRIPTION = '看到时缓中央的化解提示后按一次右键。'
 DODGE_DESCRIPTION = '看到时缓中央的 Shift 和闪避提示后按一次 Shift。'
 PROMPT_TIP = '识别模板随包提供。同一提示只响应一次，格挡与闪避提示同时出现时都不响应。结果未核验。'
-FINISH = '红圈 F 追击'
+FINISH = prefs.FINISH
 FINISH_GAP = 1.  # 按过一次后至少隔这么久才再按
 # 各任务设置页共用的一行说明和悬停提示。
 DESCRIPTIONS = {
@@ -487,8 +539,8 @@ DESCRIPTIONS = {
     OPTIONAL['parry']: PARRY_DESCRIPTION,
     OPTIONAL['dodge']: DODGE_DESCRIPTION,
     FINISH: '敌人身上出现红圈 F 时按一次 F。',
-    '大招 Q': '默认交给游戏处理。',
-    '技能 E': '默认交给游戏处理。',
+    '大招 Q': '大招就绪后自动按 Q。',
+    '技能 E': '技能就绪后自动按 E。',
 }
 TIPS = {
     OPTIONAL['parry']: PROMPT_TIP,
@@ -558,9 +610,14 @@ class Decision:
             self.locked_until[flag] = now + RECEIPT_WINDOW
 
     def not_sent(self, action):
-        """遮挡使这次按键没有发出：开场锁敌和 Q/E 恢复为未派发。提示由 PROMPT_STALE 作废，无需处理。"""
+        """按下前放弃，撤销预占。已经送到驱动的操作不能走这里。"""
         if action == 'lock':
             self.opening = True
+        elif action == 'finish':
+            # 选中追击时旧冷却已结束。只作废这次红圈证据，不打断防御与技能的记录。
+            self.finish_after = self.until = 0
+            if self.previous is not None:
+                self.previous = dict(self.previous, finish=False)
         self.consumed.pop(action, None)
 
     def interrupt(self, now=None, sighted=(), offline=0.):
@@ -766,7 +823,11 @@ def _cursor_covered(native):
             and win32gui.WindowFromPoint(pos) != native.target)
 
 
-def _check_manual_skills(guard=None):
+class _StaleFinish(Exception):
+    """追击依据已过期，未按下 F。"""
+
+
+def _check_manual_skills(guard=None, *, finish=False):
     import win32api
     from time import monotonic, sleep
     # 实时辅助：玩家碰一下 Q/E 不停手，等松开再继续；按住不放时由 guard 判定为接管。
@@ -774,12 +835,14 @@ def _check_manual_skills(guard=None):
     while any(win32api.GetAsyncKeyState(k) & 0x8000 for k in (69, 81)):
         if monotonic() < end:
             guard()
+            if finish:
+                raise _StaleFinish
             sleep(.02)
             continue
         raise RuntimeError('检测到手动技能按键，停止战斗任务')
 
 
-def _controller(native, guard, on_attempt=None, *, own_left=False):
+def _controller(native, guard, on_attempt=None, *, own_left=False, finish=False):
     # OK 的 _key_controller('left') 表示键盘左方向，左右鼠标复用其鼠标映射。
     # The child-session adapter performs foreground, cursor and manual-key checks
     # inside the child session; host Win32 helpers must not be called for it.
@@ -788,7 +851,9 @@ def _controller(native, guard, on_attempt=None, *, own_left=False):
     if own_left:
         native._wait_keys_clear(guard, ours=1)
     elif hasattr(native, '_wait_keys_clear'):
-        native._wait_keys_clear(guard)
+        waited = native._wait_keys_clear(guard)
+        if finish and waited:
+            raise _StaleFinish
     else:
         native.clickable()
     # 子会话和后台都由驱动选择输入设备，不能碰宿主桌面的鼠标。
@@ -805,10 +870,10 @@ def _controller(native, guard, on_attempt=None, *, own_left=False):
         else:
             import win32gui
             if win32gui.GetForegroundWindow() == native.target:
-                _check_manual_skills(guard)
+                _check_manual_skills(guard, finish=finish)
         return driver_controller
     import win32api, win32gui
-    _check_manual_skills(guard)
+    _check_manual_skills(guard, finish=finish)
     def controller(button):
         if button not in ('left', 'right', 'middle'):
             if button.isdigit() and win32api.GetAsyncKeyState(ord(button)) & 0x8000:
@@ -860,7 +925,9 @@ class Attack(NamedTuple):
 def send_action(native, flag, guard, *, on_attempt=None):
     from src.daily_flow.key_runtime import hold_keys
     key, seconds = (flag.key, .05) if isinstance(flag, Attack) else KEYS[flag]
-    hold_keys(_controller(native, guard, on_attempt), (key,), seconds, guard)
+    controller = (_controller(native, guard, on_attempt, finish=True) if flag == 'finish'
+                  else _controller(native, guard, on_attempt))
+    hold_keys(controller, (key,), seconds, guard)
 
 
 class AttackHold:
@@ -1114,10 +1181,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
             if player is None:
                 if not features.check_size(frame) or not all(features.feature_exists('sp_auto_'+k) for k in NEEDS):
                     raise RuntimeError('缺少本地限时战斗模板')
-                if task.config.get(SINGLE) is True and not all(
-                        features.feature_exists('sp_auto_combat_'+k) for k in SINGLE_MARKS):
-                    raise RuntimeError('单目标战斗模板不完整')
-                player = rules(prompt_regions(features, task.config), untimed=untimed)
+                player = rules(prompt_regions(features, prefs.effective(task)), untimed=untimed)
                 handoff = player.handoff
 
             qte_turn = untimed and not qte_turn  # 隔一帧找一次，把时间留给格挡和闪避
@@ -1136,6 +1200,10 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
             hit = frame_hit(frame, features)
 
             state = player.step(frame, task, hit, recognition_start)
+            ambiguous = state.get('ambiguous', False)
+            if ambiguous:                           # 这一帧读不准：先松键、清掉计划，不拿它判断战斗结束
+                let_go()
+                queued_layout = None
             state['taken'] = recognition_start      # 认画面要花零点一秒上下，要对时的玩法从这一刻算
             guard()
             now = monotonic()
@@ -1162,7 +1230,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
             # 倒计时消失后，目标行还会留约 2 秒。连续两帧读到同样的「10/10」才算打完；
             # 演出、「9/10」和读不出时照旧等待。外层会复核的玩法和实时辅助各有自己的收尾判断。
             counted, full = full, None
-            if entered and state['page'] == 'unknown' and not (player.clock or handoff or untimed):
+            if entered and state['page'] == 'unknown' and not (ambiguous or player.clock or handoff or untimed):
                 full = fight_icon.full(frame, task)
                 if full and full == counted:
                     state = dict(state, page='settlement', label='已识别目标完成')
@@ -1213,7 +1281,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                 elif now - last_pair > HUD_SECONDS:
                     return rules.gave_up
             action = decision.next_action(state, options, now)
-            if sender is not None and action != 'attack':
+            if sender is not None and action != 'attack' and not ambiguous:
                 # 漏认和同布局恢复首帧只让旧计划走到时限。布局或倒计时模式变了，马上松键。
                 same = state['page'] == 'combat' and queued_layout == (state['layout'], state['timed'])
                 fighting = same or (
@@ -1223,6 +1291,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                            and not decision.prompts and not state.get('sighted') and not any(state.get(k) for k in OPTIONAL))
                 if not bridged:
                     sender.pause()
+                    queued_layout = None
             for flag, label in (('parry', '化解提示段数'), ('dodge', '闪避提示段数')):
                 if decision.segments[flag] != shown_prompts[flag]:
                     shown_prompts[flag] = decision.segments[flag]
@@ -1274,11 +1343,11 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                     task.info_set('战斗识别', '敌人已全部击败，停手')
             elif handoff:
                 # 外层已确认过战斗；进入子循环时也可能恰好在演出或已切到战后页。
-                clock_visible = hit('combat_clock', 870, 140, 999, 214, .74)
+                clock_visible = _ambiguous_none(lambda: hit('combat_clock', 870, 140, 999, 214, .74))
                 if clock_visible:
                     last_clock = now
                 # 短暂丢帧优先恢复战斗。单独残留的时钟不能长期阻止战后交接。
-                if now >= next_handoff_check and (not clock_visible or now - last_seen >= .5):
+                if not ambiguous and now >= next_handoff_check and (not clock_visible or now - last_seen >= .5):
                     next_handoff_check = now + .4
                     reason = handoff(frame, task)
                     guard()
@@ -1289,7 +1358,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                 if not lost:
                     task.info_set('战斗识别', f'已松键，等待{rules.place}战斗恢复或战后画面')
                     lost = True
-            elif entered and wait_reason is not None and (reason := wait_reason(hit)):
+            elif entered and wait_reason is not None and (reason := _ambiguous_none(lambda: wait_reason(hit))):
                 last_seen = now
                 if not lost:
                     task.info_set('战斗识别', reason)
@@ -1304,6 +1373,12 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
 
                 def attempted():
                     stamp = monotonic()
+                    # 三种模式都已取得控制器，尚未按下。F 也能交互，取帧到派发沿用战斗帧时限，
+                    # 识别完成后的等待另限制在一次提示配对间隔内。期间取过别的帧也要重认。
+                    if action == 'finish' and (
+                            stamp - recognition_start > frame_limit or stamp - now > PROMPT_PAIR
+                            or getattr(task.executor, '_last_frame_time', None) != gate._time):
+                        raise _StaleFinish
                     evidence.attempted(action, stamp)
                     decision.attempted(action, stamp)
 
@@ -1319,6 +1394,9 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
                         send_action(native, action, guard, on_attempt=attempted)
                         if sender is not None and action in OPTIONAL:
                             sender.defended()
+                except _StaleFinish:
+                    decision.not_sent(action)
+                    continue
                 except CursorCovered as error:
                     decision.not_sent(action)
                     wait_cover(error)
@@ -1378,5 +1456,5 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
             task.info_set(rules.place+'战斗帧统计', (f'识别过期 {stale_frames} 帧，' if handoff else '')
                           + f'连续战斗帧间隔超限 {capture_gaps} 次')
             task.info_set('格挡统计', f'提示 {shown_prompts["parry"]} 段，右键派发 {parries} 次，格挡结果未核验')
-            if handoff or task.config.get(OPTIONAL['dodge']) is True:
+            if handoff or prefs.effective(task).get(OPTIONAL['dodge']) is True:
                 task.info_set('闪避统计', f'提示 {shown_prompts["dodge"]} 段，Shift 派发 {dodges} 次，闪避结果未核验')

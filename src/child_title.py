@@ -45,6 +45,7 @@ PROMPT_REGION = (320, 580, 1600, 940)
 DIALOG_REGION = (360, 280, 1440, 940)  # 弹窗出现的位置：这里有不认识的文字时不点击
 MENU_TEXT = frozenset(TITLE_BUTTON_TEXT)
 TITLE_TEXT = frozenset(('白银之城', '白钱之城', '银之城', '白银城', '钱之城', '银城', 'I之城'))  # 含已见过的识别误差
+_VERSION_TEXT = re.compile(r'版本号:?\d+(?:\.\d+){1,4}').fullmatch
 # (类别, 所在区域, 最小宽高, 最大宽高, 完整文字)
 KNOWN_TEXT = (
     ('menu', (1760, 0, 1920, 1080), (24, 18), (120, 80), MENU_TEXT.__contains__),
@@ -53,7 +54,9 @@ KNOWN_TEXT = (
     ('legal', (480, 970, 1440, 1080), (200, 15), (1000, 70), re.compile(
         r'批准文号:国新出审\(2025\)2489号出版物号:ISBN978-7-498-16063-8'
         r'|著作权人:上海乐元素世界科技有限公司出版单位:?上海双盟网络科技有限公司').fullmatch),
-    ('version', (500, 900, 1900, 1080), (100, 15), (700, 80), re.compile(r'版本号:?\d+(?:\.\d+){1,4}').fullmatch),
+    ('version', (500, 900, 1900, 1080), (100, 15), (700, 80), _VERSION_TEXT),
+    # TapTap 国服 1.0.0.46 窗口版的版本号位于左下角，不能把中部弹窗当作版本信息。
+    ('version', (12, 984, 400, 1060), (100, 15), (350, 48), _VERSION_TEXT),
 )
 RETURN_FIRST = '先回到大世界或主菜单（仍在加载时等加载完成），再启动任务'
 # (原因, 建议)。give_up 在原因后补上本进程是否点击过。
@@ -112,30 +115,104 @@ def _known(text, rect):
     return None
 
 
+def _split_prompt(parts):
+    """只拼接标题下方同一行的英文提示。OCR 检测框的外扩可能造成少量重叠。"""
+    parts.sort(key=lambda part: part[2][0])
+    if ''.join(text for text, _, _ in parts) != PROMPT:
+        return None
+    for _, box, rect in parts:
+        if not (12 <= rect[3] - rect[1] <= 52 and
+                float(getattr(box, 'confidence', None) or 0) >= PROMPT_CONFIDENCE):
+            return None
+    left, top, right, bottom = zip(*(rect for _, _, rect in parts))
+    if (not 300 <= max(right) - left[0] <= 560 or max(top) - min(top) > 12
+            or max(bottom) - min(bottom) > 12
+            or any(not -20 <= x - end <= 80 for x, end in zip(left[1:], right))):
+        return None
+    return left[0], min(top), max(right), max(bottom)
+
+
+def _read_prompt_line(frame, task, boxes):
+    """大字距时整帧检测会漏字。只对可按序匹配的残片复读，不丢弃弹窗或其他文字。"""
+    import cv2
+    from copy import copy
+
+    parts, rest = [], []
+    for box in boxes:
+        rect = _rect(box)
+        if rect and _inside(rect, (675, 715, 1245, 815)):
+            parts.append((rect, ''.join(box.name.split()).upper()))
+        else:
+            rest.append(box)
+    if not parts or title_target(rest)[0] != 'wake':
+        return None, None
+    offset = 0
+    for rect, text in sorted(parts):
+        pos = PROMPT.find(text, offset)
+        if pos < 0 or not text or text == PROMPT:
+            return None, None
+        offset = pos + len(text)
+    # 拉高文字以缩小相对字距，仍使用同一帧和框架 OCR。
+    strip = cv2.resize(frame[704:824, 640:1280], (640, 210))
+    line = task.ocr(frame=strip, threshold=.8, log=False, screenshot=False)
+    if len(line) != 1:
+        return None, None
+    hit = copy(line[0])
+    if not (300 <= hit.width <= 560 and 21 <= hit.height <= 91):
+        return None, None
+    hit.x += 640
+    hit.y = 704 + round(hit.y / 1.75)
+    hit.height = round(hit.height / 1.75)
+    rect = _rect(hit)
+    if not _inside(rect, (675, 715, 1245, 815)) or any(
+            not _inside(r, (hit.x - 20, hit.y - 12, rect[2] + 20, rect[3] + 12)) for r, _ in parts):
+        return None, None
+    return title_target([*rest, hit])
+
+
 def title_target(boxes):
     """已识别为标题的画面上可以点击的位置：('confirm', 提示中心)、('wake', 空白处) 或 (None, None)。
 
     中间的「白银之城」必须读得到：弹窗淡入或文字读不清时，两侧菜单和底部文字仍在，只有中间被挡住。
-    确认只认一个完整清晰的提示，且它周围和弹窗区域没有别的文字。唤醒更严格：任何不认识的文字都拒绝。
+    确认只认一个完整清晰的提示，且它周围和弹窗区域没有别的文字。唤醒时只容忍固定边角的少量小字。
     """
     kinds, prompts, others, unknown, dialog = Counter(), [], [], False, False
+    parts = []
+    footer = badge = 0
     for box in boxes:
         name = getattr(box, 'name', None)
         text = ''.join(name.split()).upper() if isinstance(name, str) else ''
         if not text:
             continue
         rect = _rect(box)
+        if (text in ('CLICK', 'TO', 'START', 'CLICKTO', 'TOSTART') and rect
+                and _inside(rect, (675, 715, 1245, 815))):
+            parts.append((text, box, rect))
+            continue
         if PROMPT in text or '点击开始' in text:
             prompts.append((text, box, rect))
             continue
         kind = rect and _known(text.replace('：', ':').replace('（', '(').replace('）', ')'), rect)
         others.append(rect)
         kinds[kind] += 1
+        # 边角小字不作为标题证据。版本号可在左右任一侧，适龄标识缩放后容易漏字。
+        if not kind and not text.startswith('版本号') and rect and rect[3] - rect[1] <= 50:
+            if _inside(rect, (0, 980, 320, 1080)) or _inside(rect, (1520, 1020, 1920, 1080)):
+                footer += 1
+                continue
+            if _inside(rect, (1780, 40, 1910, 140)):
+                badge += 1
+                continue
         if not kind:
             unknown = True
             dialog = dialog or rect is None or _overlaps(rect, DIALOG_REGION)
     if not kinds['title']:
         return None, None
+    if parts:
+        combined = _split_prompt(parts)
+        if prompts or combined is None:
+            return None, None
+        prompts.append((PROMPT, parts[0][1], combined))
     if prompts:
         text, box, rect = prompts[0]
         if (len(prompts) != 1 or text != PROMPT or dialog or rect is None or not _inside(rect, PROMPT_REGION)
@@ -144,7 +221,7 @@ def title_target(boxes):
                 or any(_overlaps(rect, other, 4) for other in others)):
             return None, None
         return 'confirm', (round((rect[0] + rect[2]) / 2), round((rect[1] + rect[3]) / 2))
-    if unknown or kinds['menu'] < 2 or not kinds['legal']:
+    if unknown or footer > 1 or badge > 2 or kinds['menu'] < 2 or not kinds['legal']:
         return None, None
     return 'wake', TITLE_ENTRY_CENTER
 
@@ -201,6 +278,8 @@ class TitleEntry:
         self.away_since = None
         self.page_seen = False
         self.frame_at = 0.
+        self.loading_probe = False
+        self.launcher_recovered = False
         self.deadline = time.monotonic() + LOAD_TIMEOUT
 
     def run(self):
@@ -317,9 +396,9 @@ class TitleEntry:
         self.global_title = False
         started = time.monotonic()
         try:
-            frame = self.task.next_frame()
+            raw = self.task.next_frame()
             self.skip_pause(time.monotonic() - started - FRAME_TIMEOUT)
-            frame = self.gate.accept(frame, self.task.executor, client_size=self.driver and self.driver.size)
+            frame = self.gate.accept(raw, self.task.executor, client_size=self.driver and self.driver.size)
         except (FinishedException, TaskDisabledException):
             raise
         except Exception:
@@ -337,11 +416,26 @@ class TitleEntry:
 
             since = time.monotonic()
             frame = reconnect.wait_for_frame(self.task, capture, check, clock=time.monotonic)
+            raw = None
             self.deadline += time.monotonic() - since
         self.frame_at = time.monotonic()
-        state, boxes = title_screen(frame, self.task)
+        # 720p 标题的细笔画在通用三次插值后会间歇漏读。只对已通过帧校验的标题识别使用线性插值。
+        title_frame = frame
+        if getattr(raw, 'shape', ())[:2] == (720, 1280):
+            import cv2
+            title_frame = cv2.resize(raw, (1920, 1080), interpolation=cv2.INTER_LINEAR)
+        state, boxes = title_screen(title_frame, self.task)
         if state == 'title':
             kind, point = title_target(boxes)
+            if not kind:
+                kind, point = _read_prompt_line(title_frame, self.task, boxes)
+            if kind == 'confirm':
+                from ok.util.logger import Logger
+                Logger.get_logger(__name__).debug(f'标题确认提示中心={point}')
+            if not kind or time.monotonic() - self.frame_at > MAX_FRAME_AGE:
+                from ok.util.logger import Logger
+                Logger.get_logger(__name__).info(
+                    f'标题复核 目标={kind} 文字框={len(boxes)} 耗时={time.monotonic()-self.frame_at:.2f}s')
             return kind or 'title', point
         if state in ('game', 'other') and (target := self.card.target(frame, boxes)):
             return 'card', target
@@ -391,6 +485,39 @@ class TitleEntry:
             self.adapter._ok_title_prompt_pid = self.driver.identity.pid
         self.page_seen = self.page_seen or kind in ('page', 'own')
 
+    def loading_interrupted(self):
+        """仅自动进入、已绑定的新进程在载入阶段可等焦点；丢弃失焦时的所有候选。"""
+        if (not self.loading_probe or not self.record('_ok_title_started_pid')
+                or self.record('_ok_title_seen_pid') or self.sent() or self.card.sent):
+            self.check()
+            return False
+        self.check_f10()
+        if time.monotonic() >= self.deadline:
+            self.give_up(Kind.TIMEOUT)
+        probe = self.driver._call('ok_size_probe', loading=True)
+        self.driver._validate_probe(probe)
+        self.driver._forbid_manual(probe)
+        if probe.get('safety_stop') or probe.get('foreground'):
+            self.driver._require_front(probe)
+            return False
+        self.restart()
+        self.note('载入时暂时失焦，暂停输入并等待窗口恢复')
+        until = min(self.deadline, time.monotonic() + 8)
+        while time.monotonic() < until:
+            self.task.sleep(.3)
+            self.check_f10()
+            probe = self.driver._call('ok_size_probe', loading=True)
+            self.driver._validate_probe(probe)
+            self.driver._forbid_manual(probe)
+            if probe.get('safety_stop') or probe.get('foreground'):
+                self.driver._require_front(probe)
+                self.note('游戏已回到前台，重新识别')
+                return True
+            if probe.get('launcher_in_front') and not self.launcher_recovered:
+                self.launcher_recovered = True
+                self.adapter.hwnd_window.bring_to_front()
+        raise RuntimeError('载入时游戏持续失焦，已停止自动进入。')
+
     def step(self):
         previous_global = self.global_title
         view = kind, value = self.look()
@@ -400,7 +527,8 @@ class TitleEntry:
             self.observe(kind)
             return None
         if self.driver is not None:
-            self.check()  # 在读图和识别之后核验：期间也可能按下 F10、失焦或超时
+            if self.loading_interrupted():
+                return None
         before, self.last = self.last, None if kind in ('unreadable', 'failed') else view
         if self.driver is not None:
             self.observe(kind)

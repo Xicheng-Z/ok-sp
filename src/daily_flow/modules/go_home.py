@@ -6,6 +6,7 @@
 from src.daily_flow.daily_catalog import UNCLAIMED
 from src.daily_flow.loading import loading_percent
 from src.daily_flow.modules import coffee_business
+from src.daily_flow.modules.detective_reader import reward_popup_visible
 from src.daily_flow.page_run import PageRun
 from src.daily_flow.modules.esc_retry import settled_after_retry
 from src.daily_flow.modules.hotel_entry import _ocr_boxes, _text
@@ -15,6 +16,8 @@ from src.daily_flow.window_retry import INTERRUPTIONS, hard_stop
 
 PAGES = 6       # 旅馆的层级页 → 大厅 → 大世界，两三页就到；再多就是在原地打转
 LOADING = 25    # 不含已认出的加载画面
+RECHECK = 2.5   # 发送前单帧复核不符时，同一步原地重读的短时限（秒）
+RECHECK_FRAMES = 25
 BUTTONS = 430, 955, 1500, 1024      # 结算页最下面那一排按钮
 RESULT = '结算页'
 CAFE = '是否退出咖啡工坊'
@@ -92,6 +95,17 @@ def obstructed(frame, task):
     return any(key in text for text, _ in read(frame, task, (350, 155, 1570, 915)) for key in blocked)
 
 
+def reward_exit_page(frame, task, mode: str, expected: str, *other_pages: str) -> str | None:
+    """仅从当前帧确认指定领奖整页且无遮挡时，交付可安全退出的页面名。"""
+    from src.daily_flow.modules.pc_ui import read_pc
+
+    view = read_pc(frame, task, task.executor.feature_set, mode)
+    # 活动页可能只露出左侧签到入口，不能据此退出其他活动。
+    if view.page in (expected, *other_pages) and view.payload != ('other',) and not obstructed(frame, task):
+        return view.page
+    return None
+
+
 PASS = '侦探行令'
 PASS_TABS = PASS + '行录', PASS + '纪事', PASS + '动机预览'  # 左上角两行字连着读出来
 
@@ -102,14 +116,17 @@ def full_page(frame, task):
     if not page_icons(frame):
         return None
     titles = (('rep_title', '履迹'), ('achievement_title', '成就'), ('mail_anchor', '邮件'))
-    region = (48/1920, 22/1080, 222/1920, 115/1080)
+    region = (48, 22, 222, 115)
     matched = [label for key, label in titles
-               if unique_hit(frame, task.executor.feature_set, Feature('sp_auto_'+key, region), .84)]
+               if unique_hit(frame, task.executor.feature_set, Feature.auto(key, *region), .84)]
     if len(matched) > 1:
         return None
     title = matched[0] if matched else _text(frame, task, HEADER)
     if title in PASS_TABS:
         title = PASS
+    # 行令弹窗变暗时仍露出页头。普通退页和待核退页都不能向底层整页发 Esc。
+    if title == PASS and reward_popup_visible(frame, task):
+        return None
     if title not in ('履迹', '成就', '邮件', '同谋', PASS):
         if '商' in title or '交换' in title or _text(frame, task, (770, 215, 900, 275)) != '赠礼':
             return None
@@ -143,6 +160,34 @@ class DailyHome(HomeRun):
             return None
         return page or full_page(frame, self.task)
 
+    def _recheck(self, *, world_only=False, last_esc=None, loaded=False):
+        """发送前复核不符时在短时限内原地重读两帧，不沿用旧目标，不延长截止时间。"""
+        now = self._loading().now
+        end, previous = now() + RECHECK, None
+        for _ in range(RECHECK_FRAMES):
+            if now() >= end:
+                break
+            self.task.sleep(.1)
+            frame = self.frame()
+            if now() >= end:
+                break
+            if self.gate.resumed or loading_percent(frame, self.task):
+                loaded = True
+                previous = None
+                continue
+            value = self.place(frame)
+            # 已经按过 Esc 又见过加载时，原页可能只是过场残留，只等新页。
+            if loaded and value == last_esc:
+                value = None
+            elif value in (HOME, MENU) and obstructed(frame, self.task):
+                value = None
+            elif world_only and value not in (HOME, MENU):
+                value = None
+            if value and value == previous and now() < end:
+                return value
+            previous = value
+        raise RuntimeError('返回前页面变化，本次未发送。')
+
     def _leave_pages(self):
         here = self.wait(self.place, 2, '没有认出能退回大世界的画面')
         previous = None
@@ -150,9 +195,14 @@ class DailyHome(HomeRun):
             if here in (HOME, MENU):
                 break
             frame = self.frame()
-            fresh = None if loading_percent(frame, self.task) else self.place(frame)
-            if fresh != here or self.gate.resumed:
-                raise RuntimeError('返回前页面变化，本次未发送。')
+            loaded = self.gate.resumed or bool(loading_percent(frame, self.task))
+            fresh = None if loaded else self.place(frame)
+            if fresh != here:
+                fresh = self._recheck(last_esc=previous, loaded=loaded)
+                if fresh in (HOME, MENU):
+                    here = fresh
+                    break
+                here = fresh
             if isinstance(fresh, Target) and fresh.point != CORNER:
                 self.native.send_reward_point(fresh.key, fresh.point, self.guard)
                 self.sent = True
@@ -206,7 +256,11 @@ class DailyHome(HomeRun):
             frame = self.frame()
             if (self.gate.resumed or loading_percent(frame, self.task)
                     or self.place(frame) != MENU or obstructed(frame, self.task)):
-                raise RuntimeError('返回前页面变化，本次未发送。')
+                here = self._recheck(world_only=True)
+                if here == HOME:
+                    if self.retried and self._settled_page() != HOME:
+                        raise RuntimeError('没有退回大世界')
+                    return HOME
             self.native.send_reward_esc(self.guard)
             self.sent = True
             self.wait(self.world, LOADING, '没有退回大世界')

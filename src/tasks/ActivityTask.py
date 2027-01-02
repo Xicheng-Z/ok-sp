@@ -4,7 +4,7 @@ from ok.ui.qt.kit import icon
 
 from src import task_settings
 from src.daily_flow import extras, stop_outcome
-from src.daily_flow.actions import acquire_window_lease
+from src.daily_flow.actions import acquire_window_lease, task_input
 from src.daily_flow.activities import run_activity
 from src.daily_flow.failure import COFFEE_RECORD, coffee_result
 from src.daily_flow.journal import ActionJournal, classify_block
@@ -47,31 +47,21 @@ class _ActivityTask(stop_outcome.StopReport, BaseSPTask):
     def run(self):
         journal = ActionJournal()
         with acquire_window_lease() as lease:
-            self.note_start(journal)
+            self.note_start(journal, lease)
             if self.will_claim:
                 journal = journal.for_module(self.mode)
             journal.assert_clear()
-            native = self.executor.interaction.foreground_input()
-            try:
+            with task_input(self) as native:
                 extras.notify_started(self)
                 if getattr(native, 'window_pos', False) is True:
                     method = '鼠标增量跟随（松开后重放）' if getattr(native, 'track_motion', False) is True else '仅移窗'
-                    self.info_set('输入方式', f'后台 PostMessage · WindowPos，{method}，任务结束居中')
+                    self.info_set('输入方式', f'后台 PostMessage · WindowPos，{method}，任务结束归位')
                 elif getattr(native, 'is_background', False) is True:
                     protected = getattr(native, 'protect_mouse', False) is True
                     self.info_set('输入方式', '后台 PostMessage，同步光标并归位' + ('，短时鼠标保护' if protected else ''))
                 status = run_activity(self, native, lease, journal, self.mode,
                                       self.player, self.templates)
                 self.show_outcome(status)
-            finally:
-                destroy = getattr(native, 'on_destroy', None)
-                try:
-                    if callable(destroy):
-                        destroy()
-                finally:
-                    monitors = native.hwnd_window.visible_monitors
-                    if native in monitors:
-                        monitors.remove(native)
 
 
 class CoffeeTask(_ActivityTask):
@@ -94,13 +84,13 @@ class CoffeeTask(_ActivityTask):
         })
 
     def describe(self, outcome, info, run):
-        start = {record.file_name for record in run.start}
+        start = {record.kind for record in run.start}
         name = classify_block(str(outcome)).file_name
         if run.blocked_at_start(name):
             start.add(name)  # 启动后才迁移的旧记录，也可能来自共用空闲行程的其他项目。
         return coffee_result(outcome, info, start=start,
                              hard_stop=run.stop and run.stop.reason,
-                             kept=any(record.file_name == COFFEE_RECORD for record in run.fresh()))
+                             kept=any(record.kind == COFFEE_RECORD for record in run.fresh()))
 
 
 class CoffeeIdleTask(_ActivityTask):
@@ -130,12 +120,12 @@ class CoffeeIdleTask(_ActivityTask):
         self.config_description[TIMEOUT] = '整轮上限，含导航和多轮营业，默认 3600 秒。'
 
     def describe(self, outcome, info, run):
-        start = {record.file_name for record in run.start}
+        start = {record.kind for record in run.start}
         if run.blocked_at_start(COFFEE_RECORD):
             start.add(COFFEE_RECORD)
         return coffee_result(outcome, info, start=start,
                              hard_stop=run.stop and run.stop.reason,
-                             kept=any(record.file_name == COFFEE_RECORD for record in run.fresh()))
+                             kept=any(record.kind == COFFEE_RECORD for record in run.fresh()))
 
 
 class VineTask(_ActivityTask):
@@ -211,9 +201,7 @@ class VineTask(_ActivityTask):
                                             getattr(self, 'vine_free', ''), getattr(self, 'vine_claimed', ''))
 
     def run(self):
-        from ok import og
         from src.daily_flow.modules import vine_reward, vine_shop
-        self.vine_retry = og.global_config.get_config('高级')
         if self.config.get(vine_shop.OPTION) is False:
             self.log_info('没开用线索升级牌型，后面的关容易打不过')
         if self.config.get(TIMEOUT) == OLD_VINE_TIMEOUT:
@@ -225,9 +213,7 @@ class VineTask(_ActivityTask):
             vine_shop.NEEDS if self.config.get(vine_shop.OPTION) is True else ())]
         self.vine_cut_short, self.vine_free, self.vine_claimed = False, '', ''
         super().run()
-        if self.vine_cut_short and (getattr(self, 'exit_after_task', False)
-                                    or getattr(self.executor, 'exit_after_task', False)
-                                    or self.config.get('Exit After Task')):
+        if self.vine_cut_short and self.exit_after_task_enabled():
             # 正常返回会让 OK 按「完成后退出」关闭游戏。到时或停滞时牌局没有打完，与战斗任务一样改为停用任务；
             # 结果已经显示，正常打完时仍会退出。
             from ok.task.exceptions import TaskDisabledException

@@ -9,6 +9,7 @@ from src.daily_flow import battle_mode, camera_turn, player_input, turn_rate
 
 from src.daily_flow.char_recog import CharacterRecognizer
 from src.daily_flow.contracts import ActionPlan
+from src.daily_flow.journal import ActionJournal
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.loading import Loading, loading_percent
 from src.daily_flow.frame_gate import FrameGate, read_frame
@@ -33,7 +34,7 @@ from src.daily_flow.modules import (
     hotel_support,
 )
 from src.daily_flow.modules.hotel_progress import HotelProgress, HotelRound
-from src.daily_flow.modules.hotel_sight import EVENT, START, DoorEyes
+from src.daily_flow.modules.hotel_sight import EVENT, START, DoorEyes, checkout_in_corner
 from src.daily_flow.modules.hotel_wait import (
     DoorWait, HAND_SECONDS, HANDS_OFF, LOAD_SECONDS, MAX_PASSES, NEXT_DOOR, PAUSE_SECONDS, PauseWait,
     TAKEN_OVER,
@@ -41,7 +42,7 @@ from src.daily_flow.modules.hotel_wait import (
 from src.daily_flow.modules.hotel_walk import ARRIVED, GATE, GONE, ChestSearch, DoorWalker, walk_through, walk_to
 from src.daily_flow.ocr import keep, read_region_words as _read
 from src.daily_flow.template_match import Feature, unique_hit
-from src.daily_flow.window_retry import wait_until_ready
+from src.daily_flow.window_retry import INTERRUPTIONS, WindowRetry, WindowTemporarilyBlocked
 
 SUPPLY = '回血和买东西', 'supply'
 RESUME = '关掉暂停页，接着这一局', 'esc'
@@ -77,6 +78,13 @@ _BOSS_TITLE = re.compile(r'击败[\u4e00-\u9fffA-Za-z0-9·・\-]{2,16}')
 
 class _ChangedBeforeClick(Exception):
     """鼠标移到目标后画面改变，尚未点击。"""
+
+
+class _SettlementSuspect(Exception):
+    """持键寻路期间首帧疑似「客房寻珍」，先松键冻结输入再复核。"""
+
+    def __init__(self, frame):
+        self.frame = frame
 
 
 _ENTRY_JITTER_LABELS = frozenset({'打开待办事项', '切换希尔伯特旅馆页签', '点击希尔伯特旅馆卡片'})
@@ -123,10 +131,10 @@ def player_pressing():
     return any(GetAsyncKeyState(key) & 0x8000 for key in PLAYER_KEYS)
 
 
-def window_away():
+def window_away(native=None):
     """游戏不在前台（切到别的窗口或最小化）时返回原因。"""
     from src.estate_live import window_ready
-    return window_ready()
+    return window_ready(require_release=False, native=native)
 
 
 class BossObjective:
@@ -170,6 +178,43 @@ def run_hotel(task, native, lease, journal, receipt=None):
         check_key_runtime(task)
         task.check_exit_policy()
 
+    def remaining():
+        end = getattr(task, '_hotel_deadline', None)
+        return end - monotonic() if end is not None else float('inf')
+
+    retry = WindowRetry(task, check=alive, remaining=remaining, clock=monotonic)
+    paused = 0.
+
+    def step_time():
+        # 房间、过门、登记等步骤只累计实际观察时间。HotelTask 的总时钟仍照常走。
+        return monotonic() - paused
+
+    def resume_window(interrupted):
+        nonlocal paused
+        if getattr(interrupted, 'probe', None) is None:
+            raise interrupted
+        journal.assert_clear()
+        since = monotonic()
+        retry.pause(interrupted)
+        paused += monotonic() - since
+        forget_candidates()
+        door_wait.button = None
+
+    def tap_key(key):
+        try:
+            native.activity_keys((key,), .06, guard)
+        except WindowTemporarilyBlocked as error:
+            if getattr(error, 'pressed_keys', ()) != (key,):
+                raise
+            # 按住期间失焦仍算发过。保留待确认卡位或退房记录，下一步只能用恢复后的画面判断。
+            resume_window(error)
+
+    def interact(name):
+        if name == '退房离店':
+            tap_key('f')
+        else:
+            native.activity_keys(('f',), .06, guard)
+
     def window_guard():
         alive()
         native.check()
@@ -178,26 +223,45 @@ def run_hotel(task, native, lease, journal, receipt=None):
         window_guard()
         journal.assert_clear()
 
-    def sample(check=guard):
+    def forget_candidates():
         nonlocal previous, last_tier_room, room_tier, outside_frames, cleared_frames, register_stuck_frames
         nonlocal icon_since, page_since, last_corner
+        previous = last_tier_room = room_tier = run.candidate = None
+        run.next_seen = False
+        icon_since = page_since = last_corner = None
+        door_wait.outside = outside_frames = cleared_frames = register_stuck_frames = 0
+        door_wait.clear_level_mismatch()
+        if pause:
+            pause.blank = None
+
+    settlement_rechecked = False
+
+    def _read_raw(check=guard):
         check()
         frame = keep(read_frame(gate, task, native, check))
         if gate.resumed:
-            previous = last_tier_room = room_tier = run.candidate = None
-            run.next_seen = False
-            icon_since = page_since = last_corner = None
-            door_wait.outside = outside_frames = cleared_frames = register_stuck_frames = 0
-            if pause:
-                pause.blank = None
+            forget_candidates()
         if (task.executor.method.hwnd_window is not native.hwnd_window
                 or native.hwnd_window.hwnd != native.target):
             raise RuntimeError('旅馆任务窗口发生变化')
+        return frame
+
+    def sample(check=guard, *, release_first=False):
+        nonlocal settlement_rechecked
+        settlement_rechecked = False
+        frame = _read_raw(check)
         if speedrun_state != 'quit_sent' or speedrun_confirmed:  # 只有四层速刷刚点了「退出战斗」，才等着确认它
-            hotel_special.check_settlement(frame, task)
+            if release_first:
+                if hotel_special.is_settlement(frame, task):
+                    raise _SettlementSuspect(frame)
+            else:
+                frame, settlement_rechecked = hotel_special.confirm_settlement(
+                    frame, task, lambda: _read_raw(check), sleep=task.sleep,
+                    resumed=lambda: gate.resumed)
+                if settlement_rechecked:
+                    forget_candidates()
         def hit(key, x, y, r, b, threshold=.90, **part):
-            spec = Feature('sp_auto_'+key, (x/1920, y/1080, r/1920, b/1080))
-            return unique_hit(frame, features, spec, threshold, **part)
+            return unique_hit(frame, features, Feature.auto(key, x, y, r, b), threshold, **part)
         return frame, hit
 
     run = HotelProgress()
@@ -206,6 +270,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
     check_mode = not receipt.between_rounds and all(
         t.config.get('没开简化模式时自动打开', True) for t in getattr(task.executor, 'trigger_tasks', ()))
     kept = None  # 从登记页去检查设置时，记下原来是不是「续订客房」
+    kept_tier = None  # 从续订页去检查设置时，记下原来的锁定难度
     check_perks = not receipt.perks_failed and task.config.get(hotel_perks.CFG_PERKS, True) is True
     prepared = authorized = registered = roster_registered = False
     check_in = None  # 点过的那个登记或续订按钮
@@ -235,8 +300,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
     register_fallback_blocked = False
     missing_since = None
     support = None  # 支援技的顺序整局接着轮
-    changed = monotonic()
-    loader = Loading(task, monotonic)
+    changed = step_time()
+    loader = Loading(task, step_time)
     reported_wait = None
     diagnostic_key = None
     last_diagnostic = ''
@@ -247,7 +312,6 @@ def run_hotel(task, native, lease, journal, receipt=None):
     missed = ''       # 上一趟没走到的原因，写进停止提示
     supplied = False  # 这间补给房已经回过血、买过东西
     owned = set()     # 本局选中的牌名
-    pending_raw_names = None
     reward_misses = 0
     reward_done = False
     reward_seen = reward_scanned = False
@@ -263,6 +327,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
     pause = None
     speedrun_confirmed = False
     event_room = None  # 随机事件的对白已经开始过的房间
+    chef_meal = None  # 已发送的套餐点击，后续对白仍须逐帧核对
     dialogue_state = None  # (房间, 说话人, 台词)：识别对白推进是否卡在原地（如选项漏读）
     dialogue_same = dialogue_streak = 0
     in_shop_room = False
@@ -274,22 +339,23 @@ def run_hotel(task, native, lease, journal, receipt=None):
     task._hotel_last_choice = None
     task._hotel_refresh_used = 0
     task._hotel_refresh_blocked = set()
-    task._hotel_refresh_page_blocked = False
+    held_refresh = journal.refresh_record() if isinstance(journal, ActionJournal) else None
+    new_registration = False
+    def refresh_locked():
+        return bool(held_refresh)
+
+    task._hotel_refresh_page_blocked = refresh_locked()
     refresh_waiting = None  # (kind, before_names, before_left, before_cost, before_tickets, sent_at)
     refresh_token = None
     refresh_journal = None
 
     def _exact_card_names(frame, kind):
-        from src.daily_flow.modules.hotel_catalog import exact_item
         titles = (hotel_special.souvenir_names(frame, task) if kind == '纪念品'
                   else hotel_cards.card_names(frame, task, kind))
-        if not titles or len(titles) != 3:
-            return None
-        resolved = tuple(exact_item(kind, n) for n in titles)
-        if any(item is None for item in resolved):
-            return None
-        canonical = tuple(item.name for item in resolved)
-        return canonical if len(set(canonical)) == 3 else None
+        return hotel_cards.exact_names(kind, titles)
+
+    def _is_exact_group(kind, names):
+        return bool(names) and all(hotel_cards.exact_item(kind, name) is not None for name in names)
 
     def get_char_recog():
         nonlocal char_recog
@@ -316,6 +382,11 @@ def run_hotel(task, native, lease, journal, receipt=None):
             task.info_set('旅馆定位', text)
             diagnostic_key = key
 
+    def chef_notice(frame, raw, tier):
+        note = hotel_special.chef_notice(frame, task, run.room, chef_meal)
+        diagnose('等待地狱厨神后续对白', raw, detail=note, tier=tier)
+        return note
+
     def at_level(name):
         """记下这一局在哪个层级。停在别的层级里启动时说一句，照画面接着打。"""
         nonlocal level
@@ -337,12 +408,12 @@ def run_hotel(task, native, lease, journal, receipt=None):
             last_sent.pop(label, None)
         entry_sent.clear()
 
-    def stop(message):
+    def stop(message, *, screenshot=True):
         if run.room and last_diagnostic:
             task.info_set('旅馆停止前证据', last_diagnostic)
         task.info_set('旅馆停止', message)
         save = getattr(task, 'screenshot', None)
-        if callable(save):
+        if screenshot and callable(save):
             guard()
             # ok-script 保存时经 screenshot_processor 遮挡一次，这里交原始帧。
             save(name='旅馆待接手', frame=frame)
@@ -355,7 +426,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
             return False
         previous = last_problem = None
         task.info_set('旅馆重进', status)
-        pause = PauseWait(monotonic(), hotel_special.pause_save_action, LOAD_SECONDS-PAUSE_SECONDS)
+        pause = PauseWait(step_time(), hotel_special.pause_save_action, LOAD_SECONDS-PAUSE_SECONDS)
         return True
 
     def wait_pause(frame, raw, tier, cards, battle=None):
@@ -372,10 +443,10 @@ def run_hotel(task, native, lease, journal, receipt=None):
         room = raw if raw == run.room and authorized else None
         arrived = saving and run.room != door_wait.reenter_room  # 等菜单时人已经进了下一间，不用再重进
         skip = arrived and (battle == 'on' or pause.untouched)
-        decision = None if skip else pause.step(monotonic, frame, task, room)
+        decision = None if skip else pause.step(step_time, frame, task, room)
         if skip or arrived and decision.timeout:
             pause = previous = door_wait.phase = door_wait.reenter_room = None
-            changed = monotonic()
+            changed = step_time()
             task.info_set('旅馆重进', f'已经进了 {run.room[0]}/{run.room[1]}，不用重进，接着打')
             return None
         if decision.timeout:
@@ -385,20 +456,20 @@ def run_hotel(task, native, lease, journal, receipt=None):
         action = decision.action
         if action == 'esc':
             native.activity_keys(('esc',), .06, guard)
-            pause.pressed(monotonic())
+            pause.pressed(step_time())
         elif action in (hotel_special.BLANK_CONTINUE, hotel_special.BONUS_CONTINUE):
             def before_close():
                 guard()
                 if getattr(native, 'point', None) is not None:
                     fresh, _ = sample()
                     room_now, tier_now = hotel_door.room_evidence(fresh, task)
-                    if (pause.read(fresh, task, None)[1] != action or room_now != raw
-                            or stop_reason(fresh, room_now, tier_now) or monotonic() >= pause.deadline):
+                    if (settlement_rechecked or pause.read(fresh, task, None)[1] != action or room_now != raw
+                            or stop_reason(fresh, room_now, tier_now) or step_time() >= pause.deadline):
                         raise _ChangedBeforeClick
                     guard()
             try:
                 native.click_client('hotel_'+action[0], action[1], before_close)
-                pause.last_action = monotonic()
+                pause.last_action = step_time()
                 pause.close_after = pause.last_action + .8
             except _ChangedBeforeClick:
                 task.info_set('旅馆复核', '页面或目标发生变化，未点击，重新识别')
@@ -406,7 +477,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
             native.click_client('hotel_'+action[0], action[1], guard)
             pause = None
             loader.reset()
-            now = monotonic()
+            now = step_time()
             if saving:
                 decision = door_wait.click(now, action, 'saved')
                 task.info_set('旅馆重进', decision.status)
@@ -423,15 +494,28 @@ def run_hotel(task, native, lease, journal, receipt=None):
         if getattr(native, 'is_child_session', False):
             return False  # 子会话里玩家一按键任务就停，等不了
         door_wait.wait_by_hand(message)
-        previous, changed = None, monotonic()
+        previous, changed = None, step_time()
         door_kind = None  # 玩家走哪扇门都行；这时弹出来的页面照常处理
         task.info_set('旅馆走不进门', message.split('，已')[0])
         task.info_set('旅馆寻路', '，'.join(HAND_NOTE))
         return True
 
+    def manual_foreground():
+        return (door_wait.by_hand and not getattr(native, 'is_background', False)
+                and not getattr(native, 'is_child_session', False))
+
+    def manual_window_ready():
+        # 人工走门期间按键由 DoorWait 判断。切窗也占用这次人工等待的 180 秒。
+        INTERRUPTIONS.consume_reclaim()
+        left = changed + HAND_SECONDS - step_time()
+        if not retry.wait(lambda: window_away(native), timeout=left):
+            return False
+        forget_candidates()
+        return True
+
     def go_on():
         nonlocal changed
-        door_wait.by_hand, changed = None, monotonic()
+        door_wait.by_hand, changed = None, step_time()
         task.info_set('旅馆寻路', GO_ON_NOTE)
         if show_handoff is not None:
             show_handoff(waiting=False)
@@ -452,12 +536,12 @@ def run_hotel(task, native, lease, journal, receipt=None):
             refresh_journal.confirm(refresh_token, f'{kind}新牌组，剩余次数 {left} → {now_left}，'
                                                     f'入住招待券 {tickets} → {now_tickets}')
             refresh_waiting = refresh_token = None
-            task.info_set('旅馆刷新待核', '已核验本次付费刷新')
+            task.info_set('旅馆刷新结果', '已核验本次付费刷新')
             return None
         anomaly = ((now_left is not None and now_left < left - 1)
                    or (now_tickets is not None and now_tickets < tickets - cost))
         changed_page = title in ('催化剂选择', '礼宾卡选择', '纪念品选择') and not same_page
-        if not (anomaly or changed_page or monotonic() - sent_at >= 2.5):
+        if not (anomaly or changed_page or step_time() - sent_at >= 2.5):
             return None
         why = ('费用或次数变化异常' if anomaly else '已切换选牌页面' if changed_page else '核验超时')
         detail = (f'{kind}付费刷新{why}：预计剩余 {left - 1} 次、招待券 {tickets - cost} 张；'
@@ -465,8 +549,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
                   f'招待券 {now_tickets if now_tickets is not None else "未确认"}。')
         refresh_journal.mark_uncertain(refresh_token, detail)
         task._hotel_refresh_page_blocked = True
-        task.info_set('旅馆刷新待核', detail)
-        return detail + '已保留待核验记录，停止本轮自动输入，不再刷新或继续选牌，请人工核对。'
+        task.info_set('旅馆刷新结果', detail)
+        return detail + '本局不再刷新，重新识别后直接选牌。'
 
     def free_choice(frame, reason):
         nonlocal refresh_waiting
@@ -484,7 +568,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
             if cur_exact and cur_exact != w_names and new_info is not None and new_info[1] == w_left - 1:
                 refresh_waiting = None
             elif ((new_info is not None and new_info[1] < w_left - 1)
-                  or monotonic() - w_at >= 2.5):
+                  or step_time() - w_at >= 2.5):
                 # 免费刷新保持原有回退行为；没有付费记录。
                 task._hotel_refresh_blocked.add((w_kind, w_names))
                 task._hotel_refresh_page_blocked = True
@@ -511,7 +595,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
                     return cards
             if cards and cards[0] == '确认' + kind:
                 return cards
-            waited = monotonic()-last_sent.get('选择'+kind, 0.)
+            waited = step_time()-last_sent.get('选择'+kind, 0.)
             # 蓝卡选中后不发白，鼠标停着的金卡又会发亮，都可能看不清选中的是哪张。三张都免费，不为这个停下。
             if waited > GLOW_WAIT and confirmable(kind):
                 return '确认' + kind, hotel_special.CHOICE_CONFIRM
@@ -551,10 +635,20 @@ def run_hotel(task, native, lease, journal, receipt=None):
         picked = run.sent & {'确认催化剂', '确认礼宾卡', '确认纪念品'}
         if not (shop or picked) or run.pending_card or run.provisional or raw != run.room or raw[0] >= raw[1]:
             return False
-        look = DoorEyes(lambda: frame, task, shop=supply_room())()
+        seen = run.room
+        onward = (run.room[0] + 1, run.room[1])
+
+        def is_ahead(f):
+            nonlocal seen
+            seen = hotel_door.counter(f, task)
+            return seen == onward
+
+        look = DoorEyes(lambda: frame, task, shop=supply_room(), ahead=is_ahead)()
+        if not look.here or look.next or seen != run.room:
+            return False
         # 门名压在任务栏上时提示和门都读不到。这间已经打完、等一会儿也没有别的页面，就去找门。
         done = shop or run.sent & {'旅馆战斗', '电话开启随机事件'}
-        return look.here and bool(look.doors or done and monotonic()-changed > QUIET_SECONDS)
+        return bool(look.doors or done and step_time()-changed > QUIET_SECONDS)
 
     def shop_visible(frame):
         """这间是不是补给房。刚进门、门标和餐桌上的字都还没显示时返回 None。"""
@@ -570,8 +664,9 @@ def run_hotel(task, native, lease, journal, receipt=None):
     def walk():
         """走到门、穿过去。上一趟只是一时读不到房号，就接着走，不从头找门，也不算又走了一趟。"""
         onward = run.room and (run.room[0]+1, run.room[1])
-        if door_wait.halted is None or monotonic()-changed > 10:
-            eyes = DoorEyes(lambda: sample()[0], task, shop=supply_room(),
+        fresh_pass = door_wait.halted is None or step_time()-changed > 10
+        if fresh_pass:
+            eyes = DoorEyes(lambda: sample(release_first=True)[0], task, shop=supply_room(),
                             ahead=lambda frame: hotel_door.counter(frame, task) == onward)
             door_wait.halted = eyes, DoorWalker()
             door_wait.passes += 1
@@ -583,7 +678,19 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 door_kind = None if door.kind == GATE else door.kind      # 只看到门洞时，不知道通往哪种房间
             return eyes(door)
         run.door_walked = True  # 找门时也会挪动，可能没看到门标就退进了下一间
-        end = walk_through(native, see, guard, walker, lambda text: task.info_set('旅馆寻路', text))
+        try:
+            end = walk_through(native, see, guard, walker, lambda text: task.info_set('旅馆寻路', text))
+        except _SettlementSuspect as suspect:
+            # 方向键已在 ExitStack 退出时立即松开。冻结输入再取两帧确认。
+            hotel_special.confirm_settlement(
+                suspect.frame, task, lambda: _read_raw(guard), sleep=task.sleep,
+                resumed=lambda: gate.resumed)
+            forget_candidates()
+            door_wait.halted = None
+            if fresh_pass:
+                door_wait.passes = max(0, door_wait.passes - 1)
+            door_wait.walked(GONE)
+            return None
         if end.action == GONE:
             task.info_set('旅馆寻路', end.reason)
         door_wait.walked(end.action)
@@ -591,8 +698,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
 
     def wait_for(seen, seconds):
         """等到 seen(画面) 成立，返回它的结果；到时间还不成立就算没有。"""
-        until = monotonic()+seconds
-        while not (found := seen(sample()[0])) and monotonic() < until:
+        until = step_time()+seconds
+        while not (found := seen(sample()[0])) and step_time() < until:
             task.sleep(.1)
         return found
 
@@ -601,11 +708,12 @@ def run_hotel(task, native, lease, journal, receipt=None):
 
         ready(画面) 核对提示写的就是它。返回有没有按 F，按没按上由调用处看画面；没走到的原因留在 missed 里。"""
         nonlocal missed
+        deadline = step_time() + seconds
         frame, inside, doing = None, True, ''
 
         def capture():
             nonlocal frame
-            frame, _ = sample()
+            frame, _ = sample(release_first=True)
             return frame
         eyes = DoorEyes(capture, task, kind)
 
@@ -619,12 +727,28 @@ def run_hotel(task, native, lease, journal, receipt=None):
             nonlocal doing
             doing = text
             task.info_set('旅馆寻路', text)
-        end = walk_to(native, see, guard, kind, walker=walker, note=note, seconds=seconds)
-        if end.action == ARRIVED:
-            native.activity_keys(('f',), .06, guard)
-        missed = end.reason.removesuffix('，已停下') + (f'，最后在做：{doing}' if doing and end.reason.startswith('走了') else '')
-        run.door_walked |= not inside  # 走动时退进了下一间
-        return end.action == ARRIVED
+        while True:
+            left = deadline - step_time()
+            if left <= 0:
+                missed = f'走了 {seconds:.0f} 秒还没有出现 F 提示'
+                run.door_walked |= not inside
+                return False
+            try:
+                end = walk_to(native, see, guard, kind, walker=walker, note=note, seconds=left)
+            except _SettlementSuspect as suspect:
+                # 方向键已在 ExitStack 退出时立即松开。冻结输入再取两帧确认。
+                hotel_special.confirm_settlement(
+                    suspect.frame, task, lambda: _read_raw(guard), sleep=task.sleep,
+                    resumed=lambda: gate.resumed)
+                forget_candidates()
+                if walker is not None:
+                    walker.keys, walker.held = '', 0.
+                continue
+            if end.action == ARRIVED:
+                interact(kind)
+            missed = end.reason.removesuffix('，已停下') + (f'，最后在做：{doing}' if doing and end.reason.startswith('走了') else '')
+            run.door_walked |= not inside  # 走动时退进了下一间
+            return end.action == ARRIVED
 
     def reach(kind, ready, seconds=60., walker=None):
         """同 approach，但同一间房里同一样东西最多走 MAX_APPROACHES 趟。打完可能在大厅另一头，时限给得长。"""
@@ -653,7 +777,8 @@ def run_hotel(task, native, lease, journal, receipt=None):
             def before():
                 guard()
                 if getattr(native, 'point', None) is not None:
-                    if not still(sample()[0]):
+                    fresh, _ = sample()
+                    if settlement_rechecked or not still(fresh):
                         raise _ChangedBeforeClick
                     guard()
             try:
@@ -678,7 +803,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
             return say('没打开商店，不买东西')
         task.sleep(.4)
         task.info_set('旅馆复核', '核对商店货架和购买结果')
-        bought, why = hotel_shop.visit(task, lambda: sample()[0], click, say, clock=monotonic)
+        bought, why = hotel_shop.visit(task, lambda: sample()[0], click, say, clock=step_time)
         owned.update(bought)
         for name in bought:
             for kind in hotel_shop.KINDS:
@@ -694,7 +819,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
 
     def sent(label):
         run.sent.add(label)
-        last_sent[label] = monotonic()
+        last_sent[label] = step_time()
         task.info_set('旅馆操作', label)
 
     def win(room):
@@ -711,7 +836,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
         """登记或续订点过 6 秒，还没有任何进展。实机点中后半秒就换成读图的画面。"""
         return (raw is None and not reason and not run.pending_card and not run.sent
                 and check_in in last_sent and retries.get(check_in, 0) < REGISTER_MAX_RETRIES
-                and monotonic() - last_sent[check_in] >= REGISTER_RETRY_WAIT)
+                and step_time() - last_sent[check_in] >= REGISTER_RETRY_WAIT)
 
     def again(action):
         """连着两眼都还是那个亮着的按钮，才是没点上。登记和续订都不花东西，再点一次。"""
@@ -722,7 +847,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
     def leave(message):
         nonlocal leaving, leave_deadline, leave_clicked, leave_clicks, outside_frames
         loader.reset()
-        leaving, leave_clicked, leave_clicks, outside_frames = message, monotonic(), 1, 0
+        leaving, leave_clicked, leave_clicks, outside_frames = message, step_time(), 1, 0
         leave_deadline = leave_clicked + LOAD_SECONDS
         task.info_set('旅馆复核', '等待返回旅馆或大世界')
 
@@ -748,7 +873,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
             return None
         confirmed = max((last_sent[k] for k in ('确认纪念品','确认礼宾卡','确认催化剂')
                          if k in run.sent and k in last_sent),default=None)
-        if confirmed is None or not 1.2 <= monotonic()-confirmed <= 12:
+        if confirmed is None or not 1.2 <= step_time()-confirmed <= 12:
             return None
         return hotel_special.event_continue(frame,task,hud_visible=raw is not None)
 
@@ -844,10 +969,10 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 wagon_left_prompt = True
             stray = (action is None and entry_rej is None and not card_teleporting and not wagon_entering
                      and hotel_entry.page_open(frame, task))
-            page_since = (page_since or monotonic()) if stray else None
+            page_since = (page_since or step_time()) if stray else None
             if stray:
                 return (hotel_entry.LEAVE_PAGE if pages_closed < MAX_PAGES
-                        and monotonic()-page_since >= PAGE_SECONDS else None)
+                        and step_time()-page_since >= PAGE_SECONDS else None)
             if action and action[0] == '第一房开启战斗':
                 return None
             if (action and action[0].startswith(hotel_entry.NO_TEAM)
@@ -884,20 +1009,17 @@ def run_hotel(task, native, lease, journal, receipt=None):
         if not authorized:
             diagnose('难度或接手状态未确认', raw)
             return None
+        # 对白可能盖住常规房号。phone_dialogue 另核对小裁区房号、说话人、台词和消费拦截。
+        answered = '电话开启随机事件' in run.sent
+        if (not reason and not run.door_walked and not run.pending_card and '确认纪念品' not in run.sent
+                and (answered or chef_meal == '食肉者狂欢')):
+            dialogue = hotel_special.phone_dialogue(frame, task, run.room, begun=answered and event_room == run.room)
+            # 套餐页接手时没有发过电话 F。只接着处理原有的三句精确对白，不放行通用推进或选项。
+            if dialogue and (answered or dialogue[0] in ('电话对白·答复', '电话对白·备餐', '电话对白·用餐')):
+                return dialogue
         if raw is None:
-            if (not reason and not run.door_walked and not run.pending_card
-                    and '电话开启随机事件' in run.sent and '确认纪念品' not in run.sent):
-                dialogue = hotel_special.phone_dialogue(frame, task, run.room, begun=event_room == run.room)
-                if dialogue:
-                    return dialogue
             diagnose('本帧房号未读到', raw)
         if raw == run.room:
-            if (not reason and not run.door_walked and not run.pending_card
-                    and '电话开启随机事件' in run.sent and '确认纪念品' not in run.sent):
-                # 部分事件（女仆/客人/对话页）在显示对话时仍保留左上角房号进度。
-                dialogue = hotel_special.phone_dialogue(frame, task, run.room, begun=event_room == run.room)
-                if dialogue:
-                    return dialogue
             if (claim_on and raw in receipt.won and not reward_done and not run.provisional and not reason
                     and not run.door_walked and not run.pending_card):
                 chest = hotel_special.reward_interact_action(frame, task)
@@ -939,13 +1061,12 @@ def run_hotel(task, native, lease, journal, receipt=None):
             if not run.door_walked and hotel_entry.room_start(frame, task):
                 return '开启旅馆战斗', 'f'
             if (not run.door_walked and not reason
-                    and monotonic()-last_sent.get('开启旅馆战斗', float('-inf')) > FIGHT_WAIT
-                    and hotel_entry.start_waiting(frame, task, not walked_in and monotonic()-changed > 2)):
+                    and step_time()-last_sent.get('开启旅馆战斗', float('-inf')) > FIGHT_WAIT
+                    and hotel_entry.start_waiting(frame, task, not walked_in and step_time()-changed > 2)):
                 return '走向开战点', 'start'
-            answered = '电话开启随机事件' in run.sent
             # F 没被收到时，对白没开始，F 提示还在，或者人滑过了头、标记还在。
-            if (not run.door_walked and not reason and (not answered or event_room != run.room
-                    and monotonic()-last_sent.get('电话开启随机事件', 0.) > KEY_WAIT)):
+            if (not chef_meal and not run.door_walked and not reason and (not answered or event_room != run.room
+                    and step_time()-last_sent.get('电话开启随机事件', 0.) > KEY_WAIT)):
                 event = hotel_special.event_target(frame, task)
                 if event and (not answered or event == hotel_special.EVENT_START
                               or DoorEyes(lambda: frame, task, EVENT)().doors):
@@ -962,6 +1083,11 @@ def run_hotel(task, native, lease, journal, receipt=None):
 
     def stop_reason(frame, raw, tier, cards=None):
         if cards:
+            if tutorial := hotel_special.tutorial_stop(frame, task, cards=True):
+                modal = hotel_special.stop_reason(frame, task)
+                if modal == hotel_special.MODALS['住宿激励'] and claim_pending():
+                    modal = None
+                return modal if modal in hotel_special.MODALS.values() else tutorial
             return hotel_special.SOUVENIR_STOP if cards == '纪念品' else None
         if raw is not None and expected is not None and tier not in (None, expected):
             # 同房已核实 IV 时，贴门或背景图标干扰下 OCR 易漏掉细竖线 I 把 IV 误读成 V。
@@ -980,7 +1106,7 @@ def run_hotel(task, native, lease, journal, receipt=None):
         if action and action[0].startswith('选择') and action[0][2:] in hotel_cards.BUFF_KINDS:
             kind = action[0][2:]
             if '确认' + kind in run.sent:
-                names = hotel_cards.group_names(frame, task, kind)
+                _, names = hotel_cards.buff_group(frame, task, kind)
         # 房间已授权且错误难度已由 stop_reason 拦截，移动动作不因难度文字在 None/已授权间闪烁丢帧。
         moving = action in (NEXT_DOOR, SUPPLY) or bool(action and isinstance(action[1], str)
                                                        and action[1].startswith(('checkout_', 'reward_')))
@@ -990,17 +1116,18 @@ def run_hotel(task, native, lease, journal, receipt=None):
     corner = None
     turns = 0
 
-    def read_corner(frame, raw, tier, last):
+    def read_corner(frame, raw, tier, last, *, checkout=False):
         """只在这间房里停着等左上角时转。中间换过画面就重新计时，玩家动过就让开。"""
         nonlocal turns
         if (not run.room or run.door_walked or loading or run.pending_card or reason or cards
                 or '退房离店' in run.sent or turns >= len(CORNER_TURNS)
-                or raw is not None and (raw != run.room or authorized or tier)):
+                or raw is not None and (raw != run.room or not checkout and (authorized or tier))):
             return
         if (fight_icon.visible(frame) or not authorized and detector.step(frame, task, hit)['page'] == 'combat'
                 or hotel_entry.page_open(frame, task) or hotel_shop.is_open(frame, task)):
             return
         if not (raw or hotel_door.room_level(frame, task)
+                or checkout and hotel_special.checkout_prompt(frame, task)
                 or hotel_door.room_prompt(frame, task, progress=run.room, allow_reward_line=True)):
             return
         tick = player_input.last_input_tick()
@@ -1022,13 +1149,18 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 if player_input.last_input_tick() != tick:
                     turns = len(CORNER_TURNS)
                     return
-                task.info_set('旅馆寻路', '左上角读不清，转一点视角再看')
-                camera_turn.turn(native, turn_rate.TURN.units(CORNER_TURNS[turns]), check_turn)
+                task.info_set('旅馆寻路', '转一点视角，重新核对退房离店' if checkout else '左上角读不清，转一点视角再看')
+                # 左转让压着进度的退房名字向画面中间移动。转前的候选不参与下一次确认。
+                angle = CORNER_TURNS[turns]
+                if checkout:
+                    angle = -angle
+                    forget_candidates()
+                camera_turn.turn(native, turn_rate.TURN.units(angle), check_turn)
                 tick = player_input.last_input_tick()
                 check_turn()
             turns += 1
             task.sleep(turn_rate.SETTLE)
-            since = monotonic()
+            since = step_time()
         return eyes, since, tick
 
     icon_since = None
@@ -1059,937 +1191,1006 @@ def run_hotel(task, native, lease, journal, receipt=None):
         if fought or not icon:
             icon_since = None
             return None
-        icon_since = icon_since or monotonic()
-        return 'soon' if monotonic()-icon_since < 5 else None  # 倒计时一般一两秒内出来
+        icon_since = icon_since or step_time()
+        return 'soon' if step_time()-icon_since < 5 else None  # 倒计时一般一两秒内出来
 
     while True:
-        if door_wait.by_hand:
-            if window_away() and not wait_until_ready(  # 玩家切出去看说明：等他切回来，F10 和暂停照样管用
-                    window_away, check=alive, sleep=sleep, clock=monotonic, timeout=changed+HAND_SECONDS-monotonic()):
-                return stop(door_wait.by_hand)
-            if show_handoff is not None:
-                show_handoff(waiting=True)
-        last_corner, corner = corner, None
-        frame, hit = sample()
-        if loader.wait(loading_percent(frame, task)):
-            previous = run.candidate = room_tier = last_tier_room = missing_since = None
-            outside_frames = cleared_frames = register_stuck_frames = 0
-            continue
-        if loader.delay:
-            changed += loader.delay
-            if leaving:
-                leave_deadline += loader.delay
-            elif speedrun_state:
-                speedrun_deadline += loader.delay
-            elif door_wait.phase in ('saved', 'renew_sent'):
-                door_wait.deadline += loader.delay
-                door_wait.button = None  # 见过加载就不再补点保留进度或续订
-            if pause:
-                pause.loaded(loader.delay)
-        taken = monotonic()
-        if refresh_waiting is not None and refresh_waiting[3] > 0:
-            # 必须在任何页面、战斗、寻路或选牌动作之前处理悬而未决的付费刷新。
-            if problem := paid_refresh_receipt(frame):
-                return stop(problem)
-            if refresh_waiting is not None:
+        try:
+            if door_wait.by_hand:
+                if manual_foreground() and window_away(native) and not manual_window_ready():
+                    return stop(door_wait.by_hand, screenshot=False)
+                if show_handoff is not None:
+                    show_handoff(waiting=True)
+            last_corner, corner = corner, None
+            frame, hit = sample()
+            if loader.wait(loading_percent(frame, task)):
+                previous = run.candidate = room_tier = last_tier_room = missing_since = None
+                outside_frames = cleared_frames = register_stuck_frames = 0
+                door_wait.clear_level_mismatch()
+                continue
+            if loader.delay:
+                changed += loader.delay
+                if leaving:
+                    leave_deadline += loader.delay
+                elif speedrun_state:
+                    speedrun_deadline += loader.delay
+                elif door_wait.phase in ('saved', 'renew_sent'):
+                    door_wait.deadline += loader.delay
+                    door_wait.button = None  # 见过加载就不再补点保留进度或续订
+                if pause:
+                    pause.loaded(loader.delay)
+            taken = step_time()
+            if refresh_waiting is not None and refresh_waiting[3] > 0:
+                # 必须在任何页面、战斗、寻路或选牌动作之前处理悬而未决的付费刷新。
+                if problem := paid_refresh_receipt(frame):
+                    # 本局继续使用免费选牌；不再刷新，也不复用扣款前的候选。
+                    held_refresh = journal.refresh_record()
+                    refresh_waiting = refresh_token = previous = None
+                    task.info_set('旅馆选卡策略', problem)
+                    continue
+                if refresh_waiting is not None:
+                    task.sleep(.12)
+                    continue
+            battle = battle_view(frame, hit)
+            if battle == 'missing':
+                if missing_since is None:
+                    task.info_set('旅馆复核', '等待确认简化模式，暂不出招')
+                missing_since = taken if missing_since is None or gate.resumed else missing_since
+                if taken - missing_since >= 5:
+                    battle_mode.simple_seen(task, native, seen=False)
+                    return stop('未确认简化战斗界面，未发送战斗按键。请先开启简化模式。位置在「设置 → 战斗 → 操作模式」。')
+                previous = None
                 task.sleep(.12)
                 continue
-        battle = battle_view(frame, hit)
-        if battle == 'missing':
-            if missing_since is None:
-                task.info_set('旅馆复核', '等待确认简化模式，暂不出招')
-            missing_since = taken if missing_since is None or gate.resumed else missing_since
-            if taken - missing_since >= 5:
-                battle_mode.simple_seen(task, native, seen=False)
-                return stop('未确认简化战斗界面，未发送战斗按键。请先开启简化模式。位置在「设置 → 战斗 → 操作模式」。')
-            previous = None
-            task.sleep(.12)
-            continue
-        missing_since = None
-        # 找门途中被挤进下一间、没看着走过门时，开打前仍要读房号。
-        cards = None if battle else hotel_cards.picking(frame, task)  # 选牌页没有房号，也不会有别的停止原因
-        raw, tier = ((None, None) if cards or battle and (not run.door_walked or run.next_room)
-                     else hotel_door.room_evidence(frame, task))
-        # 「最高」要在登记页才看得到解锁到哪档。人已经在房间里时没得选，连续两次读到同一难度就接着这一局。
-        if expected is None and raw and tier:
-            if room_tier == (raw, tier):
-                expected = tier
-                task.info_set('旅馆目标难度', f'{tier}（接着房间里的这一局）')
-            room_tier = raw, tier
-        # 中途接手必须在同一房号连续核实难度；登记后暂时漏读可沿用已复核的目标。
-        if raw and expected and tier == expected and last_tier_room == raw:
-            authorized = True
-        last_tier_room = raw if expected and tier == expected else None
-        before = run.room
-        if door_wait.observe(raw, battle):
-            loader.reset()
-            turns, last_corner = 0, None
-            dialogue_state = None
-            dialogue_same = dialogue_streak = 0
-            room = run.room
-            walked_in = bool(before)
-            pending_raw_names = None
-            card_teleporting = card_left_todo = False
-            wagon_entering = wagon_left_prompt = False
-            entry_sent.clear()
-            entry_stage = 0
-            in_shop_room = shop_wait or door_kind == '补给门'
-            check_shop = door_kind is None and not in_shop_room
-            if in_shop_room:
-                task.info_set('旅馆补给', '先回血，再看能买什么')
-            supplied = False
-            reward_misses = 0
-            reward_done = room in receipt.claimed
-            reward_seen = reward_scanned = False
-            cleared_frames = 0
-            in_fourth_elite = room == (5, 12) and door_kind == '精英门'
-            door_kind = None
-            if not run.sent:
-                retries.clear()
-                last_sent.clear()
-            changed = monotonic()
-            if raw:
-                at_level(hotel_door.room_level(frame, task))
-            task.info_set('旅馆房间', f'{room[0]}/{room[1]}')
-            team.entered_room(None if battle else frame)
+            missing_since = None
+            # 找门途中被挤进下一间、没看着走过门时，开打前仍要读房号。
+            cards = None if battle else hotel_cards.picking(frame, task)  # 选牌页没有房号，也不会有别的停止原因
+            raw, tier = ((None, None) if cards or battle and (not run.door_walked or run.next_room)
+                         else hotel_door.room_evidence(frame, task))
+            # 「最高」要在登记页才看得到解锁到哪档。人已经在房间里时没得选，连续两次读到同一难度就接着这一局。
+            if expected is None and raw and tier:
+                if room_tier == (raw, tier):
+                    expected = tier
+                    task.info_set('旅馆目标难度', f'{tier}（接着房间里的这一局）')
+                room_tier = raw, tier
+            # 中途接手必须在同一房号连续核实难度；登记后暂时漏读可沿用已复核的目标。
+            if raw and expected and tier == expected and last_tier_room == raw:
+                authorized = True
+            last_tier_room = raw if expected and tier == expected else None
+            before = run.room
+            if door_wait.observe(raw, battle):
+                loader.reset()
+                turns, last_corner = 0, None
+                # 中途在对白页接手时，常规房号可能选完套餐才第一次读到，不能当作已经换房。
+                if before is not None:
+                    chef_meal = None
+                dialogue_state = None
+                dialogue_same = dialogue_streak = 0
+                room = run.room
+                if held_refresh and new_registration and registered and not before and room[0] == 1:
+                    if journal.new_hotel_run(held_refresh, lease):
+                        held_refresh = None
+                        task._hotel_refresh_page_blocked = False
+                walked_in = bool(before)
+                card_teleporting = card_left_todo = False
+                wagon_entering = wagon_left_prompt = False
+                entry_sent.clear()
+                entry_stage = 0
+                in_shop_room = shop_wait or door_kind == '补给门'
+                check_shop = door_kind is None and not in_shop_room
+                if in_shop_room:
+                    task.info_set('旅馆补给', '先回血，再看能买什么')
+                supplied = False
+                reward_misses = 0
+                reward_done = room in receipt.claimed
+                reward_seen = reward_scanned = False
+                cleared_frames = 0
+                in_fourth_elite = room == (5, 12) and door_kind == '精英门'
+                door_kind = None
+                if not run.sent:
+                    retries.clear()
+                    last_sent.clear()
+                changed = step_time()
+                if raw:
+                    at_level(hotel_door.room_level(frame, task))
+                task.info_set('旅馆房间', f'{room[0]}/{room[1]}')
+                team.entered_room(None if battle else frame)
 
-        if raw and raw == run.room and raw not in receipt.won and (raw == (5, 12) or raw[0] == raw[1]):
-            # 开打前这里写「与目标交互后开启战斗」，打赢后才换成选门或退房提示、出现领奖那一行。
-            # 刚打过、换了提示、有领奖那一行，三样里有两样才算；提示可能被门名盖住。
-            chest = hotel_special.reward_hud_visible(frame, task)
-            over = sum(('旅馆战斗' in run.sent, chest, bool(
-                hotel_door.room_prompt(frame, task, progress=raw)
-                or hotel_special.checkout_prompt(frame, task)))) >= 2
-            cleared_frames = cleared_frames+1 if over else 0
-            if cleared_frames >= 2:
-                win(raw)
-                # 从这间房里启动时没经过精英门，凭「消耗精力换取奖励」认出精英房
-                in_fourth_elite |= raw == (5, 12) and chest
+            if raw and raw == run.room and raw not in receipt.won and (raw == (5, 12) or raw[0] == raw[1]):
+                # 开打前这里写「与目标交互后开启战斗」，打赢后才换成选门或退房提示、出现领奖那一行。
+                # 刚打过、换了提示、有领奖那一行，三样里有两样才算；提示可能被门名盖住。
+                chest = hotel_special.reward_hud_visible(frame, task)
+                over = sum(('旅馆战斗' in run.sent, chest, bool(
+                    hotel_door.room_prompt(frame, task, progress=raw)
+                    or hotel_special.checkout_prompt(frame, task)))) >= 2
+                cleared_frames = cleared_frames+1 if over else 0
+                if cleared_frames >= 2:
+                    win(raw)
+                    # 从这间房里启动时没经过精英门，凭「消耗精力换取奖励」认出精英房
+                    in_fourth_elite |= raw == (5, 12) and chest
 
-        if leaving:
-            outside_frames = (outside_frames+1 if raw is None and hotel_entry.outside_run(frame, task, hit) else 0)
-            if outside_frames >= 2:
-                receipt.left = True
-                if receipt.complete and receipt.collect_free:
-                    note = hotel_free.collect(task, native, journal, lambda: sample()[0], guard)
-                    chest = f'住宿激励已领取 {len(receipt.claimed)} 次。' if receipt.claimed else ''
-                    return f'旅馆已完成，{note}。{chest}'
-                return leaving
-            if monotonic() > leave_deadline:
-                return stop('已点击退出结算，未确认回到旅馆或大世界，本局不计入完成。')
-            again = hotel_special.abort_summary_exit(frame, task) or hotel_special.summary_exit(frame, task)
-            if again and not loader.spent and leave_clicks < 3 and monotonic()-leave_clicked >= 3.:
-                native.click_client('hotel_'+again[0], again[1], guard)
-                leave_clicks, leave_clicked = leave_clicks+1, monotonic()
-            task.sleep(.18)
-            continue
-
-        if pause:
-            problem = wait_pause(frame, raw, tier, cards, battle)
-            if problem:
-                return problem
-            continue
-
-        if speedrun_state is not None:
-            if monotonic() > speedrun_deadline:
-                return stop('四层速刷退出超时，已停止输入。')
-            now = monotonic()
-            if speedrun_state == 'quit_sent':
-                exit_btn = (hotel_special.abort_summary_exit(frame, task)
-                            or hotel_special.summary_exit(frame, task, run.room)
-                            or hotel_special.summary_exit(frame, task))
-                if exit_btn and now - speedrun_last_action >= .6:
-                    native.click_client('hotel_四层速刷退出', exit_btn[1], guard)
-                    task.info_set('旅馆操作', '四层速刷退出结算页')
-                    leave(f'四层速刷完成：{receipt.short or "已按设置处理奖励"}，已退出结算页。')
-                    continue
-                if not speedrun_confirmed:
-                    conf = hotel_special.quit_confirm_action(frame, task)
-                    if conf and now - speedrun_last_action >= .6:
-                        def before_confirm():
-                            guard()
-                            if getattr(native, 'point', None) is not None:
-                                fresh, _ = sample()
-                                if not _same_target(conf, hotel_special.quit_confirm_action(fresh, task)):
-                                    raise _ChangedBeforeClick
-                                guard()
-                        try:
-                            native.click_client('hotel_确认退出战斗', conf[1], before_confirm)
-                        except _ChangedBeforeClick:
-                            continue
-                        speedrun_confirmed = True
-                        speedrun_last_action = now
-                        task.info_set('旅馆速刷', '已确认退出战斗，等待结算或返回大厅')
-                        task.sleep(.45)
-                        continue
-                elif raw is None and hotel_entry.outside_run(frame, task, hit):
-                    leave(f'四层速刷完成：{receipt.short or "已按设置处理奖励"}，已退出。')
+            if leaving:
+                outside_frames = (outside_frames+1 if raw is None and hotel_entry.outside_run(frame, task, hit) else 0)
+                if outside_frames >= 2:
+                    receipt.left = True
+                    if receipt.complete and receipt.collect_free:
+                        note = hotel_free.collect(task, native, journal, lambda: sample()[0], guard)
+                        chest = f'住宿激励已领取 {len(receipt.claimed)} 次。' if receipt.claimed else ''
+                        return f'旅馆已完成，{note}。{chest}'
+                    return leaving
+                if step_time() > leave_deadline:
+                    return stop('已点击退出结算，未确认回到旅馆或大世界，本局不计入完成。')
+                again = hotel_special.abort_summary_exit(frame, task) or hotel_special.summary_exit(frame, task)
+                if again and not loader.spent and leave_clicks < 3 and step_time()-leave_clicked >= 3.:
+                    native.click_client('hotel_'+again[0], again[1], guard)
+                    leave_clicks, leave_clicked = leave_clicks+1, step_time()
                 task.sleep(.18)
                 continue
 
-        if door_wait.phase:
-            diagnose('保留进度重进', raw, tier=tier)
-            decision = door_wait.reenter(monotonic, frame, task, raw, level or chosen, expected)
-            if decision.stop:
-                return stop(decision.stop)
-            if decision.action:
-                label, point = decision.action
-                native.click_client('hotel_'+label, point, guard)
-                door_wait.last_action = monotonic()
-                if door_wait.phase == 'renew_sent' and not door_wait.retries:
-                    loader.reset()
-            if decision.resume:
-                walked_in = False
-                door_kind = previous = last_problem = None
-                dialogue_state = None
-                dialogue_same = dialogue_streak = 0
-                changed = monotonic()
-            if decision.status:
-                task.info_set('旅馆重进', decision.status)
-            task.sleep(decision.delay)
-            continue
-
-        loading = ((registered and not run.room) or (run.door_walked and raw is None)
-                   or card_teleporting or wagon_entering)
-        decision = door_wait.step(monotonic, raw, changed, loading, player_pressing,
-                                  lambda: hotel_entry.outside_run(frame, task, hit))
-        if decision.stop:
-            return stop(decision.stop)
-        if decision.resume:
-            go_on()
-        # 一直没有进展就停。走向门的路上另有时限，走完重新计时。
-        if decision.timeout:
-            if cards or ((skipped_buff or run.pending_card) and not raw and not battle):
-                return stop('选牌页没有进展，已停止输入。')
-            if shop_wait:
-                return stop('退出补给商店后未核实房号和选门提示，未重复按 Esc。')
-            if wagon_entering and not run.room:
-                if retries.get('进入希尔伯特旅馆', 0) > 0:
-                    return stop(f'已尝试进入希尔伯特旅馆（重试 {retries["进入希尔伯特旅馆"]}/3），未核实加载完成或旅馆大厅，已停止按键。')
-                return stop('已按 F 进入希尔伯特旅馆，未核实加载完成或旅馆大厅，未重复按键。')
-            if card_teleporting and not run.room:
-                if retries.get('点击希尔伯特旅馆卡片', 0) > 0:
-                    return stop(f'已尝试点击希尔伯特旅馆卡片（重试 {retries["点击希尔伯特旅馆卡片"]}/3），未核实传送到达马车或旅馆大厅，已停止点击。')
-                return stop('已点击希尔伯特旅馆卡片，未核实传送到达马车或旅馆大厅，未重复点击。')
-            if kept is not None and not (registered or authorized):
-                return stop(NO_RETURN)
-            if registered and not run.room:
-                if retries.get(check_in):
-                    return stop('已点击并重试登记入住，仍未核实房间进度，已停止输入。')
-                return stop('已点击登记入住，未核实房间进度，未重复提交。')
-            if run.room and raw == run.room and not authorized and tier is None:
-                return stop('读不清左上角的旅馆难度。请稍微转动视角或走一步，再启动任务。')
-            if run.room and run.room[0] == run.room[1]:
-                return stop('已读到末房，未核实成功结算或领奖。请检查当前界面。')
-            if run.room and expected is None:
-                return stop('房间内无法核实最高已解锁档，请从旅馆大厅或登记页启动。')
-            if run.room and not authorized:
-                return stop(f'未确认旅馆难度 {expected}。请从旅馆大厅或显示房间进度和难度的页面启动。')
-            # 人还站在这间房里、只是走不下去时，存好进度重进一次；不认识的页面不按 Esc。
-            reason = door_wait.timeout_reason(raw)
-            if reason and try_reenter(reason):
-                continue
-            if not run.room and last_entry is None:
-                return stop('没有认出现在停在哪个画面，去不了旅馆，已停止。请回到大世界再启动。')
-            message = '未确认旅馆下一步，已停止输入。请检查当前界面。'
-            if run.room and wait_by_hand(message):
-                continue
-            return stop(message)
-
-        reason = None if battle else stop_reason(frame, raw, tier, cards)
-        if reason and reason not in (hotel_special.SOUVENIR_STOP, hotel_special.SHOP_PAGE):
-            if reason == last_problem:
-                return stop(reason)
-            last_problem = reason
-            previous = None
-            task.sleep(.12)
-            continue
-        last_problem = None
-        if shop_wait:
-            if (reason is None and authorized and raw and raw == run.room
-                    and (hotel_door.room_prompt(frame, task, progress=raw, allow_reward_line=True)
-                         or exit_visible(frame, raw))):
-                shop_wait = False
-                in_shop_room = True
-                task.info_set('旅馆补给', '已回到旅馆选门画面，继续寻门')
-            else:
-                previous = None
-                task.sleep(.12)
-                continue
-
-        if battle == 'on' and not (run.room or registered or hotel_page):
-            # 别处的计时战斗也是这个画面，先不接管。只有旅馆的暂停页有「保留进度」，按一次 Esc 看看；没看到也不再按。
-            seen = signature_for(frame, None, None, LOOK_PAUSE)
-            if previous == seen and not pause_looked:
-                pause_looked = True
-                task.info_set('旅馆复核', '还不知道这场战斗在不在旅馆里，按 Esc 看一眼暂停页；看不到就先等它打完')
-                native.send_reward_esc(guard)
-            previous = seen
-            task.sleep(.12)
-            continue
-        if battle == 'soon':
-            previous = None
-            task.sleep(.03)
-            continue
-        action = ('旅馆战斗', 'combat') if battle else propose(frame, hit, raw, reason, tier)
-        hotel_page = hotel_page or bool(cards or reason) or action in (RESUME, hotel_special.CATALYST_REFORGE)
-        if roster_ready_msg:
-            return stop(roster_ready_msg)
-        if (task.config.get(hotel_special.CFG_FOUR_FLOOR, False)
-                and run.room == (5, 12) and in_fourth_elite
-                and run.room in receipt.won and not run.pending_card
-                and not run.door_walked and not reason and speedrun_state is None):
-            if ((reward_done or not claim_on)
-                    and (not action or action in (NEXT_DOOR, hotel_special.BLANK_CONTINUE, hotel_special.BONUS_CONTINUE))):
-                speedrun_state = 'pause'
-                pause = PauseWait(monotonic(), hotel_special.pause_quit_action)
-                previous = None
-                task.info_set('旅馆速刷', '第四层精英已击败且奖励已按设置处理，准备退出本局')
-                problem = wait_pause(frame, raw, tier, cards)
+            if pause:
+                problem = wait_pause(frame, raw, tier, cards, battle)
                 if problem:
                     return problem
                 continue
-        # 按钮暂时读不出时，选牌标题还在就仍是同一页。
-        page = cards or (action and action[0][2:])
-        if page != confirmed_buff:
-            confirmed_buff = None
-        if page != skipped_buff:
-            skipped_buff = None
-        if confirming and (not action or action[0] != confirming):
-            confirming = None  # 页面变过，那次 F 收到了
-        if door_wait.waiting(action):
-            previous = None
-            sleep(decision.delay)
-            continue
-        if not action:
-            corner = read_corner(frame, raw, tier, last_corner)
-            previous = None
-            misses += 1
-            if misses == 3:
-                stage = last_entry_reject or (
-                    f'等待{run.pending_card[0]}的确认按钮亮起' if run.pending_card else
-                    f'等待{cards}选牌页稳定' if cards else
-                    '等待旅馆加载与入场动画' if wagon_entering else
-                    '等待旅馆传送完成' if card_teleporting else
-                    '等待房间进度' if loading else '等待页面稳定'
-                )
-                if run.room:
-                    stage += f'，第 {run.room[0]}/{run.room[1]} 间'
-                if tier:
-                    stage += f'，难度 {tier}'
-                task.info_set('旅馆复核', stage)
-            task.sleep(.12)
-            continue
-        misses = 0
-        label, target = action
-        checkout_move = isinstance(target,str) and target.startswith('checkout_')
-        reward_move = isinstance(target,str) and target.startswith('reward_')
-        move = target in ('door', 'supply', 'start', 'event') or checkout_move or reward_move
-        pending_battle = target == 'combat' and (run.door_walked or not run.room) and not run.provisional
-        signature = signature_for(frame, raw, tier, action)
-        buff_kind = (label[2:] if label.startswith(('选择', '确认'))
-                     and label[2:] in hotel_cards.BUFF_KINDS else None)
-        card_action = bool(buff_kind) or label in ('选择纪念品', '确认纪念品')
-        refresh_action = label.startswith('刷新') and label[2:] in ('催化剂', '礼宾卡', '纪念品')
-        track_once = (run.room is not None or buff_kind is not None or target == 'combat') and not move
-        next_group = (buff_kind and label.startswith('选择')
-                      and '确认' + label[2:] in run.sent)
-        if next_group and not run.new_buff_group(buff_kind, signature[3], confirmed_buff != buff_kind):
-            if skipped_buff != buff_kind:
-                groups = ['/'.join(names or ('没读到',)) for names in (*run.buff_groups.get(buff_kind, ()), signature[3])]
-                task.log_info(f'旅馆选牌：未确认是新一组{buff_kind}，暂不重复选择。{" → ".join(groups)}')
-                task.info_set('旅馆复核', f'等待确认是新一组{buff_kind}，暂不重复选牌')
-                skipped_buff, skipped_at = buff_kind, monotonic()
-            # 选中的牌不会自己变回没选：牌名没读到或几组差不多时，一直停在没选的页面就是新的一组。
-            if (monotonic()-skipped_at < GROUP_WAIT
-                    or waited_groups.get((run.room, buff_kind), 0) >= MAX_WAITED_GROUPS):
-                previous = None
-                task.sleep(.12)
-                continue
-        label_stage = None if run.room else _entry_stage_for(label)
-        register_retry = registered and not run.room and label == check_in
-        click_point = (
-            REGISTER_FALLBACK_POINT
-            if (register_retry and target == (1518, 988)
-                and retries.get(label, 0) >= 1 and not register_fallback_blocked)
-            else target
-        )
-        repeated = (
-            (track_once and not pending_battle and label in run.sent)
-            or (not run.room and (
-                (label_stage is not None and label in entry_sent)
-                or (label_stage is None and last_entry and label == last_entry[0])
-            ))
-        )
-        # 只重试明确仍停在原页的无消费操作。选牌页按键没被收到时补按；其余确认、返回不可重复派发；
-        # 传送与入场加载期间严禁重复点击或连按 F；
-        # 登记和续订仅在长时间仍确认停留在原来那一页时受限重试。
-        retryable = (label in ('打开主菜单', '打开待办事项', '切换希尔伯特旅馆页签', RESUME[0],
-                               *hotel_entry.OPEN_LEVEL, hotel_free.CLOSE_WEEKLY[0], '开启旅馆战斗', '电话开启随机事件',
-                               '清空编队', '领取宝箱奖励')
-                     or (label == '点击希尔伯特旅馆卡片' and not card_left_todo)
-                     or (label == '进入希尔伯特旅馆' and not wagon_left_prompt)
-                     or (card_action and (label.startswith('选择') or label == confirming))
-                     or label.startswith(('电话对白·', '选择难度', '上阵', '撤下', '选中', hotel_entry.NO_TEAM)))
-        retry_limit = REGISTER_MAX_RETRIES if register_retry else 3
-        retry_cooldown = (
-            REGISTER_RETRY_WAIT if register_retry else
-            KEY_WAIT if card_action else
-            6.0 if label == '点击希尔伯特旅馆卡片' else
-            4.0 if label == '进入希尔伯特旅馆' else
-            2.0
-        )
-        same_dialogue_advance = False
-        if label.startswith('事件对白·推进'):
-            # 同一 NPC 连续讲多句台词时放行；但若选项漏读导致反复点同一句对白，不再刷新 changed 且设上限防死循环。
-            cur_line = hotel_special.dialogue_line(frame, task)
-            cur_key = (run.room, *cur_line) if cur_line else None
-            same_dialogue_advance = cur_key is not None and cur_key == dialogue_state
-            if (same_dialogue_advance and dialogue_same >= 6) or dialogue_streak >= 25:
-                return stop('事件对白推进后画面未变化，可能选项未识别，请手动处理')
-        if refresh_action:
-            # 同一组牌由 _hotel_refresh_blocked 去重，换了新牌后允许在 max_refreshes 内再次刷新。
-            track_once = False
-            repeated = False
-        elif label.startswith('事件对白·推进') or action == hotel_entry.LEAVE_PAGE:
-            # 同一 NPC 往往连续讲多句台词，只要未进选项/结算，每次按正常点击推进，不按去重吞掉。
-            # 页面也会一层套一层，退几层另有上限。
-            track_once = False
-            repeated = False
-        elif label in POPUPS:
-            # 连续弹出一堆升级/进化/重塑/奖励提示时允许重复确认或点空白关闭，仅保留 0.8s 冷却避免连点穿层。
-            track_once = False
-            repeated = False
-            if monotonic() - last_sent.get(label, 0.) < .8:
-                previous = None
-                task.sleep(.12)
-                continue
-        if (label in hotel_entry.OPEN_LEVEL and repeated and retries.get(label, 0) >= retry_limit
-                and monotonic() - last_sent[label] >= 10.):  # 慢的电脑打开登记页要好几秒
-            return stop(f'点了几次「{label[2:]}」都没有打开。请先在游戏里点一下，看看是不是还没解锁。')
-        stable = _same_step(previous, signature)
-        if not stable and taken-changed >= 5 and reported_wait != changed:
-            reported_wait = changed
-            task.info_set('旅馆复核', f'等待「{label}」后的画面变化' if repeated else f'等待再次确认「{label}」')
-        if repeated and not next_group and (
-                loader.spent or (not retryable and not register_retry)
-                or retries.get(label, 0) >= retry_limit
-                or monotonic() - last_sent[label] < retry_cooldown):
-            previous = None
-            task.sleep(.12)
-            continue
-        if not stable:
-            saw_shop = action == NEXT_DOOR and shop_visible(frame)
-            if saw_shop is None:
-                previous = None
-                task.sleep(.09)
-                continue
-            if move:
-                diagnose('动作尚未连续两帧一致', raw, tier=tier,
-                         detail=f'上一帧={previous[2] if previous else None}，本帧={action}')
-            previous = signature
-            task.sleep(.09)
-            continue
-        previous = None
 
-        # 直接用核对选门提示的两帧。刚进门时标记还在陆续显示，两帧说法不同就重看；再往后只有一帧看到，照常走门。
-        if action == NEXT_DOOR:
-            shop = shop_visible(frame)
-            if shop is None or shop != saw_shop and taken-changed < MARK_SECONDS:
-                task.sleep(.09)
-                continue
-            if shop and saw_shop:
-                in_shop_room = True
-                label, target = SUPPLY
-                task.info_set('旅馆补给', '看到餐桌或补给商人，先回血，再看能买什么')
-            check_shop = False
+            if speedrun_state is not None:
+                if step_time() > speedrun_deadline:
+                    return stop('四层速刷退出超时，已停止输入。')
+                now = step_time()
+                if speedrun_state == 'quit_sent':
+                    exit_btn = (hotel_special.abort_summary_exit(frame, task)
+                                or hotel_special.summary_exit(frame, task, run.room)
+                                or hotel_special.summary_exit(frame, task))
+                    if exit_btn and now - speedrun_last_action >= .6:
+                        native.click_client('hotel_四层速刷退出', exit_btn[1], guard)
+                        task.info_set('旅馆操作', '四层速刷退出结算页')
+                        leave(f'四层速刷完成：{receipt.short or "已按设置处理奖励"}，已退出结算页。')
+                        continue
+                    if not speedrun_confirmed:
+                        conf = hotel_special.quit_confirm_action(frame, task)
+                        if conf and now - speedrun_last_action >= .6:
+                            def before_confirm():
+                                guard()
+                                if getattr(native, 'point', None) is not None:
+                                    fresh, _ = sample()
+                                    if not _same_target(conf, hotel_special.quit_confirm_action(fresh, task)):
+                                        raise _ChangedBeforeClick
+                                    guard()
+                            try:
+                                native.click_client('hotel_确认退出战斗', conf[1], before_confirm)
+                            except _ChangedBeforeClick:
+                                continue
+                            speedrun_confirmed = True
+                            speedrun_last_action = now
+                            task.info_set('旅馆速刷', '已确认退出战斗，等待结算或返回大厅')
+                            task.sleep(.45)
+                            continue
+                    elif raw is None and hotel_entry.outside_run(frame, task, hit):
+                        leave(f'四层速刷完成：{receipt.short or "已按设置处理奖励"}，已退出。')
+                    task.sleep(.18)
+                    continue
 
-        registration = label_stage == 7 or label == '续订客房'
-        if not run.room and not registered and check_mode and (label_stage in (1, 2, 5)  # 5：就站在马车旁边
-                or not known_simple and (label_stage == 6 or registration)):
-            if not battle_mode.available():
-                return '缺少简化战斗设置模板，未进入旅馆。'
-            if label_stage == 6 or registration:
-                if registration:
-                    at_level(hotel_entry.page_level(frame, task))
-                    kept = label == '续订客房'
-                    check_perks = False
-                # 只用右上角返回，离开续订页会保留进度，不点「终止并结算」。
-                task.info_set('旅馆操作', '返回大世界检查简化模式，离开续订页会保留本局进度' if kept else '返回大世界检查简化模式')
-                go_home.HomeRun(task, native, lease, journal, leave=False).run()
-            battle_mode.ensure_simple(task, native, lease, journal)
-            reset_entry()
-            check_mode = False
-            changed = monotonic()
-            continue
+            if door_wait.phase:
+                diagnose('保留进度重进', raw, tier=tier)
+                decision = door_wait.reenter(step_time, frame, task, raw, level or chosen, expected)
+                if decision.stop:
+                    return stop(decision.stop)
+                if decision.action:
+                    label, point = decision.action
+                    native.click_client('hotel_'+label, point, guard)
+                    door_wait.last_action = step_time()
+                    if door_wait.phase == 'renew_sent' and not door_wait.retries:
+                        loader.reset()
+                if decision.resume:
+                    walked_in = False
+                    door_kind = previous = last_problem = None
+                    dialogue_state = None
+                    dialogue_same = dialogue_streak = 0
+                    changed = step_time()
+                if decision.status:
+                    task.info_set('旅馆重进', decision.status)
+                task.sleep(decision.delay)
+                continue
 
-        # 连续两帧已核对目标。走路用当前帧直接执行，避免第三轮 OCR 抖动丢帧。
-        current = frame
-        matcher = hit
-        if not move and target != 'combat':
-            current, matcher = sample()
-            if gate.resumed:
-                continue
-            cards = hotel_cards.picking(current, task)
-            current_raw, current_tier = (None, None) if cards else hotel_door.room_evidence(current, task)
-            current_reason = stop_reason(current, current_raw, current_tier, cards)
-            latest = propose(current, matcher, current_raw, current_reason, current_tier) if current_reason == reason else None
-            if not _same_step(signature, signature_for(current, current_raw, current_tier, latest)):
-                run.candidate = current_raw
-                task.sleep(.12)
-                continue
-            action = latest
-            label, target = action
-        guard()
-        if registration and kept is not None and (hotel_entry.page_level(current, task) != level or kept != (label == '续订客房')):
-            return stop(NO_RETURN)
-        if door_wait.by_hand:  # 开打了或弹出了能处理的页面，玩家也松了手：不再等
-            go_on()
-
-        if check_perks and is_real_frame(current):
-            in_lobby = label in hotel_entry.OPEN_LEVEL
-            # 退房后也可能直接落在登记页。只从同一层级的空房登记页返回，不碰续订。
-            back = receipt.between_rounds and label_stage == 7 and hotel_free._difficulty(current, task) == chosen
-            if in_lobby or back:
-                check_perks = False
-            if back or in_lobby and hotel_perks.dot(current) is not False:
-                card_teleporting = wagon_entering = False
-                receipt.perks_failed = not hotel_perks.allocate(
-                    task, native, journal, current, lambda: sample()[0], guard, chosen if back else None)
-                changed = monotonic()
-                continue  # 回到大厅重新核对层级，不能沿用加点前的画面
-
-        if target == 'combat':
-            if not prepared:
-                def find(name, *args):
-                    return matcher('combat_'+name, *args)
-                mode = battle_mode.classify(matcher, simple=lambda: fight_icon.simple_mode(current),
-                                            e_key=lambda: hotel_fight.extra_e_key(current, find))
-                if not mode or mode[0] != 'in_combat':
-                    task.sleep(.12)
+            loading = ((registered and not run.room) or (run.door_walked and raw is None)
+                       or card_teleporting or wagon_entering)
+            decision = door_wait.step(step_time, raw, changed, loading, player_pressing,
+                                      lambda: hotel_entry.outside_run(frame, task, hit))
+            if decision.stop:
+                return stop(decision.stop)
+            if decision.resume:
+                go_on()
+            # 一直没有进展就停。走向门的路上另有时限，走完重新计时。
+            if decision.timeout:
+                if cards or ((skipped_buff or run.pending_card) and not raw and not battle):
+                    return stop('选牌页没有进展，已停止输入。')
+                if shop_wait:
+                    return stop('退出补给商店后未核实房号和选门提示，未重复按 Esc。')
+                if wagon_entering and not run.room:
+                    if retries.get('进入希尔伯特旅馆', 0) > 0:
+                        return stop(f'已尝试进入希尔伯特旅馆（重试 {retries["进入希尔伯特旅馆"]}/3），未核实加载完成或旅馆大厅，已停止按键。')
+                    return stop('已按 F 进入希尔伯特旅馆，未核实加载完成或旅馆大厅，未重复按键。')
+                if card_teleporting and not run.room:
+                    if retries.get('点击希尔伯特旅馆卡片', 0) > 0:
+                        return stop(f'已尝试点击希尔伯特旅馆卡片（重试 {retries["点击希尔伯特旅馆卡片"]}/3），未核实传送到达马车或旅馆大厅，已停止点击。')
+                    return stop('已点击希尔伯特旅馆卡片，未核实传送到达马车或旅馆大厅，未重复点击。')
+                if kept is not None and not (registered or authorized):
+                    return stop(NO_RETURN)
+                if registered and not run.room:
+                    if retries.get(check_in):
+                        return stop('已点击并重试登记入住，仍未核实房间进度，已停止输入。')
+                    return stop('已点击登记入住，未核实房间进度，未重复提交。')
+                if run.room and raw == run.room and not authorized and tier is None:
+                    return stop('读不清左上角的旅馆难度。请稍微转动视角或走一步，再启动任务。')
+                if run.room and run.room[0] == run.room[1]:
+                    return stop('已读到末房，未核实成功结算或领奖。请检查当前界面。')
+                if run.room and expected is None:
+                    return stop('房间内无法核实最高已解锁档，请从旅馆大厅或登记页启动。')
+                if run.room and not authorized:
+                    return stop(f'未确认旅馆难度 {expected}。请从旅馆大厅或显示房间进度和难度的页面启动。')
+                if chef_meal:
+                    return stop(chef_notice(frame, raw, tier))
+                # 人还站在这间房里、只是走不下去时，存好进度重进一次；不认识的页面不按 Esc。
+                reason = door_wait.timeout_reason(raw)
+                if reason and try_reenter(reason):
                     continue
-                prepared = True
-            if pending_battle:
-                run.begin_provisional()
-                retries.clear()
-                last_sent.clear()
-            # 子循环还会自行重新核对战斗 HUD，再开始按键。
-            if not retries.get('恢复旅馆战斗'):
-                support = hotel_support.Support(task.config, support)
-            result = combat.run_combat(task, native, lease, journal, player=hotel_fight.RoomPlayer(boss, task, support))
-            task.info_set('战斗结果', f'{result}，支援技 {support.count} 次')
-            # 子循环超时不等于战斗已结束。仅允许本房重新核实两帧 HUD 后接回一次。
-            if result == hotel_fight.HUD_TIMEOUT and not retries.get('恢复旅馆战斗'):
-                retries['恢复旅馆战斗'] = 1
-                changed = monotonic()
-                task.info_set('旅馆复核', '战斗画面超时，等待重新核实战斗或战后页面')
-                task.sleep(.12)
-                continue
-        elif target == 'esc':
-            native.send_reward_esc(guard)
-            if action == LEAVE_PAUSE:
-                return stop(NOT_HOTEL)
-            if action == hotel_entry.LEAVE_PAGE:
-                pages_closed += 1
-                page_since = None
-                entry_stage = 0  # 退出来重新走一遍，之前点过的都可以再点
-                entry_sent.clear()
-            if action == hotel_special.SHOP_EXIT:
-                shop_wait = True
-                previous = None
-                task.info_set('旅馆补给', '已按一次 Esc，等待房号和选门提示，不购买')
-        elif reward_move:
-            if target == 'reward_claim':
-                spent, problem = hotel_reward.claim_once(
-                    task, native, journal, lambda: sample(window_guard)[0], window_guard)
-                if spent is None and hotel_reward.decline(task, native, lambda: sample(window_guard)[0], window_guard):
-                    reward_done, receipt.short = True, problem
-                    changed = monotonic()
-                    task.info_set('旅馆奖励', problem+'，继续往下走')
-                    continue
-                if problem:
-                    return stop(problem)
-                reward_done = True
-                receipt.claimed[run.room] = spent
-                changed = monotonic()
-                task.info_set('旅馆奖励', f'{run.room[0]}/{run.room[1]} 住宿激励已领取，费用为 {spent} 精力')
-                continue
-            if target == 'reward_none':
-                reward_done = True
-                receipt.skipped.add(run.room)
-                changed = monotonic()
-                if reward_scanned:
-                    task.log_info(label)
-                task.info_set('旅馆奖励', label if reward_scanned else label+'，继续流程')
-                continue
-            search = ChestSearch() if target == 'reward_search' else None
-            if not reach('住宿激励', lambda frame: hotel_special.reward_interact_action(frame, task), walker=search):
-                if search and search.done is search.unseen:
-                    reward_scanned = True  # 回到主循环，重新核对房号和选门或退房提示
-                    changed = monotonic()
-                    continue
-                if search and search.found:
-                    reward_seen = True
-                if try_reenter('没有走到住宿激励宝箱旁'):
-                    continue
-                return stop(f'没有走到住宿激励宝箱旁（{missed}），未领奖，已停在本局。')
-            reward_seen = True
-            sent('领取宝箱奖励')
-            wait_for(lambda frame: hotel_reward.popup(frame, task), 2.5)
-            changed = monotonic()
-            continue
-        elif checkout_move:
-            if not reach('退房离店', lambda frame: hotel_special.checkout_action(frame, task) == ('退房离店', 'f')):
-                return stop(f'没有走到退房离店旁（{missed}），已停在末房。')
-            if wait_for(lambda frame: (hotel_special.summary_exit(frame, task, run.room)
-                                       or hotel_special.blank_overlay_action(frame, task)), 6.):
-                sent('退房离店')
-            changed = monotonic()
-            continue
-        elif target == 'start':
-            dialogue_state = None
-            dialogue_same = dialogue_streak = 0
-            task.info_set('旅馆操作', label)
-            if not reach(START, lambda frame: hotel_entry.room_start(frame, task)):
-                if try_reenter('没有走到开启战斗的沙漏旁'):
-                    continue
-                return stop(f'没有走到开启战斗的沙漏旁（{missed}），已停在本局。')
-            sent('开启旅馆战斗')
-            changed = monotonic()
-            continue
-        elif target == 'no_team':
-            return stop(f'难度 {label.removeprefix(hotel_entry.NO_TEAM)} 还没有配队，「旅馆自动选人」又是关着的。')
-        elif target == 'no_reward':
-            return stop(f'难度 {label.removeprefix(hotel_entry.NO_REWARD)} 的「自选奖励」还没挑。请先在游戏里挑好，再启动。')
-        elif target == 'supply':
-            supplied = True
-            dialogue_state = None
-            dialogue_same = dialogue_streak = 0
-            task.info_set('旅馆操作', label)
-            supply()
-            changed = monotonic()
-            continue
-        elif target == 'event':
-            dialogue_state = None
-            dialogue_same = dialogue_streak = 0
-            task.info_set('旅馆操作', label)
-            if reach(EVENT, lambda frame: hotel_special.event_target(frame, task) == hotel_special.EVENT_START):
-                sent('电话开启随机事件')
-                changed = monotonic()
-            elif '电话开启随机事件' not in run.sent:  # 按过 F 的，没走到多半是对白出来了
-                if try_reenter('没有走到随机事件旁'):
-                    continue
-                return stop(f'没有走到随机事件旁（{missed}），已停在本局。')
-            continue
-        elif target == 'f':
-            native.activity_keys(('f',), .06, guard)
-            if label == '进入希尔伯特旅馆':
-                card_teleporting = card_left_todo = False
-                wagon_entering = True
-                wagon_left_prompt = False
-        elif target == 'door':
-            if not door_wait.can_walk():
-                message = '几次走过门口仍在原来的房间，已停下。'
-                if try_reenter('几次走过门口仍在原来的房间') or wait_by_hand(message):
+                if not run.room and last_entry is None:
+                    return stop('没有认出现在停在哪个画面，去不了旅馆，已停止。请回到大世界再启动。')
+                message = '未确认旅馆下一步，已停止输入。请检查当前界面。'
+                if run.room and wait_by_hand(message):
                     continue
                 return stop(message)
-            dialogue_state = None
-            dialogue_same = dialogue_streak = 0
-            task.info_set('旅馆操作', label)
-            end = walk()
-            changed = monotonic()
-            if run.passed or try_reenter(end.reason) or wait_by_hand(end.reason):
-                continue  # 走过去后马上取新画面，下一间可能一进门就开打
-            frame, _ = sample()
-            return stop(end.reason)
-        elif isinstance(target, tuple):
-            registering = label.startswith('登记入住难度')
-            arranging = label.startswith(hotel_entry.NO_TEAM)
-            renewing = label == '续订客房'
-            roster_submitting = label == '选人登记入住'
-            group_names = hotel_cards.group_names(current, task, buff_kind) if buff_kind else None
-            if (buff_kind and label.startswith('确认') and run.pending_names and group_names
-                    and run.pending_names != group_names):
-                previous = None  # 类型相同但牌面已变，不在新一组上补按旧的确认。
+
+            reason = None if battle else stop_reason(frame, raw, tier, cards)
+            if reason and reason not in (hotel_special.SOUVENIR_STOP, hotel_special.SHOP_PAGE):
+                if reason == last_problem:
+                    return stop(reason)
+                last_problem = reason
+                previous = None
                 task.sleep(.12)
                 continue
-            def recheck():
-                fresh = sample()
-                if gate.resumed:
-                    raise _ChangedBeforeClick
-                return fresh
-
-            refresh_snapshot = None
-            checked_dialogue = [False, None]
-            if refresh_action:
-                r_kind = label[2:]
-                r_exact = _exact_card_names(current, r_kind)
-                r_ref = hotel_refresh.refresh_button(current, task, r_kind)
-                if not r_exact or r_ref is None:
-                    task._hotel_refresh_page_blocked = True
-                    previous = None
-                    task.sleep(.12)
-                    continue
-                r_pt, r_left, r_cost = r_ref
-                r_coins = hotel_refresh.ticket_balance(current, task) if r_cost > 0 else None
-                if r_cost > 0 and (r_coins is None or r_coins < r_cost):
-                    task._hotel_refresh_page_blocked = True
-                    previous = None
-                    task.sleep(.12)
-                    continue
-                refresh_snapshot = [(r_kind, r_exact, r_pt, r_left, r_cost, r_coins)]
-
-            def before_click():
-                guard()
-                if action in (hotel_special.EVENT_CONTINUE, hotel_special.BONUS_CONTINUE, hotel_special.BLANK_CONTINUE) and getattr(native, 'point', None) is not None:
-                    fresh, _ = recheck()
-                    room_now, tier_now = hotel_door.room_evidence(fresh,task)
-                    if stop_reason(fresh,room_now,tier_now) or room_now != raw or event_overlay(fresh,room_now) != action:
-                        raise _ChangedBeforeClick
-                    guard()
-                if action == hotel_special.SUMMARY_EXIT and getattr(native, 'point', None) is not None:
-                    fresh, _ = recheck()
-                    if hotel_special.summary_exit(fresh,task,run.room) != action:
-                        raise _ChangedBeforeClick
-                    guard()
-                if label.startswith(('电话对白·', '事件对白·', '事件选项·')) and getattr(native, 'point', None) is not None:
-                    fresh, _ = recheck()
-                    if (hotel_special.stop_reason(fresh,task) or not _same_target(action,
-                            hotel_special.phone_dialogue(fresh, task, run.room, begun=event_room == run.room))):
-                        raise _ChangedBeforeClick
-                    if label.startswith('事件对白·推进'):
-                        fresh_line = hotel_special.dialogue_line(fresh, task)
-                        if fresh_line and (run.room, *fresh_line) == dialogue_state and dialogue_same >= 6:
-                            raise _ChangedBeforeClick
-                        checked_dialogue[:] = [True, fresh_line]
-                    guard()
-                if refresh_action and getattr(native, 'point', None) is not None:
-                    fresh, _ = recheck()
-                    r_kind, r_exact, r_pt, r_left, r_cost, r_coins = refresh_snapshot[0]
-                    f_exact = _exact_card_names(fresh, r_kind)
-                    f_ref = hotel_refresh.refresh_button(fresh, task, r_kind)
-                    if (free_choice(fresh, hotel_special.stop_reason(fresh, task)) != action
-                            or f_exact != r_exact
-                            or f_ref is None
-                            or f_ref[0] != r_pt
-                            or f_ref[1] != r_left
-                            or f_ref[2] != r_cost):
-                        raise _ChangedBeforeClick
-                    f_coins = None
-                    if f_ref[2] > 0:
-                        f_coins = hotel_refresh.ticket_balance(fresh, task)
-                        if f_coins is None or f_coins != r_coins or f_coins < f_ref[2]:
-                            raise _ChangedBeforeClick
-                    refresh_snapshot[0] = (r_kind, f_exact, f_ref[0], f_ref[1], f_ref[2], f_coins)
-                    guard()
-                elif card_action and getattr(native, 'point', None) is not None:
-                    fresh, _ = recheck()
-                    if (free_choice(fresh, hotel_special.stop_reason(fresh, task)) != action
-                            or (next_group and hotel_cards.group_names(fresh, task, buff_kind) != signature[3])):
-                        raise _ChangedBeforeClick
-                    guard()
-                if ((registering or arranging or renewing or label in _ENTRY_JITTER_LABELS)
-                        and getattr(native, 'point', None) is not None):
-                    fresh, matches = recheck()
-                    latest_entry = entry_action(fresh, matches)
-                    if not latest_entry or latest_entry[0] != label:
-                        raise _ChangedBeforeClick
-                    if registration and kept is not None and hotel_entry.page_level(fresh, task) != level:
-                        raise _ChangedBeforeClick
-                    if label not in _ENTRY_JITTER_LABELS and latest_entry != action:
-                        raise _ChangedBeforeClick
-                    if (label in _ENTRY_JITTER_LABELS
-                            and (not isinstance(latest_entry[1], tuple)
-                                 or any(abs(x - y) > 8 for x, y in zip(latest_entry[1], target)))):
-                        raise _ChangedBeforeClick
-                    guard()
-                if (roster_submitting or label == '清空编队' and team.chosen) and getattr(native, 'point', None) is not None:
-                    fresh, _ = recheck()
-                    fresh_dec = hotel_roster.roster_action(fresh, task, recognizer=get_char_recog())
-                    if not fresh_dec or fresh_dec.action != action:
-                        raise _ChangedBeforeClick
-                    guard()
-            if refresh_action and refresh_snapshot[0][4] > 0:
-                r_kind, r_exact, _r_pt, r_left, r_cost, r_coins = refresh_snapshot[0]
-                refresh_journal = journal.for_module('hotel_refresh')
-                expected_effect = (f'{r_kind}换牌（原牌组：{"、".join(r_exact)}）；刷新剩余 {r_left} → {r_left - 1} 次，'
-                                   f'入住招待券 {r_coins} → {r_coins - r_cost} 张（单价 {r_cost}）')
-                refresh_token = refresh_journal.begin(ActionPlan(
-                    'hotel_refresh', 'refresh', r_kind + '选择', '刷新', expected_effect, mutating=True))
-                if not refresh_token:
-                    raise RuntimeError('付费刷新待核验记录缺失，未提交')
-            try:
-                if card_action and label.startswith('选择'):
-                    # 目标已连续复核三帧。用槽位快捷键，避免移鼠触发金边动画。
-                    centers = hotel_special.SOUVENIR_CENTERS if label == '选择纪念品' else hotel_cards.CARD_CENTERS
-                    slot = centers.index(target) + 1
-                    native.activity_keys((str(slot),), .06, guard)
-                elif card_action and label.startswith('确认'):
-                    # 第三帧已核实 F 确认、空费用栏和上次选中的卡位。避免悬停改变金底。
-                    native.activity_keys(('f',), .06, guard)
+            last_problem = None
+            if shop_wait:
+                if (reason is None and authorized and raw and raw == run.room
+                        and (hotel_door.room_prompt(frame, task, progress=raw, allow_reward_line=True)
+                             or exit_visible(frame, raw))):
+                    shop_wait = False
+                    in_shop_room = True
+                    task.info_set('旅馆补给', '已回到旅馆选门画面，继续寻门')
                 else:
-                    native.click_client('hotel_'+label, click_point, before_click)
-            except _ChangedBeforeClick:
-                if refresh_token is not None:
-                    # 仅点击前画面复核失败才能撤回本次记录，还没有发出。
-                    if not refresh_journal.withdraw_unsent(refresh_token):
-                        raise RuntimeError('付费刷新未点击，但待核验记录无法撤回，请人工核对') from None
-                    refresh_token = None
-                if register_retry and click_point == REGISTER_FALLBACK_POINT:
-                    register_fallback_blocked = True
-                register_stuck_frames = 0
-                task.info_set('旅馆复核', '页面或目标发生变化，未点击，重新识别')
+                    previous = None
+                    task.sleep(.12)
+                    continue
+
+            if battle == 'on' and not (run.room or registered or hotel_page):
+                # 别处的计时战斗也是这个画面，先不接管。只有旅馆的暂停页有「保留进度」，按一次 Esc 看看；没看到也不再按。
+                seen = signature_for(frame, None, None, LOOK_PAUSE)
+                if previous == seen and not pause_looked:
+                    pause_looked = True
+                    task.info_set('旅馆复核', '还不知道这场战斗在不在旅馆里，按 Esc 看一眼暂停页；看不到就先等它打完')
+                    native.send_reward_esc(guard)
+                previous = seen
                 task.sleep(.12)
                 continue
-            except Exception as error:
-                if refresh_token is not None:
-                    refresh_journal.mark_uncertain(refresh_token, '付费刷新提交结果不明：' + type(error).__name__)
-                    if str(error) == hotel_special.MODALS['客房寻珍']:
-                        raise  # 同宝箱领奖：保留待核记录，但不能掩盖结算弹窗的硬停原因。
-                    raise RuntimeError('付费刷新提交结果不明，已保留待核验记录，不重试') from error
-                raise
-            if action == hotel_special.SUMMARY_EXIT:
-                task.info_set('旅馆操作',label)
-                if run.room not in receipt.won and '旅馆战斗' not in run.sent:
-                    receipt.skipped.add(run.room)  # 接手时末房早打完了，也没见到宝箱：这一局没有要领的
-                win(run.room)
-                leave(('已点击退房结算页退出，未操作奖励或重新挑战。' if not receipt.claimed else
-                       f'已点击退房结算页退出，住宿激励已领取 {len(receipt.claimed)} 次，未重新挑战。')
-                      + (receipt.short and receipt.short+'。'))
+            if battle == 'soon':
+                previous = None
+                task.sleep(.03)
                 continue
-            def _raw_card_names(frame, kind):
-                titles = hotel_cards.card_names(frame, task, kind)
-                if (titles and len(titles) == 3
-                        and all(isinstance(s, str) and len(s.strip()) >= 2 for s in titles)
-                        and len({s.strip() for s in titles}) == 3):
-                    return tuple(s.strip() for s in titles)
-                return None
-
+            action = ('旅馆战斗', 'combat') if battle else propose(frame, hit, raw, reason, tier)
+            if chef_meal and not (action or cards or reason or run.pending_card):
+                # 对白会盖住房号，不能当成走门失败去转视角、按 Esc 重进或等玩家走门。
+                previous = None
+                misses += 1
+                if misses == 3:
+                    task.info_set('旅馆复核', chef_notice(frame, raw, tier))
+                if misses >= 3 and taken - changed >= QUIET_SECONDS:
+                    return stop(chef_notice(frame, raw, tier))
+                task.sleep(.12)
+                continue
+            hotel_page = hotel_page or bool(cards or reason) or action in (RESUME, hotel_special.CATALYST_REFORGE)
+            if roster_ready_msg:
+                return stop(roster_ready_msg)
+            if (task.config.get(hotel_special.CFG_FOUR_FLOOR, False)
+                    and run.room == (5, 12) and in_fourth_elite
+                    and run.room in receipt.won and not run.pending_card
+                    and not run.door_walked and not reason and speedrun_state is None):
+                if ((reward_done or not claim_on)
+                        and (not action or action in (NEXT_DOOR, hotel_special.BLANK_CONTINUE, hotel_special.BONUS_CONTINUE))):
+                    speedrun_state = 'pause'
+                    pause = PauseWait(step_time(), hotel_special.pause_quit_action)
+                    previous = None
+                    task.info_set('旅馆速刷', '第四层精英已击败且奖励已按设置处理，准备退出本局')
+                    problem = wait_pause(frame, raw, tier, cards)
+                    if problem:
+                        return problem
+                    continue
+            # 按钮暂时读不出时，选牌标题还在就仍是同一页。
+            page = cards or (action and action[0][2:])
+            if page != confirmed_buff:
+                confirmed_buff = None
+            if page != skipped_buff:
+                skipped_buff = None
+            if confirming and (not action or action[0] != confirming):
+                confirming = None  # 页面变过，那次 F 收到了
+            if door_wait.waiting(action):
+                previous = None
+                sleep(decision.delay)
+                continue
+            # 末房打完后，退房标记可能同时挡住房号和结算任务。只借此调整视角，不推定胜利或结算。
+            seeking_exit = (authorized and run.room and run.room[0] == run.room[1] and not run.provisional
+                            and not run.door_walked and not run.pending_card and not claim_pending()
+                            and '退房离店' not in run.sent and (run.room, '退房离店') not in approaches
+                            and ('旅馆战斗' in run.sent or reward_done or run.room in receipt.won and not claim_on))
+            if not action or (seeking_exit and action[1] == 'checkout_walk' and checkout_in_corner(frame)):
+                corner = read_corner(frame, raw, tier, last_corner, checkout=seeking_exit)
+                previous = None
+                misses += 1
+                if misses == 3:
+                    stage = last_entry_reject or (
+                        f'等待{run.pending_card[0]}的确认按钮亮起' if run.pending_card else
+                        f'等待{cards}选牌页稳定' if cards else
+                        '等待旅馆加载与入场动画' if wagon_entering else
+                        '等待旅馆传送完成' if card_teleporting else
+                        '等待房间进度' if loading else '等待页面稳定'
+                    )
+                    if run.room:
+                        stage += f'，第 {run.room[0]}/{run.room[1]} 间'
+                    if tier:
+                        stage += f'，难度 {tier}'
+                    task.info_set('旅馆复核', stage)
+                task.sleep(.12)
+                continue
+            misses = 0
+            label, target = action
+            checkout_move = isinstance(target,str) and target.startswith('checkout_')
+            reward_move = isinstance(target,str) and target.startswith('reward_')
+            move = target in ('door', 'supply', 'start', 'event') or checkout_move or reward_move
+            pending_battle = target == 'combat' and (run.door_walked or not run.room) and not run.provisional
+            signature = signature_for(frame, raw, tier, action)
+            buff_kind = (label[2:] if label.startswith(('选择', '确认'))
+                         and label[2:] in hotel_cards.BUFF_KINDS else None)
+            card_action = bool(buff_kind) or label in ('选择纪念品', '确认纪念品')
+            refresh_action = label.startswith('刷新') and label[2:] in ('催化剂', '礼宾卡', '纪念品')
+            track_once = (run.room is not None or buff_kind is not None or target == 'combat') and not move
+            next_group = (buff_kind and label.startswith('选择')
+                          and '确认' + label[2:] in run.sent)
+            if next_group and not run.new_buff_group(buff_kind, signature[3], confirmed_buff != buff_kind):
+                if skipped_buff != buff_kind:
+                    groups = ['/'.join(names or ('没读到',)) for names in (*run.buff_groups.get(buff_kind, ()), signature[3])]
+                    task.log_info(f'旅馆选牌：未确认是新一组{buff_kind}，暂不重复选择。{" → ".join(groups)}')
+                    task.info_set('旅馆复核', f'等待确认是新一组{buff_kind}，暂不重复选牌')
+                    skipped_buff, skipped_at = buff_kind, step_time()
+                # 选中的牌不会自己变回没选：牌名没读到或几组差不多时，一直停在没选的页面就是新的一组。
+                if (step_time()-skipped_at < GROUP_WAIT
+                        or waited_groups.get((run.room, buff_kind), 0) >= MAX_WAITED_GROUPS):
+                    previous = None
+                    task.sleep(.12)
+                    continue
+            label_stage = None if run.room else _entry_stage_for(label)
+            register_retry = registered and not run.room and label == check_in
+            click_point = (
+                REGISTER_FALLBACK_POINT
+                if (register_retry and target == (1518, 988)
+                    and retries.get(label, 0) >= 1 and not register_fallback_blocked)
+                else target
+            )
+            repeated = (
+                (track_once and not pending_battle and label in run.sent)
+                or (not run.room and (
+                    (label_stage is not None and label in entry_sent)
+                    or (label_stage is None and last_entry and label == last_entry[0])
+                ))
+            )
+            # 只重试明确仍停在原页的无消费操作。选牌页按键没被收到时补按；其余确认、返回不可重复派发；
+            # 传送与入场加载期间严禁重复点击或连按 F；
+            # 登记和续订仅在长时间仍确认停留在原来那一页时受限重试。
+            retryable = (label in ('打开主菜单', '打开待办事项', '切换希尔伯特旅馆页签', RESUME[0],
+                                   *hotel_entry.OPEN_LEVEL, hotel_free.CLOSE_WEEKLY[0], '开启旅馆战斗', '电话开启随机事件',
+                                   '清空编队', '领取宝箱奖励')
+                         or (label == '点击希尔伯特旅馆卡片' and not card_left_todo)
+                         or (label == '进入希尔伯特旅馆' and not wagon_left_prompt)
+                         or (card_action and (label.startswith('选择') or label == confirming))
+                         or label.startswith(('电话对白·', '选择难度', '上阵', '撤下', '选中', hotel_entry.NO_TEAM)))
+            retry_limit = REGISTER_MAX_RETRIES if register_retry else 3
+            retry_cooldown = (
+                REGISTER_RETRY_WAIT if register_retry else
+                KEY_WAIT if card_action else
+                6.0 if label == '点击希尔伯特旅馆卡片' else
+                4.0 if label == '进入希尔伯特旅馆' else
+                2.0
+            )
+            same_dialogue_advance = False
+            if label.startswith('事件对白·推进'):
+                # 同一 NPC 连续讲多句台词时放行；但若选项漏读导致反复点同一句对白，不再刷新 changed 且设上限防死循环。
+                cur_line = hotel_special.dialogue_line(frame, task)
+                cur_key = (run.room, *cur_line) if cur_line else None
+                same_dialogue_advance = cur_key is not None and cur_key == dialogue_state
+                if (same_dialogue_advance and dialogue_same >= 6) or dialogue_streak >= 25:
+                    return stop('事件对白推进后画面未变化，可能选项未识别，请手动处理')
+            if refresh_action and refresh_locked():
+                task._hotel_refresh_page_blocked = True
+                previous = None
+                task.sleep(.12)
+                continue
             if refresh_action:
+                # 同一组牌由 _hotel_refresh_blocked 去重，换了新牌后允许在 max_refreshes 内再次刷新。
+                track_once = False
+                repeated = False
+            elif label.startswith('事件对白·推进') or action == hotel_entry.LEAVE_PAGE:
+                # 同一 NPC 往往连续讲多句台词，只要未进选项/结算，每次按正常点击推进，不按去重吞掉。
+                # 页面也会一层套一层，退几层另有上限。
+                track_once = False
+                repeated = False
+            elif label in POPUPS:
+                # 连续弹出一堆升级/进化/重塑/奖励提示时允许重复确认或点空白关闭，仅保留 0.8s 冷却避免连点穿层。
+                track_once = False
+                repeated = False
+                if step_time() - last_sent.get(label, 0.) < .8:
+                    previous = None
+                    task.sleep(.12)
+                    continue
+            if (label in hotel_entry.OPEN_LEVEL and repeated and retries.get(label, 0) >= retry_limit
+                    and step_time() - last_sent[label] >= 10.):  # 慢的电脑打开登记页要好几秒
+                return stop(f'点了几次「{label[2:]}」都没有打开。请先在游戏里点一下，看看是不是还没解锁。')
+            stable = _same_step(previous, signature)
+            if not stable and taken-changed >= 5 and reported_wait != changed:
+                reported_wait = changed
+                task.info_set('旅馆复核', f'等待「{label}」后的画面变化' if repeated else f'等待再次确认「{label}」')
+            if repeated and not next_group and (
+                    loader.spent or (not retryable and not register_retry)
+                    or retries.get(label, 0) >= retry_limit
+                    or step_time() - last_sent[label] < retry_cooldown):
+                previous = None
+                task.sleep(.12)
+                continue
+            if not stable:
+                if seeking_exit and (checkout_move or label == '退房离店'):
+                    # 只闪现了一帧，不能执行，也不能反复清空等左上角恢复的计时。
+                    corner = last_corner
+                saw_shop = action == NEXT_DOOR and shop_visible(frame)
+                if saw_shop is None:
+                    previous = None
+                    task.sleep(.09)
+                    continue
+                if move:
+                    diagnose('动作尚未连续两帧一致', raw, tier=tier,
+                             detail=f'上一帧={previous[2] if previous else None}，本帧={action}')
+                previous = signature
+                task.sleep(.09)
+                continue
+            previous = None
+
+            # 直接用核对选门提示的两帧。刚进门时标记还在陆续显示，两帧说法不同就重看；再往后只有一帧看到，照常走门。
+            if action == NEXT_DOOR:
+                shop = shop_visible(frame)
+                if shop is None or shop != saw_shop and taken-changed < MARK_SECONDS:
+                    task.sleep(.09)
+                    continue
+                if shop and saw_shop:
+                    in_shop_room = True
+                    label, target = SUPPLY
+                    task.info_set('旅馆补给', '看到餐桌或补给商人，先回血，再看能买什么')
+                check_shop = False
+
+            registration = label_stage == 7 or label == '续订客房'
+            if not run.room and not registered and check_mode and (label_stage in (1, 2, 5)  # 5：就站在马车旁边
+                    or not known_simple and (label_stage == 6 or registration)):
+                if not battle_mode.available():
+                    return '缺少简化战斗设置模板，未进入旅馆。'
+                if label_stage == 6 or registration:
+                    if registration:
+                        at_level(hotel_entry.page_level(frame, task))
+                        kept = label == '续订客房'
+                        kept_tier = hotel_entry.renew_tier(frame, task) if kept else None
+                        check_perks = False
+                    # 只用右上角返回，离开续订页会保留进度，不点「终止并结算」。
+                    task.info_set('旅馆操作', '返回大世界检查简化模式，离开续订页会保留本局进度' if kept else '返回大世界检查简化模式')
+                    go_home.HomeRun(task, native, lease, journal, leave=False).run()
+                battle_mode.ensure_simple(task, native, lease, journal)
+                reset_entry()
+                check_mode = False
+                changed = step_time()
+                continue
+
+            # 连续两帧已核对目标。走路用当前帧直接执行，避免第三轮 OCR 抖动丢帧。
+            current = frame
+            matcher = hit
+            if not move and target != 'combat':
+                current, matcher = sample()
+                if gate.resumed:
+                    continue
+                cards = hotel_cards.picking(current, task)
+                current_raw, current_tier = (None, None) if cards else hotel_door.room_evidence(current, task)
+                current_reason = stop_reason(current, current_raw, current_tier, cards)
+                latest = propose(current, matcher, current_raw, current_reason, current_tier) if current_reason == reason else None
+                if not _same_step(signature, signature_for(current, current_raw, current_tier, latest)):
+                    run.candidate = current_raw
+                    task.sleep(.12)
+                    continue
+                action = latest
+                label, target = action
+            guard()
+            if registration and kept is not None:
+                if kept != (label == '续订客房'):
+                    return stop(NO_RETURN)
+                shown_level = hotel_entry.page_level(current, task)
+                if shown_level != level:
+                    if shown_level is not None and hotel_entry.page_level(frame, task) == shown_level:
+                        return stop(NO_RETURN)
+                    task.sleep(.12)
+                    continue
+                if kept and kept_tier is not None:
+                    shown_tier = hotel_entry.renew_tier(current, task)
+                    if shown_tier != kept_tier:
+                        if shown_tier is not None and hotel_entry.renew_tier(frame, task) == shown_tier:
+                            return stop(NO_RETURN)
+                        task.sleep(.12)
+                        continue
+            if door_wait.by_hand:  # 开打了或弹出了能处理的页面，玩家也松了手：不再等
+                go_on()
+
+            if check_perks and is_real_frame(current):
+                in_lobby = label in hotel_entry.OPEN_LEVEL
+                # 退房后也可能直接落在登记页。只从同一层级的空房登记页返回，不碰续订。
+                back = receipt.between_rounds and label_stage == 7 and hotel_free._difficulty(current, task) == chosen
+                if in_lobby or back:
+                    check_perks = False
+                if back or in_lobby and hotel_perks.dot(current) is not False:
+                    card_teleporting = wagon_entering = False
+                    receipt.perks_failed = not hotel_perks.allocate(
+                        task, native, journal, current, lambda: sample()[0], guard, chosen if back else None)
+                    changed = step_time()
+                    continue  # 回到大厅重新核对层级，不能沿用加点前的画面
+
+            if move:
+                chef_meal = None
+            if target == 'combat':
+                if not prepared:
+                    def find(name, *args):
+                        return matcher('combat_'+name, *args)
+                    mode = battle_mode.classify(matcher, simple=lambda: fight_icon.simple_mode(current),
+                                                e_key=lambda: hotel_fight.extra_e_key(current, find))
+                    if not mode or mode[0] != 'in_combat':
+                        task.sleep(.12)
+                        continue
+                    prepared = True
+                chef_meal = None
+                if pending_battle:
+                    run.begin_provisional()
+                    retries.clear()
+                    last_sent.clear()
+                # 子循环还会自行重新核对战斗 HUD，再开始按键。
+                if not retries.get('恢复旅馆战斗'):
+                    support = hotel_support.Support(task.config, support)
+                result = combat.run_combat(task, native, lease, journal, player=hotel_fight.RoomPlayer(boss, task, support))
+                task.info_set('战斗结果', f'{result}，支援技 {support.count} 次')
+                # 子循环超时不等于战斗已结束。仅允许本房重新核实两帧 HUD 后接回一次。
+                if result == hotel_fight.HUD_TIMEOUT and not retries.get('恢复旅馆战斗'):
+                    retries['恢复旅馆战斗'] = 1
+                    changed = step_time()
+                    task.info_set('旅馆复核', '战斗画面超时，等待重新核实战斗或战后页面')
+                    task.sleep(.12)
+                    continue
+            elif target == 'esc':
+                native.send_reward_esc(guard)
+                if action == LEAVE_PAUSE:
+                    return stop(NOT_HOTEL)
+                if action == hotel_entry.LEAVE_PAGE:
+                    pages_closed += 1
+                    page_since = None
+                    entry_stage = 0  # 退出来重新走一遍，之前点过的都可以再点
+                    entry_sent.clear()
+                if action == hotel_special.SHOP_EXIT:
+                    shop_wait = True
+                    previous = None
+                    task.info_set('旅馆补给', '已按一次 Esc，等待房号和选门提示，不购买')
+            elif reward_move:
+                if target == 'reward_claim':
+                    spent, problem = hotel_reward.claim_once(
+                        task, native, journal, lambda: sample(window_guard)[0], window_guard)
+                    if spent is None and hotel_reward.decline(task, native, lambda: sample(window_guard)[0], window_guard):
+                        reward_done, receipt.short = True, problem
+                        changed = step_time()
+                        task.info_set('旅馆奖励', problem+'，继续往下走')
+                        continue
+                    if problem:
+                        return stop(problem)
+                    reward_done = True
+                    receipt.claimed[run.room] = spent
+                    changed = step_time()
+                    task.info_set('旅馆奖励', f'{run.room[0]}/{run.room[1]} 住宿激励已领取，费用为 {spent} 精力')
+                    continue
+                if target == 'reward_none':
+                    reward_done = True
+                    receipt.skipped.add(run.room)
+                    changed = step_time()
+                    if reward_scanned:
+                        task.log_info(label)
+                    task.info_set('旅馆奖励', label if reward_scanned else label+'，继续流程')
+                    continue
+                search = ChestSearch() if target == 'reward_search' else None
+                if not reach('住宿激励', lambda frame: hotel_special.reward_interact_action(frame, task), walker=search):
+                    if search and search.done is search.unseen:
+                        reward_scanned = True  # 回到主循环，重新核对房号和选门或退房提示
+                        changed = step_time()
+                        continue
+                    if search and search.found:
+                        reward_seen = True
+                    if try_reenter('没有走到住宿激励宝箱旁'):
+                        continue
+                    return stop(f'没有走到住宿激励宝箱旁（{missed}），未领奖，已停在本局。')
+                reward_seen = True
+                sent('领取宝箱奖励')
+                wait_for(lambda frame: hotel_reward.popup(frame, task), 2.5)
+                changed = step_time()
+                continue
+            elif checkout_move:
+                if not reach('退房离店', lambda frame: hotel_special.checkout_action(frame, task) == ('退房离店', 'f')):
+                    return stop(f'没有走到退房离店旁（{missed}），已停在末房。')
+                # 和原地退房一样，发出 F 就只等结算或首次通关展示；不能因切页慢再走一趟、再按 F。
+                sent('退房离店')
+                changed = step_time()
+                continue
+            elif target == 'start':
                 dialogue_state = None
                 dialogue_same = dialogue_streak = 0
-                r_kind, r_exact, _r_pt, r_left, r_cost, r_coins = refresh_snapshot[0]
-                task._hotel_refresh_used = int(getattr(task, '_hotel_refresh_used', 0)) + 1
-                task._hotel_refresh_blocked.add((r_kind, r_exact))
-                refresh_waiting = (r_kind, r_exact, r_left, r_cost, r_coins, monotonic())
-                if refresh_token is not None:
-                    task.info_set('旅馆刷新待核', '已点击付费刷新，等待扣费、次数和新牌组核验')
-                task.info_set('旅馆选牌', f'{label}（第 {task._hotel_refresh_used} 次）')
+                task.info_set('旅馆操作', label)
+                if not reach(START, lambda frame: hotel_entry.room_start(frame, task)):
+                    if try_reenter('没有走到开启战斗的沙漏旁'):
+                        continue
+                    return stop(f'没有走到开启战斗的沙漏旁（{missed}），已停在本局。')
+                sent('开启旅馆战斗')
+                changed = step_time()
                 continue
-            if card_action:
-                if not repeated:
-                    retries.pop(label, None)
-                if label.startswith('选择'):
-                    run.pending_card = label[2:], target[0]
-                    run.pending_names = group_names
-                    pending_raw_names = None if (not buff_kind or group_names) else _raw_card_names(current, buff_kind)
-                    run.pending_choice = getattr(task, '_hotel_last_choice', None)
-                    columns = (tuple(x for x, _ in hotel_special.SOUVENIR_CENTERS)
-                               if label == '选择纪念品' else hotel_cards.CLICK_X)
-                    task.info_set('旅馆选牌', f'{label[2:]} 第 {columns.index(target[0]) + 1} 张')
-                elif not repeated:
-                    confirming = label
-                    if buff_kind:
-                        confirmed_buff = buff_kind
-                        recorded = group_names or run.pending_names or _raw_card_names(current, buff_kind) or pending_raw_names
-                        run.buff_groups.setdefault(buff_kind, []).append(recorded)
-                    pending_raw_names = None
-                    # 只用已成功执行的选择，不用中间 OCR 过渡帧留下的候选。
-                    task._hotel_last_choice = run.pending_choice
-                    owned.update(run.pending_choice[2:] if run.pending_choice else ())
-                    picked_tags.extend(hotel_strategy.consume_selection_tags(task, run.pending_card))
-                    if run.pending_choice:
-                        task.info_set('旅馆已持牌', hotel_strategy.owned_summary(owned))
-                    task._hotel_refresh_used = 0
-                    task._hotel_refresh_blocked.clear()
-                    task._hotel_refresh_page_blocked = False
-                    if refresh_token is None:
-                        refresh_waiting = None
-                    run.pending_card = run.pending_names = run.pending_choice = None
-            if label.startswith('事件对白·推进'):
-                cur_line = checked_dialogue[1] if checked_dialogue[0] else hotel_special.dialogue_line(current, task)
-                cur_key = (run.room, *cur_line) if cur_line else None
-                if cur_key is not None and cur_key == dialogue_state:
-                    dialogue_same += 1
-                    same_dialogue_advance = True
-                else:
-                    dialogue_state = cur_key
-                    dialogue_same = 1 if cur_key is not None else 0
-                    same_dialogue_advance = False
-                dialogue_streak += 1
-            if label.startswith(('电话对白·', '事件对白·', '事件选项·')):
-                event_room = run.room
-            if label == '点击希尔伯特旅馆卡片':
-                card_teleporting = True
-                card_left_todo = False
-                wagon_entering = wagon_left_prompt = False
-            if label in hotel_entry.OPEN_LEVEL or registering or renewing or roster_submitting:
-                card_teleporting = card_left_todo = False
-                wagon_entering = wagon_left_prompt = False
-            if not run.room:
-                at_level(hotel_entry.page_level(current, task))
-            if registering or renewing:
-                team.read_tier(current)
-            if registering or roster_submitting:
-                team.fresh = True
-            if registering or renewing or roster_submitting:
-                check_in = label
-            if arranging:
-                expected = label.removeprefix(hotel_entry.NO_TEAM)
-                authorized = True
-                hotel_roster.start_picking(current, task)
-                task.info_set('旅馆目标难度', expected)
-            elif registering:
-                expected = label.removeprefix('登记入住难度')
-                registered = authorized = True
-                register_stuck_frames = 0
-                if not repeated:
-                    task.info_set('旅馆目标难度', expected)
-            elif renewing:
-                tier_hit = hotel_entry.renew_tier(current, task)
-                if tier_hit:
-                    expected = tier_hit
-                    task.info_set('旅馆目标难度', expected)
-                registered = authorized = True
-                register_stuck_frames = 0
-            if roster_submitting:
-                registered = roster_registered = True
-            if next_group:
-                run.sent.discard('确认' + label[2:])
-                repeated = False
-                if skipped_buff == buff_kind:
-                    waited_groups[run.room, buff_kind] = waited_groups.get((run.room, buff_kind), 0)+1
-        else:
-            return stop('未确认旅馆操作。')
+            elif target == 'no_team':
+                return stop(f'难度 {label.removeprefix(hotel_entry.NO_TEAM)} 还没有配队，「旅馆自动选人」又是关着的。')
+            elif target == 'no_reward':
+                return stop(f'难度 {label.removeprefix(hotel_entry.NO_REWARD)} 的「自选奖励」还没挑。请先在游戏里挑好，再启动。')
+            elif target == 'supply':
+                supplied = True
+                dialogue_state = None
+                dialogue_same = dialogue_streak = 0
+                task.info_set('旅馆操作', label)
+                supply()
+                changed = step_time()
+                continue
+            elif target == 'event':
+                dialogue_state = None
+                dialogue_same = dialogue_streak = 0
+                task.info_set('旅馆操作', label)
+                if reach(EVENT, lambda frame: hotel_special.event_target(frame, task) == hotel_special.EVENT_START):
+                    sent('电话开启随机事件')
+                    changed = step_time()
+                elif '电话开启随机事件' not in run.sent:  # 按过 F 的，没走到多半是对白出来了
+                    if try_reenter('没有走到随机事件旁'):
+                        continue
+                    return stop(f'没有走到随机事件旁（{missed}），已停在本局。')
+                continue
+            elif target == 'f':
+                interact(label)
+                if label == '进入希尔伯特旅馆':
+                    card_teleporting = card_left_todo = False
+                    wagon_entering = True
+                    wagon_left_prompt = False
+            elif target == 'door':
+                if not door_wait.can_walk():
+                    message = '几次走过门口仍在原来的房间，已停下。'
+                    if try_reenter('几次走过门口仍在原来的房间') or wait_by_hand(message):
+                        continue
+                    return stop(message)
+                dialogue_state = None
+                dialogue_same = dialogue_streak = 0
+                task.info_set('旅馆操作', label)
+                end = walk()
+                if end is None:
+                    continue
+                changed = step_time()
+                if run.passed or try_reenter(end.reason) or wait_by_hand(end.reason):
+                    continue  # 走过去后马上取新画面，下一间可能一进门就开打
+                frame, _ = sample()
+                return stop(end.reason)
+            elif isinstance(target, tuple):
+                registering = label.startswith('登记入住难度')
+                arranging = label.startswith(hotel_entry.NO_TEAM)
+                renewing = label == '续订客房'
+                roster_submitting = label == '选人登记入住'
+                exact_names, group_names = hotel_cards.buff_group(current, task, buff_kind)
+                if (buff_kind and label.startswith('确认') and run.pending_names and group_names
+                        and run.pending_names != group_names
+                        and (exact_names is not None and _is_exact_group(buff_kind, run.pending_names)
+                             or HotelProgress._other_group(buff_kind, set(group_names), set(run.pending_names), True))):
+                    previous = None  # 类型相同但牌面已变，不在新一组上补按旧的确认。
+                    task.sleep(.12)
+                    continue
+                def recheck():
+                    fresh = sample()
+                    if gate.resumed or settlement_rechecked:
+                        raise _ChangedBeforeClick
+                    return fresh
 
-        if track_once:
-            run.sent.add(label)
-        elif not run.room and label not in POPUPS:
-            last_entry = action
-            if label_stage is not None:
-                entry_sent.add(label)
-                if label_stage > entry_stage:
-                    # 仅在确认实际推进到新导航阶段后，清理已完成前置阶段的重试状态。
-                    for old_label in tuple(entry_sent):
-                        old_stage = _entry_stage_for(old_label)
-                        if old_stage is not None and old_stage < label_stage:
-                            entry_sent.discard(old_label)
-                            retries.pop(old_label, None)
-                            last_sent.pop(old_label, None)
-                    entry_stage = label_stage
-        if not label.startswith('事件对白·推进'):
-            dialogue_state = None
-            dialogue_same = dialogue_streak = 0
-        task.info_set('旅馆操作', label)
-        if not move:
-            last_sent[label] = monotonic()
-            if repeated:
-                retries[label] = retries.get(label, 0) + 1
-                detail = f'{label} {retries[label]}/{retry_limit}'
-                if register_retry:
-                    detail += f'（{click_point[0]},{click_point[1]}）'
-                task.info_set('旅馆重试', detail)
-            elif not same_dialogue_advance:
-                changed = last_sent[label]
-                loader.reset()
-        task.sleep(.12 if move else .20)
+                refresh_snapshot = None
+                checked_dialogue = [False, None]
+                if refresh_action:
+                    r_kind = label[2:]
+                    r_exact = _exact_card_names(current, r_kind)
+                    r_ref = hotel_refresh.refresh_button(current, task, r_kind)
+                    if not r_exact or r_ref is None:
+                        task._hotel_refresh_page_blocked = True
+                        previous = None
+                        task.sleep(.12)
+                        continue
+                    r_pt, r_left, r_cost = r_ref
+                    r_coins = hotel_refresh.ticket_balance(current, task) if r_cost > 0 else None
+                    if r_cost > 0 and (r_coins is None or r_coins < r_cost):
+                        task._hotel_refresh_page_blocked = True
+                        previous = None
+                        task.sleep(.12)
+                        continue
+                    refresh_snapshot = [(r_kind, r_exact, r_pt, r_left, r_cost, r_coins)]
+
+                def before_click():
+                    guard()
+                    if action in (hotel_special.EVENT_CONTINUE, hotel_special.BONUS_CONTINUE, hotel_special.BLANK_CONTINUE) and getattr(native, 'point', None) is not None:
+                        fresh, _ = recheck()
+                        room_now, tier_now = hotel_door.room_evidence(fresh,task)
+                        if stop_reason(fresh,room_now,tier_now) or room_now != raw or event_overlay(fresh,room_now) != action:
+                            raise _ChangedBeforeClick
+                        guard()
+                    if action == hotel_special.SUMMARY_EXIT and getattr(native, 'point', None) is not None:
+                        fresh, _ = recheck()
+                        if hotel_special.summary_exit(fresh,task,run.room) != action:
+                            raise _ChangedBeforeClick
+                        guard()
+                    if label.startswith(('电话对白·', '事件对白·', '事件选项·')) and getattr(native, 'point', None) is not None:
+                        fresh, _ = recheck()
+                        if (hotel_special.stop_reason(fresh,task) or not _same_target(action,
+                                hotel_special.phone_dialogue(fresh, task, run.room, begun=event_room == run.room))):
+                            raise _ChangedBeforeClick
+                        if label.startswith('事件对白·推进'):
+                            fresh_line = hotel_special.dialogue_line(fresh, task)
+                            if fresh_line and (run.room, *fresh_line) == dialogue_state and dialogue_same >= 6:
+                                raise _ChangedBeforeClick
+                            checked_dialogue[:] = [True, fresh_line]
+                        guard()
+                    if refresh_action and getattr(native, 'point', None) is not None:
+                        fresh, _ = recheck()
+                        r_kind, r_exact, r_pt, r_left, r_cost, r_coins = refresh_snapshot[0]
+                        f_exact = _exact_card_names(fresh, r_kind)
+                        f_ref = hotel_refresh.refresh_button(fresh, task, r_kind)
+                        if (free_choice(fresh, hotel_special.stop_reason(fresh, task)) != action
+                                or f_exact != r_exact
+                                or f_ref is None
+                                or f_ref[0] != r_pt
+                                or f_ref[1] != r_left
+                                or f_ref[2] != r_cost):
+                            raise _ChangedBeforeClick
+                        f_coins = None
+                        if f_ref[2] > 0:
+                            f_coins = hotel_refresh.ticket_balance(fresh, task)
+                            if f_coins is None or f_coins != r_coins or f_coins < f_ref[2]:
+                                raise _ChangedBeforeClick
+                        refresh_snapshot[0] = (r_kind, f_exact, f_ref[0], f_ref[1], f_ref[2], f_coins)
+                        guard()
+                    elif card_action and getattr(native, 'point', None) is not None:
+                        fresh, _ = recheck()
+                        if (free_choice(fresh, hotel_special.stop_reason(fresh, task)) != action
+                                or (next_group and hotel_cards.group_names(fresh, task, buff_kind) != signature[3])):
+                            raise _ChangedBeforeClick
+                        guard()
+                    if ((registering or arranging or renewing or label in _ENTRY_JITTER_LABELS)
+                            and getattr(native, 'point', None) is not None):
+                        fresh, matches = recheck()
+                        latest_entry = entry_action(fresh, matches)
+                        if not latest_entry or latest_entry[0] != label:
+                            raise _ChangedBeforeClick
+                        if registration and kept is not None:
+                            if hotel_entry.page_level(fresh, task) != level:
+                                raise _ChangedBeforeClick
+                            if kept and kept_tier is not None and hotel_entry.renew_tier(fresh, task) != kept_tier:
+                                raise _ChangedBeforeClick
+                        if label not in _ENTRY_JITTER_LABELS and latest_entry != action:
+                            raise _ChangedBeforeClick
+                        if (label in _ENTRY_JITTER_LABELS
+                                and (not isinstance(latest_entry[1], tuple)
+                                     or any(abs(x - y) > 8 for x, y in zip(latest_entry[1], target)))):
+                            raise _ChangedBeforeClick
+                        guard()
+                    if (roster_submitting or label == '清空编队' and team.chosen) and getattr(native, 'point', None) is not None:
+                        fresh, _ = recheck()
+                        fresh_dec = hotel_roster.roster_action(fresh, task, recognizer=get_char_recog())
+                        if not fresh_dec or fresh_dec.action != action:
+                            raise _ChangedBeforeClick
+                        guard()
+                if refresh_action and refresh_snapshot[0][4] > 0:
+                    r_kind, r_exact, _r_pt, r_left, r_cost, r_coins = refresh_snapshot[0]
+                    refresh_journal = journal.for_module('hotel_refresh')
+                    expected_effect = (f'{r_kind}换牌（原牌组：{"、".join(r_exact)}）；刷新剩余 {r_left} → {r_left - 1} 次，'
+                                       f'入住招待券 {r_coins} → {r_coins - r_cost} 张（单价 {r_cost}）')
+                    refresh_token = refresh_journal.begin(ActionPlan(
+                        'hotel_refresh', 'refresh', r_kind + '选择', '刷新', expected_effect, mutating=True))
+                    if not refresh_token:
+                        raise RuntimeError('无法确认能否付费刷新，未点击')
+                try:
+                    if card_action and label.startswith('选择'):
+                        # 目标已连续复核三帧。用槽位快捷键，避免移鼠触发金边动画。
+                        centers = hotel_special.SOUVENIR_CENTERS if label == '选择纪念品' else hotel_cards.CARD_CENTERS
+                        slot = centers.index(target) + 1
+                        tap_key(str(slot))
+                    elif card_action and label.startswith('确认'):
+                        # 第三帧已核实 F 确认、空费用栏和上次选中的卡位。避免悬停改变金底。
+                        tap_key('f')
+                    else:
+                        native.click_client('hotel_'+label, click_point, before_click)
+                except _ChangedBeforeClick:
+                    if refresh_token is not None:
+                        # 仅点击前画面复核失败才能撤回本次记录，还没有发出。
+                        if not refresh_journal.withdraw_unsent(refresh_token):
+                            raise RuntimeError('没有点击付费刷新，本局不再刷新') from None
+                        refresh_token = None
+                    if register_retry and click_point == REGISTER_FALLBACK_POINT:
+                        register_fallback_blocked = True
+                    register_stuck_frames = 0
+                    task.info_set('旅馆复核', '页面或目标发生变化，未点击，重新识别')
+                    task.sleep(.12)
+                    continue
+                except Exception as error:
+                    if refresh_token is not None:
+                        refresh_journal.mark_uncertain(refresh_token, '付费刷新提交结果不明：' + type(error).__name__)
+                        if str(error) == hotel_special.MODALS['客房寻珍']:
+                            raise  # 同宝箱领奖：保留待核记录，但不能掩盖结算弹窗的硬停原因。
+                        raise RuntimeError('付费刷新提交结果不明，本轮不再尝试') from error
+                    raise
+                if action == hotel_special.SUMMARY_EXIT:
+                    task.info_set('旅馆操作',label)
+                    if run.room not in receipt.won and '旅馆战斗' not in run.sent:
+                        receipt.skipped.add(run.room)  # 接手时末房早打完了，也没见到宝箱：这一局没有要领的
+                    win(run.room)
+                    leave(('已点击退房结算页退出，未操作奖励或重新挑战。' if not receipt.claimed else
+                           f'已点击退房结算页退出，住宿激励已领取 {len(receipt.claimed)} 次，未重新挑战。')
+                          + (receipt.short and receipt.short+'。'))
+                    continue
+                if refresh_action:
+                    dialogue_state = None
+                    dialogue_same = dialogue_streak = 0
+                    r_kind, r_exact, _r_pt, r_left, r_cost, r_coins = refresh_snapshot[0]
+                    task._hotel_refresh_used = int(getattr(task, '_hotel_refresh_used', 0)) + 1
+                    task._hotel_refresh_blocked.add((r_kind, r_exact))
+                    refresh_waiting = (r_kind, r_exact, r_left, r_cost, r_coins, step_time())
+                    if refresh_token is not None:
+                        task.info_set('旅馆刷新结果', '已点击付费刷新，等待扣费、次数和新牌组核验')
+                    task.info_set('旅馆选牌', f'{label}（第 {task._hotel_refresh_used} 次）')
+                    continue
+                if card_action:
+                    if not repeated:
+                        retries.pop(label, None)
+                    if label.startswith('选择'):
+                        run.pending_card = label[2:], target[0]
+                        run.pending_names = group_names
+                        run.pending_choice = getattr(task, '_hotel_last_choice', None)
+                        columns = (tuple(x for x, _ in hotel_special.SOUVENIR_CENTERS)
+                                   if label == '选择纪念品' else hotel_cards.CLICK_X)
+                        task.info_set('旅馆选牌', f'{label[2:]} 第 {columns.index(target[0]) + 1} 张')
+                    elif not repeated:
+                        confirming = label
+                        if buff_kind:
+                            confirmed_buff = buff_kind
+                            exact_pending = run.pending_names if _is_exact_group(buff_kind, run.pending_names) else None
+                            run.buff_groups.setdefault(buff_kind, []).append(
+                                exact_names or exact_pending or group_names or run.pending_names)
+                        # 只用已成功执行的选择，不用中间 OCR 过渡帧留下的候选。
+                        task._hotel_last_choice = run.pending_choice
+                        owned.update(run.pending_choice[2:] if run.pending_choice else ())
+                        picked_tags.extend(hotel_strategy.consume_selection_tags(task, run.pending_card))
+                        if run.pending_choice:
+                            task.info_set('旅馆已持牌', hotel_strategy.owned_summary(owned))
+                        task._hotel_refresh_used = 0
+                        task._hotel_refresh_blocked.clear()
+                        task._hotel_refresh_page_blocked = refresh_locked()
+                        if refresh_token is None:
+                            refresh_waiting = None
+                        run.pending_card = run.pending_names = run.pending_choice = None
+                if label.startswith('事件对白·推进'):
+                    cur_line = checked_dialogue[1] if checked_dialogue[0] else hotel_special.dialogue_line(current, task)
+                    cur_key = (run.room, *cur_line) if cur_line else None
+                    if cur_key is not None and cur_key == dialogue_state:
+                        dialogue_same += 1
+                        same_dialogue_advance = True
+                    else:
+                        dialogue_state = cur_key
+                        dialogue_same = 1 if cur_key is not None else 0
+                        same_dialogue_advance = False
+                    dialogue_streak += 1
+                if label.startswith(('电话对白·', '事件对白·', '事件选项·')):
+                    event_room = run.room
+                if label == '点击希尔伯特旅馆卡片':
+                    card_teleporting = True
+                    card_left_todo = False
+                    wagon_entering = wagon_left_prompt = False
+                if label in hotel_entry.OPEN_LEVEL or registering or renewing or roster_submitting:
+                    card_teleporting = card_left_todo = False
+                    wagon_entering = wagon_left_prompt = False
+                if not run.room:
+                    at_level(hotel_entry.page_level(current, task))
+                if registering or renewing:
+                    team.read_tier(current)
+                if registering or roster_submitting:
+                    team.fresh = True
+                if registering or arranging:
+                    new_registration = True
+                if renewing:
+                    new_registration = False
+                if registering or renewing or roster_submitting:
+                    check_in = label
+                if arranging:
+                    expected = label.removeprefix(hotel_entry.NO_TEAM)
+                    authorized = True
+                    hotel_roster.start_picking(current, task)
+                    task.info_set('旅馆目标难度', expected)
+                elif registering:
+                    expected = label.removeprefix('登记入住难度')
+                    registered = authorized = True
+                    register_stuck_frames = 0
+                    if not repeated:
+                        task.info_set('旅馆目标难度', expected)
+                elif renewing:
+                    tier_hit = hotel_entry.renew_tier(current, task)
+                    if tier_hit:
+                        expected = tier_hit
+                        task.info_set('旅馆目标难度', expected)
+                    registered = authorized = True
+                    register_stuck_frames = 0
+                if roster_submitting:
+                    registered = roster_registered = True
+                if next_group:
+                    run.sent.discard('确认' + label[2:])
+                    repeated = False
+                    if skipped_buff == buff_kind:
+                        waited_groups[run.room, buff_kind] = waited_groups.get((run.room, buff_kind), 0)+1
+            else:
+                return stop('未确认旅馆操作。')
+
+            if label.startswith(('电话对白·', '事件选项·')) and label.partition('·')[2] in ('食肉者狂欢', '减脂沙拉'):
+                chef_meal = label.partition('·')[2]
+            elif not label.startswith(('电话对白·', '事件对白·')):
+                chef_meal = None
+            if track_once:
+                run.sent.add(label)
+            elif not run.room and label not in POPUPS:
+                last_entry = action
+                if label_stage is not None:
+                    entry_sent.add(label)
+                    if label_stage > entry_stage:
+                        # 仅在确认实际推进到新导航阶段后，清理已完成前置阶段的重试状态。
+                        for old_label in tuple(entry_sent):
+                            old_stage = _entry_stage_for(old_label)
+                            if old_stage is not None and old_stage < label_stage:
+                                entry_sent.discard(old_label)
+                                retries.pop(old_label, None)
+                                last_sent.pop(old_label, None)
+                        entry_stage = label_stage
+            if not label.startswith('事件对白·推进'):
+                dialogue_state = None
+                dialogue_same = dialogue_streak = 0
+            task.info_set('旅馆操作', label)
+            if not move:
+                last_sent[label] = step_time()
+                if repeated:
+                    retries[label] = retries.get(label, 0) + 1
+                    detail = f'{label} {retries[label]}/{retry_limit}'
+                    if register_retry:
+                        detail += f'（{click_point[0]},{click_point[1]}）'
+                    task.info_set('旅馆重试', detail)
+                elif not same_dialogue_advance:
+                    changed = last_sent[label]
+                    loader.reset()
+            task.sleep(.12 if move else .20)
+
+        except WindowTemporarilyBlocked as interrupted:
+            # 驱动已卸下持键和鼠标。留在本轮，保留已发动作、房间、待确认卡组和收费记录。
+            if manual_foreground():
+                journal.assert_clear()
+                if not manual_window_ready():
+                    return stop(door_wait.by_hand, screenshot=False)
+            else:
+                resume_window(interrupted)
+            last_entry_reject = None

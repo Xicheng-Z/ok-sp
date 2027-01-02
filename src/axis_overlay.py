@@ -9,6 +9,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from src.daily_flow.axis import KINDS, how, number
+from src.overlay_window import place_overlay
 from src.resolution import supported_size
 
 COLORS = {1: '#FFB65C', 2: '#6EC8FF', 3: '#86E08F', 4: '#D7A2FF'}  # 四个位置各一种颜色，同一个人的步骤连成一段
@@ -392,7 +393,7 @@ def _build_widget(hwnd_of_game):
                     if place is None:
                         self._away()
                         return
-                    self._put(place)
+                    place_overlay(self, place)
                 if self.timer.interval() != 16:
                     self.timer.start(16)
                 before, self.seen = self.seen, seen
@@ -414,22 +415,6 @@ def _build_widget(hwnd_of_game):
                 self.rect_now = None
             if self.timer.interval() != 100:
                 self.timer.start(100)
-
-        def _put(self, place):
-            if not self.isVisible():
-                self.show()
-            hwnd = int(self.winId())
-            if win32gui.IsIconic(hwnd) or not win32gui.IsWindowVisible(hwnd):  # 同日志小窗：被一起最小化时重建
-                self.hide()
-                win32gui.ShowWindow(hwnd, win32con.SW_SHOWNOACTIVATE)
-                self.setWindowState(Qt.WindowState.WindowNoState)
-                self.show()
-                self.rect_now = None
-            if place != self.rect_now or win32gui.GetWindowRect(hwnd) != place:
-                x, y, r, b = place
-                win32gui.SetWindowPos(hwnd, win32con.HWND_TOPMOST, x, y, r-x, b-y,
-                                      win32con.SWP_NOACTIVATE | win32con.SWP_NOOWNERZORDER)
-                self.rect_now = place
 
         def _place(self):
             """屏幕物理像素位置：首领血条和倒计时下面，现在这步在正中。游戏没开、最小化或被别的窗口盖住时不显示。"""

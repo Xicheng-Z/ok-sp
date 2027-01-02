@@ -5,7 +5,7 @@ import re
 from src import task_registry as registry
 
 
-VERSION = 'v0.0.42'
+VERSION = 'v0.0.45'
 # 仅在 Mirror酱分配并核实资源 ID 后启用 OK 原生更新源。
 MIRRORCHYAN_RID = 'Xicheng-Z_ok-sp'
 
@@ -93,20 +93,21 @@ def build_config(exe: str, hwnd_class: str = '', title: str | re.Pattern = '', *
 
 def child_session_config(resolution=(1920, 1080)) -> dict:
     """Opt-in configuration enabling ok-script's child-session capture and agent."""
+    from src.resolution import CHILD_DESKTOPS
     if not (isinstance(resolution, (tuple, list)) and len(resolution) == 2
-            and all(type(n) is int for n in resolution) and resolution in ((1920, 1080),)):
-        raise ValueError('子会话当前仅开放已核对的 1920×1080 分辨率')
+            and all(type(n) is int for n in resolution) and tuple(resolution) in CHILD_DESKTOPS.values()):
+        raise ValueError('子会话桌面仅支持 1280×720 或 1920×1080')
     return {'resolution': tuple(resolution)}
 
 
 def child_selected(device_manager) -> bool:
-    """当前截图方式是否为子会话。默认启动没有子会话配置，总是 False。"""
+    """当前截图方式是否为子会话。仅提供子会话页不代表已切换。"""
     return (bool(getattr(device_manager, 'child_session_config', None))
             and device_manager._active_capture() == 'ChildSession')
 
 
 def host_input_ready(device_manager) -> bool:
-    """宿主键鼠是否可用：没有选中子会话，切换没有失败，也没有切换在排队。默认启动总是 True。"""
+    """宿主键鼠是否可用：没有选中子会话，切换没有失败，也没有切换在排队。"""
     return (not child_selected(device_manager) and getattr(device_manager, '_ok_switch_failed', False) is not True
             and getattr(device_manager, '_ok_switch_seq', 0) == getattr(device_manager, '_ok_switch_applied_seq', 0))
 

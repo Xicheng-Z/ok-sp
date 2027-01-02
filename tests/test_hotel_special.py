@@ -200,6 +200,32 @@ class FreeSouvenirTests(TestCase):
         self.labels[870,505,1310,610] = ('F','退房离店')
         self.assertEqual(read(),('退房离店','f'))
 
+    def test_checkout_never_uses_a_competing_reward_prompt(self):
+        self.labels[72, 287, 365, 328] = ('交互后结算本局',)
+        self.labels[1050, 537, 1300, 590] = ('退房离店',)
+        self.labels[920, 540, 970, 585] = ('F',)
+        self.labels[870, 505, 1310, 610] = ('F', '退房离店')
+        for key in (False, True):
+            with self.subTest(key=key), patch.object(special, 'f_prompt', return_value=key):
+                for labels in (('住宿激励',), ('退房离店', '住宿激励'), ('住宿激励', '退房离店')):
+                    self.labels[985, 500, 1340, 625] = labels
+                    self.assertNotEqual(special.checkout_action(self.frame, self.task), ('退房离店', 'f'))
+                self.labels[985, 500, 1340, 625] = ('退房离店',)
+                self.assertEqual(special.checkout_action(self.frame, self.task), ('退房离店', 'f'))
+
+    def test_checkout_f_key_does_not_override_a_conflicting_wide_reading(self):
+        self.labels[72, 287, 365, 328] = ('交互后结算本局',)
+        self.labels[1050, 537, 1300, 590] = ('退房离店',)
+        with patch.object(special, 'f_prompt', return_value=True):
+            for other in ((), ('退房离店',)):
+                self.labels[985, 500, 1340, 625] = other
+                self.labels[870, 505, 1310, 610] = ('F', '住宿激励', '退房离店')
+                self.assertNotEqual(special.checkout_action(self.frame, self.task), ('退房离店', 'f'))
+            self.labels[870, 505, 1310, 610] = ()
+            self.assertEqual(special.checkout_action(self.frame, self.task), ('退房离店', 'f'))
+            self.labels[985, 500, 1340, 625] = ()
+            self.assertNotEqual(special.checkout_action(self.frame, self.task), ('退房离店', 'f'))
+
     def test_checkout_complete_counter_and_exit_pair(self):
         self.labels.update({special.SUMMARY_TITLE:('退房离店',),
                             (962,79,1060,131):('8/8',),(730,952,861,1026):('退出',),
@@ -381,3 +407,104 @@ class FreeSouvenirTests(TestCase):
             self.assertIsNone(special.abort_summary_exit(self.frame, self.task))
         with patch.dict(self.labels, {(1050, 952, 1220, 1026): ('确认',)}):
             self.assertIsNone(special.abort_summary_exit(self.frame, self.task))
+
+    def test_tutorial_stop_detects_modal_and_card_spotlight_without_false_positives(self):
+        gold = (90, 180, 220)  # BGR 暖金边框
+
+        def modal_frame(channels=3):
+            f = np.zeros((1080, 1920, channels), dtype=np.uint8)
+            f[202:208, 534:1386, :3] = gold
+            f[701:707, 535:1385, :3] = gold
+            f[226:684, 518:526, :3] = gold
+            f[222:682, 1394:1402, :3] = gold
+            if channels == 4:
+                f[:, :, 3] = 255
+            return f
+
+        def spotlight_frame(channels=3):
+            f = np.zeros((1080, 1920, channels), dtype=np.uint8)
+            f[852:856, 720:1200, :3] = gold
+            f[912:916, 720:1200, :3] = gold
+            f[860:908, 720:1200, :3] = (20, 20, 25)
+            if channels == 4:
+                f[:, :, 3] = 255
+            return f
+
+        # 1. 通用旅馆教学框（支持 BGR / BGRA 与多页标题）
+        for channels, title in ((3, ('希尔伯特旅馆-战斗',)), (4, ('希尔伯特旅馆-探索',)), (3, ('·希尔伯特旅馆-事件',))):
+            self.labels.clear()
+            self.labels[special.TUTORIAL_TITLE] = title
+            with self.subTest(case='modal', channels=channels, title=title):
+                frame = modal_frame(channels)
+                self.assertEqual(special.tutorial_stop(frame, self.task), special.TUTORIAL_STOP)
+                self.assertEqual(special.stop_reason(frame, self.task), special.TUTORIAL_STOP)
+                self.assertEqual(special.pause_cover(frame, self.task), '教学提示')
+
+        # 缺一条金边或非旅馆标题必须拒识，且缺金边时不触发教学标题 OCR
+        bad_modal = modal_frame()
+        bad_modal[202:208, 534:1386, :3] = 0
+        self.labels.clear()
+        self.labels[special.TUTORIAL_TITLE] = ('希尔伯特旅馆-战斗',)
+        self.assertIsNone(special.tutorial_stop(bad_modal, self.task))
+        self.labels[special.TUTORIAL_TITLE] = ('红藤秘弈-规则',)
+        self.assertIsNone(special.tutorial_stop(modal_frame(), self.task))
+
+        # 2. 选卡页底部聚光引导横幅（金上下边 + 暗底 + 「点击任意处继续」 + 选卡场景绑定）
+        for channels in (3, 4):
+            self.labels.clear()
+            self.labels[special.TUTORIAL_CONTINUE] = ('点击任意处继续',)
+            self.labels[special.ROOM_TITLE] = ('催化剂选择',)
+            with self.subTest(case='spotlight', channels=channels):
+                frame = spotlight_frame(channels)
+                self.assertEqual(special.tutorial_stop(frame, self.task), special.TUTORIAL_STOP)
+                self.assertEqual(special.stop_reason(frame, self.task), special.TUTORIAL_STOP)
+
+        # 非选卡页面（如无选卡标题的奖励页）、亮底非暗横幅或普通「点击空白处继续」不得误判
+        self.labels.clear()
+        self.labels[special.TUTORIAL_CONTINUE] = ('点击任意处继续',)
+        self.assertIsNone(special.tutorial_stop(spotlight_frame(), self.task))
+        self.assertEqual(special.tutorial_stop(spotlight_frame(), self.task, cards=True), special.TUTORIAL_STOP)
+        bright_banner = spotlight_frame()
+        bright_banner[860:908, 720:1200, :3] = 180
+        self.labels[special.ROOM_TITLE] = ('催化剂选择',)
+        self.assertIsNone(special.tutorial_stop(bright_banner, self.task))
+        self.labels[special.TUTORIAL_CONTINUE] = ('点击空白处继续',)
+        self.assertIsNone(special.tutorial_stop(spotlight_frame(), self.task))
+
+        # 3. 消费/结算高危弹窗优先级仍高于教学提示；非 uint8 / 非数组安全返回 None
+        self.labels.clear()
+        self.labels[special.MODAL_TITLE] = ('客房寻珍',)
+        self.labels[special.TUTORIAL_TITLE] = ('希尔伯特旅馆-战斗',)
+        self.assertEqual(special.stop_reason(modal_frame(), self.task), special.MODALS['客房寻珍'])
+        self.assertIsNone(special.tutorial_stop(modal_frame().astype(np.float32), self.task))
+        self.assertIsNone(special.tutorial_stop(('fake', None, None), self.task))
+
+    def test_confirm_settlement_requires_three_consecutive_frames(self):
+        from src.daily_flow.window_retry import INTERRUPTIONS
+        self.addCleanup(INTERRUPTIONS.clear)
+        box = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        box[731:796, 970:1300] = 230
+        plain = np.full((1080, 1920, 3), 200, dtype=np.uint8)
+        self.labels.clear()
+        self.labels[special.MODAL_TITLE] = ('客房寻珍',)
+
+        for false_frames in (1, 2):
+            with self.subTest(false_frames=false_frames):
+                INTERRUPTIONS.clear()
+                rest = iter([box]*(false_frames - 1) + [plain])
+                sleeps = []
+                frame, rechecked = special.confirm_settlement(
+                    box, self.task, lambda: next(rest), sleep=sleeps.append)
+                self.assertIs(frame, plain)
+                self.assertTrue(rechecked)
+                self.assertEqual(len(sleeps), false_frames)
+                self.assertIsNone(INTERRUPTIONS.hard_stop)
+
+        with self.subTest('连续三帧确认硬停'):
+            INTERRUPTIONS.clear()
+            rest = iter([box, box])
+            sleeps = []
+            with self.assertRaisesRegex(RuntimeError, special.MODALS['客房寻珍']):
+                special.confirm_settlement(box, self.task, lambda: next(rest), sleep=sleeps.append)
+            self.assertEqual(len(sleeps), 2)
+            self.assertEqual(INTERRUPTIONS.hard_stop, special.MODALS['客房寻珍'])

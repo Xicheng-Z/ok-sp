@@ -31,6 +31,18 @@ class LogOverlayTests(unittest.TestCase):
         self.assertEqual(lo.translate('DeviceManager', 'cant find a usable windows capture ', logging.ERROR),
                          (lo.INFO, '还没截到游戏画面。没开游戏时都会这样，开好后自动连上'))
         self.assertEqual(lo.translate('DeviceManager', 'adb connection lost', logging.ERROR), (lo.BAD, '出错：adb connection lost'))
+        for build, expected in (
+                (18363, (lo.BAD, '系统太旧，请更新：需要 Windows 10 2004（19041）或更新的版本，现在是 18363')),
+                (19041, (lo.INFO, '还没截到游戏画面。没开游戏时都会这样，开好后自动连上')),
+                (22631, (lo.INFO, '还没截到游戏画面。没开游戏时都会这样，开好后自动连上')),
+        ):
+            stub = SimpleNamespace(WINDOWS_BUILD_NUMBER=build)
+            with self.subTest(build=build), patch.dict(
+                    sys.modules, {'ok': SimpleNamespace(util=SimpleNamespace(win32_window=stub)),
+                                  'ok.util': SimpleNamespace(win32_window=stub),
+                                  'ok.util.win32_window': stub}):
+                self.assertEqual(lo.translate('DeviceManager', 'cant find a usable windows capture ', logging.ERROR),
+                                 expected)
 
     def test_hotel_progress_keeps_the_search_but_hides_the_readings(self):
         for status in ('等待房间进度', '等待页面稳定，第 9/12 间', '等待页面稳定，第 9/12 间，难度 II'):
@@ -96,6 +108,7 @@ class LogOverlayTests(unittest.TestCase):
         daily, pump = DailyUnifiedTask(), SimpleNamespace(enabled=True, visible=False)
         assist = SimpleNamespace(enabled=True, live_assist=True)
         executor = SimpleNamespace(paused=False, trigger_tasks=[pump], onetime_tasks=[daily], current_task=None,
+                                   get_task_by_class_name={'DailyUnifiedTask': daily, 'FramePumpTask': pump}.get,
                                    pause=Mock())
         held, now = [False], [0.]
         win32api = Mock(GetAsyncKeyState=lambda key: 0x8000 if key == F10 and held[0] else 0)
@@ -108,6 +121,7 @@ class LogOverlayTests(unittest.TestCase):
                 start.assert_called_once()
             self.assertFalse(assisting())
             self.assertIs(keys.next_task(), daily)
+            self.assertEqual(lo._task_name('FramePumpTask'), 'FramePumpTask')
             executor.pause.assert_not_called()
             executor.trigger_tasks = [pump, assist]
             self.assertTrue(assisting())
@@ -209,6 +223,25 @@ class AlertTests(unittest.TestCase):
         self.now += 3
         self.assertTrue(self.look())
         self.assertEqual((self.widget.rect_now, self.widget.notice), (normal, ()))
+
+    def test_restored_overlay_repaints_without_taking_focus(self):
+        lo.alert(self.LINES)
+        self.assertTrue(self.look())
+        gui, con = sys.modules['win32gui'], sys.modules['win32con']
+        self.widget.winId = lambda: self.OURS
+        gui.GetWindowRect = lambda hwnd: self.widget.rect_now
+        con.SW_SHOWNOACTIVATE = 4
+        x, y, right, bottom = self.widget.rect_now
+        for name, query in (('IsIconic', lambda hwnd: hwnd == self.OURS),
+                            ('IsWindowVisible', lambda hwnd: hwnd != self.OURS)):
+            with self.subTest(query=name), patch.object(gui, name, query):
+                self.widget.update = Mock()
+                gui.ShowWindow, gui.SetWindowPos = Mock(), Mock()
+                self.assertTrue(self.look())
+                gui.ShowWindow.assert_called_once_with(self.OURS, con.SW_SHOWNOACTIVATE)
+                gui.SetWindowPos.assert_called_once_with(self.OURS, con.HWND_TOPMOST, x, y, right-x, bottom-y,
+                                                        con.SWP_NOACTIVATE | con.SWP_NOOWNERZORDER)
+                self.widget.update.assert_called_once()
 
     def test_our_own_window_may_cover_the_game_but_other_programs_hide_it(self):
         lo.alert(self.LINES)

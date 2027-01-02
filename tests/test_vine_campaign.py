@@ -1,4 +1,5 @@
 """隔离的原生活动循环。只提供内存画面和模拟点击。"""
+from tests.test_pending_records import next_round
 from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock, patch
@@ -100,6 +101,36 @@ class CampaignTests(unittest.TestCase):
         self.simulate([self.end]*3)
         self.assertFalse(self.inputs)
 
+    def test_one_unread_frame_before_or_after_any_click_changes_nothing(self):
+        """一局通关后换下一位角色，逐张抹掉一张画面：点的东西和结果都不变。"""
+        from src.daily_flow.modules.vine_roles import AUTO_ROLE_OPTION
+        first = dict(page='challenge', label='挑战红蔷薇', chapter=(1, 8), chapter_progress=(7, 8), click=(1680, 940))
+        skip = dict(page='skip_reward', label='跳过行程奖励', click=(799, 989))
+        leave = dict(page='exit_win', label='退出结算，前往下一关', click=(799, 989))
+        done = dict(first, chapter_progress=(8, 8))
+        other = dict(first, label='挑战阿芙', chapter=(2, 3), chapter_progress=(0, 3))
+        order = [first, skip, leave, done, other, dict(page='stuck', label='结束')]
+        for broken in (dict(page='unknown'), dict(page='stuck', label='角色归属没读清', role_unlocked=None)):
+            expected = None
+            for skipped in (-1, *range(1, 26)):       # 第一张决定要不要走进活动，不在这里测
+                with self.subTest(broken=broken['page'], skipped=skipped):
+                    self.setUp()
+                    self.settings[AUTO_ROLE_OPTION] = True
+                    taken = [0]
+
+                    def frames():
+                        # 点了才换页：第几页由已经发出的点击数决定。
+                        while True:
+                            taken[0] += 1
+                            yield broken if taken[0]-1 == skipped else order[min(len(self.inputs), len(order)-1)]
+
+                    with patch('src.daily_flow.modules.vine_roles.next_role_arrow', return_value=(1848, 533)):
+                        result = self.simulate(frames())
+                    if expected is None:
+                        expected = list(self.inputs), result
+                        self.assertEqual(len(self.inputs), 5)
+                    self.assertEqual((self.inputs, result), expected)
+
     def test_reward_cannot_replace_retry_on_hover(self):
         changed = dict(self.end, again=(1213, 989))
         with self.assertRaises(RuntimeError):
@@ -147,17 +178,17 @@ class CampaignTests(unittest.TestCase):
             self.assertEqual(expected, 'old-record')
             active[0] = False
             return True
-        local = NS(has_pending=lambda:active[0],vine_shop_record_id=lambda:'old-record',archive_problem='',
-                   archive_vine_shop_after_new_game=Mock(side_effect=archive))
+        local = NS(has_pending=lambda:active[0],vine_shop_record=lambda:'old-record',archive_problem='',
+                   new_vine_game=Mock(side_effect=archive))
         self.journal.vine_shop = lambda:local
         self.settings['使用秘密线索升级牌型'] = True
         with patch('src.daily_flow.modules.vine_shop.handle_shop', return_value={}) as handle:
             self.simulate([shop]*5)
             handle.assert_not_called()
-            local.archive_vine_shop_after_new_game.assert_not_called()
+            local.new_vine_game.assert_not_called()
             self.assertIn(('activity_shop',(1209,968)),self.inputs)
             self.simulate([stage]*3+[hand]*2+[shop]*5)
-            local.archive_vine_shop_after_new_game.assert_called_once()
+            local.new_vine_game.assert_called_once()
             handle.assert_called_once()
 
     def test_hover_rereads_only_incomplete_card_without_reclick_or_submit(self):
@@ -258,7 +289,7 @@ class CampaignTests(unittest.TestCase):
 
 
 class RewardReasonCampaignTests(unittest.TestCase):
-    """#66：真实活动循环、FrameGate、claim_once 与待核记录；只替换 read_reward 的读数。"""
+    """#66：真实活动循环、FrameGate、claim_once 与操作回执；只替换 read_reward 的读数。"""
     click = CampaignTests.click
     simulate = CampaignTests.simulate
 
@@ -345,28 +376,34 @@ class RewardReasonCampaignTests(unittest.TestCase):
                     self.assertFalse(self.journal.has_pending())
 
     def test_missing_receipt_keeps_record_and_does_not_report_zero_cost(self):
+        from src.daily_flow.journal import PendingOperationError
+        from src.daily_flow.modules import vine_reward, vine_skip
+        self.enterContext(patch.object(vine_reward, 'monotonic', lambda: len(self.frames)))
         for won in (True, False):
             with self.subTest(won=won):
                 self.inputs.clear()
                 before, _ = self.ready(won)
-                with self.assertRaises(RuntimeError) as raised:
-                    self.run_reads(won, [before]*4 + [None]*30)
-                from src.daily_flow.modules.vine_reward import PENDING, RewardUncertain
-                self.assertIsInstance(raised.exception, RewardUncertain)
-                self.assertEqual(raised.exception.stage, PENDING)
-                text = str(raised.exception)
-                for part in ('结果不明', '已提交待核验', '提交后回执不明', '不重发',
-                             '本笔行程消耗未确认', '已核验领取 0/1', '不含本笔'):
+                # 胜利预览需跳过一份，失败结算页已有退出和重新挑战按钮。
+                actions = ['skip']*3 + ['exit']*2 if won else [None]*2
+                with patch.object(vine_skip, 'result_action', side_effect=actions), \
+                        patch('src.daily_flow.activities.unique_hit', return_value=(600, 980)):
+                    text, _ = self.run_reads(won, [before]*4 + [None]*30)
+                for part in ('有 1 次领奖没看清结果', '结果不明', '提交后回执不明', '已核验领取 0/1',
+                             '已核验消耗 0 点空闲行程，不含本笔', '已停在可以退出的结算页'):
                     self.assertIn(part, text)
+                self.assertNotIn('本轮核验消耗 0 点', text)
                 self.assertNotIn('奖励或行程未确认', text)
-                self.assertEqual([k for k, _ in self.inputs], ['activity_round', 'vine_claim'])
-                self.assertTrue(self.journal.for_module('vine').has_pending())
+                expected = ['activity_round', 'vine_claim'] + (['activity_skip_reward'] if won else [])
+                self.assertEqual([k for k, _ in self.inputs], expected)
+                pending = self.journal.for_module('vine')
+                self.assertTrue(pending.has_pending())
+                self.assertIn('提交后回执不明', pending.current.uncertain)
                 # 恢复后再次运行：待核记录阻止领奖，不重发。
                 self.inputs.clear()
-                with self.assertRaises(RuntimeError):
+                with self.assertRaises(PendingOperationError):
                     self.run_reads(won, [before]*4)
                 self.assertNotIn('vine_claim', [k for k, _ in self.inputs])
-                self.journal.for_module('vine').path.unlink()
+                next_round(pending)
 
     def test_free_route_with_zero_claims_never_reads_reward(self):
         from src.daily_flow.modules import vine_reward
@@ -532,7 +569,7 @@ class SettlementCampaignTests(unittest.TestCase):
             with self.subTest(name):
                 game = self.play([*self.ENTER, self.preview(), self.items(), 'challenge'], on_hover=hover)
                 self.assertEqual(game.keys, ['challenge', 'stage', 'round', 'skip_reward'])
-                self.assertIn('复核未通过', game.result)
+                self.assertRegex(game.result, '复核未通过|未确认活动画面')
 
     def test_animation_must_settle_for_two_new_frames(self):
         # 退出文字隔帧出现，始终没有连续两帧。

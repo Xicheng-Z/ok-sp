@@ -2,7 +2,7 @@
 from src.tasks.BaseSPTask import BaseSPTask
 
 from src.daily_flow import stop_outcome
-from src.daily_flow.actions import acquire_window_lease
+from src.daily_flow.actions import acquire_window_lease, task_input
 from src.daily_flow.failure import redact
 from src.daily_flow.journal import ActionJournal
 from src.gacha import PROBLEMS, importer
@@ -55,10 +55,5 @@ class GachaTask(stop_outcome.StopReport, BaseSPTask):
     def read(self):
         with acquire_window_lease() as lease:
             self.note_start(ActionJournal())
-            native = self.executor.interaction.foreground_input()
-            try:
+            with task_input(self) as native:
                 self.show_outcome(importer.GachaRun(self, native, lease, self.order).run())
-            finally:
-                monitors = native.hwnd_window.visible_monitors
-                if native in monitors:
-                    monitors.remove(native)

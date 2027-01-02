@@ -17,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import ExitStack, suppress
 
 # Host imports this as src.child_session_agent; the child also executes it by path.
 if __package__:
@@ -28,13 +29,18 @@ if __package__:
         launcher_button_center as _launcher_button_center,
     )
 else:
-    from launcher_readonly import (
-        LAUNCHER_EXES, LAUNCHER_TITLE,
-        launcher_edition as _launcher_edition,
-        launcher_edition_conflict as _launcher_edition_conflict,
-        launcher_button_status as _launcher_button_status,
-        launcher_button_center as _launcher_button_center,
-    )
+    # 便携版隔离 Python 不自动搜索脚本目录。只在导入同目录的只读模块时临时加入它。
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+    try:
+        from launcher_readonly import (
+            LAUNCHER_EXES, LAUNCHER_TITLE,
+            launcher_edition as _launcher_edition,
+            launcher_edition_conflict as _launcher_edition_conflict,
+            launcher_button_status as _launcher_button_status,
+            launcher_button_center as _launcher_button_center,
+        )
+    finally:
+        sys.path.pop(0)
 
 _SCRIPT = os.path.realpath(os.path.abspath(__file__))
 _PATCHED = False
@@ -247,25 +253,67 @@ def _vks_for(agent, key):
         return set()
 
 
+_AIM_LOCK = threading.Lock()
+
+
+def _aim_watch(agent, enabled):
+    """原始输入注册属于整个进程，旧监听退出后才能安装下一次监听。"""
+    with _AIM_LOCK:
+        player = getattr(agent, '_ok_aim_player', None)
+        if enabled and player is None:
+            from src.daily_flow.player_input import PlayerInput
+            agent._ok_aim_player = PlayerInput().__enter__()
+        elif not enabled and player is not None:
+            try:
+                player.__exit__(None, None, None)
+                player.listener.join(2)
+                if player.listener.is_alive():
+                    raise TimeoutError('aim listener still active')
+            except Exception:
+                agent._ok_stop_latch = True
+                raise
+            # 最后一次探测和监听线程退出之间仍可能收到真实输入。
+            if player.touched:
+                agent._ok_stop_latch = True
+            agent._ok_aim_player = None
+        return {'ok': True, 'aim_watched': getattr(agent, '_ok_aim_player', None) is not None,
+                'safety_stop': bool(getattr(agent, '_ok_stop_latch', False))}
+
+
+def _aim_taken(agent):
+    player = getattr(agent, '_ok_aim_player', None)
+    return player is not None and player.touched
+
+
 def _manual_pressed(agent, extra=()):
+    if _aim_taken(agent):
+        return True
     return _pressed_vks() - set(getattr(agent, "_ok_owned_vk", set())) - set(extra)
 
 
-def _latch_if_unsafe(agent, result):
+def _latch_if_unsafe(agent, result, *, sizing=False):
     down = set(result.get("down") or [])
-    if F10_VK in down or not result.get("exists") or not result.get("foreground"):
+    result['aim_watched'] = getattr(agent, '_ok_aim_player', None) is not None
+    manual = _aim_taken(agent) or (sizing and bool(down))
+    # 刚启动时启动器可能还在前面。调窗探测不发送输入，也不能清除已有停止记录。
+    lost_focus = not result.get("exists") or not result.get("foreground")
+    if F10_VK in down or manual or (not sizing and lost_focus):
+        if not getattr(agent, '_ok_stop_latch', False):
+            agent._ok_stop_reason = ('F10' if F10_VK in down else 'manual' if manual else
+                                     'missing' if not result.get('exists') else 'focus')
         agent._ok_stop_latch = True
     result["safety_stop"] = bool(getattr(agent, "_ok_stop_latch", False))
+    result['stop_reason'] = getattr(agent, '_ok_stop_reason', None) if result['safety_stop'] else None
 
 
-def _agent_probe(agent, req):
+def _agent_probe(agent, req, *, sizing=False):
     """Read-only session state; never activates a window or sends input."""
     import psutil
     import win32api
     import win32gui
     import win32process
     hwnd = int(agent.window.hwnd or 0)
-    result = {"agent_pid": os.getpid(), "session": int(agent.session), "window_binding": True,
+    result = {"agent_pid": os.getpid(), "session": int(agent.session), "window_binding": True, "loading_probe": True,
               "elevated": bool(agent.elevated), "exists": False, "hwnd": hwnd,
               "title": "", "width": 0, "height": 0, "visible": False, "iconic": False,
               "foreground": False, "foreground_hwnd": int(win32gui.GetForegroundWindow() or 0),
@@ -301,7 +349,7 @@ def _agent_probe(agent, req):
         result["match_count"] = -1
     try:
         if not hwnd or not win32gui.IsWindow(hwnd):
-            _latch_if_unsafe(agent, result)
+            _latch_if_unsafe(agent, result, sizing=sizing)
             return result
         visible = bool(win32gui.IsWindowVisible(hwnd))
         iconic = bool(win32gui.IsIconic(hwnd))
@@ -342,7 +390,11 @@ def _agent_probe(agent, req):
     except Exception as exc:
         result["exists"] = False
         result["error"] = f"probe failed: {exc}"
-    _latch_if_unsafe(agent, result)
+    if req.get('loading') and result['exists'] and not result['foreground']:
+        front = result['foreground_hwnd']
+        result['launcher_in_front'] = bool(front and any(
+            item[0] == front for item in _visible_launcher_entries(win32gui)))
+    _latch_if_unsafe(agent, result, sizing=sizing)
     return result
 
 
@@ -404,39 +456,131 @@ def _visible_launcher_windows(win32gui=None, win32process=None, psutil_module=No
 
 
 _DEFAULT_VISIBLE_LAUNCHER_WINDOWS = _visible_launcher_windows
+VK_MENU = 0x12
+KEYEVENTF_KEYUP = 0x0002
 
 
-def _click_launcher_button(hwnd, point, *, before_down=None):
-    import win32api
+def _win32_errors():
+    try:
+        import pywintypes
+        return (pywintypes.error, OSError)
+    except ImportError:
+        return (OSError,)
+
+
+def _check_launcher_keys():
+    down = _pressed_vks()
+    if F10_VK in down:
+        raise RuntimeError("F10 pressed, launcher click cancelled")
+    if down:
+        raise RuntimeError("manual key/button pressed")
+
+
+def _focus_launcher_window(hwnd, win32gui, win_err):
+    """仅在子会话内尝试激活启动器，最终以前台和落点复核为准。"""
     import win32con
+
+    def activate():
+        _check_launcher_keys()
+        with suppress(*win_err):
+            win32gui.BringWindowToTop(hwnd)
+        with suppress(*win_err):
+            win32gui.SetForegroundWindow(hwnd)
+
+    _check_launcher_keys()
+    if not win32gui.IsWindow(hwnd):
+        return
+    with suppress(*win_err):
+        win32gui.ShowWindow(hwnd, win32con.SW_RESTORE if win32gui.IsIconic(hwnd) else win32con.SW_SHOW)
+    activate()
+    fg = win32gui.GetForegroundWindow()
+    if fg == hwnd:
+        return
+
+    try:
+        from win32api import GetCurrentThreadId
+        from win32process import AttachThreadInput, GetWindowThreadProcessId
+    except ImportError:
+        return
+    cur_tid = GetCurrentThreadId()
+    tgt_tid = GetWindowThreadProcessId(hwnd)[0]
+    if not cur_tid or not tgt_tid:
+        return
+    fg_tid = 0
+    if fg:
+        # 前台窗口可能已关闭，仍可尝试连接启动器线程。
+        with suppress(*win_err):
+            fg_tid = GetWindowThreadProcessId(fg)[0]
+
+    _check_launcher_keys()
+    with ExitStack() as cleanup:
+        for tid in dict.fromkeys((fg_tid, tgt_tid)):
+            if tid and tid != cur_tid:
+                with suppress(*win_err):
+                    AttachThreadInput(cur_tid, tid, True)
+                    cleanup.callback(AttachThreadInput, cur_tid, tid, False)
+        activate()
+
+    # Alt 是全局输入。只在明确没有前台窗口时轻点，避免激活其他窗口的菜单。
+    if win32gui.GetForegroundWindow() != 0:
+        return
+    _check_launcher_keys()
+    if not win32gui.IsWindow(hwnd) or win32gui.GetForegroundWindow() != 0:
+        return
+    user32 = ctypes.windll.user32
+    try:
+        user32.keybd_event(VK_MENU, 0, 0, 0)
+    finally:
+        user32.keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0)
+    time.sleep(0.02)
+    if win32gui.GetForegroundWindow() == 0:
+        activate()
+    else:
+        _check_launcher_keys()
+
+
+def _click_launcher_button(hwnd, point, *, before_down=None, verify=None):
+    import win32api
     import win32gui
 
+    win_err = _win32_errors()
+
     def check_target():
-        if win32gui.GetForegroundWindow() != hwnd:
-            raise RuntimeError("launcher window is not in front")
-        if _root_window(win32gui.WindowFromPoint(point)) != hwnd:
-            raise RuntimeError("launcher start button is covered")
-        down = _pressed_vks()
-        if F10_VK in down:
-            raise RuntimeError("F10 pressed, launcher click cancelled")
-        if down:
-            raise RuntimeError("manual key/button pressed")
+        try:
+            if not hwnd or win32gui.GetForegroundWindow() != hwnd:
+                raise RuntimeError("launcher window is not in front")
+        except win_err as exc:
+            raise RuntimeError("launcher window is not in front") from exc
+        try:
+            if _root_window(win32gui.WindowFromPoint(point)) != hwnd:
+                raise RuntimeError("launcher start button is covered")
+            _check_launcher_keys()
+        except win_err as exc:
+            raise RuntimeError("cannot verify launcher click target") from exc
 
     # 普通桌面的 LauncherPlay 要求窗口已经在前台，不在失焦后抢回窗口。
     if before_down is None:
-        if win32gui.IsIconic(hwnd):
-            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-        win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
-        win32gui.BringWindowToTop(hwnd)
-        if win32gui.GetForegroundWindow() != hwnd:
-            win32gui.SetForegroundWindow(hwnd)
+        try:
+            if hwnd and win32gui.GetForegroundWindow() != hwnd:
+                _focus_launcher_window(hwnd, win32gui, win_err)
+        except win_err as exc:
+            raise RuntimeError("launcher window is not in front") from exc
         time.sleep(0.35)
     check_target()
-    win32api.SetCursorPos(point)
+    try:
+        win32api.SetCursorPos(point)
+    except win_err as exc:
+        raise RuntimeError("cursor did not land on launcher start button") from exc
     time.sleep(0.15)
     if before_down is not None and not before_down():
         return
-    if tuple(win32gui.GetCursorPos()) != point:
+    if verify is not None and not verify():
+        raise RuntimeError("launcher or start button changed before click")
+    try:
+        cursor = tuple(win32gui.GetCursorPos())
+    except win_err as exc:
+        raise RuntimeError("cursor did not land on launcher start button") from exc
+    if cursor != point:
         raise RuntimeError("cursor did not land on launcher start button")
     check_target()
     user32 = ctypes.windll.user32
@@ -524,13 +668,26 @@ def _launcher_control_on_sta(invoke=False, expected_edition=None, expected_hwnd=
         point = _launcher_button_center(rect)
         result["point"] = [point[0], point[1]]
         try:
-            _click_launcher_button(hwnd, point)
+            def still_startable():
+                current = _launcher_control_on_sta(False, expected_edition, hwnd)
+                return (current.get("startable") and current.get("rect") == result["rect"]
+                        and current.get("launcher_path") == exe_path
+                        and bool(button.GetCurrentPropertyValue(uia_module.UIA_IsEnabledPropertyId)))
+
+            _click_launcher_button(hwnd, point, verify=still_startable)
             result["invoked"] = True
             result["method"] = "guarded_mouse_click"
             return result
         except Exception as exc:
             result["ok"] = False
-            result["reason"] = f"click failed: {exc}"
+            result["reason"] = {
+                "launcher window is not in front": "启动器未能切到前台。请在子会话中点一下启动器窗口后重试。",
+                "launcher start button is covered": "启动按钮被遮挡，请移开遮挡窗口后重试。",
+                "F10 pressed, launcher click cancelled": "已按下 F10，取消点击启动按钮。",
+                "manual key/button pressed": "检测到手动输入，已取消点击启动按钮。",
+                "cursor did not land on launcher start button": "鼠标未停在启动按钮上，已取消点击。",
+                "cannot verify launcher click target": "无法核实启动器窗口或输入状态，已取消点击。",
+            }.get(str(exc), f"click failed: {exc}")
             return result
     except Exception as exc:
         return {"ok": False, "reason": f"launcher control failed: {exc}"}
@@ -641,6 +798,86 @@ def _install_game_window_title(agent_server):
         except Exception:
             return False
     Window._matches = matches
+
+
+def _wait_game_size(agent, hwnd, pid, size, *, fullscreen=False):
+    """等待游戏处理尺寸变化，连续确认客户区，换窗时立即停止。"""
+    import win32gui
+    import win32process
+    deadline = time.monotonic() + 2.5
+    stable = None
+    actual = None
+    while time.monotonic() < deadline:
+        if not agent.window._matches(hwnd) or win32process.GetWindowThreadProcessId(hwnd)[1] != pid:
+            return {'ok': False, 'reason': 'window changed'}
+        if (_manual_pressed(agent) or getattr(agent, '_ok_stop_latch', False) is True):
+            agent._ok_stop_latch = True
+            return {'ok': False, 'reason': 'manual stop'}
+        actual = win32gui.GetClientRect(hwnd)[2:]
+        if actual == size and (not fullscreen or win32gui.ClientToScreen(hwnd, (0, 0)) == (0, 0)):
+            if stable is None:
+                stable = time.monotonic()
+            elif time.monotonic() - stable >= .3:
+                return {'ok': True, 'actual': actual}
+        else:
+            stable = None
+        time.sleep(.1)
+    return {'ok': False, 'reason': 'size timeout', 'actual': actual}
+
+
+def _resize_game(agent, req):
+    """只调刚确认的唯一游戏窗口。无边框铺满和退出前恢复不需要抢前台。"""
+    import win32api
+    import win32con
+    import win32gui
+    import win32process
+    from ok.util.win32_window import resize_window
+    from src.resolution import CHILD_DESKTOPS, CHILD_SIZES
+
+    fullscreen = req.get('fullscreen') is True
+    screen = win32api.GetSystemMetrics(0), win32api.GetSystemMetrics(1)
+    if fullscreen and screen not in CHILD_DESKTOPS.values():
+        return {'ok': False}
+    size = screen if fullscreen else CHILD_SIZES.get(req.get('size'))
+    probe = _agent_probe(agent, {}, sizing=True)
+    hwnd = probe['hwnd']
+    if (not size or not probe['exists'] or not probe['visible'] or probe['iconic']
+            or probe['safety_stop'] or _manual_pressed(agent)
+            or (not fullscreen and not probe['foreground'])
+            or probe['match_count'] != 1 or not probe['target_matches_spec']
+            or probe['game_pid'] <= 0
+            or probe['game_age'] is None or not 0 <= probe['game_age'] <= 120
+            or req.get('expected_window') != {k: probe[k] for k in ('hwnd', 'game_pid', 'width', 'height')}):
+        return {'ok': False, 'reason': 'window or input guard', 'actual': (probe['width'], probe['height'])}
+    left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+    width = size[0] + right - left - probe['width']
+    height = size[1] + bottom - top - probe['height']
+    if ((not fullscreen and (width > screen[0] or height > screen[1]))
+            or not agent.window._matches(hwnd) or win32process.GetWindowThreadProcessId(hwnd)[1] != probe['game_pid']):
+        return {'ok': False, 'reason': 'window changed or insufficient space'}
+    if win32gui.GetWindowPlacement(hwnd)[1] == win32con.SW_SHOWMAXIMIZED:
+        return {'ok': False, 'reason': 'maximized'}
+    if fullscreen:
+        # 只改本次新窗口的样式，不发送切换快捷键，不写游戏配置。
+        style = win32gui.GetWindowLong(hwnd, win32con.GWL_STYLE)
+        borderless = style & ~(win32con.WS_CAPTION | win32con.WS_THICKFRAME)
+        flags = win32con.SWP_FRAMECHANGED | win32con.SWP_NOACTIVATE | win32con.SWP_NOZORDER
+        applied = False
+        try:
+            if style != borderless:
+                win32gui.SetWindowLong(hwnd, win32con.GWL_STYLE, borderless)
+            win32gui.SetWindowPos(hwnd, 0, 0, 0, *screen, flags)
+            result = _wait_game_size(agent, hwnd, probe['game_pid'], screen, fullscreen=True)
+            applied = result['ok']
+            return result
+        finally:
+            if (not applied and agent.window._matches(hwnd)
+                    and win32process.GetWindowThreadProcessId(hwnd)[1] == probe['game_pid']
+                    and win32gui.GetWindowLong(hwnd, win32con.GWL_STYLE) == borderless):
+                win32gui.SetWindowLong(hwnd, win32con.GWL_STYLE, style)
+                win32gui.SetWindowPos(hwnd, 0, left, top, right-left, bottom-top, flags)
+    resize_window(hwnd, width, height)
+    return _wait_game_size(agent, hwnd, probe['game_pid'], size)
 
 
 def _install():
@@ -851,6 +1088,7 @@ def _install():
         try:
             return original_serve(self)
         finally:
+            _aim_watch(self, False)
             if getattr(self, "_ok_guard_state", None) is not None:
                 from src import child_session_guard as guard
                 guard.stop_startup_cleanup(self)
@@ -862,6 +1100,10 @@ def _install():
     def handle(self, cmd, req):
         if cmd == "ok_probe":
             return _agent_probe(self, req), None
+        if cmd == "ok_size_probe":
+            return _agent_probe(self, req, sizing=True), None
+        if cmd == "ok_game_size":
+            return _resize_game(self, req), None
         if cmd == "launcher_info":
             edition = req.get("expected_edition")
             return (_launcher_control(invoke=False, expected_edition=edition)
@@ -872,10 +1114,14 @@ def _install():
             if edition is None and hwnd is None:
                 return _launcher_control(invoke=True), None
             return _launcher_control(invoke=True, expected_edition=edition, expected_hwnd=hwnd), None
+        if cmd == "ok_aim_watch":
+            return _aim_watch(self, req.get("enabled") is True), None
         if cmd == "ok_clear_stop":
+            _aim_watch(self, False)
             # Only a fresh task may clear the latch. If a manual key or F10 is
             # still down, the very next probe/input re-latches it.
             self._ok_stop_latch = False
+            self._ok_stop_reason = None
             return {"ok": True}, None
         if cmd in ("click", "send_key", "key_down", "mouse_down", "move", "move_relative",
                    "scroll", "swipe", "input_text"):

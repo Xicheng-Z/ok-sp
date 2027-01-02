@@ -29,10 +29,16 @@ def gather_task(task=None):
     return task
 
 
-def go_to_task(window, target, close=None):
+def go_to_task(window, target, close=None, *, route=None):
     if close:
         close()
     if window is not None and getattr(window, 'tasks_page', None) is not None:
+        dock = getattr(window, 'dock', None)
+        if route and dock and '路线' in dock.keys and dock.desk():
+            dock.pick('路线')
+            shelf = dock.desk().shelf
+            if shelf and shelf.select_download(route):
+                return
         window.switch_to(window.tasks_page)
         window.tasks_page.select_task(target)
 
@@ -96,7 +102,7 @@ def use_download(window, material, key, *, watch, task=None, close=None):
     if watch.changed or target is not watch.target:
         raise library.RouteUnavailable('下载期间任务状态有变化，请在采集路线库中手动启用。')
     target.choose_community_route(material, key)
-    go_to_task(window, target, close)
+    go_to_task(window, target, close, route=key)
 
 
 def activate_route(task, material, key, *, material_field, mode_field, auto_mode):
@@ -421,12 +427,12 @@ def route_dialog(parent, action='local', *, task=None, client=None, focus_key=No
                 target.remove_route(key)
                 return refresh(items[combo.currentIndex()][0])
             target.choose_community_route(name, key)
-            return go_to_task(window, target, dialog.accept)
+            return go_to_task(window, target, dialog.accept, route=key)
         target = gather_task(None if callable(getattr(type(task), 'selected_route_keys', None)) else task)
         active = library.choices().get(name)==key
         target.choose_community_route(name, None if active else key)
         if not active:
-            go_to_task(window, target, dialog.accept)
+            go_to_task(window, target, dialog.accept, route=key)
             return
         refresh(key)
 

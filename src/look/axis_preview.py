@@ -62,13 +62,13 @@ def build(axis, scroll, work_name):
 
         def focusInEvent(self, event):
             super().focusInEvent(event)
-            self.parentWidget().update()
+            self.parentWidget().update(self.geometry())
             scroll.ensureWidgetVisible(self)
             QToolTip.showText(self.mapToGlobal(QPoint(0, TILE)), self.toolTip(), self)
 
         def focusOutEvent(self, event):
             super().focusOutEvent(event)
-            self.parentWidget().update()
+            self.parentWidget().update(self.geometry())
             QToolTip.hideText()
 
         def keyPressEvent(self, event):
@@ -116,12 +116,26 @@ def build(axis, scroll, work_name):
         def paintEvent(self, event):
             with QPainter(self) as p:
                 p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-                for step, slot, cell in zip(self.steps, self.slots, self.cells):
-                    axis_cells.draw(p, QRectF(cell.geometry()), step, slot, axis.team, selected=cell.hasFocus())
-                for i in range(self.first, len(self.steps)):
-                    if self.steps[i].joined:
-                        last, here = self.cells[i-1], self.cells[i]
-                        axis_cells.link(p, QRectF(last.geometry()), QRectF(here.geometry()), i)
+                # 滚动时只画露出的行，键盘移焦只重画新旧两格。
+                area, region = event.rect(), event.region()
+                count = axis_cells.columns(self.width(), EDGE)
+                start = area.top()//(TILE+GAP)*count
+                stop = min(len(self.steps), (area.bottom()//(TILE+GAP)+1)*count)
+                for i in range(start, stop):
+                    cell = self.cells[i]
+                    box = cell.geometry()
+                    if region.intersects(box):
+                        axis_cells.draw(p, QRectF(box), self.steps[i], self.slots[i], axis.team, selected=cell.hasFocus())
+                # 连线记在后一格，最后一行右侧的半截属于下一行首格，循环末尾则属于第 0 格。
+                if start and stop == len(self.steps) and self.first == 0:
+                    self.draw_link(p, 0)
+                for i in range(max(self.first, start), min(stop+1, len(self.steps))):
+                    self.draw_link(p, i)
+
+        def draw_link(self, p, i):
+            if self.steps[i].joined:
+                last, here = self.cells[i-1], self.cells[i]
+                axis_cells.link(p, QRectF(last.geometry()), QRectF(here.geometry()), i)
 
     class Preview(QWidget):
         def sizeHint(self):

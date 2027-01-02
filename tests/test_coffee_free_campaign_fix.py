@@ -1,4 +1,4 @@
-"""咖啡免费连关、结算页悬停校验修复与旧 20 行程待核账隔离回归测试。"""
+"""咖啡免费连关、结算页悬停校验修复与旧 20 行程未确认隔离回归测试。"""
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -66,22 +66,25 @@ class CoffeeFreeCampaignFixTests(unittest.TestCase):
         """落位复核允许左侧退出按钮 2px 悬停微抖，但若变化或漂移到重新挑战/领取奖励必须拦截。"""
         win = NS(hwnd=21)
 
-        def run_once(hover_state):
+        def run_once(hover_state, *, repeat_bad=False):
             executor = NS(method=NS(hwnd_window=win), feature_set=Mock(), _last_frame_time=0)
             clicked = []
 
             def click(key, pt, guard):
                 guard()
                 native.point = pt
-                guard()
+                try:
+                    guard()
+                finally:
+                    native.point = None
                 clicked.append((key, pt))
-                native.point = None
 
             native = NS(hwnd_window=win, target=21, size=(1920, 1080), point=None,
                         check=Mock(), click_client=Mock(side_effect=click))
             before = dict(page='campaign_exit', click=(618, 990), label='不领奖并返回列表', won=True)
             stop = dict(page='stuck', label='完成')
-            stream = iter([before, before, hover_state, stop])
+            seq = ([before, before, hover_state] * 6) if repeat_bad else [before, before, hover_state, stop]
+            stream = iter(seq)
 
             def make_player():
                 p = coffee.Player()
@@ -113,18 +116,19 @@ class CoffeeFreeCampaignFixTests(unittest.TestCase):
         self.assertEqual(res, '完成')
         self.assertEqual(clicked, [('activity_campaign_exit', (618, 990))])
 
-        # 2) 若漂移到「重新挑战」或「领取奖励」区域 → 必须抛 RuntimeError 拦截
+        # 2) 若漂移到「重新挑战」或「领取奖励」区域 → 本次绝不点击，持续不符到上限后停止
         for bad in (
             dict(page='campaign_exit', click=(960, 990), label='不领奖并返回列表', won=True),
             dict(page='campaign_exit', click=(1298, 988), label='不领奖并返回列表', won=True),
             dict(page='transition'),
             dict(page='result', won=True, again=(960, 990)),
         ):
-            with self.assertRaisesRegex(RuntimeError, '咖啡结算或结束提示已变化'):
-                run_once(bad)
+            res, clicked = run_once(bad, repeat_bad=True)
+            self.assertEqual(clicked, [])
+            self.assertIn('发送前复核 5 次未通过', res)
 
     def test_free_campaign_waits_for_next_stage_unlock_and_stops_at_final_stage_with_old_pending(self):
-        """不领奖免费连关：未解锁下一关不盲点；确认解锁后连打到末关「理论与实践」停止；旧 20 行程待核账保留并仍拦付费。"""
+        """不领奖免费连关：未解锁下一关不盲点；确认解锁后连打到末关「理论与实践」停止；旧 20 行程未确认保留并仍拦付费。"""
         legacy = {
             'token': 'coffee:coffee_reward:1766000000999',
             'module_id': 'coffee',
@@ -181,14 +185,9 @@ class CoffeeFreeCampaignFixTests(unittest.TestCase):
         self.assertEqual(end['page'], 'stuck')
         self.assertIn('理论与实践', end['label'])
 
-        # 旧 20 行程待核账仍保留且锁定新的付费领奖
-        self.assertFalse(journal.has_pending())
-        self.assertTrue(journal.coffee_reward().has_pending())
-        paid_task = NS(config={'领取次数': 1}, sleep=Mock())
-        ready = coffee_reward.Reward('ready', 120, 300, 20, (1298, 988), 0)
-        with self.assertRaises(PendingOperationError):
-            coffee_reward.claim_once(paid_task, Mock(), NS(assert_valid=Mock()),
-                                     journal, lambda: ready, Mock(), 20)
+        # 上次留下的文件不影响新一轮，旧件仍在。
+        self.assertFalse(journal.has_pending() or journal.coffee_reward().has_pending())
+        self.assertTrue(self.root_path.is_file())
 
 
 if __name__ == '__main__':

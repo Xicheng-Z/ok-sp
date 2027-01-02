@@ -1,13 +1,10 @@
 """通过 Qt 队列把任务结果传给主线程，复用框架截图查看器。"""
-from dataclasses import replace
 
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, QTimer, Signal, Slot, Qt
 from PySide6.QtGui import QImage
 from src.daily import Observation
 from src.daily_flow.failure import ResultView
-from src.daily_flow.journal import is_pending_block
-from src.overview import (PENDING_PAGE_TITLE, Overview, PendingPage, PendingWatch, attach_pending_entry,
-                          confirming, show_blocked_prompt)
+from src.overview import Overview
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QVBoxLayout, QPlainTextEdit
 from ok.ui.qt.debug.diagnosis_page import ScreenshotView
 
@@ -64,7 +61,8 @@ def describe_interactions(window):
             title, description, key, label, tip = mode
             row.set_text(title, description + ('\n' + tip if show else ''))
             if name == 后台WindowPos.__name__:
-                row.setToolTip('请用普通窗口模式，勿全屏、最大化或最小化。任务前后窗口会居中。\n'
+                row.setToolTip('请用普通窗口模式，勿全屏、最大化或最小化。让整个游戏窗口留在同一显示器内。\n'
+                               '请把鼠标停在同屏遮挡游戏的其他窗口上。任务结束时尝试归位，手动拖动后不拉回。\n'
                                '为减少移窗干扰，按 Win + Tab 新建桌面 2，将游戏窗口拖到桌面 2，\n'
                                '再切回桌面 1 正常操作。')
             row.updateGeometry()
@@ -92,6 +90,8 @@ def describe_interactions(window):
             QTimer.singleShot(0, card, card.reposition)
 
     def described(options, current=0):
+        if len(options) == 1 and getattr(card, '_interaction_names', None) == ['ChildSession']:
+            options = [('子会话 · 前台键鼠', '仅操作子会话。切换到 WGC 后可选主桌面的 PostMessage 和 WindowPos。', None)]
         names[:] = [name for name, _, _ in options]
         set_options(options, current)
         refresh(current)
@@ -114,16 +114,13 @@ def explain_boxes(window):
 
 class Preview(QObject):
     ready = Signal(object, object)
-    blocked = Signal(str, str)
 
     def __init__(self, exit_event):
         super().__init__()
         self.first_paint = None
         self.dialog = None
-        self.pending_page = None
-        self.waiting = None
+        self.last = None        # 最近一轮一键日常的完整结果，在「…」里能看
         self.ready.connect(self.show_result, Qt.ConnectionType.QueuedConnection)
-        self.blocked.connect(self.show_blocked, Qt.ConnectionType.QueuedConnection)
 
     def eventFilter(self, window, event):
         if event.type() == QEvent.Type.Paint:
@@ -175,26 +172,14 @@ class Preview(QObject):
             harvest_overlay.install(open_harvest_map)
         except Exception:
             pass
-        self.pending_watch = PendingWatch(window)  # #68：有待核验记录时提示并给出只读入口
-        # #143：主界面左侧常驻入口，关闭提示或重启后仍能找到。旧框架没有 add_page 时只保留其他入口。
         if callable(getattr(window, 'add_page', None)):
-            page = PendingPage()
-            try:
-                window.add_page(page, 'alert', PENDING_PAGE_TITLE, 'run')
-            except Exception:  # 入口页加不上时保留提示和结果窗口里的入口，不影响启动
-                page.deleteLater()
-            else:
-                self.pending_page = page
-                self.pending_watch.page = page
             self._add_axis_page(window)
             self._add_gacha_page(window)
-            self._add_route_editor_page(window)
+            # 恢复离线编辑器时重新调用 self._add_route_editor_page(window)，再给路线菜单加入口。
             if getattr(window, 'plugin_tab', None) is not None:
                 from src.workshop_page import add_workshop
                 add_workshop(window)
             self._add_phone_page(window)
-        from ok.core.events import communicate
-        communicate.notification.connect(self._on_notification)
         try:
             from src import appreciation
             appreciation.install(window)
@@ -261,31 +246,18 @@ class Preview(QObject):
         from src.route_editor_page import build_desktop_page
         return build_desktop_page()
 
-    def _on_notification(self, message, title=None, error=False, *_args, **_kwargs):
-        """任务因待核验记录报错停止时，转到主线程弹出直达该笔记录的提示（#143）。只读。"""
-        if error and is_pending_block(message):
-            self.blocked.emit(message, title if isinstance(title, str) else '')
-
-    @Slot(str, str)
-    def show_blocked(self, message, title):
-        result, self.waiting = self.waiting, None
-        if result is None:
-            show_blocked_prompt(message, task=title)
-        elif show_blocked_prompt(message, task=title, result=result) is None and not confirming():
-            self.show_result(None, replace(result, prompted=False))  # 记录已不在，提示不会出现
-
-    def show_waiting(self):
-        """受阻提示没有随后到达时，仍用结果窗口显示。"""
-        if self.waiting is not None:
-            result, self.waiting = self.waiting, None
-            self.show_result(None, replace(result, prompted=False))
+    def show_last(self):
+        self.show_result(None, self.last, asked=True)
 
     @Slot(object, object)
-    def show_result(self, frame, text):
-        if isinstance(text, ResultView) and text.prompted:  # 详情放进紧接着的 #143 提示，不开第二个窗口（#149）
-            self.waiting = text
-            QTimer.singleShot(2000, self.show_waiting)
-            return
+    def show_result(self, frame, text, asked=False):
+        if getattr(text, 'page', '') == '一键日常' and hasattr(self.window, 'dock'):
+            self.last = text
+            if not asked:       # 新界面把结果写在卡片上，不再盖一个窗
+                return
+        if isinstance(text, ResultView) and text.pending and not asked:
+            self.last = text
+            return  # 只在任务结果中查看，不因未确认记录打断玩家。
         if self.dialog is not None:
             self.dialog.close()
         dialog = QDialog(self.window)
@@ -325,5 +297,4 @@ class Preview(QObject):
             result.setReadOnly(True)
             result.setPlainText(text)
             layout.addWidget(result, 1)
-        attach_pending_entry(layout)
         dialog.show()

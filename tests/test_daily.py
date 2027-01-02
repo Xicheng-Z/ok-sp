@@ -130,4 +130,4 @@ class DailyTests(unittest.TestCase):
 
     def test_native_template_folder_has_no_placeholder(self):
         assets = Path(__file__).resolve().parents[1] / 'assets/templates'
-        self.assertFalse([p for p in assets.glob('*') if p.suffix != '.png'])
+        self.assertFalse([p for p in assets.rglob('*') if p.is_file() and p.suffix != '.png'])

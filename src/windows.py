@@ -7,12 +7,13 @@ import psutil
 import win32process
 import win32gui
 import pywintypes
-from src.wgc_compat import install as install_wgc_compat
+from src.wgc_compat import install as install_wgc_compat, too_old_reason
 
 install_wgc_compat()
 
-from ok import DoNothingInteraction
-from ok.util import win32_window
+# 先安装旧版 Windows 的 WGC 兼容处理，再加载 OK 的交互和窗口模块。
+from ok import DoNothingInteraction  # noqa: E402
+from ok.util import win32_window  # noqa: E402
 
 
 def image_path(hwnd):
@@ -125,12 +126,25 @@ def configure(config):
         config['supported_resolution'] = dict(NATIVE_SUPPORTED_RESOLUTION)
 
 
+def respect_remote_desktop_focus(app) -> None:
+    """图形助手运行在远程桌面内时，允许玩家切窗。独立子会话由自己的 agent 管理。"""
+    dm = getattr(app, 'device_manager', None)
+    if not getattr(dm, 'in_child_session', False) or app.should_init_task_manager_headless():
+        return
+    from ok.device.capture_methods.hwnd_window import HwndWindow
+    window = dm.hwnd_window
+    if isinstance(window, HwndWindow) and window.device_manager is dm:
+        # OK 3.0.26 在空闲时也会轮询置前。仅关闭此跟踪实例的自动置前，
+        # 不改会话标记、实际前台检测或任务启动时显式调用的 bring_to_front。
+        window._should_keep_on_top = lambda: False
+        _log('远程桌面窗口允许手动切换，已关闭游戏窗口的周期性置前')
+
+
 def connect_child_session():
-    """--child-session：与普通入口相同的配置，另加子会话。OK 会把 ChildSession 列在 WGC 之后供切换。"""
+    """普通窗口提供原生子会话页。OK 会把 ChildSession 列在 WGC 之后供切换。"""
     from src.config import child_session_config
     config = game_config()
     config['child_session'] = child_session_config()
-    config['windows']['start_exe'] = True
     return config
 
 
@@ -156,7 +170,7 @@ def game_config(*, diagnostics=False):
     config = build_config(GAME_EXE, GAME_CLASS, GAME_TITLE_RE, diagnostics=diagnostics)
     if not diagnostics:
         config['windows'].update(capture_method=['WGC'], interaction=[地产前台键鼠, 后台PostMessage, 后台WindowPos])
-        config.update(game_name='白银之城', start_timeout=120, oksp_start_from_ui=True)
+        config.update(game_name='白银之城', start_timeout=300, oksp_start_from_ui=True)
     return config
 
 
@@ -178,6 +192,94 @@ def _capture_ready(capture, hwnd_window=None):
         return False
 
 
+def _remember_connection(dm, target=None):
+    """WGC 的签名没有进程信息。连上时另记身份，不能到点开始时才用现状当旧值。"""
+    from src.config import host_input_ready
+    capture = getattr(dm, 'capture_method', None)
+    window = getattr(dm, 'hwnd_window', None)
+    signature = getattr(capture, 'capture_target_signature', None)
+    if (signature is None or window is None or not host_input_ready(dm) or not _capture_ready(capture, window)
+            or signature != window.capture_target_signature or capture.capture_hwnd != window.hwnd):
+        return
+    if target is None:
+        old = getattr(capture, '_oksp_binding', None)
+        if old and old[0] is signature:
+            return
+        from src.estate_live import Window
+        try:
+            target = Window.identify(window.hwnd)
+        except (RuntimeError, OSError, psutil.Error, pywintypes.error):
+            return
+    if (target.hwnd, *target.size) == (window.hwnd, window.width, window.height):
+        capture._oksp_binding = signature, target
+
+
+class _ConnectedStart:
+    """仅本次排队使用。OK 每次重建 WGC 都重新生成签名元组，即使尺寸相同。"""
+
+    def __init__(self, manager):
+        self.manager = manager
+        self.window = manager.hwnd_window
+        self.capture = manager.capture_method
+        self.signature, self.target = self.capture._oksp_binding
+        self.previous = None
+        self.confirmed = False
+
+    def matches(self, target):
+        from ok import og
+        from src.config import host_input_ready
+        from src.game_start import _valid_create_time
+        from src.resolution import supported_size
+        from src.startup_resize import requested_size
+        dm, window, capture = self.manager, self.window, self.capture
+        return (
+            target == self.target and dm is og.device_manager and host_input_ready(dm)
+            and not getattr(dm, 'in_child_session', False) and not getattr(window, 'is_child_session', False)
+            and dm.get_preferred_capture() == 'WGC' and dm.config.get('selected_hwnd') in (None, 0, target.hwnd)
+            and dm.hwnd_window is window and dm.capture_method is capture and _capture_ready(capture, window)
+            and capture.capture_hwnd == window.hwnd == target.hwnd and window.pos_valid
+            and capture.capture_target_signature is self.signature and self.signature == window.capture_target_signature
+            and window.exe_full_path == target.path and os.path.isabs(target.path)
+            and target.pid > 0 and _valid_create_time(target.started) and target.started > 0
+            and (window.width, window.height) == target.size and supported_size(target.size) and not requested_size(og)
+            and isinstance(dm.interaction, dm.win_interaction_class) and dm.interaction.capture is capture
+            and dm.interaction.hwnd_window is window
+        )
+
+    def frame(self):
+        """限时请求独立新帧，不使用执行器的缓存，也不触发任务的弹窗操作。"""
+        import numpy as np
+        from ok.task.exceptions import CaptureBusyException, CaptureException
+        from src.daily_flow.frame_gate import _same_capture
+        try:
+            frame = self.capture.get_frame_for_probe(.25)
+        except (CaptureBusyException, CaptureException, RuntimeError, OSError, pywintypes.error):
+            return None
+        if (not isinstance(frame, np.ndarray) or frame.dtype != np.uint8 or frame.ndim != 3
+                or frame.shape[2] != 3 or frame.shape[:2][::-1] != self.target.size
+                or _same_capture(frame, self.previous)):
+            return None
+        self.previous = frame
+        return frame
+
+
+def _connected_start(manager):
+    from src.config import host_input_ready
+    if not host_input_ready(manager) or not getattr(getattr(manager, 'capture_method', None), '_oksp_binding', None):
+        return None
+    try:
+        connection = _ConnectedStart(manager)
+        match = _visible_game()
+        if (not match or (match[1], match[3]) != (connection.target.title, connection.target.path)
+                or not connection.matches(_identify(match))):
+            return None
+        if connection.frame() is not None and connection.matches(_identify(match)):
+            return connection
+    except (AttributeError, TypeError, RuntimeError, ValueError, OSError, psutil.Error, pywintypes.error):
+        pass  # 只读预检不确定，交还 OK 完整刷新。
+    return None
+
+
 def _find_game():
     from src.config import game_window
     try:
@@ -188,6 +290,8 @@ def _find_game():
 
 def ensure_capture(timeout=6.0):
     """新任务开始前同步确认 WGC 已连上当前游戏窗口。"""
+    if reason := too_old_reason():
+        raise RuntimeError(reason)
     from ok import og
     dm = getattr(og, 'device_manager', None)
     if dm is None:
@@ -264,13 +368,15 @@ def _maybe_auto_connect():
     if exit_event is not None and exit_event.is_set():
         return
     dm = getattr(og, 'device_manager', None)
-    if dm is None or _use_child_backend(dm):
+    if dm is None or _use_child_backend(dm) or too_old_reason():
         return
     hwnd_window = getattr(dm, 'hwnd_window', None)
     hwnd = getattr(hwnd_window, 'hwnd', 0)
     if (not hwnd or not hwnd_window.exists or not getattr(hwnd_window, 'pos_valid', True)
             or _capture_ready(getattr(dm, 'capture_method', None), hwnd_window)):
         dm._ok_auto_connect = (0, 0)
+        if hwnd and hwnd_window.exists:
+            _remember_connection(dm)
         return
     if _task_running():
         return
@@ -562,7 +668,7 @@ def _page_reader(og):
     return task and _PageReader(task)
 
 
-def _start_game_device(controller, *, task=None, initial_refresh_done=False):
+def _start_game_device(controller, *, task=None, initial_refresh_done=False, connection=None):
     """OK 开始按钮的 Windows 启动步骤。任何交互任务仍由原控制器排队。"""
     from PySide6.QtCore import QStandardPaths
     from ok import og
@@ -753,9 +859,27 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False):
         controller._oksp_last_launch = time.monotonic()
         return True
 
+    def confirm_connected(match):
+        target = verify_client(match)
+        if not connection.matches(target) or cancelled() or time.monotonic() >= deadline:
+            return False
+        try:
+            with acquire_window_lease():
+                if controller.check_device_error() or not connection.matches(verify_client(_visible_game())):
+                    return False
+                if cancelled() or time.monotonic() >= deadline:
+                    return False
+                approve_start(target)  # 登录驱动首次绑定时会消费这次授权。
+                return (task.confirm_connected(connection) and connection.matches(verify_client(_visible_game()))
+                        and not cancelled() and time.monotonic() < deadline)
+        except LeaseBusy:
+            return False
+
     try:
         if cancelled():
             return False
+        if old_system := too_old_reason():
+            raise RuntimeError(old_system)
         listener = keyboard.Listener(win32_event_filter=watch_f10)
         listener.start()
         listener.wait()
@@ -777,6 +901,18 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False):
             task.already_running = original is not None
         sizing = StartupResize(requested_size(og), launched=original is None, allowed=lambda: switched_on(og))
         match = original
+        if connection is not None:
+            if confirm_connected(match):
+                connection.confirmed = True
+                _live = LiveSize(connection.target, sizing, controller.window_stable_seconds)
+                approve_start(connection.target)  # 后续任务也必须绑定到本次确认的进程。
+                communicate.starting_emulator.emit(True, None, 0)
+                return True
+            if cancelled():
+                return False
+            # 队列交接期间连接变化、画面不明或仍在登录。补回本次省去的刷新，
+            # 保留已核实的进程身份、F10 监听和原截止时间。
+            manager.do_refresh(True)
         if original is None:
             lock = _start_lock()
             locked = lock.tryLock(0)
@@ -896,6 +1032,7 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False):
                                     alert(fixed(target.size), 5.)
                                 if resized_at is not None:
                                     controller._oksp_recent_resize = target, resized_at
+                                _remember_connection(manager, target)
                                 approve_start(target)
                                 communicate.starting_emulator.emit(True, None, 0)
                                 return True
@@ -1132,6 +1269,8 @@ def install_launcher_closer(app):
             _log(f'关闭官方启动器：收到退出事件 {message}')
         elif message == 'Game Exited':
             controller = getattr(app, 'start_controller', None)
+            if getattr(controller, '_oksp_update_restart', False):
+                return  # 更新后马上要用启动器重新打开游戏，这次退出不关启动器
             recent = getattr(controller, '_oksp_recent_resize', None)
             if recent and time.monotonic() - recent[1] < 30 and _game_exited(recent[0]):
                 from src.game_start import GAME_EXITED
@@ -1172,7 +1311,13 @@ def install_game_start(app):
     controller = app.start_controller
     if getattr(controller, '_oksp_ui_start', False):
         return
+    # 桌面由 LauncherTask 在核实窗口和画面后调窗，不能让 OK 在入队前执行 --resize。
+    controller._oksp_resize = controller.resize_to_requested_size
+    controller.resize_to_requested_size = lambda: None
+    controller.start_exe = False
+    from src.start_queue import install_full_start
     if app.config.get('child_session'):
+        # 直接调用 start_device 的入口也要按当前截图方式分流，保留宿主标题识别和调窗保护。
         native_start = controller.start_device
 
         def start_device(initial_refresh_done=False):
@@ -1182,13 +1327,9 @@ def install_game_start(app):
             return _start_game_device(controller, initial_refresh_done=initial_refresh_done)
 
         controller.start_device = start_device
+        install_full_start(controller, _use_child_backend, connected_start=_connected_start)
     else:
-        # OK 3.0.26 在启动任务入队前就会执行 --resize。留给核实过窗口和画面的启动任务调用。
-        controller._oksp_resize = controller.resize_to_requested_size
-        controller.resize_to_requested_size = lambda: None
-    controller.start_exe = bool(app.config.get('child_session'))
-    from src.start_queue import install_full_start
-    install_full_start(controller)
+        install_full_start(controller, connected_start=_connected_start)
     controller._oksp_ui_start = True
 
 

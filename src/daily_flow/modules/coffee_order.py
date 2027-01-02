@@ -24,28 +24,29 @@ def _bottle_color(image):
     return float(np.median((g[mask] - b[mask]) / (r[mask] - b[mask])))
 
 
-def recover_addin(frame, features, x):
+def recover_addin(frame, task, x):
     """复核一个未解释的非空格中的热水或糖浆。返回键名和诊断。? 表示已定位瓶子但口味不确定。"""
+    features = getattr(getattr(task, 'executor', None), 'feature_set', None)
     if features is None:
         return None, '模板集不可用'
     scores, boxes, templates = {}, {}, {}
     for key in BEANS + CUPS + EXTRAS:
         name = 'sp_auto_coffee_' + key
-        if not features.feature_exists(name):
+        feature = features.get_feature_by_name(frame, name)
+        if feature is None:
             return None, '缺少订单模板'
         # 在当前格内取每种候选的最高分，不与邻格已识别的牛奶、杯型等比较。
-        hits = features.find_feature(frame, name, x=(x-49)/1920, y=208/1080,
-                                     to_x=(x+49)/1920, to_y=340/1080, threshold=.50, limit=1)
+        box = task.find_one(name, frame=frame, x=(x-49)/1920, y=208/1080,
+                            to_x=(x+49)/1920, to_y=340/1080, threshold=.50)
         scores[key] = 0.
-        if hits:
-            box = hits[0]
+        if box is not None:
             if (not np.isfinite(box.confidence) or box.width <= 0 or box.height <= 0
                     or not (x-49 <= box.x and box.x+box.width <= x+49
                             and 208 <= box.y and box.y+box.height <= 340)):
                 return None, '候选越界或无效'
             scores[key] = float(box.confidence)
             boxes[key] = box
-            templates[key] = features.feature_dict[name].mat
+            templates[key] = feature.mat
 
     note = '香草/榛果/焦糖 ' + '/'.join(f'{scores[k]:.3f}' if k in boxes else '<0.50' for k in SYRUPS)
     best, second = sorted(scores, key=scores.get, reverse=True)[:2]

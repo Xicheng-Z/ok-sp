@@ -63,11 +63,23 @@ class KeyInsideTests(unittest.TestCase):
     def test_hud_key_covers_a_washed_out_border_only(self):
         from types import SimpleNamespace
         key = template('hud_h')
-        features = SimpleNamespace(feature_dict={'sp_auto_hud_h': SimpleNamespace(mat=key)})
+        keys = {'sp_auto_hud_h': SimpleNamespace(mat=key)}
+        features = SimpleNamespace(get_feature_by_name=lambda frame, name: keys.get(name))
         self.assertTrue(hud_key(self.frame(key, 255), features))
         self.assertFalse(hud_key(np.full((1080, 1920, 3), 60, np.uint8), features))
         self.assertFalse(hud_key(self.frame(key, 255), None))
-        self.assertFalse(hud_key(self.frame(key, 255), SimpleNamespace(feature_dict={})))
+        keys.clear()
+        self.assertFalse(hud_key(self.frame(key, 255), features))
+
+    def test_hud_key_uses_current_frame_after_resize(self):
+        try:
+            from src.read_daily import offline_features
+        except ImportError:
+            self.skipTest('需要 OK 运行库')
+        features = offline_features()
+        small = np.zeros((720, 1280, 3), np.uint8)
+        self.assertIsNotNone(features.get_feature_by_name(small, 'sp_auto_hud_h'))
+        self.assertTrue(hud_key(self.frame(template('hud_h'), 255), features))
 
     def test_prompt_key_ignores_what_is_behind_the_key(self):
         key = template('training_reward_f')
@@ -91,6 +103,7 @@ class KeyInsideTests(unittest.TestCase):
         from unittest.mock import patch
         from src.daily_flow.modules import hotel_entry, hotel_special
         prompt, goal = (1050, 537, 1300, 590), (72, 287, 365, 328)
+        offers = (985, 500, 1340, 625)
         rows = ((hotel_entry, hotel_entry.room_start, '开启战斗', '与目标交互后开启战斗', True, False),
                 (hotel_special, hotel_special.event_target, '开启事件', '与目标交互后进行随机事件', ('电话开启随机事件', 'f'), ('走向随机事件', 'event')),
                 (hotel_special, hotel_special.checkout_action, '退房离店', '交互后结算本局', ('退房离店', 'f'), ('走向退房离店', 'checkout_walk')))
@@ -100,9 +113,15 @@ class KeyInsideTests(unittest.TestCase):
                 frame, cap = np.full((1080, 1920, 3), 60, np.uint8), template(key)
                 frame[548:548+cap.shape[0], 928:928+cap.shape[1]] = cap
                 read = {prompt: (words,), goal: (objective,)}
+                if action is hotel_special.checkout_action:
+                    read[offers] = (words,)  # 宽框也读到同一提示，仍然没有 OCR 的 F 字母
                 with self.subTest(label=label, key=key, words=words), \
                      patch.object(module, '_read', side_effect=lambda _f, _t, *box: read.get(box, ())):
                     self.assertEqual(action(frame, object()), expected)
+                    if action is hotel_special.checkout_action and expected == pressed:
+                        for nearby in ((), ('住宿激励',), ('退房离店', '住宿激励')):
+                            read[offers] = nearby
+                            self.assertEqual(action(frame, object()), ignored, nearby)
         self.assertFalse(f_prompt(None) or f_prompt(np.zeros((720, 1280, 3), np.uint8)))
 
     def test_rim_of_the_key_is_not_compared(self):

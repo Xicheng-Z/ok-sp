@@ -17,12 +17,15 @@ from src.config import build_config
 
 # OK 登记顺序，含高级设置里的单场战斗。
 MANUAL = ['DailyUnifiedTask', 'CombatTask', 'WeeklyReviewTask', 'TrainingTask', 'CoffeeTask', 'CoffeeIdleTask',
-          'VineTask', 'HotelTask', 'BountyTask', 'StreetHuntTask', 'GatherTask', 'HerdTask', 'WorkshopRouteTask']
-ONETIME = [*MANUAL[:-1], 'GachaTask', 'WorkshopRouteTask']
-ASSIST = ['CombatAssist', 'AxisTask', 'StoryAssist', 'TravelAssist']
+          'VineTask', 'HotelTask', 'BountyTask', 'StreetHuntTask', 'GatherTask', 'HerdTask', 'WorkshopRouteTask',
+          'ExploreTask']
+ONETIME = [*MANUAL[:-2], 'GachaTask', 'WorkshopRouteTask', 'ExploreTask']
+ASSIST = ['CombatAssist', 'AxisTask', 'StoryAssist', 'TravelAssist', 'NearbyAssist']
 TOOLS = ['ConnectionCheckTask', 'PreviewTask', 'ScreenReadTask', 'DailyReadTask', 'DailyRoundTask',
          'SignInTask', 'MailReadTask', 'TrainingReadTask', 'DailyInspectionTask', 'EstateTask']
-GROUPS = [('日常', ['DailyUnifiedTask']), ('角色培养', ['WeeklyReviewTask', 'TrainingTask', 'HotelTask', 'GatherTask', 'HerdTask', 'WorkshopRouteTask']),
+GROUPS = [('日常', ['DailyUnifiedTask']),
+          ('角色培养', ['WeeklyReviewTask', 'TrainingTask', 'HotelTask', 'GatherTask', 'HerdTask',
+                    'WorkshopRouteTask', 'ExploreTask']),
           ('古董币获取', ['CoffeeTask', 'CoffeeIdleTask', 'VineTask', 'StreetHuntTask', 'BountyTask']),
           ('其他任务', ['CombatTask']), ('实时辅助', ASSIST)]
 # 参数、框架单次任务、常驻开关、旧编号从 1 起。空位必须拒绝，不能交给框架按位置启动。
@@ -30,13 +33,8 @@ GROUPS = [('日常', ['DailyUnifiedTask']), ('角色培养', ['WeeklyReviewTask'
 ROUTES = [
     ([], ['LauncherTask', *ONETIME], ASSIST,
      ['LauncherTask', None, 'CoffeeTask', 'VineTask', None, 'CombatTask', 'TrainingTask', 'HotelTask']),
-    (['--child-session'], ONETIME, ASSIST,
-     ['DailyUnifiedTask', None, 'CoffeeTask', 'VineTask', None, 'CombatTask', 'TrainingTask', 'HotelTask']),
     (['--combat'], ['CombatTask', 'GachaTask', 'LauncherTask'], [], ['CombatTask']),
     (['--activities'], ['CoffeeTask', 'CoffeeIdleTask', 'VineTask', 'GachaTask', 'LauncherTask'], [],
-     ['CoffeeTask', 'VineTask', None]),
-    (['--child-session', '--combat'], ['CombatTask', 'GachaTask'], [], ['CombatTask']),
-    (['--child-session', '--activities'], ['CoffeeTask', 'CoffeeIdleTask', 'VineTask', 'GachaTask'], [],
      ['CoffeeTask', 'VineTask', None]),
     (['--tools'], TOOLS, [], TOOLS),
 ]
@@ -58,7 +56,7 @@ def start(args, exe=''):
 class EntryTests(unittest.TestCase):
     def test_registration_and_effective_numbers(self):
         for flags, once, live, numbers in ROUTES:
-            for mode in ([], ['--headless']) if '--child-session' not in flags else ([],):
+            for mode in ([], ['--headless']):
                 with self.subTest(flags=flags, mode=mode):
                     config, rest = start(flags + mode)
                     self.assertEqual(rest, mode)
@@ -157,8 +155,10 @@ class PageTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def executor(self, flags):
+        from ok.task.TaskExecutor import TaskExecutor
         config, _ = start(flags)
         executor = SimpleNamespace(scene=None, current_task=None)
+        executor.get_task_by_class_name = lambda name: TaskExecutor.get_task_by_class_name(executor, name)
         for kind in ('trigger_tasks', 'onetime_tasks'):
             tasks = [getattr(importlib.import_module(path), name)(executor=executor, app=None)
                      for path, name in config[kind]]
@@ -181,8 +181,6 @@ class PageTests(unittest.TestCase):
         from ok import OK
         app = object.__new__(OK)
         for flags, _, _, _ in ROUTES:
-            if '--child-session' in flags:
-                continue
             app.task_executor = executor = self.executor(flags)
             for live, tasks in ((False, executor.onetime_tasks), (True, executor.trigger_tasks)):
                 for task in tasks:
@@ -498,7 +496,7 @@ class PageTests(unittest.TestCase):
 
     def test_original_combat_window_starts_single_fight(self):
         from ok import og
-        for flags in (['--combat'], ['--child-session', '--combat']):
+        for flags in (['--combat'], ['--no-child-session', '--combat']):
             with self.subTest(flags=flags):
                 page, _, once, _ = self.combat_page(original=True, flags=flags)
                 self.assertEqual(page.onetime_tasks, [once])
@@ -510,13 +508,16 @@ class PageTests(unittest.TestCase):
 
     def test_new_combat_window_starts_single_fight(self):
         from ok import og
-        for flags in (['--combat'], ['--child-session', '--combat']):
+        for flags in (['--combat'], ['--no-child-session', '--combat']):
             with self.subTest(flags=flags):
                 page, _, once, _ = self.combat_page(flags=flags)
                 view = page.desk
                 row, = view.list.rows
                 self.assertEqual((row.task, row.name, row.live), (once, '自动战斗', False))
-                self.assertTrue(view.list.isVisible())
+                self.assertFalse(view.list.isVisible())
+                self.assertIs(page.selected_task, once)
+                self.assertIs(view.task, once)
+                self.assertEqual(view.go.accessibleName(), '运行')
                 self.assertTrue(view.go.isVisible())
                 view.go.click()
                 og.app.start_controller.start.assert_called_once_with(once)
@@ -541,33 +542,36 @@ class PageTests(unittest.TestCase):
 
     def test_advanced_row_uses_saved_manual_task(self):
         from ok import og
+        from src import look
         from src.look import desk
+        from src.look.advanced import Group
+        from src.look.motion import clock
         from src.log_overlay import _task_name
         from src.overlay_keys import running_task
         page, live, once, path = self.combat_page()
         view = page.desk
-        body = view.cards.body
-        tile = next(t for t in body.tiles if t.key == '高级设置')
-        self.assertIsNone(view.sheet)
-        view.open_sheet(body, tile, 0)
-        sheet = view.sheet
-        self.addCleanup(view.close_sheet, True)
-        row = sheet.action
+        # 辅助页会登记控件还原动作，不能让下一个窗口误以为新界面已经装好。
+        self.addCleanup(look.uninstall)
+        view.show_shelf('辅助')
+        clock.settle()
+        tile = next(t for t in view.shelf.tiles if t.task is live)
+        row, = tile.options
         self.assertTrue(row.isVisible())
-        self.assertTrue(row.settings.isVisible())
-        self.assertGreaterEqual(row.y(), sheet.fields[-1].geometry().bottom())
-        self.assertEqual((row.name, row.text), ('只打一场', '打完这一场就停，开打前会自己切成简化模式'))
-        row.settings.click()
-        self.assertTrue(all(f.task is once for f in sheet.fields))
-        self.assertCountEqual([f.key for f in sheet.fields], [*desk.common(once), *once.advanced_keys])
-        key = '总超时（秒）'
-        timeout = next(f.control for f in sheet.fields if f.key == key)
-        self.assertEqual(timeout.value, 123)
-        timeout.turn(1)
-        self.assertEqual(json.loads(path.read_text(encoding='utf-8'))[key], 183)
-        row.settings.click()
-        self.assertEqual(next(f.control.value for f in sheet.fields if f.key == key), 300)
-        row.go.click()
+        self.assertEqual(row.accessibleName(), '只打一场')
+        from src.look.desk_meta import task_advanced_keys
+        for task in (live, once):
+            keys = [key for key in task_advanced_keys(task) if key == '总超时（秒）']
+            self.assertEqual(keys, ['总超时（秒）'])
+            group = Group(task, keys, lambda key: None, page)
+            timeout = next(f.control for f in group.fields if f.key == '总超时（秒）')
+            if task is live:
+                self.assertEqual(timeout.value, 300)
+            else:
+                self.assertEqual(timeout.value, 123)
+                timeout.turn(1)
+                self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['总超时（秒）'], 183)
+        self.assertEqual(live.config['总超时（秒）'], 300)
+        row.click()
         og.app.start_controller.start.assert_called_once_with(once)
         self.assertFalse(live.enabled)
         once._enabled = True
@@ -576,9 +580,9 @@ class PageTests(unittest.TestCase):
         self.assertEqual(_task_name('CombatTask'), '自动战斗')
         view.refresh()
         self.assertTrue(view.timer.isActive())
-        self.assertEqual(row.go.accessibleName(), '停止')
+        self.assertEqual(row.accessibleName(), '停止')
         with patch.object(desk.base, 'stop_task') as stop_task:
-            row.go.click()
+            row.click()
             stop_task.assert_called_once_with(once)
 
     def test_original_page_has_one_auto_combat(self):
@@ -610,7 +614,7 @@ class PageTests(unittest.TestCase):
         for flags, once, triggers, _ in ROUTES:
             if 'CombatTask' not in once:
                 continue
-            for mode in ([], ['--headless']) if '--child-session' not in flags else ([],):
+            for mode in ([], ['--headless']):
                 app.task_executor = self.executor(flags + mode)
                 number = '1' if '--combat' in flags else '6'
                 for value in (number, '自动战斗（单场测试）', 'CombatTask'):
@@ -671,9 +675,42 @@ class PageTests(unittest.TestCase):
                 self.assertIn(tasklist.symbol_of(task), SYMBOLS)
                 self.assertNotEqual(tasklist.symbol_of(task), 'dots')
                 self.assertTrue(desk.summary(task))
-                advanced = [k for _, _, keys, _ in desk.groups(task) for k in keys]
-                self.assertCountEqual(advanced, getattr(task, 'advanced_keys', ()))
+        from src.look.advanced import CATEGORIES, sections
+        from src.look import desk_meta
         daily = tasks['DailyUnifiedTask']
+        visible = {t: set(desk_meta.regular(t)) for t in tasks.values() if t is not daily}
+        visible[daily] = set()
+        for _, rows in desk_meta.daily_items(daily):
+            for key, _, _, _, _, full, *owner in rows:
+                visible[daily].add(key)
+                visible[owner[0] if owner else daily].update(full)
+                for _, keys in desk_meta.task_advanced_sections(daily, key):
+                    visible[daily].update(keys)
+        for task in tasks.values():
+            if task is daily:
+                continue
+            for _, keys in desk_meta.task_advanced_sections(task):
+                visible[task].update(keys)
+        for category in CATEGORIES:
+            for title, task, keys in sections(category, tasks):
+                if task is None or type(task).__name__ not in tasks:
+                    continue
+                with self.subTest(section=title):
+                    self.assertFalse(set(keys) - task.config.keys() - task.config_type.keys())
+                    self.assertEqual(len(set(keys)), len(keys))
+                    visible[task].update(keys)
+        for task, keys in visible.items():
+            with self.subTest(coverage=type(task).__name__):
+                pending = list(keys)
+                while pending:
+                    spec = (task.config_type or {}).get(pending.pop(), {})
+                    for group in (spec.get('sub_configs') or {}).values():
+                        for key in ([group] if isinstance(group, str) else group or []):
+                            if key not in keys:
+                                keys.add(key)
+                                pending.append(key)
+                expected = set(desk_meta.common(task)) | set(getattr(task, 'advanced_keys', ()))
+                self.assertFalse({k for k in expected - keys if not desk_meta._button(task, k)})
         self.assertEqual(daily_order.DEFAULT, ('城市地产', '地产协助', '邮件', '声望奖励', '成就奖励', '自动重案回顾', '自动历练', '每日送礼', '城中漫游/足迹',
                                                '侦探行令', '咖啡工坊', '速清空闲行程', '红藤秘弈', '自动刷狼人', '希尔伯特旅馆', '自动悬赏'))
         self.assertEqual([k for k in daily_order.DEFAULT if daily.default_config[k]], ['城市地产', '邮件', '声望奖励', '成就奖励', '城中漫游/足迹', '侦探行令'])
@@ -683,14 +720,13 @@ class PageTests(unittest.TestCase):
             self.assertIs(other, tasks[extras.TASKS[key]])
             self.assertEqual(symbol, tasklist.symbol_of(other))
             self.assertTrue(text(other, quick))
-            self.assertEqual(full, desk.common(other))
+            self.assertEqual(full, quick)
             self.assertLessEqual(set(quick), other.default_config.keys())
         vine = tasks['VineTask']
-        cards = next(keys for title, _, keys, _ in desk.groups(vine) if title == '出牌')
+        cards, keys = [keys for _, keys in desk_meta.task_advanced_sections(vine)]
         quick = next(row[4] for row in after if row[0] == '红藤秘弈')
-        for keys in (cards, quick):
-            self.assertEqual(keys.index('自动更换商品'), keys.index('使用秘密线索升级牌型') + 1)
-        keys = next(keys for title, _, keys, _ in desk.groups(vine) if title == '换关和换人')
+        self.assertNotIn('自动更换商品', quick)
+        self.assertEqual(cards.index('自动更换商品'), cards.index('使用秘密线索升级牌型') + 1)
         self.assertNotIn('末关额外次数', desk.shown(vine, keys))
         vine.config['当前关为末关'] = True
         self.assertEqual(desk.shown(vine, keys).count('末关额外次数'), 1)

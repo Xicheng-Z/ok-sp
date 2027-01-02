@@ -269,13 +269,26 @@ def _card_top(band, left):
                 return 720 + int(y)
 
 
-def _rank_scores(gray, templates):
+@lru_cache(maxsize=64)
+def _binary_scores(shape, pixels, patterns):
+    # 只复用完全相同的二值牌角和模板，不持有原帧，也不缓存选牌、花色或点击判断。
     import cv2
     import numpy as np
 
+    glyph = np.frombuffer(pixels, np.uint8).reshape(shape)
+    scores = []
+    for rank, size, data in patterns:
+        template = np.frombuffer(data, np.uint8).reshape(size)
+        scores.append((cv2.matchTemplate(glyph, template, cv2.TM_CCOEFF_NORMED).max(), rank))
+    return tuple(sorted(scores, reverse=True))
+
+
+def _rank_scores(gray, templates):
+    import numpy as np
+
     glyph = (gray < 110).astype(np.uint8)
-    return sorted(((cv2.matchTemplate(glyph, t, cv2.TM_CCOEFF_NORMED).max(), r)
-                   for r, t in templates.items()), reverse=True)
+    patterns = tuple((rank, t.shape, t.tobytes()) for rank, t in templates.items())
+    return _binary_scores(glyph.shape, glyph.tobytes(), patterns)
 
 
 def _rank(frame, x, y, templates):
@@ -337,11 +350,28 @@ def _suit(frame, x, y):
         ((r-b > 38) & (r-g > 37), 'R'), ((g-r > 21) & (g-b > 7), 'G'),
         ((b-r > 28) & (b-g > 17), 'B'), ((r-b > 40) & (g-b > 25) & (r-g < 60), 'Y')))
     count, name = counts[-1]
-    if count < 400 or count <= 1.4 * counts[-2][0]:
+    if count >= 400 and count <= 1.4 * counts[-2][0]:
         return None
     h, s, v = cv2.split(cv2.cvtColor(area, cv2.COLOR_BGR2HSV))
+    if count < 400:
+        # 淡绿羽毛的绿、蓝通道可持平，淡蓝雪花的蓝、绿只差约 12。排除灰纹（通道差 <= 12），
+        # 同时符合色相和通道的票须占全部有色像素七成，比主判的 1.4 倍领先更严。
+        colored = (s >= 28) & (v > 60)
+        faint = colored & (s <= 65)
+        green = faint & (h >= 50) & (h <= 90) & (g >= b) & (g-r > 12)
+        blue = faint & (h >= 100) & (h <= 125) & (b-g >= 8) & (b-r > 12)
+        needed = max(400, .7 * colored.sum())
+        if green.sum() >= needed:
+            name = 'G'
+        elif blue.sum() >= needed:
+            name = 'B'
+        else:
+            return None
     # 国服录像中绿色羽毛饱和度约 70，原版的 S > 90 会滤掉整个图案。
     h = h[(s > 45) & (v > 60)]
+    # 淡色已逐像素核对过色相。若仍有足够的鲜艳像素，它们也必须支持同一花色。
+    if count < 400 and h.size < 40:
+        return name
     votes = {'R': (h < 8) | (h > 165), 'Y': (h >= 12) & (h <= 32),
              'G': (h >= 40) & (h <= 90), 'B': (h >= 95) & (h <= 130)}
     if h.size >= 40 and votes[name].mean() >= .6:

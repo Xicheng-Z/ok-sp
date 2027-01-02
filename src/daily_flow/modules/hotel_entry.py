@@ -226,6 +226,8 @@ def _tier_title(frame, task, selected):
         if not difficulty.two_bars(ink.sum(axis=0)):
             return None
         title = _text(frame,task,(1420,130,1540,180))
+        if title == '难度III':  # 1080p 扩大后仍会多读一条，收窄再读一次
+            title = _text(frame,task,(1430,136,1524,169))
     # 缩放后宽裁区会把 III 读为 IIII/IIIII，或截掉竖线。只对 I 系列补读，
     # 最终仍要求 OCR、逐列笔画以及唯一高亮档三者一致。
     if (selected == 'III' and title != '难度III'
@@ -321,20 +323,26 @@ def page_open(frame, task):
     """停在别的页面上：地图、背包、邮件这些全屏页和公告弹窗都有同一个金色的「✕」，按 Esc 退一层。
 
     只比金色（红减蓝），底色深浅都一样：实测 20 个页面在 4K、2K、1K 下都在 0.86 以上，没有「✕」的画面最高 0.56。"""
-    features, name = _features(task), 'sp_auto_settings_close'
-    if getattr(frame, 'shape', ())[:2] != (1080, 1920) or not features or not features.feature_exists(name):
-        return False  # 模板用到才加载，feature_exists 会先去加载
+    features = _features(task)
+    if getattr(frame, 'shape', ())[:2] != (1080, 1920) or not features:
+        return False
+    feature = features.get_feature_by_name(frame, 'sp_auto_settings_close')
+    if feature is None:
+        return False
     import cv2
     page, mark = (cv2.subtract(image[:, :, 2], image[:, :, 0])
-                  for image in (frame[15:420, 1000:1910], features.feature_dict[name].mat))
+                  for image in (frame[15:420, 1000:1910], feature.mat))
     return float(cv2.matchTemplate(page, mark, cv2.TM_CCOEFF_NORMED).max()) >= .80
 
 
 def _prompt_key_f(frame, task, expected_label):
-    """核对交互提示按键为 F：先认键帽图案，没认出再读字；漏读时仅用完整交互条精确补证，冲突键绝不放行。"""
+    """核对交互提示按键为 F：先认键帽图案，没认出再读字；漏读时用完整交互条或被距离遮住的键帽中心补证，冲突键绝不放行。"""
     if f_prompt(frame):
         return True
     key = _text(frame, task, (913, 533, 983, 599))
+    # 马车旁的追踪距离可能正好覆盖键帽上缘。只读到距离或距离与 F 连在一起时，单独核对键帽中心。
+    if expected_label == HOTEL and re.fullmatch(r'[0-9]{1,4}mF?', key):
+        return _text(frame, task, (932, 556, 966, 583)) == 'F'
     if key:
         return key == 'F'
     return _text(frame, task, (870, 505, 1310, 610)) == 'F' + expected_label

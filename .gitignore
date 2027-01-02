@@ -7,6 +7,15 @@ screenshots/
 logs/
 reports/
 cache/
+.ruff_cache/
+tests/fixtures/**/*.png
+tests/fixtures/**/*.jpg
+tests/fixtures/**/*.jpeg
+tests/fixtures/**/*.webp
+tests/classic/*.png
+tests/classic/*.jpg
+tests/classic/*.jpeg
+tests/classic/*.webp
 runtime/
 dist/
 build/
@@ -17,7 +26,7 @@ build/
 plugins/
 ok_import/
 custom_tasks/
-/assets/templates/*.png
+/assets/templates/**/*.png
 /estate-replay/
 /pyappify_dist/
 /pyappify_release_notes.md

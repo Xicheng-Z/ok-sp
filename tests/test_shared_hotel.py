@@ -1,4 +1,4 @@
-"""#374 旅馆和历练共享精力，使用原有合成结算页与临时待核记录。"""
+"""#374 旅馆和历练共享精力，使用原有合成结算页与临时操作回执。"""
 from unittest import TestCase
 from unittest.mock import patch
 

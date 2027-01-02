@@ -39,9 +39,10 @@ class HotelCombatTests(unittest.TestCase):
                 self.native.check.side_effect = RuntimeError('失焦')
             if self.scene == 'repeat':
                 return self.image
+            frame = self.image.copy()  # 真实后端每次采集都分配新缓冲区（#69）
             if self.scene == 'settlement':
-                self.image[731:796, 630:950] = 0
-            return self.image.copy()  # 真实后端每次采集都分配新缓冲区（#69）
+                frame[731:796, 630:950] = 0
+            return frame
 
         def hit(frame, features, feature, threshold, *, scale=1.0):
             key = feature.name.removeprefix('sp_auto_combat_')
@@ -87,14 +88,38 @@ class HotelCombatTests(unittest.TestCase):
                       SimpleNamespace(name='闪避', y=124, center=lambda: (160, 144))]
         self.task.ocr.side_effect = lambda **kw: self.words if self.scene == 'dodge' else ()
 
-    def test_settlement_releases_attack_and_stops_at_once(self):
+    def test_settlement_releases_attack_on_first_frame_and_confirms_over_three_frames(self):
         from src.daily_flow.window_retry import INTERRUPTIONS
         self.addCleanup(INTERRUPTIONS.clear)
         self.task.ocr = lambda **kw: [SimpleNamespace(name='客房寻珍')]
+        # 第一帧即松开左键并冻结输入，再取两帧连续确认后硬停。
         with self.assertRaisesRegex(RuntimeError, '这是终止结算确认，未提交，请手动处理'):
-            self.play([(0, 'combat'), (.04, 'combat'), (.08, 'settlement'), (.6, 'win')])
-        self.assertEqual(self.now, .08)
-        self.assertEqual([e[1:] for e in self.events], [('down', 'left'), ('up', 'left')])
+            self.play([(0, 'combat'), (.04, 'combat'), (.08, 'settlement'),
+                       (.14, 'settlement'), (.20, 'settlement'), (.6, 'win')])
+        self.assertEqual(self.now, .20)
+        self.assertEqual(self.events, [(.04, 'down', 'left'), (.08, 'up', 'left')])
+        self.assertEqual(INTERRUPTIONS.hard_stop, '这是终止结算确认，未提交，请手动处理')
+
+    def test_settlement_false_positive_releases_then_resumes_combat(self):
+        from src.daily_flow.window_retry import INTERRUPTIONS
+        self.addCleanup(INTERRUPTIONS.clear)
+        self.task.ocr = lambda **kw: [SimpleNamespace(name='客房寻珍')]
+        for false_frames in (1, 2):
+            with self.subTest(false_frames=false_frames):
+                INTERRUPTIONS.clear()
+                self.events.clear()
+                seq = [(0, 'combat'), (.04, 'combat')]
+                seq += [(.08 + .06 * i, 'settlement') for i in range(false_frames)]
+                t = .08 + .06 * false_frames
+                seq += [(t, 'combat'), (t + .05, 'combat'), (.60, 'win')]
+                result = self.play(seq)
+                self.assertIn('胜利横幅', result)
+                self.assertIsNone(INTERRUPTIONS.hard_stop)
+                # 第一帧立即松键，确认期间冻结输入，恢复后两帧再重新普攻。
+                self.assertEqual(self.events, [
+                    (.04, 'down', 'left'), (.08, 'up', 'left'),
+                    (t + .05, 'down', 'left'), (.60, 'up', 'left'),
+                ])
 
     def test_timed_combat_remembers_a_late_simple_mark(self):
         self.native.identity = 7

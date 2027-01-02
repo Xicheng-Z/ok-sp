@@ -137,22 +137,27 @@ def build_profile(
             counts[tag] = used + 1
 
     owned_set = frozenset(n for n in owned if isinstance(n, str) and n)
-    owned_t2 = frozenset(t2 for n in owned_set if (t2 := catalyst_t2_form(n)) is not None)
-    owned_lead_families = frozenset(
-        t2 for n in owned_set
-        if n in CATALYSTS_BY_NAME and '协战' not in CATALYSTS_BY_NAME[n].tags
-        and (t2 := catalyst_t2_form(n)) is not None
-    )
-    owned_catalysts = sum(1 for n in owned_set if n in CATALYSTS_BY_NAME)
-    owned_dmg_priv = sum(
-        1 for n in owned_set
-        if n in PRIVILEGE_BY_NAME and item_category('礼宾卡', n) in ('damage', 'assist_damage')
-    )
-    has_survival_pick = any(
-        (n in CATALYSTS_BY_NAME and item_category('催化剂', n) == 'survival')
-        or (n in PRIVILEGE_BY_NAME and item_category('礼宾卡', n) == 'survival')
-        for n in owned_set
-    )
+    # 一次遍历已持有的牌。催化剂与礼宾卡分别判断，保留同名牌的两种作用。
+    all_t2, lead_t2 = set(), set()
+    owned_catalysts = owned_dmg_priv = 0
+    has_survival_pick = False
+    for name in owned_set:
+        t2 = catalyst_t2_form(name)
+        if t2 is not None:
+            all_t2.add(t2)
+        if name in CATALYSTS_BY_NAME:
+            owned_catalysts += 1
+            if t2 is not None and '协战' not in CATALYSTS_BY_NAME[name].tags:
+                lead_t2.add(t2)
+            if item_category('催化剂', name) == 'survival':
+                has_survival_pick = True
+        if name in PRIVILEGE_BY_NAME:
+            category = item_category('礼宾卡', name)
+            if category in ('damage', 'assist_damage'):
+                owned_dmg_priv += 1
+            if category == 'survival':
+                has_survival_pick = True
+    owned_t2, owned_lead_families = frozenset(all_t2), frozenset(lead_t2)
 
     return BuildProfile(
         active=active,
@@ -554,6 +559,14 @@ def consume_selection_tags(task, pending_card) -> tuple[str, ...]:
     return ()
 
 
+_CARD_SCORERS = {
+    '催化剂': _score_catalyst_detail,
+    '礼宾卡': _score_privilege_detail,
+    '纪念品': _score_curio_detail,
+}
+_CARD_KINDS = tuple(_CARD_SCORERS)
+
+
 def choose_card_index(
     kind: str,
     names: tuple[str, str, str] | list[str],
@@ -576,11 +589,7 @@ def choose_card_index(
     if len(names) != 3 or not eligible:
         return CardChoice(default_idx, None, zero, False, '无可比较的三选一候选，沿用原策略')
 
-    score_fn = {
-        '催化剂': _score_catalyst_detail,
-        '礼宾卡': _score_privilege_detail,
-        '纪念品': _score_curio_detail,
-    }.get(kind)
+    score_fn = _CARD_SCORERS.get(kind)
     if score_fn is None:
         return CardChoice(default_idx, None, zero, False, f'未知卡片类型 {kind}')
 
@@ -657,7 +666,7 @@ def should_refresh(
             return RefreshDecision(False, f'招待券余额未确认或不足({tickets} < {cost})')
         if '挥金如土' in set(owned):
             return RefreshDecision(False, '持有「挥金如土」，保留招待券不刷新')
-    if not names or len(names) != 3 or kind not in ('催化剂', '礼宾卡', '纪念品'):
+    if not names or len(names) != 3 or kind not in _CARD_KINDS:
         return RefreshDecision(False, '三选一候选不完整，不盲刷')
 
     resolved = tuple(_exact_item(kind, name) for name in names)
@@ -678,11 +687,7 @@ def should_refresh(
         owned=owned,
         preferred_track=preferred_track,
     )
-    score_fn = {
-        '催化剂': _score_catalyst_detail,
-        '礼宾卡': _score_privilege_detail,
-        '纪念品': _score_curio_detail,
-    }[kind]
+    score_fn = _CARD_SCORERS[kind]
     details = [score_fn(item, profile) for item in resolved]
     best_idx = max(range(3), key=lambda i: details[i][0])
     best_item = resolved[best_idx]

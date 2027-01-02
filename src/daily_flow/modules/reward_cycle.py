@@ -3,7 +3,6 @@ from dataclasses import dataclass
 from src.daily_flow.menu import TODO_LOCKED
 from src.daily_flow.reconnect import NetworkTimeout, recoveries
 from src.daily_flow.actions import check_task_runtime, input_enabled
-from src.daily_flow.journal import file_for_return
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.journal import PendingOperationError
 from src.daily_flow.window_retry import INTERRUPTIONS, UNCLEAR_INPUT
@@ -67,12 +66,22 @@ class Progress:
 
 class RewardModule:
     supports_menu = False
+    exit_title = None
     turns = ()
     resume_pages = frozenset()
-    page_reader = collect = None
+    page_reader = collect = empty_gap = claim_gap = None
+    claim_timeout = ActionPlan.timeout
     # 分阶段报告与提交前有限复核，只由声明 staged 的模块启用（#80，侦探行令）。
     staged = False
     jitter_retries = 0
+
+    @classmethod
+    def pending_exit_page(cls, frame, task) -> str | None:
+        """只允许从本项无遮挡的领奖整页退出，不能借用其他项目的标题。"""
+        from src.daily_flow.modules.go_home import full_page
+        if cls.exit_title and full_page(frame, task) == cls.exit_title:
+            return cls.exit_title
+        return None
 
     def __init__(self, profile=None):
         self.profile = profile or Profile()
@@ -126,7 +135,7 @@ class RewardModule:
         return False
 
     def claim_effect(self, before, key, task, journal, frame):
-        """写进待核记录的预期变化。能在重启后核对同一笔的模块另写明是哪一项、哪一天和哪个账号。"""
+        """本次操作的预期变化。"""
         return '等待界面回执'
 
     def result(self, status, counts, home, note):
@@ -171,12 +180,15 @@ class RewardModule:
 
         def stable(predicate, budget=12, same=None, equal=matches):
             previous = None
+            previous_at = None
             progress.rechecks, progress.budget = 0, budget
             matched = other = on_same = 0
             for attempt in range(budget):
                 before = recoveries()
                 view = sample()
-                if before != recoveries():
+                # 允许跨漏字帧的判断也只在一次动作的时限内有效，漏字不续期。
+                now = gateway.clock() if self.empty_gap and not progress.claims else None
+                if before != recoveries() or (previous_at is not None and now - previous_at >= ActionPlan.timeout):
                     previous = None
                 progress.rechecks += 1
                 if pc:
@@ -186,6 +198,10 @@ class RewardModule:
                         ((view.page == EVENTS and view.payload in (('unknown',), ('other',))) or
                          (self.mode == 'detective' and view.payload[:1] == ('unknown',)))):
                     previous = None
+                elif (previous is not None and self.empty_gap and not progress.claims
+                      and self.empty_gap(previous, view)):
+                    # 漏字帧不计入两次一致的无奖励读数。换页、有可领目标或点击后仍须连续新帧。
+                    pass
                 elif predicate(view):
                     matched += 1
                     if previous is not None and equal(previous, view):
@@ -193,6 +209,7 @@ class RewardModule:
                         progress.entered |= view.page not in (HOME, MENU, OVERLAY)
                         return view
                     previous = view
+                    previous_at = now
                 else:
                     other += view.page != UNKNOWN
                     on_same += same is not None and view.page == same
@@ -219,27 +236,65 @@ class RewardModule:
                 task.info_set('行令阶段', f'{progress.stage}：{progress.step}')
             if staged:
                 mark()
-                progress.rejected = 0
+            progress.rejected = 0
             # 发送时只用复读帧里的唯一目标，不沿用上次的坐标。
             def unchanged(view):
                 return matches(before, view) and view.target(key) is not None
 
+            def read_claim():
+                # 在网关记账和按下之前复核，所有读数共用这一次动作的时限。
+                online = recoveries()
+                deadline = gateway.clock() + plan.timeout
+
+                def same_target(view):
+                    if gateway.clock() >= deadline:
+                        raise FlowError('动作超时，未发送。')
+                    if online != recoveries() or INTERRUPTIONS.blocked or INTERRUPTIONS.hard_stop:
+                        raise FlowError(PRESEND_REJECTED)
+                    if unchanged(view):
+                        return True
+                    if not self.claim_gap(before, view):
+                        raise FlowError(PRESEND_REJECTED)
+                    return False
+
+                for attempt in range(self.jitter_retries + 1):
+                    current = sample()
+                    if same_target(current):
+                        return current
+                    if attempt == self.jitter_retries:
+                        raise FlowError(PRESEND_REJECTED)
+                    # 漏字后先重新取得连续两帧，再用独立新帧交给网关。
+                    stable(same_target, same=before.page)
+
             kwargs = {'continuation_token': continuation} if continuation else {}
-            retries = self.jitter_retries if staged else 0
+            recheck_claim = pc and claim and (before.page, key) not in self.turns and self.claim_gap
+            retries = self.jitter_retries if staged else (self.jitter_retries or 2) if pc else 0
+            step_timeout = self.claim_timeout if recheck_claim else ActionPlan.timeout
+            step_deadline = gateway.clock() + step_timeout
             effect = (self.claim_effect(before, key, task, gateway.journal, getattr(read, 'frame', None))
                       if claim else '等待界面回执')
             for attempt in range(retries + 1):
+                remaining = step_timeout if attempt == 0 else step_deadline - gateway.clock()
+                if attempt > 0 and remaining <= 0:
+                    raise FlowError('动作超时，未发送。')
                 counts.sequence += 1
                 plan = ActionPlan(self.module_id, f'{self.module_id}-{counts.sequence}',
-                                  before.page, key, effect, timeout=5.0, mutating=claim, closes=closes)
+                                  before.page, key, effect, mutating=claim, closes=closes,
+                                  timeout=remaining)
                 seen = []
                 def fresh():
-                    current = sample()
+                    current = read_claim() if recheck_claim else sample()
+                    if key == ESC and self.empty_gap and not progress.claims:
+                        for _ in range(2):
+                            if not self.empty_gap(before, current):
+                                break
+                            task.sleep(.15)
+                            current = sample()
                     seen.append(current)
                     return current, current.targets
                 at_home = False
                 progress.rechecks = progress.budget = 0  # 提交中出错时不沿用上一次等待的计数
-                probe = DriverProbe(driver) if staged else driver
+                probe = DriverProbe(driver) if pc else driver
                 try:
                     receipt = gateway.dispatch(plan, lease, driver=probe, observe_fresh=fresh,
                                                target_ok=lambda view, _: unchanged(view),
@@ -256,10 +311,13 @@ class RewardModule:
                             and gateway.journal.has_pending()):
                         progress.claim_record = 'unsent'
                     # 只重试网关自身的提交前拒绝：原文精确一致、复读帧确与已确认页面不同、
-                    # 没有待核验记录、本次未发生失焦或用户接管。其余异常原样抛出。
-                    unsent = (staged and rejected
-                              and len(seen) == 1
+                    # 未进入过输入驱动、没有待核验记录、本次未发生失焦或用户接管。其余异常原样抛出。
+                    retryable = (staged or (pc and len(seen) == 1
+                                            and seen[0].page in (before.page, UNKNOWN, UNREAD)
+                                            and seen[0].payload != ('弹窗',)))
+                    unsent = (retryable and rejected and len(seen) == 1
                               and not unchanged(seen[0])
+                              and not getattr(probe, 'entered', False)
                               and INTERRUPTIONS.blocked is None and INTERRUPTIONS.hard_stop is None
                               and not gateway.journal.has_pending())
                     if not unsent:
@@ -267,8 +325,18 @@ class RewardModule:
                     progress.rejected += 1
                     if attempt == retries:
                         raise FlowError(f'提交前复读与已确认页面不一致 {progress.rejected} 次，未发送') from error
-                # 未发送时重新取两帧，不换目标。
-                stable(unchanged, same=before.page)
+                    if gateway.clock() >= step_deadline:
+                        raise FlowError('动作超时，未发送。') from error
+
+                # 未发送时在同一步骤的截止时间内重新取两帧，不换目标。
+                def reconfirm(view):
+                    if gateway.clock() >= step_deadline:
+                        raise FlowError('动作超时，未发送。')
+                    return unchanged(view)
+
+                stable(reconfirm, same=before.page)
+                if gateway.clock() >= step_deadline:
+                    raise FlowError('动作超时，未发送。')
             if claim and (before.page, key) not in self.turns:
                 progress.claims += 1
                 if staged:
@@ -359,7 +427,15 @@ class RewardModule:
             status = (ModuleStatus.UNCERTAIN if pending else
                       ModuleStatus.PARTIAL if counts.verified else ModuleStatus.FAILED)
             reason = str(error) if isinstance(error, FlowError) else type(error).__name__
-            interrupted = staged and (INTERRUPTIONS.blocked is not None or INTERRUPTIONS.hard_stop is not None)
+            window_interrupted = INTERRUPTIONS.blocked is not None or INTERRUPTIONS.hard_stop is not None
+            interrupted = staged and window_interrupted
+            # 菜单领奖在核验后被打断，只交给外层恢复返回路线，不能从入口重跑。
+            skip_verified = (pc and self.collect is not None and not staged and window_interrupted
+                             and counts.verified > 0 and not pending
+                             and getattr(gateway.journal, 'daily_active', False) is True)
+            if skip_verified:
+                gateway.journal.skip(self.module_id)
+                status = ModuleStatus.NOT_RETURNED
             if staged:
                 # 先固定停止时的阶段，返回过程不覆盖。
                 reason = self.stage_note(progress, error, pending, counts.verified)
@@ -372,20 +448,18 @@ class RewardModule:
                                     type(error) is RuntimeError and str(error) == PRESEND_REJECTED))
             recovered = False
             # 尚未辨明的奖励弹层、领取页和翻页状态仍须保留原记录。
-            # 只有独立新帧已确认回到安全主界面，才允许自动留档；不能先解锁再猜返回路线。
-            filed = False
+            # 只用新画面确认已经回到主界面，不发送关闭或补领。
             if (pending and pc and not interrupted and not gateway.expired()
                     and INTERRUPTIONS.hard_stop is None
-                    and getattr(gateway.journal, 'auto_file', False) is True):
+                    and getattr(gateway.journal, 'daily_active', False) is True):
                 try:
                     at_home = stable(lambda v: v.page == HOME, budget=2).page == HOME
                 except stop_types:
                     raise
                 except Exception:
                     at_home = False
-                filed = at_home and file_for_return(gateway, lease)
-            if (pc and (not pending or filed) and not at_home and not gateway.expired()
-                    and not interrupted and INTERRUPTIONS.hard_stop is None):
+            if (pc and not pending and not at_home and not gateway.expired()
+                    and not interrupted and not skip_verified and INTERRUPTIONS.hard_stop is None):
                 from src.daily_flow.modules.pc_cycle import recover_pc
                 try:
                     recovered = recover_pc(self, stable, send, exited)
@@ -400,7 +474,7 @@ class RewardModule:
                        if interrupted and INTERRUPTIONS.hard_stop != UNCLEAR_INPUT else
                        '，本项已停止')
             result = self.result(ModuleStatus.UNCERTAIN if pending else status, counts,
-                                 (at_home or recovered) and (not pending or filed), reason)
+                                 at_home or recovered, reason)
             result.navigation_only = navigation_only and not pending
             return result
         finally:

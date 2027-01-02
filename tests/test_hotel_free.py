@@ -11,7 +11,7 @@ import numpy as np
 from src.daily_flow import failure, stop_outcome
 from src.daily_flow.actions import ActionGateway, WindowLeaseManager
 from src.daily_flow.contracts import ModuleStatus
-from src.daily_flow.journal import ActionJournal, archive_pending_record, list_pending_records
+from src.daily_flow.journal import ActionJournal, list_pending_records
 from src.daily_flow.modules import hotel_entry, hotel_free as free
 from src.daily_flow.modules.hotel_free import POINTS, WEEKLY
 from src.daily_flow.orchestrator import DailyOrchestrator
@@ -95,6 +95,8 @@ class LobbyTests(unittest.TestCase):
             self.here = 'other'
         if self.mode == 'flash':
             self.flash = 2
+        if self.mode == 'long fade' and point in CELLS.values():
+            self.flash = 13
         check()
         self.actions.append(point)
         if point == free.CORNER:
@@ -116,7 +118,7 @@ class LobbyTests(unittest.TestCase):
                 self.here = 'lobby' if self.mode == 'direct' else self.kind
         else:
             self.assertEqual(point, CELLS[self.kind])
-            self.assertTrue(self.journal.for_module(self.kind).path.exists())
+            self.assertTrue(self.journal.for_module(self.kind).has_pending())
             if self.mode == 'no receipt':
                 self.dots.remove(self.kind)
             elif self.mode != 'lost':
@@ -277,7 +279,8 @@ class LobbyTests(unittest.TestCase):
         self.mode, self.dots = 'lost', {WEEKLY}
         note = self.collect()
         result = stop_outcome.hotel_result('旅馆', '旅馆已完成，' + note, {}, run)
-        self.assertIn('旅馆已完成，每周报酬领取结果不明', result.headline())
+        self.assertIn('退房后领取免费奖励没看清结果，本轮跳过', result.headline())
+        self.assertEqual(result.record, WEEKLY)
         self.assertTrue(result.pending)
         self.journal.assert_clear()
         self.dots.add(POINTS)
@@ -287,9 +290,8 @@ class LobbyTests(unittest.TestCase):
         self.assertEqual(self.actions.count(free.ENTRIES[WEEKLY]), 1)
         record, = list_pending_records(self.journal)
         self.assertEqual(record.kind, WEEKLY)
-        self.assertIn('每周报酬', record.check_hint())
-        archive_pending_record(record, confirmed=True, journal=self.journal, lease_manager=WindowLeaseManager())
-        self.assertFalse(list_pending_records(self.journal))
+        self.assertIn('每周报酬', record.title)
+        self.assertFalse(list_pending_records(ActionJournal(self.journal.path)))
 
     def test_daily_does_not_treat_free_rewards_as_blocking(self):
         self.mode, self.dots = 'lost', {POINTS}
@@ -299,17 +301,11 @@ class LobbyTests(unittest.TestCase):
             report = DailyOrchestrator(self.task, [mail], ActionGateway(self.task, self.journal),
                                        config={'自动执行授权': auth}, lease_manager=WindowLeaseManager()).run()
             self.assertEqual(mail.calls, calls)
-            self.assertIn('旅馆积分兑换', '，'.join(report.notes))
+            if auth:
+                self.assertIn('旅馆积分兑换', '，'.join(report.notes))
         self.assertIs(report.modules[0].status, ModuleStatus.COMPLETED)
-        self.assertEqual(report.lock_note, '已锁定旅馆积分兑换，其他项目已继续执行')
+        self.assertEqual(report.lock_note, '旅馆积分兑换没看清结果，本轮跳过。')
         self.assertTrue(self.journal.for_module(POINTS).has_pending())
-
-    def test_wrong_reward_in_file_cannot_be_archived(self):
-        self.mode, self.dots = 'lost', {POINTS}
-        self.collect()
-        self.journal.for_module(POINTS).path.rename(self.journal.for_module(WEEKLY).path)
-        record, = list_pending_records(self.journal)
-        self.assertFalse(record.archivable)
 
     def test_tick_alone_or_popup_alone_is_not_enough(self):
         for self.mode, kind in (('no receipt', WEEKLY), ('still', POINTS)):
@@ -328,12 +324,12 @@ class LobbyTests(unittest.TestCase):
         self.assertIn('没认出可领', self.collect())
         self.assertEqual(self.actions, [free.ENTRIES[WEEKLY], free.CORNER])
 
-    def test_focus_loss_stops_before_click_and_preserves_record(self):
+    def test_focus_loss_stops_before_click_and_withdraws_unsent(self):
         self.mode, self.dots = 'focus', {POINTS}
         with self.assertRaisesRegex(RuntimeError, '窗口失焦'):
             self.collect()
         self.assertEqual(self.actions, [free.ENTRIES[POINTS]])
-        self.assertTrue(self.journal.for_module(POINTS).has_pending())
+        self.assertFalse(self.journal.for_module(POINTS).has_pending())
 
     def test_button_lighting_up_under_the_cursor_is_read_again(self):
         """12-25 实机：光标落到「辉煌岁月层级」上，按钮变亮的那一瞬间没认出大厅，奖励领完了却报「领奖画面变了」。"""
@@ -342,8 +338,18 @@ class LobbyTests(unittest.TestCase):
         self.assertEqual(self.here, 'level')
         self.assertFalse(self.journal.for_module(POINTS).has_pending())
 
+    def test_reward_hover_waits_through_two_seconds_of_unreadable_frames(self):
+        clock = [0.]
+        self.mode, self.dots = 'long fade', {WEEKLY}
+        self.task.sleep = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+        with patch.object(free, 'monotonic', lambda: clock[0]):
+            self.assertIn('已领取', self.collect())
+        self.assertEqual(self.actions.count(CELLS[WEEKLY]), 1)
+        self.assertFalse(self.journal.for_module(WEEKLY).has_pending())
+
     def test_changed_page_after_hover_stops_input(self):
         self.mode, self.dots = 'changed', {WEEKLY}
         self.assertIn('已停手', self.collect())
         self.assertEqual(self.actions, [free.ENTRIES[WEEKLY]])
-        self.assertTrue(self.journal.for_module(WEEKLY).has_pending())
+        self.assertFalse(self.journal.for_module(WEEKLY).has_pending())
+        self.journal.for_module(POINTS).assert_clear()

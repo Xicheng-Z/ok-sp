@@ -4,10 +4,8 @@ import numpy as np
 
 from src.daily_flow import battle_mode, ocr
 
-ALLOW = '允许自动修改小地图锁定'
-DESCRIPTION = '开启后会切到「锁定玩家视角」，游戏会保留这个设置。'
-TIP = ('助手靠小地图认方向。默认只检查，不修改。请在「设置 → 其他 → 小地图锁定」选择「锁定玩家视角」。'
-       '开启后，本任务会在需要时自动切换，任务结束后游戏会保留这个设置。')
+from src.task_registry import MAP_ACCESS as ALLOW, MAP_TASKS
+
 MANUAL = '小地图已锁定方向，请在「设置 → 其他 → 小地图锁定」手动改成「锁定玩家视角」'
 STOP = '未确认小地图锁定状态，请在「设置 → 其他 → 小地图锁定」核对是否选了「锁定玩家视角」'
 FIXED, VIEW = '锁定方向', '锁定玩家视角'
@@ -82,7 +80,16 @@ def other(frame, task, hit, hover=False):
         return ('fixed', button) if value == FIXED else ('view', point)
 
 
-def finish(task, native, read, current):
+def authorized(task) -> bool:
+    permissions = getattr(task, 'map_permissions', None)
+    if not isinstance(permissions, dict):
+        return task.config.get(ALLOW) is True
+    targets = permissions.get(ALLOW)
+    label = MAP_TASKS.get(type(task).__name__)
+    return bool(label and isinstance(targets, list) and label in targets)
+
+
+def finish(task, native, read, current, *, send_click=None):
     """从已确认简化模式的战斗页按一次 E 到其他页。每步只发一次，等待新画面。"""
     def page(hover=False):
         return read(recognize=lambda frame, hit: other(frame, task, hit, hover))
@@ -92,19 +99,19 @@ def finish(task, native, read, current):
             raise RuntimeError(STOP)
 
     def click(view):
-        def recheck():
-            key, at = page(hover=True) or (None, None)
-            if key != view[0] or max(abs(a-b) for a, b in zip(at, view[1])) > battle_mode.MOVED:
-                raise RuntimeError(STOP)
+        def permitted(hover=False):
+            if not authorized(task):
+                raise RuntimeError(MANUAL)
+            return page(hover)
 
-        check(page, view)
-        native.send_reward_point('settings_'+view[0], view[1], recheck)
+        check(permitted, view)
+        battle_mode.click_setting(native, view, permitted, task.sleep, send_click=send_click)
 
     check(read, current)
     native.clickable()
     native.send_key('e', down_time=.06)
     view = battle_mode.wait_page(page, task.sleep, 'fixed', 'view')
-    if view[0] == 'fixed' and task.config.get(ALLOW) is True:
+    if view[0] == 'fixed' and authorized(task):
         click(view)
         click(battle_mode.wait_page(page, task.sleep, 'pick_view'))
         view = battle_mode.wait_page(page, task.sleep, 'view')
@@ -118,7 +125,7 @@ def finish(task, native, read, current):
     return view[0] == 'view'
 
 
-def prepare(run, *, change_mode=True, return_world=False):
+def prepare(run, *, change_mode=True, return_world=False, send_click=None):
     """两次看到小地图随视角转就只检查简化模式。主菜单看不到小地图，顺路查设置。"""
     run.leave()
 
@@ -129,8 +136,11 @@ def prepare(run, *, change_mode=True, return_world=False):
 
     def before_close(read, current):
         try:
-            confirmed = finish(run.task, run.native, read, current)
+            confirmed = finish(run.task, run.native, read, current, send_click=send_click)
         except RuntimeError as error:
+            # 复核窗口时，接管、超时、绑定失效等异常须保留原来的停手原因。
+            if send_click is not None and not isinstance(error, battle_mode.PageNotConfirmed):
+                raise
             # F10 的结果栏优先显示手动停止，小窗仍要告诉玩家去哪里改。
             run.task.info_set('小地图', STOP)
             raise RuntimeError(STOP) from error
@@ -143,6 +153,8 @@ def prepare(run, *, change_mode=True, return_world=False):
         # 已认出随视角旋转时，finish 不会接手退出菜单。按调用方要求回大世界，
         # 让 ensure_simple 在首次按 Esc 前和退出后都重新识别页面。
         options = {'from_world': run.world} if return_world and ready else {}
+        if send_click is not None:
+            options.update(send_click=send_click, check=lambda _: run.guard())
         try:
             battle_mode.ensure_simple(run.task, run.native, run.lease, run.journal,
                                       before_close=None if ready else before_close,

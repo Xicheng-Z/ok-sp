@@ -70,6 +70,20 @@ def weekly_full(view):
             and (view.payload[3] == WEEKLY_LIMIT or view.payload[-1] == 'weekly_tip'))
 
 
+def _at_button(point, spot):
+    return all(abs(a-b) <= 12 for a, b in zip(point, spot))
+
+
+def reward_popup_visible(frame, task) -> bool:
+    """退页只要看到标题或原位的弹窗按钮文字就拦截，包括淡入和变暗时。"""
+    from src.daily_flow.ocr import read, region_text
+    if '获得道具' in region_text(frame, task, GOT_TITLE):
+        return True
+    return any((text.startswith('解锁') and _at_button(point, UNLOCK))
+               or ('确认' in text and _at_button(point, CONFIRM))
+               for text, point in read(frame, task, GOT_BUTTONS))
+
+
 def reward_popup(frame, task):
     """标题、左「解锁…」、右「确认」都在原位，且这一排没有别的字时，只给出「确认」。
 
@@ -82,7 +96,7 @@ def reward_popup(frame, task):
     buttons = sorted(read(frame, task, GOT_BUTTONS), key=lambda found: found[1])
     if len(buttons) != 2 or not buttons[0][0].startswith('解锁') or buttons[1][0] != '确认':
         return None
-    if any(abs(a-b) > 12 for (_, point), spot in zip(buttons, (UNLOCK, CONFIRM)) for a, b in zip(point, spot)):
+    if not all(_at_button(point, spot) for (_, point), spot in zip(buttons, (UNLOCK, CONFIRM))):
         return None
     return Snapshot(OVERLAY, (Target(PASS_CONFIRM, CONFIRM),))
 

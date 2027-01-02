@@ -1,4 +1,4 @@
-"""红藤本局进度。只供估分和选购，不代替待核验记录或消费授权。"""
+"""红藤本局进度。只供估分和选购，不代替操作回执或消费授权。"""
 from collections import Counter
 from contextlib import suppress
 from copy import deepcopy

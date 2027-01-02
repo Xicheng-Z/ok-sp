@@ -25,12 +25,13 @@ from src.daily_flow import click_policy
 from src.config import GAME_CLASS, GAME_EXE, child_selected
 from src.daily_flow.actions import default_lease_manager, refused
 from src.daily_flow.camera_turn import check_run, check_view_turn, training_units, turn
-from src.daily_flow.journal import LEGACY_ESTATE_PENDING_PATH as LOCK
 from src.daily_flow.key_runtime import one_action
+from src.daily_flow.training_aim import (
+    aim_sweep_geometry, check_aim_sweep, training_aim_cycle)
 from src.daily_flow.window_retry import INTERRUPTIONS, UNCLEAR_INPUT, hard_stop
 from src.estate_run import BONUS, ESC, INCOME, TARGETS, button
 from src.launcher_readonly import LAUNCHER_EXES, LAUNCHER_NAMES, launcher_edition, launcher_edition_conflict
-from src.resolution import client_point, supported_size, unsupported_reason
+from src.resolution import CHILD_DESKTOPS, CHILD_SIZES, WINDOW_SIZES, client_point, supported_size, unsupported_reason
 from src.start_queue import onetime_tasks as _onetime_tasks
 # 保留子会话和旧回放入口使用的名称。
 from src.title_readonly import (
@@ -135,8 +136,6 @@ class ChildInputBase:
         self.adapter = adapter
         self.capture = adapter.capture
         self.hwnd_window = adapter.capture.hwnd_window
-        if LOCK.exists():
-            raise RuntimeError("上次领取结果未核实，已阻止重复操作。请先人工核账，见 README。")
         self._estate = estate
         self._lock = threading.RLock()
         self._held_keys = set()
@@ -203,9 +202,9 @@ class ChildInputBase:
                 raise DriverRetired("子会话输入驱动已关闭。")
             if self._switch_seq != _switch_seq() or not _ok_active_child_adapter(self.adapter):
                 raise DriverRetired("截图方式已切换或尚未就绪，这个子会话驱动不再发送输入。")
-        if cmd in ("ok_probe", "key_up", "mouse_up"):  # 只读核验和松开可以安全重复
+        if cmd in ("ok_probe", "ok_size_probe", "key_up", "mouse_up"):  # 只读核验和松开可以安全重复
             try:
-                if cmd == "ok_probe":
+                if cmd in ("ok_probe", "ok_size_probe"):
                     reply = self.adapter.client.call(cmd, **kwargs)
                 else:
                     reply = _send_release(self.adapter.client, self.identity, cmd, kwargs)
@@ -312,6 +311,10 @@ class ChildInputBase:
     def _require_front(self, probe, *, check_blocked=True, held=None):
         self._validate_probe(probe)
         if probe.get("safety_stop"):
+            reason = probe.get('stop_reason')
+            if reason in ('F10', 'manual', 'missing', 'focus'):
+                detail = {'F10': '按下 F10', 'manual': '检测到人工输入', 'missing': '窗口消失', 'focus': '游戏失焦'}
+                raise RuntimeError(f"子会话 agent 已触发安全停止：{detail[reason]}，请重新启动任务")
             raise RuntimeError("子会话 agent 已触发安全停止（F10、失焦或人工输入），请重新启动任务")
         if _f10_pressed() or _latched_f10():
             raise RuntimeError("按下 F10，停止本次子会话操作")
@@ -599,6 +602,8 @@ class ChildInputBase:
                 # idle guards/screenshots may see the cursor drift during animations.
                 self.point = None
 
+    click_client.tracks_press = True  # once 紧贴实际派发，不能由签名推定。
+
     def _click_client_locked(self, action, x, y, guard, once):
         guard()
         self.clickable()
@@ -626,6 +631,124 @@ class ChildInputBase:
             raise RuntimeError("历练视角方向、步长或尺寸不明")
         turn(self, round(step / divisor), guard)
         return "turned"
+
+    def training_aim_sweep_available(self):
+        """子会话输入后端支持平滑对中；每次实际发送前仍由 guard/尺寸检查决定是否继续。"""
+        return True
+
+    @one_action
+    def training_aim_sweep(self, direction, guard, observe, *, max_seconds=10.0, speed=None):
+        """平滑连续对中，约定见 LiveInput.training_aim_sweep；这里逐步发相对移动并由 agent 复核。"""
+        sign, speed = check_aim_sweep(direction, guard, observe, max_seconds, speed,
+                                      self.size, bool(supported_size(self.size)))
+        guard()
+        client = self.adapter.client
+        from ok.child_session.protocol import AgentError
+        try:
+            reply = client.call("ok_aim_watch", enabled=True)
+        except AgentError as exc:
+            if str(exc) == "unknown command ok_aim_watch":
+                raise RuntimeError("子会话 agent 还是旧版本，未按键") from exc
+            raise
+        try:
+            if not isinstance(reply, dict) or reply.get("aim_watched") is not True:
+                raise RuntimeError("子会话 agent 还是旧版本，未按键")
+            if reply.get("safety_stop"):
+                raise RuntimeError(MANUAL_INPUT)
+            result = self._watched_aim(sign, speed, max_seconds, guard, observe)
+        finally:
+            stopped = client.try_call("ok_aim_watch", enabled=False)
+        if not stopped or stopped.get("aim_watched") is not False or stopped.get("safety_stop") is not False:
+            raise RuntimeError(MANUAL_INPUT)
+        return result
+
+    def _watched_aim(self, sign, speed, max_seconds, guard, observe):
+        start, recenter_x, _row = aim_sweep_geometry(self.size, sign)
+        self.point = None
+        guard()
+        with self._guarded():
+            guard()
+            self.clickable()
+            self._call("move", x=start[0], y=start[1])
+            time.sleep(.05)
+            probe = self._probe(start[0], start[1])
+            self._require_front(probe)
+            self._require_pointer(probe)
+            if not (probe.get("cursor_at_point") and probe.get("point_clear")):
+                raise RuntimeError("子会话历练连续对中起点被遮挡，未调整视角")
+            if probe.get("cursor_client") not in (None, [start[0], start[1]]):
+                raise RuntimeError("子会话历练连续对中鼠标未到起点，未调整视角")
+        max_units = max(1, int(round(speed * max_seconds)))
+        stop_event = threading.Event()
+        state = {"moved": 0}
+        worker_error = [None]
+
+        def send_step(delta):
+            with self._guarded():
+                guard()
+                probe = self._probe()
+                self._require_front(probe)
+                self._require_pointer(probe)
+                if not probe.get("aim_watched"):
+                    raise RuntimeError(MANUAL_INPUT)
+                guard()
+                if stop_event.is_set():
+                    return
+                self._call("move_relative", dx=int(delta), dy=0)
+                probe = self._probe()
+                self._require_front(probe)
+                self._require_pointer(probe)
+                cursor = probe.get("cursor_client")
+                if not isinstance(cursor, (list, tuple)) or len(cursor) != 2 or type(cursor[0]) is not int:
+                    raise RuntimeError("子会话历练连续对中鼠标回中失败，已停止转动")
+                x = cursor[0]
+                if (sign > 0 and x >= recenter_x) or (sign < 0 and x <= recenter_x):
+                    guard()
+                    if stop_event.is_set() or not probe.get("aim_watched"):
+                        return
+                    self._call("move", x=start[0], y=start[1])
+                    probe = self._probe(start[0], start[1])
+                    self._require_front(probe)
+                    self._require_pointer(probe)
+                    if not (probe.get("cursor_at_point") and probe.get("point_clear")):
+                        raise RuntimeError("子会话历练连续对中鼠标回中失败，已停止转动")
+                    if probe.get("cursor_client") not in (None, [start[0], start[1]]):
+                        raise RuntimeError("子会话历练连续对中鼠标回中失败，已停止转动")
+
+        def rotate():
+            try:
+                training_aim_cycle(guard=guard, sign=sign, speed=speed, max_units=max_units,
+                                   stop_event=stop_event, state=state, send_step=send_step)
+            except BaseException as exc:
+                worker_error[0] = exc
+                stop_event.set()
+
+        rotator = threading.Thread(target=copy_context().run, args=(rotate,), daemon=True, name="ok-sp-child-training-smooth-aim")
+        rotator.start()
+        answer = None
+        observer_error = None
+        try:
+            while rotator.is_alive() and not stop_event.is_set():
+                answer = observe()
+                if answer is not None:
+                    stop_event.set()
+                    break
+        except BaseException as exc:
+            observer_error = exc
+        finally:
+            stop_event.set()
+            rotator.join(1.0)
+        if rotator.is_alive():
+            rotator.join(.5)
+        if rotator.is_alive():
+            raise RuntimeError("子会话历练连续转向线程未按时停止，已停止输入")
+        if worker_error[0] is not None:
+            raise worker_error[0]
+        if observer_error is not None:
+            raise observer_error
+        if answer is not None:
+            return answer
+        return observe()
 
     @one_action
     def center_cursor(self, units, guard):
@@ -1089,13 +1212,7 @@ class ChildEstateInput(ChildInputBase):
                 elif action in (BONUS, INCOME):
                     if self.pending is not None:
                         raise RuntimeError('上一笔提交尚未核验，未点击。')
-                    # Must be on disk before the press. Any failure leaves the pending marker.
-                    LOCK.parent.mkdir(exist_ok=True)
-                    with LOCK.open("x", encoding="utf8") as f:
-                        self.pending = action
-                        f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + action)
-                        f.flush()
-                        os.fsync(f.fileno())
+                    self.pending = action
                 self._press_call("click", "left", x=client[0], y=client[1], key="left", down_time=.06)
                 return True
             finally:
@@ -1107,8 +1224,6 @@ class ChildEstateInput(ChildInputBase):
             raise RuntimeError("提交与回执不匹配。")
         if self.journal:
             self.journal.confirm(self.token, action)
-        else:
-            LOCK.unlink()
         self.pending = None
 
 
@@ -1593,6 +1708,69 @@ def start_game_via_launcher(controller, client, device):
         record.lock.release()
 
 
+def _game_settings_event(action, **kwargs):
+    from src import child_startup_isolation
+    if not child_startup_isolation.TAKEOVER:
+        return
+    from src import child_game_settings, child_takeover
+    from ok.child_session import host
+    settings = getattr(host, '_settings', None) or {}
+    if not settings.get('backup_resolution'):
+        return
+    try:
+        if action == 'backup':
+            child_game_settings.save_before(child_takeover.ROOT, settings=settings, **kwargs)
+        elif not child_game_settings.mark(child_takeover.ROOT, **kwargs):
+            raise ValueError('游戏分辨率配置已改变')
+    except Exception as exc:
+        raise RuntimeError(f'分辨率备份无法核实，已停止启动和调窗：{exc}') from exc
+
+
+def _apply_game_size(request):
+    from ok.child_session import host
+    settings = getattr(host, '_settings', None) or {}
+    fullscreen = settings.get('game_fullscreen') is True
+    size = settings.get('game_size')
+    if (not fullscreen and size not in CHILD_SIZES) or request.stopped():
+        return
+    # wait_for_window 已等待框架报告稳定尺寸。再确认代理看到的是同一个可见游戏窗口。
+    deadline = time.monotonic() + 6
+    window = stable = None
+    while not request.stopped():
+        probe = request.client.call('ok_size_probe')
+        if probe.get('session') != request.identity.session or probe.get('agent_pid') != request.identity.agent_pid:
+            raise RuntimeError('子会话代理已变化，已停止调整游戏窗口。')
+        if probe.get('down') or probe.get('safety_stop'):
+            raise RuntimeError('调窗前检测到手动操作或安全停止，已取消启动。')
+        current = {k: probe.get(k) for k in ('hwnd', 'game_pid', 'width', 'height')}
+        if window and (current['game_pid'], current['hwnd']) != (window['game_pid'], window['hwnd']):
+            raise RuntimeError('调窗前游戏窗口已更换，已停止启动。')
+        now = time.monotonic()
+        if (not probe.get('visible') or probe.get('iconic') or not probe.get('target_matches_spec')
+                or probe.get('match_count') != 1 or (not fullscreen and not probe.get('foreground'))):
+            stable = None
+        elif window != current or stable is None:
+            window, stable = current, now
+        elif now - stable >= .6:
+            break
+        if now >= deadline:
+            _switch_user_message('游戏窗口未稳定，本次跳过调整尺寸。')
+            return
+        time.sleep(.2)
+    else:
+        return
+    if not fullscreen and (window['width'], window['height']) == CHILD_SIZES[size]:
+        return
+    options = {'fullscreen': True} if fullscreen else {'size': size}
+    reply = request.send('ok_game_size', expected_window=window, **options) or {}
+    from ok.util.logger import Logger
+    Logger.get_logger(__name__).info(f"子会话启动调窗 {options}，已核实={reply.get('ok') is True}，"
+                                     f"实际={reply.get('actual')}，原因={reply.get('reason') or reply.get('error')}")
+    if not reply.get('ok'):
+        target = '无边框全屏' if fullscreen else size
+        _switch_user_message(f'子会话游戏窗口未确认调整到 {target}，请检查窗口模式和可用空间。')
+
+
 def _start_game_locked(controller, client, device, exit_event, stopped):
     from ok import og
     from ok.core.events import communicate
@@ -1606,6 +1784,16 @@ def _start_game_locked(controller, client, device, exit_event, stopped):
         # 游戏早已在运行、只是一次刷新没看到窗口时，不能当成刚启动。
         if ready and ("launcher_start" in request.sent or record.remaining(session, "launcher_start", WINDOW_TIMEOUT)):
             record.launched = session, time.monotonic()
+            from src import child_startup_isolation
+            if child_startup_isolation.TAKEOVER:
+                try:
+                    _game_settings_event('ready', probe=client.try_call('ok_size_probe') or {})
+                except RuntimeError as exc:
+                    logger.warning(str(exc))
+                    _emit_start_error(controller, str(exc))
+                    return False
+            if 'ok_game_size' not in request.sent:
+                _apply_game_size(request)
         if reason and not timeout:
             _emit_start_error(controller, f"{reason}。请查看子会话中的启动器，处理后再重新开始。")
         return ready
@@ -1690,6 +1878,7 @@ def _start_game_locked(controller, client, device, exit_event, stopped):
             return False
         logger.info(f"starting official launcher in child session: {launcher}")
         try:
+            _game_settings_event('backup', game=game_path, session=session)
             reply = request.send("launch", path=launcher, args="", cwd=os.path.dirname(launcher))
             if reply and reply.get("error"):
                 record.forget("launch")
@@ -1754,6 +1943,7 @@ def _start_game_locked(controller, client, device, exit_event, stopped):
         if info.get("hwnd"):
             start_kwargs["expected_hwnd"] = info["hwnd"]
         try:
+            _game_settings_event('backup', game=game_path, session=session)
             started = request.send("launcher_start", **start_kwargs)
         except StartStopped:
             return False
@@ -1850,6 +2040,7 @@ def enter_after_start(dm, executor, switch, f10):
             raise RuntimeError('没有收到子会话的应答，没有操作游戏。确认子会话正常后，启动任务即可继续进入。')
         if probe.get('down') or probe.get('stopped_before'):
             raise RuntimeError('检测到按键、鼠标操作或安全停止，没有切换窗口。松开后启动任务即可继续进入。')
+        entry.loading_probe = probe.get('loading_probe') is True
         window = adapter.hwnd_window
         front = window.is_foreground()
         if not proceed():
@@ -1914,7 +2105,7 @@ def _run_auto_launch_game(tab, session_id, client, device, game_path):
 def maybe_auto_start_child_game(tab, status):
     """Start the game once per ready child session after the user starts the child session or task.
 
-    Merely opening ok-sp with --child-session must not sign in a child session.
+    Merely opening ok-sp must not sign in a child session.
     A user who explicitly connects the Child Session page (or explicitly starts
     a foreground task, which asks the Child Session page to connect) expects the
     game to run there too. Once the agent is ready and no game window exists,
@@ -2044,6 +2235,10 @@ def _refuse_native_launch(controller):
 def _wrap_start_child_session(original):
     """Wrap upstream child-session start with the launcher-aware path."""
     def start_child_session(self, device, initial_refresh_done=False):
+        from src import child_startup_isolation as isolation
+        if isolation.LAB and not isolation.MANUAL:
+            _switch_user_message(isolation.NOTICE)
+            return False
         from ok import og
         previous_timeout = getattr(self, "start_timeout", None)
         if isinstance(previous_timeout, (int, float)) and previous_timeout < CHILD_START_TIMEOUT:
@@ -2067,8 +2262,12 @@ def _wrap_start_child_session(original):
             if self._cancelled():
                 return False
             client = dm.child_session_client()
-            if client.try_call("ping") is None and not _connect_child_session(self, client):
-                return False
+            if client.try_call("ping") is None:
+                if isolation.MANUAL:
+                    _switch_user_message("请先在子会话页面手动启动并等待代理就绪。")
+                    return False
+                if not _connect_child_session(self, client):
+                    return False
             dm.do_refresh(True)
             if dm.hwnd_window is None or not dm.hwnd_window.exists:
                 started = start_game_via_launcher(self, client, device)
@@ -2168,6 +2367,29 @@ def agent_script():
     return os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "child_session_agent.py"))
 
 
+def _confirm_child_start(tab, rows, note):
+    import hashlib
+    import json
+    from ok.ui.qt.kit.dialogs import Dialog
+    from PySide6.QtWidgets import QCheckBox
+
+    key = 'confirmed_startup_selection'
+    selection = hashlib.sha256(json.dumps(sorted(rows)).encode()).hexdigest()
+    if tab.settings.get(key) == selection:
+        return True
+    dialog = Dialog(tab, '启动子会话？', note + '未勾选的程序仍可能影响主桌面。', ok_text='继续启动')
+    try:
+        remember = QCheckBox('下次不再提示', dialog.panel)
+        remember.setToolTip('更改启动项选择后会重新提示。')
+        dialog.body.addWidget(remember)
+        if not dialog.exec():
+            return False
+        tab.settings[key] = selection if remember.isChecked() else ''
+        return True
+    finally:
+        dialog.deleteLater()
+
+
 def keep_auto_start_game(host):
     """让 configs/child_session.json 保留 auto_start_game。
 
@@ -2184,8 +2406,28 @@ def keep_auto_start_game(host):
         saved = read_json_file(get_relative_path(Config.config_folder, 'child_session.json'))
         value = saved.get(AUTO_START_GAME) if isinstance(saved, dict) else None
         current = original()
+        from src.child_startup_preview import DEFAULTS
+        current.default['close_apps'] = list(DEFAULTS)
+        if saved is None or (isinstance(saved, dict) and 'close_apps' not in saved):
+            current['close_apps'] = list(DEFAULTS)
         current.default[AUTO_START_GAME] = True
         current[AUTO_START_GAME] = value if isinstance(value, bool) else True
+        saved = saved if isinstance(saved, dict) else {}
+        current.default.update(game_muted=False, game_size='', game_fullscreen=False, desktop_size='')
+        current['game_fullscreen'] = saved.get('game_fullscreen') is True
+        desktop = saved.get('desktop_size')
+        current['desktop_size'] = desktop if isinstance(desktop, str) and desktop in CHILD_DESKTOPS else ''
+        current['game_muted'] = saved.get('game_muted') is True
+        size = saved.get('game_size')
+        current['game_size'] = size if isinstance(size, str) and size in CHILD_SIZES else ''
+        current.default['startup_isolation'] = False
+        current['startup_isolation'] = saved.get('startup_isolation') is True
+        current.default['backup_resolution'] = False
+        current.default['confirmed_startup_selection'] = ''
+        selection = saved.get('confirmed_startup_selection')
+        current['confirmed_startup_selection'] = selection if isinstance(selection, str) else ''
+        restore = saved.get('restore_game_size')
+        current['backup_resolution'] = saved.get('backup_resolution', isinstance(restore, str) and restore in WINDOW_SIZES) is True
         return current
 
     host.settings = settings
@@ -2204,6 +2446,24 @@ def install():
     from ok.child_session.host import project_dir as child_project_dir
     from src.child_session_paths import configure as configure_child_state
     configure_child_state(child_project_dir())
+    from src import child_startup_isolation
+    if not child_startup_isolation.LAB:
+        # 上次异常退出的备份即使已关闭开关也需要恢复。
+        from src import child_takeover
+        if child_takeover.journal_path().exists():
+            child_takeover.recover()
+    else:
+        from src.child_msix_lab import recover_pending
+        if child_startup_isolation.TAKEOVER:
+            from src.child_takeover import recover
+            recover()
+        else:
+            recover_pending()
+        if child_startup_isolation.MANUAL:
+            # This dedicated test process must not change shared Windows startup policy
+            # or remove the legacy shortcut when the native tab opens a session.
+            host.StartupAppsLogonGuard = lambda: None
+            host.remove_autostart = lambda project: False
 
     # MainWindow imports this factory lazily. Keep the native QWidget, signals,
     # login and status handling; never overwrite methods on the framework class.
@@ -2211,15 +2471,159 @@ def install():
     NativeTab = child_session_tab.ChildSessionTab
 
     class ProjectChildSessionTab(NativeTab):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            from src.child_startup_preview import add_preview
+            from src.child_startup_ui import add_manager
+            add_preview(self)
+            from PySide6.QtWidgets import QHBoxLayout, QWidget
+            from ok.ui.qt.kit import ComboBox, Label, Switch
+            from ok.ui.qt.kit.cards import SettingRow
+            desktop_panel = QWidget(self)
+            desktop_layout = QHBoxLayout(desktop_panel)
+            desktop_layout.setContentsMargins(0, 0, 0, 0)
+            self.desktop_size = ComboBox(list(CHILD_DESKTOPS), desktop_panel)
+            default = next((k for k, v in CHILD_DESKTOPS.items() if v == tuple(self.resolution)), '1080p')
+            self.desktop_size.setCurrentText(self.settings.get('desktop_size') or default)
+            self.resolution = CHILD_DESKTOPS[self.desktop_size.currentText()]
+            self.desktop_size.currentTextChanged.connect(self._set_desktop_size)
+            self.game_fullscreen = Switch(self.settings.get('game_fullscreen', False), desktop_panel)
+            desktop_layout.addWidget(self.desktop_size, 1)
+            desktop_layout.addSpacing(10)
+            desktop_layout.addWidget(Label('游戏全屏', 'body', desktop_panel))
+            desktop_layout.addWidget(self.game_fullscreen)
+            self.settings_group.add_row(SettingRow(
+                '子会话桌面分辨率', '下次登录生效。开启全屏后游戏无边框铺满子会话桌面。', desktop_panel,
+                control_width=280))
+            panel = QWidget(self)
+            layout = QHBoxLayout(panel)
+            layout.setContentsMargins(0, 0, 0, 0)
+            self.game_mute = Switch(self.settings.get('game_muted', False), panel)
+            self.game_mute.toggled.connect(self._set_game_mute)
+            self.game_mute.setToolTip('立即静音子会话回传的全部声音，不改变系统音量。')
+            self.game_size = ComboBox(['保持原尺寸', *CHILD_SIZES], panel)
+            self.game_size.setCurrentText(self.settings.get('game_size') or '保持原尺寸')
+            self.game_size.currentTextChanged.connect(self._set_game_size)
+            self.game_fullscreen.toggled.connect(self._set_game_fullscreen)
+            self._sync_game_size()
+            layout.addWidget(self.game_size, 1)
+            layout.addSpacing(10)
+            layout.addWidget(Label('游戏静音', 'body', panel))
+            layout.addWidget(self.game_mute)
+            self.settings_group.add_row(SettingRow(
+                '游戏启动分辨率', '窗口模式下次启动生效。720p 桌面建议开启游戏全屏。', panel,
+                control_width=280))
+            if child_startup_isolation.TAKEOVER:
+                self.backup_resolution = Switch(self.settings.get('backup_resolution', False), self)
+                self.backup_resolution.toggled.connect(self._set_backup_resolution)
+                self.settings_group.add_row(SettingRow(
+                    '备份游戏分辨率配置', '注销后恢复启动前的配置，检测到其他尺寸时保留修改。', self.backup_resolution))
+            add_manager(self)
+            # 留出子会话预览空间，保留框架对长说明的自动换行。
+            self.aspect_view.setMinimumSize(224, 126)
+            for row in self.settings_group.rows:
+                margins = row.layout().contentsMargins()
+                row.layout().setContentsMargins(margins.left(), 6, margins.right(), 6)
+
+        def _set_backup_resolution(self, enabled):
+            self.settings['backup_resolution'] = enabled
+
+        def _set_desktop_size(self, name):
+            self.settings['desktop_size'] = name
+            self.resolution = CHILD_DESKTOPS[name]
+            self._sync_game_size()
+
+        def _set_game_fullscreen(self, enabled):
+            self.settings['game_fullscreen'] = enabled
+            self._sync_game_size()
+
+        def _sync_game_size(self):
+            full = self.game_fullscreen.isChecked()
+            self.game_size.setEnabled(not full)
+            sizes = [label for label, size in CHILD_SIZES.items() if size <= self.resolution]
+            if self.settings.get('game_size') and self.settings['game_size'] not in sizes:
+                self.settings['game_size'] = ''
+            previous = self.game_size.blockSignals(True)
+            try:
+                self.game_size.clear()
+                self.game_size.addItems(['跟随桌面'] if full else ['保持原尺寸', *sizes])
+                if not full and self.settings.get('game_size') in sizes:
+                    self.game_size.setCurrentText(self.settings['game_size'])
+            finally:
+                self.game_size.blockSignals(previous)
+
+        def _set_game_size(self, size):
+            self.settings['game_size'] = size if size in CHILD_SIZES else ''
+
+        def _set_game_mute(self, muted):
+            self.settings['game_muted'] = muted
+            self._update_audio()
+
+        def _audible(self):
+            return not self.settings.get('game_muted', False) and super()._audible()
+
         def _maybe_auto_start(self):
             # Opening or refreshing the page must not log in to Windows.
             self._auto_start_checked = True
 
+        def _select_child_capture(self):
+            dm = self.device_manager
+            if not child_selected(dm):
+                dm.set_capture(CHILD_SESSION)
+            return child_selected(dm) and getattr(dm, "_ok_switch_failed", False) is not True
+
         def start_session(self, ask_password=False):
+            from src import child_startup_isolation as isolation
+            if getattr(self, '_takeover', None) or getattr(self, '_preparing', False):
+                return
+            if isolation.LAB:
+                clear_consent(self)
+                trial = getattr(self, '_msix_trial', None)
+                if trial is not None:
+                    return trial.start()
+                if not isolation.MANUAL:
+                    _switch_user_message(isolation.NOTICE)
+                    return
+                if not self._manual_button and not ask_password:
+                    return
+                if not isolation.TAKEOVER:
+                    from ok.ui.qt.kit.dialogs import confirm
+                    if not confirm(self, '启动测试子会话？',
+                                   '启动项方案仅供预览。Clash、TranslucentTB 等仍可能启动，影响主桌面。',
+                                   ok_text='继续启动'):
+                        return
+            enabled = isolation.TAKEOVER if isolation.LAB else self.settings.get('startup_isolation') is True
+            if enabled:
+                from src import child_takeover
+                if self._starting or self.view.is_connected:
+                    return
+                self._preparing = True
+                try:
+                    rows = child_takeover.selected()
+                    if rows or isolation.LAB:
+                        note = (f'登录前将临时禁用 {len(rows)} 项，注销后自动恢复。' if rows else
+                                '尚未选择启动项，本次不会禁用任何入口。')
+                        if not _confirm_child_start(self, rows, note):
+                            return
+                    if not self._select_child_capture():
+                        return
+                    if rows or isolation.LAB:
+                        self._takeover = child_takeover.begin(rows, self)
+                except Exception as exc:
+                    _switch_user_message('启动项接管失败，未登录。请检查管理启动项与备份。' + str(exc))
+                    return
+                finally:
+                    self._preparing = False
+            elif not self._select_child_capture():
+                return
             self._ok_user_connect = True
             try:
                 result = NativeTab.start_session(self, ask_password)
+                if getattr(self, '_takeover', None) and not self._starting and not self.view.is_connected:
+                    self._cancel_takeover()
             except BaseException:
+                if getattr(self, '_takeover', None):
+                    self._cancel_takeover()
                 self._ok_user_connect = False
                 self._ok_consent_generation = None
                 raise
@@ -2235,8 +2639,13 @@ def install():
                 raise
 
         def _apply_status(self, status):
+            cancelling = self._cancelling
+            if cancelling:
+                self._check_cancel()
             self.device_manager._ok_child_tab = self  # 连接或启动游戏期间拒绝切换
             result = NativeTab._apply_status(self, status)
+            if cancelling:
+                return result
             try:
                 maybe_auto_start_child_game(self, status)
             except Exception as exc:
@@ -2247,10 +2656,83 @@ def install():
         def toggle_session(self):
             if self.view.is_connected or self._starting:
                 clear_consent(self)
-            return NativeTab.toggle_session(self)
+            self._manual_button = True
+            try:
+                return NativeTab.toggle_session(self)
+            finally:
+                self._manual_button = False
+
+        _preparing = False
+        _takeover = None
+
+        _cancelling = False
+        _disconnecting = False
+
+        def stop_session(self):
+            pending = self._takeover and self._starting and not self.view.is_connected
+            NativeTab.stop_session(self)
+            if pending and self._takeover and not self._starting:
+                self._cancel_takeover()
+
+        def _cancel_takeover(self):
+            clear_consent(self)
+            self._cancelling = True
+            self._check_cancel()
+
+        def _check_cancel(self):
+            # ok-script 3.0.26 仅对已连接的视图调用 Disconnect。连接中也可能没有断开回调，
+            # 因此用原生控件状态和框架的定时刷新收尾，不能只看 _starting / is_connected。
+            control = getattr(self.view, '_rdp', None)
+            if control is None:
+                self._end_takeover()
+                return
+            try:
+                state = control.Connected
+                if state in (1, 2) and not self._disconnecting:
+                    self._disconnecting = True
+                    try:
+                        control.Disconnect()
+                    finally:
+                        self._disconnecting = False
+            except Exception:
+                # 原生调用未完成时保持接管，下一次状态刷新继续确认。
+                return
+            if state == 0:
+                self._end_takeover()
+
+        def _on_connected(self):
+            if self._cancelling:
+                # 停止请求与登录成功交错，交给框架断开并注销，禁止启动代理。
+                NativeTab.stop_session(self)
+                return
+            if self._takeover:
+                from src.child_takeover import connected
+                connected(self._takeover)
+            return NativeTab._on_connected(self)
+
+        def _on_login_complete(self):
+            if not self._cancelling:
+                return NativeTab._on_login_complete(self)
+
+        def _end_takeover(self):
+            from src.child_takeover import release
+            release(self._takeover)
+            self._takeover = None
+            self._cancelling = False
+
+        _manual_button = False
+        _msix_trial = None
 
         def _on_disconnected(self, reason):
             clear_consent(self)
+            if getattr(self, '_msix_trial', None) is not None:
+                self._msix_trial.release()
+                return
+            if getattr(self, '_takeover', None):
+                if self._cancelling:
+                    self._check_cancel()
+                else:
+                    self._end_takeover()
             return NativeTab._on_disconnected(self, reason)
 
     def clear_consent(tab):
@@ -2490,9 +2972,11 @@ def _install_switch_guards(dm):
 
 
 def activate_initial_capture(device_manager):
-    """--child-session 启动时选中 ChildSession，与用户在界面上选择相同，之后可以切换。"""
-    if device_manager.get_preferred_capture() != CHILD_SESSION:
-        device_manager.set_capture(CHILD_SESSION)
+    """普通启动始终使用宿主截图，避免沿用上次退出时的子会话。"""
+    if device_manager.get_preferred_capture() == CHILD_SESSION:
+        device_manager.set_capture("WGC")
+        return True
+    return False
 
 
 def prepare_device_manager(device_manager):

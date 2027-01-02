@@ -51,6 +51,55 @@ def _state(cards, selected, choice, click):
 
 
 class RecognitionTests(unittest.TestCase):
+    def test_faint_suit_needs_400_matching_pixels_and_a_clear_lead(self):
+        frame = np.full((110, 77, 3), 240, np.uint8)
+        green, blue = (103, 105, 88), (88, 76, 73)
+        for color, suit in ((green, 'G'), (blue, 'B')):
+            with self.subTest(suit=suit):
+                frame[30:50, 10:30] = color
+                self.assertEqual(recog._suit(frame, 0, 0), suit)
+                frame[30, 10] = 240
+                self.assertIsNone(recog._suit(frame, 0, 0))
+        frame[30:50, 10:30] = green
+        frame[50:70, 10:30] = blue
+        self.assertIsNone(recog._suit(frame, 0, 0))
+        # 淡绿占多数，但仅有的鲜艳像素指向红色。
+        frame[50:70, 10:30] = 240
+        frame[50:52, 10:30] = COLORS['R']
+        self.assertIsNone(recog._suit(frame, 0, 0))
+
+    def test_faint_suit_rejects_neutral_dark_and_warm_colors(self):
+        frame = np.empty((110, 77, 3), np.uint8)
+        for color in ((128, 128, 128), (255, 255, 255), (0, 0, 0), (60, 48, 46),
+                      (97, 99, 87), (76, 74, 90), (80, 94, 99)):
+            with self.subTest(color=color):
+                frame[:] = color
+                self.assertIsNone(recog._suit(frame, 0, 0))
+        for suit in ('R', 'Y'):
+            frame[:] = COLORS[suit]
+            self.assertEqual(recog._suit(frame, 0, 0), suit)
+
+    def test_rank_scores_reuse_only_identical_binary_input_and_templates(self):
+        import cv2
+
+        recog._binary_scores.cache_clear()
+        self.addCleanup(recog._binary_scores.cache_clear)
+        gray = np.full((57, 65), 240, np.uint8)
+        glyphs = {rank: t.copy() for rank, t in recog._templates()['r'].items()}
+        gray[5:36, 3:35] = 240 - 210 * glyphs['a']
+        with patch.object(cv2, 'matchTemplate', wraps=cv2.matchTemplate) as match:
+            first = recog._rank_scores(gray, glyphs)
+            self.assertEqual(first[0][1], 'a')
+            gray[0, 0] = 110
+            self.assertEqual(recog._rank_scores(gray, glyphs), first)
+            self.assertEqual(match.call_count, len(glyphs))
+            gray[0, 0] = 109
+            recog._rank_scores(gray, glyphs)
+            self.assertEqual(match.call_count, 2 * len(glyphs))
+            glyphs['a'], glyphs['k'] = glyphs['k'], glyphs['a']
+            self.assertEqual(recog._rank_scores(gray, glyphs)[0][1], 'k')
+            self.assertEqual(match.call_count, 3 * len(glyphs))
+
     def test_eight_nine_and_both_sizes_of_rank_templates(self):
         for cards, selected in ((CARDS[:8], ()), (CARDS, (0, 2, 4, 6, 8))):
             with self.subTest(size=len(cards)):

@@ -5,9 +5,10 @@ from unittest.mock import patch
 
 from src.daily_flow.actions import ActionGateway
 from src.daily_flow.contracts import ActionPlan, ModuleStatus
+from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules.mail import MailModule
 from src.daily_flow.modules.pc_ui import page
-from src.daily_flow.modules.reward_ui import HOME, MAIL, MENU, PC, Profile, Snapshot, Target
+from src.daily_flow.modules.reward_ui import ESC, HOME, MAIL, MENU, PC, Profile, Snapshot, Target
 from src.daily_flow.orchestrator import DailyOrchestrator
 from src.daily_flow.report import result_rows
 from src.daily_flow.window_retry import INTERRUPTIONS, blocked, hard_stop
@@ -60,6 +61,186 @@ class ReturnVisionTests(unittest.TestCase):
             for page_title in ('商城', '内幕交换', '剧情', '侦探行令等级购买', ''):
                 title.return_value = page_title
                 self.assertIsNone(self.home.full_page(self.frame, self.task))
+
+
+@unittest.skipIf(np is None, '需要图像库')
+class PendingRewardTests(Fixture):
+    """领取后始终没有回执。退页走真实读帧、页面判断、调度和输入保护。"""
+
+    def setUp(self):
+        super().setUp()
+        INTERRUPTIONS.clear()
+        self.addCleanup(INTERRUPTIONS.clear)
+
+    def play(self, module, screens, claim, title, *, obstruction='', second=False):
+        from src.daily_flow.modules import go_home, pc_ui
+        from src.daily_flow.modules.menu_rewards import SECOND
+
+        journal = ActionJournal(self.journal.path)
+        task, _ = load_task()
+        task.config = {'自动执行授权': True}
+        task.ocr = lambda **_: []
+        native = FakeDriver()
+        task.executor = FakeExecutor(native)
+        task.executor.feature_set = SimpleNamespace(check_size=lambda _: True, feature_exists=lambda _: True)
+        native.clickable = native.check
+        sent = []
+        here = title
+
+        def send(key, point, guard):
+            nonlocal here
+            guard()
+            sent.append(key)
+            if key == ESC:
+                here = HOME if here == SECOND else SECOND if second else MENU
+
+        native.send_reward_point = send
+        native.send_reward_esc = lambda guard: send(ESC, None, guard)
+        read_pc = pc_ui.read_pc
+
+        def read(*args, **kwargs):
+            if journal.skipped(module.module_id):
+                return read_pc(*args, **kwargs)
+            return Snapshot() if claim in sent else screens[len(sent)]
+
+        def hit(frame, features, spec, *args, **kwargs):
+            shown = {
+                MENU: {'menu_anchor', 'pass_entry', 'mail_entry'},
+                SECOND: {'menu_anchor', 'menu_arrow', 'achievement_entry'},
+                HOME: {'hud_h', 'hud_tab', 'hud_esc'},
+                '开幕签到': {'events_anchor', 'sign_anchor'},
+                '十四日推演': {'events_anchor', 'calendar'},
+                '其他活动': {'events_anchor', 'sign_entry'},
+            }
+            if spec.name.removeprefix('sp_auto_') in shown.get(here, ()):
+                return (240, 518)
+
+        def words(*_):
+            return [('获得道具', (960, 230))] if obstruction and obstruction == here else []
+
+        later = FakeModule('later', '下一项', 60)
+        later.mode, later.supports_menu = 'mail', True
+        with patch.object(pc_ui, 'read_pc', read), patch.object(pc_ui, 'unique_hit', hit), \
+                patch.object(pc_ui, 'hud_key', return_value=None), patch.object(pc_ui, '_estate_home', return_value=False), \
+                patch('src.daily_flow.template_match.unique_hit', return_value=None), \
+                patch.object(go_home, 'page_icons', return_value=True), patch.object(go_home, '_text', lambda *_: here), \
+                patch('src.daily_flow.ocr.read', words):
+            report = DailyOrchestrator(task, [module(Profile(execution_scope=PC)), later],
+                                       ActionGateway(task, journal), lease_manager=self.leases,
+                                       propagate_exceptions=(AssertionError, AttributeError, TypeError, ImportError)).run()
+        self.assertEqual(sent.count(claim), 1, (sent, report.modules))
+        self.assertEqual(report.unconfirmed_modules, [module.module_id])
+        self.assertIn('没看清结果', report.modules[0].note)
+        self.assertEqual(journal.for_module(module.module_id).current.target, claim)
+        self.assertTrue(journal.skipped(module.module_id))
+        self.assertEqual(report.verified_count, 0)
+        self.assertTrue(report.pending)
+        self.assertEqual(later.calls, int(not report.round_stopped))
+        return sent, later.calls
+
+    def test_unconfirmed_rewards_keep_the_record_and_run_next_item(self):
+        from src.daily_flow.modules.detective import DetectiveModule
+        from src.daily_flow.modules.menu_rewards import AchievementModule, ReputationModule
+        from src.daily_flow.modules.signin import SignInModule
+        from tests import test_detective as detective, test_menu_rewards as menu, test_signin_entry_recheck as signin
+
+        mail = page(MAIL, (Target('mail_all', (380, 980)),), ('all_ready',))
+        for module, screens, claim, title, keys in (
+                (ReputationModule, [menu.FIRST, menu.level(ready=True)], 'rep_claim', '履迹', ['rep_entry']),
+                (AchievementModule, [menu.FIRST, menu.OTHER, menu.READY], 'achievement_claim', '成就',
+                 ['menu_arrow', 'achievement_entry']),
+                (MailModule, [signin.MAIL_MENU, mail], 'mail_all', '邮件', ['mail_entry']),
+                (DetectiveModule, [detective.MENU_VIEW, detective.TASKS_READY], 'pass_tasks_claim', '侦探行令纪事',
+                 ['pass_entry']),
+                (SignInModule, [signin.MENU_V, signin.SG_READY], 'signin_claim', '开幕签到', ['events_entry']),
+                (SignInModule, [signin.MENU_V, signin.EV_READY], 'calendar_claim', '十四日推演', ['events_entry'])):
+            with self.subTest(title=title):
+                second = module is AchievementModule
+                result = self.play(module, screens, claim, title, second=second)
+                self.assertEqual(result, (keys + [claim, ESC] + ([ESC] if second else []), 1))
+
+    def test_pending_claim_never_escapes_through_overlay_or_unknown_page(self):
+        from src.daily_flow.modules.signin import SignInModule
+        from tests import test_signin_entry_recheck as signin
+
+        mail = page(MAIL, (Target('mail_all', (380, 980)),), ('all_ready',))
+        for title, cover in (('邮件', '邮件'), ('未知', ''), ('成就', '')):
+            with self.subTest(title=title):
+                result = self.play(MailModule, [signin.MAIL_MENU, mail], 'mail_all', title, obstruction=cover)
+                self.assertEqual(result, (['mail_entry', 'mail_all'], 0))
+        result = self.play(SignInModule, [signin.MENU_V, signin.SG_READY], 'signin_claim', '其他活动')
+        self.assertEqual(result, (['events_entry', 'signin_claim'], 0))
+
+    def test_overlay_on_second_menu_blocks_escape_and_handoff(self):
+        from src.daily_flow.modules.menu_rewards import AchievementModule, SECOND
+        from tests import test_menu_rewards as menu
+
+        result = self.play(AchievementModule, [menu.FIRST, menu.OTHER, menu.READY], 'achievement_claim', '成就',
+                           second=True, obstruction=SECOND)
+        self.assertEqual(result, (['menu_arrow', 'achievement_entry', 'achievement_claim', ESC], 0))
+
+    def test_dimmed_popup_blocks_both_visible_pass_page_and_daily_return(self):
+        from src.daily_flow.modules import go_home, pc_ui
+        from src.daily_flow.modules.reward_types import OVERLAY, TASKS
+        from tests.test_pass_popup import Game
+        from tests.test_roam_pending import picture
+
+        popup, behind = Game(), Game()
+        popup.page, popup.shown, popup.buttons = OVERLAY, .8, []
+        behind.page = TASKS
+        frame = picture(popup)
+        task = SimpleNamespace(ocr=popup.words, executor=SimpleNamespace(feature_set=None))
+        with patch.object(pc_ui, 'unique_hit', behind.hit), patch.object(pc_ui, 'hud_key', return_value=None), \
+                patch.object(go_home, 'page_icons', return_value=True), \
+                patch.object(go_home, '_text', return_value='侦探行令纪事'):
+            with self.subTest('行令内'):
+                self.assertFalse(pc_ui.read_pc(frame, task, None, 'detective').targets)
+            with self.subTest('日常退页'):
+                self.assertIsNone(go_home.full_page(frame, task))
+
+    def test_pending_detective_popup_never_sends_escape(self):
+        for shown, title, buttons in ((1., True, True), (.8, True, True), (1., True, False),
+                                      (.8, True, False), (.8, False, True)):
+            with self.subTest(shown=shown, title=title, buttons=buttons):
+                self.check_detective_popup(shown, title, buttons)
+
+    def check_detective_popup(self, shown, title, buttons):
+        from src.daily_flow.modules import go_home, pc_ui
+        from src.daily_flow.modules.detective import DetectiveModule
+        from src.daily_flow.modules.reward_types import OVERLAY
+        from tests.test_pass_popup import Game, Native
+        from tests.test_roam_pending import Executor
+
+        game = Game()
+        game.page = OVERLAY
+        game.shown = shown
+        if not title:
+            game.title = []
+        if not buttons:
+            game.buttons = []
+        game.native = Native(game)
+        game.native.clickable = game.native.check
+        task, _ = load_task()
+        task.config = {'自动执行授权': True}
+        task.executor, task.ocr = Executor(game), game.words
+        journal = ActionJournal()
+        gateway = ActionGateway(task, journal)
+        claim = journal.for_module('detective')
+        claim.begin(ActionPlan('detective', 'claim', 'pass_tasks', 'pass_tasks_claim', '领取'))
+        with self.leases.acquire() as lease, patch.object(pc_ui, 'unique_hit', game.hit), \
+                patch.object(pc_ui, 'hud_key', return_value=None), patch.object(go_home, 'page_icons', return_value=True), \
+                patch.object(go_home, '_text', return_value='侦探行令纪事'):
+            frame = task.executor.next_frame()
+            view = pc_ui.read_pc(frame, task, None, 'detective')
+            if shown == 1. and buttons:
+                self.assertEqual(view.page, OVERLAY)
+            else:
+                self.assertFalse(view.targets)
+            result = task.recover_daily(MailModule(), lease, gateway, exit_page=DetectiveModule.pending_exit_page,
+                                        pending=claim.current)
+        self.assertEqual(game.sent, [])
+        self.assertIsNone(result)
+        self.assertTrue(claim.has_pending())
 
 
 @unittest.skipIf(np is None, '需要图像库')
@@ -306,7 +487,10 @@ class DailyReturnTests(Fixture):
         executor.next_frame.side_effect = capture
         self.native.click_client = click
         first = FakeModule(title='每日送礼')
-        read_words = lambda f, t, *box: [words.get(self.here, {}).get(box, '')]
+
+        def read_words(f, t, *box):
+            return [words.get(self.here, {}).get(box, '')]
+
         with patch.object(hotel_entry, '_read', read_words), \
                 patch.object(ocr, 'read_region_words', read_words), \
                 patch.object(go_home, '_ocr_boxes', buttons), patch.object(go_home, 'LOADING', 1):
@@ -321,22 +505,6 @@ class DailyReturnTests(Fixture):
                 calls = self.hotel_start([start]*6 + ['大厅']*3 + ['世界']*2)
                 self.assertEqual(self.sent, [(start, 'home_back', (1845, 61), 4), ('大厅', 'home_back', (1845, 61), 9)])
                 self.assertEqual((self.here, self.task.executor.next_frame.call_count, calls), ('世界', 11, 1))
-
-    def test_old_record_of_another_item_does_not_keep_the_hotel_page(self):
-        plans = {'estate': ('income', '城市地产', '当前可领取', '核对'), 'mail': ('mail-2', MAIL, 'mail_all', '领取'),
-                 'hotel': ('hotel_reward', 'result', '双倍领取', '核对精力'),
-                 'hotel_perks': ('activate', '会员特权', '激活', '点亮'),
-                 'training': ('training_reward', 'single', 'training_confirm', '到账')}
-        for old, plan in plans.items():
-            left = old in ('estate', 'mail')
-            with self.subTest(old=old):
-                journal = self.journal.for_module(old)
-                token = journal.begin(ActionPlan(old, *plan))
-                calls = self.hotel_start(['登记']*6 + ['大厅']*3 + ['世界']*2)
-                self.assertEqual([page for page, *_ in self.sent], ['登记', '大厅'] if left else [])
-                self.assertEqual(calls, 1)
-                self.assertTrue(journal.has_pending())  # 退页不算核对，记录原样留着
-                journal.confirm(token, '测试')
 
     def test_start_leaves_lobby_and_waits_for_change(self):
         self.assertEqual(self.hotel_start(['大厅']*4 + ['世界']*2), 1)
@@ -398,6 +566,21 @@ class DailyReturnTests(Fixture):
                 self.assertEqual(INTERRUPTIONS.hard_stop, reason)
                 self.assertEqual((self.sent, self.later.calls), (['Esc'], 0))
 
+    def test_focus_loss_after_sent_escape_never_repeats_or_hands_over(self):
+        self.start_on('履迹')
+        executor = self.task.executor
+
+        def capture():
+            if self.sent:
+                raise blocked('窗口失焦')
+            return executor._frame()
+
+        executor.next_frame.side_effect = capture
+        report = self.daily(self.later)
+        self.assertTrue(report.round_stopped)
+        self.assertEqual(self.sent, ['Esc'])
+        self.assertEqual(self.later.calls, 0)
+
     def test_start_never_clicks_settlement_unknown_or_changed_page(self):
         for screen in ('结算', '未知', '续订无箭头'):
             with self.subTest(screen=screen):
@@ -417,15 +600,6 @@ class DailyReturnTests(Fixture):
         with patch.object(self.task, '_return_daily', side_effect=RuntimeError('没有退回大世界')):
             self.daily(self.later)
         self.assertEqual(self.later.calls, 2)
-
-    def test_start_from_previous_page_and_keep_old_turn_until_checked(self):
-        self.start_on('履迹')
-        journal = self.journal.for_module('reputation')
-        journal.begin(ActionPlan('reputation', 'reputation-2', MENU, 'rep_entry', '等待界面回执'))
-        old = journal.path.read_bytes()
-        self.daily(self.later)
-        self.assertEqual((self.sent, self.later.calls), (['Esc'], 1))
-        self.assertEqual(journal.path.read_bytes(), old)
 
     def test_next_item_needs_world_and_menu_escape_is_not_repeated(self):
         self.later.supports_menu = False
@@ -488,27 +662,6 @@ class DailyReturnTests(Fixture):
             self.here = '城中动向'
             self.assertIsNone(self.task.daily_start_page(frame))
             self.assertEqual(reads, ['城中动向'])
-
-    def test_start_leaves_pages_that_can_be_opened_again(self):
-        from src.daily_flow.modules import hotel_free
-        from src.daily_flow.modules.estate import EstateModule
-        plans = {'estate': ('income', '城市地产', '当前可领取', '核对'),
-                 'detective': ('detective-1', 'pass_tasks', 'pass_tasks_claim', '领取')}
-        estate = lambda *_: self.here if self.here in ('城市地产', '城中动向') else ''
-        with patch.object(EstateModule, 'pending_exit_page', estate), patch.object(hotel_free, '_text', estate):
-            for old, plan in plans.items():
-                journal = self.journal.for_module(old)
-                token = journal.begin(ActionPlan(old, *plan))
-                original = journal.path.read_bytes()
-                for screen in ('城市地产', '城中动向', '侦探行令', '邮件'):  # 自己的页面也能退：退回去以后随时能再打开核对
-                    with self.subTest(old=old, screen=screen):
-                        self.sent, self.later.calls = [], 0
-                        self.start_on(screen)
-                        self.daily(self.later)
-                        self.assertEqual((self.sent, self.later.calls), (['Esc'], 1))
-                        self.assertEqual(journal.path.read_bytes(), original)
-                self.assertTrue(journal.has_pending())
-                journal.confirm(token, '测试')
 
     def test_start_does_not_exit_over_an_unclear_claim(self):
         self.start_on('邮件')
@@ -686,6 +839,58 @@ class DailyReturnTests(Fixture):
             self.assertEqual(self.task.recover_daily(None, lease, self.gateway, exit_page=True, pending=None), 'home')
         self.assertEqual(self.sent, ['Esc'])
 
+    def test_pending_escape_delayed_by_1_1_seconds_does_not_reopen_menu(self):
+        self.native.clickable = self.native.check
+        due = []
+
+        def press(guard):
+            guard()
+            self.sent.append('Esc')
+            due.append(self.now + 1.1)
+
+        def sleep(seconds):
+            self.now += seconds
+            while due and due[0] <= self.now:
+                due.pop(0)
+                self.here = '世界' if self.here == '菜单' else '菜单'
+
+        self.task.sleep = sleep
+        self.native.send_reward_esc = press
+        with self.leases.acquire() as lease:
+            result = self.task.recover_daily(None, lease, self.gateway, exit_page=self.mail.pending_exit_page)
+        self.assertEqual((result, self.here, self.sent, due), ('home', '世界', ['Esc'], []))
+
+    def test_pending_retry_waits_for_late_menu_before_handoff(self):
+        from src.daily_flow.modules.pc_ui import PENDING_EXIT
+
+        self.native.clickable = self.native.check
+        self.here = '邮件'
+        self.views['邮件'] = Snapshot(PENDING_EXIT, payload=('邮件',))
+        self.pages_after_esc([], ['世界']*31 + ['菜单'])
+        with self.leases.acquire() as lease:
+            result = self.task.recover_daily(self.mail, lease, self.gateway, exit_page=self.mail.pending_exit_page)
+        self.assertEqual((result, self.here, self.sent), ('menu', '菜单', ['Esc', 'Esc']))
+        self.assertGreaterEqual(self.task.executor.next_frame.call_count - self.esc_at[-1], 35)
+
+    def test_pending_retry_accepts_menu_jitter_but_not_state_or_page_changes(self):
+        from src.daily_flow.modules.pc_ui import PENDING_EXIT
+
+        self.native.clickable = self.native.check
+        self.views['邮件'] = Snapshot(PENDING_EXIT, payload=('邮件',))
+        self.views['微移'] = page(MENU, (Target('mail_entry', (1416, 325)),))
+        self.views['偏移'] = page(MENU, (Target('mail_entry', (1417, 326)),))
+        self.views['变化'] = page(MENU, self.views['菜单'].targets[1:], ('changed',))
+        for alternate in ('微移', '偏移', '变化', '世界'):
+            with self.subTest(alternate=alternate):
+                self.sent.clear()
+                self.here = '邮件'
+                self.pages_after_esc([], ['菜单', alternate] * 25)
+                with self.leases.acquire() as lease:
+                    result = self.task.recover_daily(self.mail, lease, self.gateway, exit_page=self.mail.pending_exit_page)
+                self.assertEqual(self.sent, ['Esc', 'Esc'])
+                reads = self.task.executor.next_frame.call_count - self.esc_at[-1]
+                self.assertEqual((result, reads), ('menu', 33) if alternate == '微移' else (None, 48))
+
     def test_start_daily_skips_modal_dialog(self):
         self.start_on('邮件')
         with patch('src.daily_flow.mode_prompt.dialog_buttons', return_value=True), \
@@ -716,3 +921,125 @@ class DailyReturnTests(Fixture):
                 patch('src.daily_flow.extras.task_of', side_effect=lambda _d, k: bad_extra if k == '希尔伯特旅馆' else bad_hunt):
             lines = list(preview(self.task, {}, shared, est))
         self.assertEqual(len(lines), 2)
+
+    def test_second_page_single_frame_miss_rechecks_and_continues(self):
+        # 已按过一次 Esc（履迹 -> 邮件），退邮件前单帧漏认，原地重读两帧恢复后继续退回，不升级 hard_stop。
+        self.start_on('履迹')
+        self.pages_after_esc(['邮件', '邮件', '未知', '邮件', '邮件'], ['菜单', '菜单'])
+        report = self.daily(self.later)
+        self.assertFalse(report.round_stopped)
+        self.assertIsNone(INTERRUPTIONS.hard_stop)
+        self.assertEqual((self.sent, self.later.calls), (['Esc', 'Esc'], 1))
+
+    def test_world_only_menu_single_frame_miss_recovers_and_accepts_home(self):
+        from src.daily_flow.modules.go_home import DailyHome
+
+        # 1) 已发过一次 Esc 退到菜单后，world_only 按 Esc 前单帧漏认，两帧恢复菜单后正常退回大世界。
+        self.start_on('履迹')
+        self.pages_after_esc(['菜单', '菜单', '未知', '菜单', '菜单'], ['世界', '世界'])
+        with self.leases.acquire() as lease:
+            home = DailyHome(self.task, self.native, lease, self.journal, lambda: None)
+            self.assertEqual(home.run(world_only=True), HOME)
+        self.assertIsNone(INTERRUPTIONS.hard_stop)
+        self.assertEqual(self.sent, ['Esc', 'Esc'])
+
+        # 2) world_only 按 Esc 前画面已自行切到大世界，顺势接受，不重复按 Esc。
+        self.sent.clear()
+        self.start_on('履迹')
+        self.pages_after_esc(['菜单', '菜单', '世界', '世界', '世界'], ['菜单', '菜单'])
+        with self.leases.acquire() as lease:
+            home = DailyHome(self.task, self.native, lease, self.journal, lambda: None)
+            self.assertEqual(home.run(world_only=True), HOME)
+        self.assertIsNone(INTERRUPTIONS.hard_stop)
+        self.assertEqual(self.sent, ['Esc'])
+
+    def test_retry_after_miss_keeps_settled_wait_and_sent_state(self):
+        # 补按过 Esc（retried=True）后在下一页复核遇到单帧漏认，原地重读到菜单时仍须做补按后的稳定等待。
+        self.start_on('履迹')
+        self.later.supports_menu = True
+        self.pages_after_esc(['履迹', '履迹', '履迹'], ['邮件', '邮件', '未知', '菜单', '菜单'] + ['菜单']*40)
+        report = self.daily(self.later)
+        self.assertFalse(report.round_stopped)
+        self.assertEqual((self.sent, self.later.calls), (['Esc', 'Esc'], 1))
+        self.assertGreaterEqual(self.task.executor.next_frame.call_count - self.esc_at[-1], 36)
+
+    def test_loading_during_presend_recheck_never_repeats_escape_on_the_old_page(self):
+        from src.daily_flow.modules import go_home
+
+        for gap in (['加载'], ['未知', '加载']):
+            with self.subTest(gap=gap):
+                self.sent.clear()
+                self.start_on('履迹')
+                self.pages_after_esc(['履迹', '履迹', *gap, '履迹', '履迹', '世界', '世界'], ['世界']*40)
+                with self.leases.acquire() as lease, patch.object(
+                        go_home, 'loading_percent', lambda *_: '40%' if self.here == '加载' else None):
+                    home = go_home.DailyHome(self.task, self.native, lease, self.journal, lambda: None)
+                    self.assertEqual(home.run(), HOME)
+                self.assertEqual(self.sent, ['Esc'])
+                self.assertFalse(home.retried)
+
+    def test_slow_last_recheck_cannot_authorize_another_escape(self):
+        from src.daily_flow.modules.go_home import DailyHome
+
+        self.start_on('履迹')
+        self.pages_after_esc(['邮件', '邮件', '未知', '邮件', '邮件'], ['世界']*40)
+        with self.leases.acquire() as lease:
+            home = DailyHome(self.task, self.native, lease, self.journal, lambda: None)
+            capture = home.frame
+
+            def slow():
+                frame = capture()
+                if len(self.sent) == 1 and self.task.executor.next_frame.call_count == 8:
+                    self.now += 2.5
+                return frame
+
+            with patch.object(home, 'frame', slow), self.assertRaisesRegex(RuntimeError, '没有退回大世界'):
+                home.run()
+        self.assertEqual(self.sent, ['Esc'])
+
+    def test_persistent_miss_or_obstruction_after_sent_stops_at_recheck_deadline(self):
+        from src.daily_flow.modules import go_home
+        from src.daily_flow.modules.go_home import DailyHome
+
+        # 1) 已发过一次 Esc 后持续漏认，限时重读到时限才升级 hard_stop，不再多按 Esc。
+        self.start_on('履迹')
+        self.now = 0.0
+        self.pages_after_esc(['邮件', '邮件', '未知'])
+        with self.leases.acquire() as lease:
+            home = DailyHome(self.task, self.native, lease, self.journal, lambda: None)
+            with self.assertRaisesRegex(RuntimeError, '没有退回大世界'):
+                home.run()
+        self.assertEqual(self.sent, ['Esc'])
+        self.assertEqual(INTERRUPTIONS.hard_stop, '没有退回大世界')
+        self.assertGreaterEqual(self.now, 4.0)  # 1.5s 过场 + 2.5s 复核时限
+        self.assertLess(self.now, 6.0)
+
+        # 2) 来回刷新（邮件/未知交替）共用同一截止时间，不无限延期，也不多按 Esc。
+        INTERRUPTIONS.clear()
+        self.sent.clear()
+        self.now = 0.0
+        self.start_on('履迹')
+        self.pages_after_esc(['邮件', '邮件', '未知'] + ['邮件', '未知'] * 30)
+        with self.leases.acquire() as lease:
+            home = DailyHome(self.task, self.native, lease, self.journal, lambda: None)
+            with self.assertRaisesRegex(RuntimeError, '没有退回大世界'):
+                home.run()
+        self.assertEqual(self.sent, ['Esc'])
+        self.assertEqual(INTERRUPTIONS.hard_stop, '没有退回大世界')
+        self.assertGreaterEqual(self.now, 4.0)
+        self.assertLess(self.now, 6.0)
+
+        # 3) world_only 菜单上持续存在遮挡弹窗时，重读到时限仍不发送 Esc。
+        INTERRUPTIONS.clear()
+        self.sent.clear()
+        self.now = 0.0
+        self.start_on('履迹')
+        self.pages_after_esc(['菜单', '菜单'])
+        with self.leases.acquire() as lease, patch.object(go_home, 'obstructed', return_value=True):
+            home = DailyHome(self.task, self.native, lease, self.journal, lambda: None)
+            with self.assertRaisesRegex(RuntimeError, '没有退回大世界'):
+                home.run(world_only=True)
+        self.assertEqual(self.sent, ['Esc'])
+        self.assertEqual(INTERRUPTIONS.hard_stop, '没有退回大世界')
+        self.assertGreaterEqual(self.now, 4.0)
+        self.assertLess(self.now, 6.0)

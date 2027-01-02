@@ -2,6 +2,7 @@
 from collections.abc import Mapping
 from src.daily_flow.loading import Loading, loading_percent
 from src.daily_flow.reconnect import monotonic, recoveries
+from src.daily_flow.window_retry import WindowTemporarilyBlocked
 
 from src.daily_flow.activity_catalog import ACTIVITIES
 from src.daily_flow.modules.pc_ui import HOME, MENU, activity_hud
@@ -77,7 +78,7 @@ def _click_point(key, target, sync):
     return target
 
 
-def navigate(mode, first, task, native, journal, guard, read_frame, matcher):
+def navigate(mode, first, task, native, journal, guard, read_frame, matcher, *, pause_window=None):
     if not first or first[0] == 'ready':
         return
     activity = ACTIVITIES[mode]
@@ -109,123 +110,140 @@ def navigate(mode, first, task, native, journal, guard, read_frame, matcher):
     loader = Loading(task, monotonic)
     start = monotonic()
     while True:
-        # 入场动画还未结束时标签和图案也可能命中。先等动画，再用新帧复核。
-        if sync_coffee and last == mode and pending is not None and frames == 0:
-            # 首击后先等卡片按压动画结束，再开始连续复核。
-            task.sleep(.70)
-            guard()
-        elif sync_coffee and previous and previous[0] in ('city', 'hub', 'travel'):
-            task.sleep(.5)
-            guard()
-        elif previous and previous[0] == mode:
-            task.sleep(.70)
-            guard()
-        elif loader.since is None:
-            task.sleep(.07)
-        before = recoveries()
-        frame = read_frame()
-        if before != recoveries():
-            previous = pending = None
-        if loader.wait(loading_percent(frame, task)):
-            previous = pending = None
-            continue
-        if sample is not None:
-            frames += 1
-            changed = changed or (frame[::32, ::32] != sample).any()
-        # 补点资格取消后仍识别原卡片供诊断。following 只允许前往快速移动。
-        local_only = (last == mode and not sync_coffee) or last in ('travel', 'approach', 'align', 'interact')
-        current = observe(mode, frame, task, matcher(frame), local_only=local_only and pending is None)
-        if loader.now()-start >= (35 if last == 'travel' else 14):
-            name = LABELS[last] if last else '活动入口'
-            if sample is not None:
-                page = LABELS.get(current[0], current[0]) if current else '未识别'
-                task.info_set('后台导航复核', f'{name}后读取 {frames} 帧，采样像素{"有" if changed else "无"}变化，最后识别：{page}')
-            if window_pos and mode == 'coffee' and last in ('approach', 'align'):
-                save = getattr(task, 'screenshot', None)
-                if callable(save) and frame is not None:
-                    save(name='咖啡柜台未确认', frame=frame)
-                task.info_set('咖啡柜台复核', f'前进 {moved} 次，横移 {align.count} 次，未确认交互提示')
-            return f'{name}后未确认下一步，已停止导航'
-        # 只有免费入口在每张新帧上始终保持原位才允许再点一次。一次未识别也取消资格。
-        if pending is not None:
-            if not _same_entry(current, pending):
-                if last == mode and (not current or current[0] != 'travel'):
-                    reason = f'{current[0]} {current[1]}' if current else '未识别'
-                    task.info_set('后台导航取消补点', f'{LABELS[last]} {pending[1]} · 第 {frames} 帧：{reason}')
-                pending = None
-            elif frames >= 3 and monotonic() - start >= 2:
-                key, (x, y) = current
-                original = pending
-                pending = None
-                point = _click_point(key, (x, y), sync_coffee)
-                l, t, r, b = {**AREAS, mode: CARD_ART[mode], **route.AREAS}[key]
-                if not (l <= point[0] < r and t <= point[1] < b):
-                    return '活动导航补点位置异常'
-
-                def still_here():
-                    guard()
-                    journal.assert_clear()
-                    if native.point is not None:
-                        fresh = read_frame()
-                        if before != recoveries() or not _same_entry(
-                                observe(mode, fresh, task, matcher(fresh)), original):
-                            raise RuntimeError(f'{LABELS[key]}入口已变化，取消补点')
-                        guard()
-
-                native.click_client('activity_'+key, point, still_here)
-                method = 'WindowPos' if window_pos else '同步光标'
-                task.info_set('后台导航补点', f'{LABELS[key]} · 连续 {frames} 帧未切页 · {method}一次')
+        try:
+            # 入场动画还未结束时标签和图案也可能命中。先等动画，再用新帧复核。
+            if sync_coffee and last == mode and pending is not None and frames == 0:
+                # 首击后先等卡片按压动画结束，再开始连续复核。
+                task.sleep(.70)
+                guard()
+            elif sync_coffee and previous and previous[0] in ('city', 'hub', 'travel'):
+                task.sleep(.5)
+                guard()
+            elif previous and previous[0] == mode:
+                task.sleep(.70)
+                guard()
+            elif loader.since is None:
+                task.sleep(.07)
+            before = recoveries()
+            frame = read_frame()
+            if before != recoveries():
+                previous = pending = None
+            if loader.wait(loading_percent(frame, task)):
+                previous = pending = None
                 continue
-        if not current or (last and current[0] not in following[last]):
-            previous = None
-            continue
-        key, target = current
-        if key == 'ready':
-            return
-        # 动画时位置可能微移。只在连续两帧一致后派发一次，移动每段都需新证据。
-        # 咖啡纠偏容许同一柜台 1–几像素的识别抖动；判断进展用最新一帧的位置。
-        if not (current == previous or align and route.steady(previous, current)):
-            previous = current
-            continue
-        problem = align and align.check(key, target, monotonic())
-        if problem:
-            return problem
-        journal.assert_clear()
-        guard()
-        if key == 'menu' and target == 'esc':
-            native.send_reward_esc(guard)
-        elif key == 'approach' and target == 'w':
-            if moved >= activity.forward_limit:
-                return '未找到活动交互提示，已停止前进'
-            native.activity_keys(('w',), .12, lambda: guard(holding=True))
-            moved += 1
-        elif key == 'align' and align and target[0] in ('a', 'd'):
-            # 驱动只接受 0.12 秒单键 A/D。
-            native.activity_keys((target[0],), .12, lambda: guard(holding=True))
-            align.moved(target, monotonic())
-        elif key == 'interact' and target == 'f':
-            native.activity_keys(('f',), .06, lambda: guard(holding=True))
-        else:
-            l, t, r, b = {**AREAS, mode: CARD_ART[mode], **route.AREAS}[key]
-            target = _click_point(key, target, sync)
-            if not (l <= target[0] < r and t <= target[1] < b):
-                return '活动导航按钮位置异常'
-            if sync and key in ('city', 'hub', mode, 'travel'):
-                def still_entry():
-                    guard()
-                    if native.point is not None:
-                        fresh = read_frame()
-                        if not _same_entry(observe(mode, fresh, task, matcher(fresh)), current):
-                            raise RuntimeError(f'{LABELS[key]}入口已变化，未点击')
+            if sample is not None:
+                frames += 1
+                changed = changed or (frame[::32, ::32] != sample).any()
+            # 补点资格取消后仍识别原卡片供诊断。following 只允许前往快速移动。
+            local_only = (last == mode and not sync_coffee) or last in ('travel', 'approach', 'align', 'interact')
+            current = observe(mode, frame, task, matcher(frame), local_only=local_only and pending is None)
+            if loader.now()-start >= (35 if last == 'travel' else 14):
+                name = LABELS[last] if last else '活动入口'
+                if sample is not None:
+                    page = LABELS.get(current[0], current[0]) if current else '未识别'
+                    task.info_set('后台导航复核', f'{name}后读取 {frames} 帧，采样像素{"有" if changed else "无"}变化，最后识别：{page}')
+                if window_pos and mode == 'coffee' and last in ('approach', 'align'):
+                    save = getattr(task, 'screenshot', None)
+                    if callable(save) and frame is not None:
+                        save(name='咖啡柜台未确认', frame=frame)
+                    task.info_set('咖啡柜台复核', f'前进 {moved} 次，横移 {align.count} 次，未确认交互提示')
+                return f'{name}后未确认下一步，已停止导航'
+            # 只有免费入口在每张新帧上始终保持原位才允许再点一次。一次未识别也取消资格。
+            if pending is not None:
+                if not _same_entry(current, pending):
+                    if last == mode and (not current or current[0] != 'travel'):
+                        reason = f'{current[0]} {current[1]}' if current else '未识别'
+                        task.info_set('后台导航取消补点', f'{LABELS[last]} {pending[1]} · 第 {frames} 帧：{reason}')
+                    pending = None
+                elif frames >= 3 and monotonic() - start >= 2:
+                    key, (x, y) = current
+                    original = pending
+                    pending = None
+                    point = _click_point(key, (x, y), sync_coffee)
+                    left, top, right, bottom = {**AREAS, mode: CARD_ART[mode], **route.AREAS}[key]
+                    if not (left <= point[0] < right and top <= point[1] < bottom):
+                        return '活动导航补点位置异常'
+
+                    def still_here():
                         guard()
-                native.click_client('activity_'+key, target, still_entry)
+                        journal.assert_clear()
+                        if native.point is not None:
+                            fresh = read_frame()
+                            if before != recoveries() or not _same_entry(
+                                    observe(mode, fresh, task, matcher(fresh)), original):
+                                raise RuntimeError(f'{LABELS[key]}入口已变化，取消补点')
+                            guard()
+
+                    native.click_client('activity_'+key, point, still_here)
+                    method = 'WindowPos' if window_pos else '同步光标'
+                    task.info_set('后台导航补点', f'{LABELS[key]} · 连续 {frames} 帧未切页 · {method}一次')
+                    continue
+            if not current or (last and current[0] not in following[last]):
+                previous = None
+                continue
+            key, target = current
+            if key == 'ready':
+                return
+            # 动画时位置可能微移。只在连续两帧一致后派发一次，移动每段都需新证据。
+            # 咖啡纠偏容许同一柜台 1–几像素的识别抖动；判断进展用最新一帧的位置。
+            if not (current == previous or align and route.steady(previous, current)):
+                previous = current
+                continue
+            problem = align and align.check(key, target, monotonic())
+            if problem:
+                return problem
+            journal.assert_clear()
+            guard()
+            if key == 'menu' and target == 'esc':
+                native.send_reward_esc(guard)
+            elif key == 'approach' and target == 'w':
+                if moved >= activity.forward_limit:
+                    return '未找到活动交互提示，已停止前进'
+                native.activity_keys(('w',), .12, lambda: guard(holding=True))
+                moved += 1
+            elif key == 'align' and align and target[0] in ('a', 'd'):
+                # 驱动只接受 0.12 秒单键 A/D。
+                native.activity_keys((target[0],), .12, lambda: guard(holding=True))
+                align.moved(target, monotonic())
+            elif key == 'interact' and target == 'f':
+                native.activity_keys(('f',), .06, lambda: guard(holding=True))
             else:
-                native.click_client('activity_'+key, target, guard)
-            if sync_coffee and key in ('city', 'hub', mode, 'travel'):
-                pending = current
-        if getattr(native, 'is_background', False) is True:
-            sample, changed, frames = frame[::32, ::32].copy(), False, 0
-        if last != key:
-            task.info_set('活动导航', LABELS[key])
-        last, previous, start = key, None, monotonic()
-        loader.reset()
+                left, top, right, bottom = {**AREAS, mode: CARD_ART[mode], **route.AREAS}[key]
+                target = _click_point(key, target, sync)
+                if not (left <= target[0] < right and top <= target[1] < bottom):
+                    return '活动导航按钮位置异常'
+                if sync and key in ('city', 'hub', mode, 'travel'):
+                    def still_entry():
+                        guard()
+                        if native.point is not None:
+                            fresh = read_frame()
+                            if not _same_entry(observe(mode, fresh, task, matcher(fresh)), current):
+                                raise RuntimeError(f'{LABELS[key]}入口已变化，未点击')
+                            guard()
+                    native.click_client('activity_'+key, target, still_entry)
+                else:
+                    native.click_client('activity_'+key, target, guard)
+                if sync_coffee and key in ('city', 'hub', mode, 'travel'):
+                    pending = current
+            if getattr(native, 'is_background', False) is True:
+                sample, changed, frames = frame[::32, ::32].copy(), False, 0
+            if last != key:
+                task.info_set('活动导航', LABELS[key])
+            last, previous, start = key, None, monotonic()
+            loader.reset()
+        except WindowTemporarilyBlocked as error:
+            if pause_window is None or getattr(error, 'probe', None) is None:
+                raise
+            # 原地保留上次已发出的入口及行走次数。已按 F 后只能等进入，不能回退再按。
+            pressed = getattr(error, 'pressed_keys', ())
+            if pressed == ('f',):
+                last = 'interact'
+            elif pressed == ('w',):
+                moved += 1
+            elif pressed:
+                raise
+            since = monotonic()
+            if stop := pause_window(error):
+                return stop
+            start += monotonic() - since
+            previous = pending = sample = None

@@ -1,0 +1,353 @@
+{
+  "manifest_version": 1,
+  "resource_id": "builtin:silverpalace_ground_20261218_222436",
+  "name": "随包大世界灰度底图",
+  "source": "维护者从《白银之城》地图转换的灰度分块",
+  "license": "限本版灰度底图随 ok-sp 分发，素材版权归游戏方",
+  "redistributable": true,
+  "coord_version": "20261218_222436",
+  "coord_system": "map_px",
+  "map_id": "main",
+  "floor": "ground",
+  "grid": {
+    "tile_size": [
+      1024,
+      1024
+    ],
+    "grid_rows": 8,
+    "grid_cols": 10,
+    "center_world": [
+      95852.190247,
+      75424.949745
+    ],
+    "units_per_px": 39.0625
+  },
+  "tiles": [
+    {
+      "row": 2,
+      "col": 3,
+      "tile_id": 1001,
+      "file": "tiles/tile_1001.png",
+      "sha256": "056c12219b1be3b4c9df9cf87c1f219b70b88c6d0a7c774164b30a1a0418a31b",
+      "width": 1024,
+      "height": 1024
+    },
+    {
+      "row": 2,
+      "col": 4,
+      "tile_id": 1002,
+      "file": "tiles/tile_1002.png",
+      "sha256": "2750f52b15071687a36a30dfbd27711a640f7afb8a92d6bbb5a3f157afd3a2a5",
+      "width": 1024,
+      "height": 1024
+    },
+    {
+      "row": 2,
+      "col": 5,
+      "tile_id": 1003,
+      "file": "tiles/tile_1003.png",
+      "sha256": "511c51232b6da104b1f462ffe33d2300f5d3fa9705d70e0e110a4233f4544a50",
+      "width": 1024,
+      "height": 1024
+    },
+    {
+      "row": 2,
+      "col": 6,
+      "tile_id": 1004,
+      "file": "tiles/tile_1004.png",
+      "sha256": "b0d761b656f592bdba992c76778a711176b1b464b092ba18ace8db21e4223f7b",
+      "width": 1024,
+      "height": 1024
+    },
+    {
+      "row": 2,
+      "col": 7,
+      "tile_id": 1005,
+      "file": "tiles/tile_1005.png",
+      "sha256": "89837550b62259ce38472efb17a857b56f854b5387cd63fce47600aade53b4e4",
+      "width": 1024,
+      "height": 1024
+    },
+    {
+      "row": 3,
+      "col": 3,
+      "tile_id": 1021,
+      "file": "tiles/tile_1021.png",
+      "sha256": "5f923f5ae2aba892409b072da45e4481a3aeed569e9d17d5ad9fa00ef0c9b1a8",
+      "width": 1024,
+      "height": 1024
+    },
+    {
+      "row": 3,
+      "col": 4,
+      "tile_id": 1022,
+      "file": "tiles/tile_1022.png",
+      "sha256": "74ca6e31045932f1c65315d6a8fcfd3d6e69228107e1e38e312c230405c932d5",
+      "width": 1024,
+      "height": 1024
+    },
+    {
+      "row": 3,
+      "col": 5,
+      "tile_id": 1023,
+      "file": "tiles/tile_1023.png",
+      "sha256": "262e884f06c7d67014e7dc04e4867a2c6c6783c4816f3559f6fd1dfa8749fec4",
+      "width": 1024,
+      "height": 1024
+    },
+    {
+      "row": 3,
+      "col": 6,
+      "tile_id": 1024,
+      "file": "tiles/tile_1024.png",
+      "sha256": "b5ce1bb86734a78570040fd3c28f768983a08fa414ea6ddf1a83416b5870fae1",
+      "width": 1024,
+      "height": 1024
+    },
+    {
+      "row": 3,
+      "col": 7,
+      "tile_id": 1025,
+      "file": "tiles/tile_1025.png",
+      "sha256": "86795a78884cc711934d30015742306487831902cd3137aad9b9b1d6b4165c97",
+      "width": 1024,
+      "height": 1024
+    },
+    {
+      "row": 4,
+      "col": 3,
+      "tile_id": 1041,
+      "file": "tiles/tile_1041.png",
+      "sha256": "447acc4a8e3bcf479e47a89cc3245ad0d9fe449da7203d908d0d845b5567d53d",
+      "width": 1024,
+      "height": 1024
+    },
+    {
+      "row": 4,
+      "col": 4,
+      "tile_id": 1042,
+      "file": "tiles/tile_1042.png",
+      "sha256": "fac18226a146d41727f45546478bb650b5dbbc29acd5ce38918427e2166b0af6",
+      "width": 1024,
+      "height": 1024
+    },
+    {
+      "row": 4,
+      "col": 5,
+      "tile_id": 1043,
+      "file": "tiles/tile_1043.png",
+      "sha256": "fc1fb481d4b508f05db63c6acbe6b0a8b514710e6c3d7a82247570eaf0d41cc8",
+      "width": 1024,
+      "height": 1024
+    },
+    {
+      "row": 4,
+      "col": 6,
+      "tile_id": 1044,
+      "file": "tiles/tile_1044.png",
+      "sha256": "9d100f89dd255a84e622d2a127b2a67b8f3fa17a132276d3a75aaee637833df0",
+      "width": 1024,
+      "height": 1024
+    },
+    {
+      "row": 4,
+      "col": 7,
+      "tile_id": 1045,
+      "file": "tiles/tile_1045.png",
+      "sha256": "435ad08d45c2f13d35656e0945b64dfa3b75d03ccc77a19501bdda68183ad957",
+      "width": 1024,
+      "height": 1024
+    },
+    {
+      "row": 5,
+      "col": 3,
+      "tile_id": 1061,
+      "file": "tiles/tile_1061.png",
+      "sha256": "73d4cae270cd2226b05c52be7a2d231c6e527c31c3454a9027b527be3dba684f",
+      "width": 1024,
+      "height": 1024
+    },
+    {
+      "row": 5,
+      "col": 4,
+      "tile_id": 1062,
+      "file": "tiles/tile_1062.png",
+      "sha256": "23d09eb914ab75618db25f85c1504158fdca2418b78ef17c6b0bbfc9a22c7a5d",
+      "width": 1024,
+      "height": 1024
+    },
+    {
+      "row": 5,
+      "col": 5,
+      "tile_id": 1063,
+      "file": "tiles/tile_1063.png",
+      "sha256": "e1d648091bad797c1d0e352126fe0c0ec281b00c85145a38985c69f6256ad389",
+      "width": 1024,
+      "height": 1024
+    },
+    {
+      "row": 5,
+      "col": 6,
+      "tile_id": 1064,
+      "file": "tiles/tile_1064.png",
+      "sha256": "f3f0c8f04376c9fcbe160fbb3202a00c20edf547e1ce062a3727a2a1ef116b8b",
+      "width": 1024,
+      "height": 1024
+    },
+    {
+      "row": 5,
+      "col": 7,
+      "tile_id": 1065,
+      "file": "tiles/tile_1065.png",
+      "sha256": "ee2c52b56dbf2320c9ab0b7ee1b279545d18f85a3c0eb84bb982e857b0cf35b7",
+      "width": 1024,
+      "height": 1024
+    }
+  ],
+  "regions": {
+    "100001001001": {
+      "name": "分区 100001001001",
+      "tile_ids": [
+        1003,
+        1004,
+        1023,
+        1024
+      ],
+      "supported": false,
+      "verified_note": "仅完成静态转换，未实测前不可标为支持"
+    },
+    "100001001002": {
+      "name": "分区 100001001002",
+      "tile_ids": [
+        1003,
+        1004,
+        1023,
+        1024,
+        1043,
+        1044
+      ],
+      "supported": false,
+      "verified_note": "仅完成静态转换，未实测前不可标为支持"
+    },
+    "100001001003": {
+      "name": "分区 100001001003",
+      "tile_ids": [
+        1002,
+        1003,
+        1022,
+        1023
+      ],
+      "supported": false,
+      "verified_note": "仅完成静态转换，未实测前不可标为支持"
+    },
+    "100001001004": {
+      "name": "分区 100001001004",
+      "tile_ids": [
+        1001,
+        1002,
+        1021,
+        1022
+      ],
+      "supported": false,
+      "verified_note": "仅完成静态转换，未实测前不可标为支持"
+    },
+    "100001002001": {
+      "name": "分区 100001002001",
+      "tile_ids": [
+        1023,
+        1024,
+        1043,
+        1044
+      ],
+      "supported": false,
+      "verified_note": "仅完成静态转换，未实测前不可标为支持"
+    },
+    "100001002002": {
+      "name": "分区 100001002002",
+      "tile_ids": [
+        1043,
+        1044,
+        1062,
+        1063,
+        1064
+      ],
+      "supported": false,
+      "verified_note": "仅完成静态转换，未实测前不可标为支持"
+    },
+    "100001002003": {
+      "name": "分区 100001002003",
+      "tile_ids": [
+        1041,
+        1042,
+        1043,
+        1061,
+        1062,
+        1063
+      ],
+      "supported": false,
+      "verified_note": "仅完成静态转换，未实测前不可标为支持"
+    },
+    "100001002004": {
+      "name": "分区 100001002004",
+      "tile_ids": [
+        1021,
+        1022,
+        1041,
+        1042,
+        1061
+      ],
+      "supported": false,
+      "verified_note": "仅完成静态转换，未实测前不可标为支持"
+    },
+    "100001002005": {
+      "name": "分区 100001002005",
+      "tile_ids": [
+        1021,
+        1022,
+        1023,
+        1042,
+        1043
+      ],
+      "supported": false,
+      "verified_note": "仅完成静态转换，未实测前不可标为支持"
+    },
+    "100001002006": {
+      "name": "分区 100001002006",
+      "tile_ids": [
+        1042,
+        1043,
+        1062,
+        1063
+      ],
+      "supported": false,
+      "verified_note": "仅完成静态转换，未实测前不可标为支持"
+    },
+    "100001004001": {
+      "name": "分区 100001004001",
+      "tile_ids": [
+        1004,
+        1005,
+        1024,
+        1025,
+        1044,
+        1045
+      ],
+      "supported": false,
+      "verified_note": "仅完成静态转换，未实测前不可标为支持"
+    },
+    "100001004002": {
+      "name": "分区 100001004002",
+      "tile_ids": [
+        1024,
+        1025,
+        1043,
+        1044,
+        1045,
+        1063,
+        1064
+      ],
+      "supported": false,
+      "verified_note": "仅完成静态转换，未实测前不可标为支持"
+    }
+  }
+}

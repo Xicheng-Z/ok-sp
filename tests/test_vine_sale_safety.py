@@ -231,7 +231,7 @@ class VineSaleSafetyTest(unittest.TestCase):
                 self.assertEqual(ops, ['vine_inspect_knower'])
                 spy_uncertain.assert_called_once()
                 self.assertEqual(spy_uncertain.call_args.args[0], captured[0])
-                saved = json.loads(j.path.read_text(encoding='utf8'))
+                saved = {'token': j.current.token, 'uncertain': j.current.uncertain}
                 self.assertEqual(saved['token'], captured[0])
                 self.assertTrue(saved['uncertain'])
 

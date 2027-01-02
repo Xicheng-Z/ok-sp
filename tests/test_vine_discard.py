@@ -57,6 +57,9 @@ class PixelFeatures:
     def feature_exists(self, name):
         return name in self.feature_dict
 
+    def get_feature_by_name(self, frame, name):
+        return self.feature_dict.get(name)
+
     def find_feature(self, frame, name, threshold=0, x=0, y=0, to_x=1, to_y=1, limit=2, **kw):
         left, top = round(x*1920), round(y*1080)
         mat = self.feature_dict[name].mat

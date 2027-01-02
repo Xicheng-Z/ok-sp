@@ -10,12 +10,12 @@ import numpy as np
 from src.daily_flow.reconnect import monotonic
 from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.modules import training_return
-from src.daily_flow.modules.training_catalog import category
+from src.daily_flow.modules.training_catalog import category, has_heading, match_label, norm_text, price_30
 from src.daily_flow.modules.training_options import GOAL, ONLY
-from src.daily_flow.modules.training_run import TargetUnavailable, TrainingSkip, open_session, unique_hit
+from src.daily_flow.modules.training_run import TargetUnavailable, TrainingSkip, open_session
 from src.daily_flow.modules.training_targets import EXERCISE, TARGETS
 from src.daily_flow.modules.training_vision import _read
-from src.daily_flow.template_match import Feature
+from src.daily_flow.template_match import Feature, unique_hit
 
 RESULT = '培养目标'
 TITLE = '培养还需获取资源'
@@ -76,7 +76,21 @@ class Goal:
 
 
 def _joined(task, frame, box):
-    return ''.join(w.text.strip().replace(' ', '') for w in _read(task, frame, box))
+    return ''.join(norm_text(w.text) for w in sorted(_read(task, frame, box) or (), key=lambda w: w.x))
+
+
+def _read_boxes(task, frame):
+    if not callable(getattr(task, 'ocr', None)):
+        return None
+    return lambda box: [(norm_text(w.text), round(w.x*1920), round(w.y*1080))
+                        for w in _read(task, frame, box) or ()]
+
+
+def _match_target(text):
+    if text in TARGETS:
+        return text
+    matched = [name for name in TARGETS if match_label(text, name)]
+    return matched[0] if len(matched) == 1 else None
 
 
 def read_only(frame):
@@ -92,17 +106,23 @@ def read_only(frame):
 
 
 def read_goal(frame, task, hit):
-    if not hit('training_heading', 560, 182, 784, 290, .90) or hit('training_notice', 878, 360, 1046, 476, .86):
+    shape = getattr(frame, 'shape', ())
+    if len(shape) != 3 or shape[:2] != (1080, 1920) or shape[2] < 3:
         return Goal()
-    if _joined(task, frame, (545, 298, 770, 336)) != TITLE:
-        if _joined(task, frame, (296, 308, 406, 344)) == TAB:
+    if not has_heading(frame, hit, _read_boxes(task, frame)) or hit('training_notice', 878, 360, 1046, 476, .86):
+        return Goal()
+    if not match_label(_joined(task, frame, (545, 298, 770, 336)), TITLE):
+        if match_label(_joined(task, frame, (296, 308, 406, 344)), TAB):
             return Goal('other', (352, 326))
         return Goal()
-    words = [(w.text.strip().replace(' ', ''), round(w.x*1920), round(w.y*1080)) for w in _read(task, frame, LIST)]
-    prices = [round(w.y*1080) for w in _read(task, frame, PRICES) if w.text.strip() == '30']
-    rows = tuple(sorted(((text, y) for text, x, y in words
-                         if text in TARGETS and x < 800 and sum(abs(y-p) < 20 for p in prices) == 1),
-                        key=lambda row: row[1]))
+    words = [(norm_text(w.text), round(w.x*1920), round(w.y*1080)) for w in _read(task, frame, LIST) or ()]
+    price_words = [(norm_text(w.text), round(w.x*1920), round(w.y*1080)) for w in _read(task, frame, PRICES) or ()]
+    rows = []
+    for text, x, y in words:
+        name = _match_target(text) if x < 800 else None
+        if name and price_30((t, px, py) for t, px, py in price_words if t and abs(y - py) < 20):
+            rows.append((name, y))
+    rows = tuple(sorted(rows, key=lambda row: row[1]))
     texts = tuple((text, y) for text, x, y in words if len(re.findall('[\u4e00-\u9fff]', text)) > 2)  # 花纹会被读成字母
     only = read_only(frame) if '当前危情等级' in _joined(task, frame, ONLY_LABEL) else None
     return Goal('goal', None, rows, texts, only)
@@ -133,7 +153,7 @@ def _check(task):
 
 def leave(task, native, lease, journal, target):
     """所选副本不能直达时退回大世界或主菜单，不追踪、不跑图。"""
-    gateway = SimpleNamespace(journal=journal, expired=lambda: False)  # 返回自带 8 秒上限
+    gateway = SimpleNamespace(journal=journal, expired=lambda: False)  # 返回每步自带 8 秒上限
     page = training_return.back(task, native, lease, gateway, target, keep_menu=True, settings=lambda: _check(task))
     return page in ('world', 'menu')
 
@@ -164,7 +184,7 @@ def choose(task, native, lease, journal, prepare, skipped=()):
         frame = read_frame(gate, task, native, session.guard)
 
         def hit(name, x, y, r, b, threshold=.90):
-            return unique_hit(frame, features, Feature('sp_auto_'+name, (x/1920, y/1080, r/1920, b/1080)), threshold)
+            return unique_hit(frame, features, Feature.auto(name, x, y, r, b), threshold)
         return frame, hit
 
     def view():
@@ -172,8 +192,9 @@ def choose(task, native, lease, journal, prepare, skipped=()):
         return read_goal(frame, task, hit)
 
     def on_page():
-        _, hit = grab()
-        return bool(hit('training_heading', 560, 182, 784, 290, .90))
+        frame, hit = grab()
+        return (has_heading(frame, hit, _read_boxes(task, frame))
+                and not hit('training_notice', 878, 360, 1046, 476, .86))
 
     def stable(pages):
         until, last = monotonic()+8, None

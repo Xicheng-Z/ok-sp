@@ -160,7 +160,7 @@ class DailyLedgerTests(unittest.TestCase):
             self.assertTrue(shared.locked)
             self.assertEqual(shared.idle_trip.available(balance=200, authorized=40), 0)
             self.assertEqual(shared.energy.available(balance=200, authorized=60), 60)
-            self.assertIn('待核验', list(shared.summary())[1])
+            self.assertIn('未确认', list(shared.summary())[1])
             self.assertTrue(scope.has_pending())
             self.assertTrue(token)
 
@@ -182,10 +182,11 @@ class DailyLedgerTests(unittest.TestCase):
         import sys
         if sys.platform != 'win32':
             return
-        from src.look import desk
-        fields = next(row[5] for _, rows in desk.daily_items(task) for row in rows if row[1] == '运行')
-        self.assertIn(rb.ENABLED, fields)
+        from src.look import advanced, desk_meta
+        self.assertFalse(any(rb.ENABLED in row[5] for _, rows in desk_meta.daily_items(task) for row in rows))
+        groups = advanced.sections('通用', {'DailyUnifiedTask': task})
+        fields, = [keys for _, owner, keys in groups if owner is task and rb.ENABLED in keys]
         self.assertFalse(task.config[rb.ENABLED])
-        self.assertTrue(set(rb.MAXIMUM).isdisjoint(desk.shown(task, fields)))
+        self.assertTrue(set(rb.MAXIMUM).isdisjoint(desk_meta.shown(task, fields)))
         task.config[rb.ENABLED] = True
-        self.assertTrue(set(rb.MAXIMUM).issubset(desk.shown(task, fields)))
+        self.assertTrue(set(rb.MAXIMUM).issubset(desk_meta.shown(task, fields)))

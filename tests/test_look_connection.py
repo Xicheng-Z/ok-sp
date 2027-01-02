@@ -1,10 +1,12 @@
 """顶栏只看已有的窗口和截图连接。用原运行条和模拟时钟重放启动及刷新顺序。"""
 import importlib.util
 import os
+import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+from src.daily_flow import failure
 from tests.test_startup_resize import FULL_HD, StartHarness
 
 
@@ -50,6 +52,42 @@ class AutoConnectTests(StartHarness):
             self.desktop.now = 10 + tick * 3
             self.windows._maybe_auto_connect()
         self.assertEqual(dm.refresh.call_count, 3)
+
+    def test_old_windows_stops_start_and_auto_connect_immediately(self):
+        expected = '需要 Windows 10 2004（19041）或更新的版本，现在是 18363'
+        for build in (18363, 19041, 22631):
+            with self.subTest(build=build):
+                self.build(FULL_HD)
+                sys.modules['ok.util.win32_window'].WINDOWS_BUILD_NUMBER = build
+                dm = self.manager
+                capture = dm.capture_method
+                dm.capture_method = None
+                dm.refresh = Mock()
+                self.desktop.now = 10.0
+                self.windows._maybe_auto_connect()
+                if build == 18363:
+                    dm.refresh.assert_not_called()
+                    self.desktop.now = 0.0
+                    with patch.object(self.windows, '_log') as log:
+                        self.assertFalse(self.start())
+                    self.assertEqual(self.desktop.now, 0.0)
+                    dm.do_refresh.assert_not_called()
+                    self.ctrl.cancel_start.assert_called_once()
+                    self.assertEqual(self.error(), expected)
+                    log.assert_called_once_with(expected)
+                    with self.assertRaises(RuntimeError) as caught:
+                        self.windows.ensure_capture(timeout=6.0)
+                    self.assertEqual(str(caught.exception), expected)
+                    self.assertEqual(self.desktop.now, 0.0)
+                    dm.refresh.assert_not_called()
+                    self.assertEqual(failure.redact(expected), expected)
+                    cause = failure.known_cause(expected)
+                    self.assertEqual((cause.kind, cause.reason), (failure.Kind.NOT_SUBMITTED, expected))
+                else:
+                    dm.refresh.assert_called_once()
+                    dm.capture_method = capture
+                    self.desktop.now = 0.0
+                    self.assertTrue(self.start(), self.error())
 
 
 @unittest.skipUnless(all(importlib.util.find_spec(name) for name in ('PySide6', 'ok', 'numpy')), '需要 OK 和 Qt')
@@ -170,6 +208,60 @@ class BarTests(unittest.TestCase):
         self.assertEqual(labels, {'启动白银之城'})
         self.assertIn('还原', self.pill.toolTip())
 
+    def connected_panel(self):
+        def pause():
+            self.executor.paused = True
+            self.bus.executor_paused.emit(True)
+
+        self.executor.pause = Mock(side_effect=pause)
+        self.executor.connected = lambda: True
+        self.executor.active_trigger_task_count = lambda: 0
+        self.executor.paused = False
+        self.dm.capture_method = SimpleNamespace(hwnd_window=self.window, connected=lambda: True)
+        self.dm.windows_capture_config = {'interaction': ['Pynput', 'PostMessage']}
+        self.dm.available_interaction_methods = lambda device: ['Pynput', 'PostMessage']
+        self.dm.set_interaction = Mock()
+        self.check(.1, '正在连接')
+        self.check(2.1, '游戏已连接')
+        self.bar.popover.refresh()
+        return self.bar.popover
+
+    def test_pause_and_edit_without_live_assists(self):
+        panel = self.connected_panel()
+        self.assertTrue(self.bar.executor_button.isHidden())
+        self.assertFalse(panel.pause_edit.isHidden())
+        self.assertFalse(panel.interaction_group.isEnabled())
+        panel.pause_edit.click()
+        self.executor.pause.assert_called_once_with()
+        self.assertTrue(panel.pause_edit.isHidden())
+        self.assertTrue(panel.capture_group.isEnabled())
+        self.assertTrue(panel.window_combo.isEnabled())
+        self.assertTrue(panel.interaction_group.isEnabled())
+        panel.interaction_group.cards[1].clicked.emit()
+        self.dm.set_interaction.assert_called_once_with('PostMessage')
+        self.executor.paused = False
+        self.bus.executor_paused.emit(False)
+        self.assertFalse(panel.interaction_group.isEnabled())
+        self.assertFalse(panel.pause_edit.isHidden())
+
+    def test_pause_rechecks_queue_and_waits_for_window_release(self):
+        from src.daily_flow.window_lease import acquire_window_lease
+        panel = self.connected_panel()
+        self.launch.enabled = True
+        panel.pause_edit.click()
+        self.executor.pause.assert_not_called()
+        self.assertFalse(panel.pause_edit.isEnabled())
+        self.launch.enabled = False
+        with acquire_window_lease():
+            self.bar.refresh()
+            self.assertFalse(panel.pause_edit.isEnabled())
+        self.bar.refresh()
+        self.assertTrue(panel.pause_edit.isEnabled())
+        self.signal(3, False)
+        self.assertFalse(panel.pause_edit.isEnabled())
+        self.signal(4, True)
+        self.assertTrue(panel.pause_edit.isEnabled())
+
     def test_permission_report_is_not_guessed_and_clears_on_new_window(self):
         self.dm.capture_method = SimpleNamespace(hwnd_window=self.window, connected=lambda: True)
         self.check(.1, '正在连接')
@@ -239,3 +331,33 @@ class BarTests(unittest.TestCase):
         self.check(5, '正在连接')
         self.signal(5.2, True, '未找到可核验的官方启动入口。请先从官方启动器进入游戏一次，助手会连接现有窗口。')
         self.check(7.2, '请检查启动器')
+
+    def test_windows_build_18363_shows_update_prompt_while_newer_builds_keep_refresh(self):
+        from ok.util import win32_window
+        expected_tip = '需要 Windows 10 2004（19041）或更新的版本，现在是 18363'
+        for build in (18363, 19041, 22631):
+            with self.subTest(build=build), patch.object(win32_window, 'WINDOWS_BUILD_NUMBER', build):
+                self.now = 0
+                self.bar.connection_error = None
+                self.pill.shown, self.pill.pending, self.pill.changed = ('正在连接', ''), None, 0
+                self.window.hwnd, self.window.exists, self.window.pos_valid = 7, True, True
+                self.dm.capture_method = None
+                self.dm.handler.executing = None
+                expected_label = '系统太旧，请更新' if build == 18363 else '截不到画面，请刷新'
+                for tick in range(14):
+                    self.device['connected'] = tick % 2 == 0
+                    self.check(tick / 4, '正在连接' if tick < 8 else expected_label)
+                self.assertFalse(self.bar.timer.isActive())
+                self.bar.popover.refresh()
+                self.assertEqual(self.bar.popover.status_pill.text(), expected_label)
+                if build == 18363:
+                    self.assertEqual(self.pill.toolTip(), expected_tip)
+                    self.dm.handler.executing = self.dm.do_refresh
+                    self.check(6, '系统太旧，请更新')
+                    self.signal(7, True, expected_tip)
+                    self.check(9.5, '系统太旧，请更新')
+                    self.assertEqual(self.pill.toolTip(), expected_tip)
+                    self.bar.popover.refresh()
+                    self.assertEqual(self.bar.popover.status_pill.text(), '系统太旧，请更新')
+                else:
+                    self.assertEqual(self.pill.toolTip(), '请还原游戏窗口，点这里打开连接面板，再点刷新。')

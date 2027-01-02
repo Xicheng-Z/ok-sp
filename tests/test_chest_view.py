@@ -61,7 +61,8 @@ class JoinTests(opens.Scene):
         self.assertEqual((result.pressed, result.opened, result.pending, self.journal.has_pending(), self.done),
                          (True, False, True, True, set()))
         self.assertNotIn('变了、有新列表', result.reason)
-        self.journal.path.unlink()
+        self.root = type(self.root)(self.root.path)
+        self.journal = self.root.for_module('exploration')
         return result
 
     def candidate(self, *args, **kwargs):
@@ -71,7 +72,8 @@ class JoinTests(opens.Scene):
         self.assertEqual((result.opened, result.reward, result.pending, self.journal.has_pending(), self.done),
                          (False, co.SHOWN, True, True, set()))
         self.assertIn('变了、有新列表', result.reason)
-        self.journal.path.unlink()
+        self.root = type(self.root)(self.root.path)
+        self.journal = self.root.for_module('exploration')
 
     def untouched(self, *args, **kwargs):
         result = self.run_once(*args, **kwargs)
@@ -82,6 +84,27 @@ class JoinTests(opens.Scene):
         gone = {'gone': (TARGET,)}
         self.candidate([({}, ()), (gone, ()), (gone, ()), (gone, LIST)])
         self.candidate([(gone, ()), (gone, LIST)], boxes=(TARGET,))  # 只有一个箱子，没有旁边可以对照
+
+    def test_scrolling_names_never_count_as_a_match(self):
+        gone = {'gone': (TARGET,)}
+        pages = [(*LIST, *row(text, 2, 2)) for text in ('第一本书', '一本书第', '本书第一')]
+        result = self.run_once([(gone, page) for page in pages])
+        self.assertEqual(result.items, (('编号甲', 7), ('编号乙', 45)))
+        self.assertEqual((result.reward, result.opened, result.pending), (co.SHOWN, False, True))
+        self.assert_released()
+        self.assertTrue(self.journal.has_pending())
+
+    def test_quantity_conflict_never_becomes_a_candidate_or_repeats_the_press(self):
+        gone = {'gone': (TARGET,)}
+        first = (*LIST, *row('编号丙', 10, 2))
+        second = (*row('编号甲', 8), *row('编号乙', 90, 1), *row('编号丙', 10, 2))
+        result = self.run_once([(gone, first), (gone, first), (gone, second)])
+        self.assertEqual((result.reward, result.items, result.pending), (co.UNKNOWN, (), True))
+        self.assertIn('数量冲突', result.reason)
+        self.assert_released()
+        with self.assertRaises(PendingOperationError):
+            self.run_once([({}, ())])
+        self.assertEqual(self.keyboard.events, [])
 
     def test_covered_chest_and_a_pickup_never_clear_the_record(self):
         # 没按上，目标被挡住，提示没了，又捡到旁边的东西：和真的打开看不出差别。
@@ -103,7 +126,8 @@ class JoinTests(opens.Scene):
         # 中间只是没读准，不算没有；都在 3 秒内也行。
         torn = (word('编号甲', 1674, 408),)
         self.candidate([(gone, LIST)] + [(gone, torn)] * 13 + [(gone, LIST)], cost=.1)
-        self.candidate([(gone, LIST), (gone, ()), (gone, LIST)])
+        # 已看清列表消失，之后再出现的即使内容相同，也无法认定属于这次开箱。
+        self.assertEqual(self.unknown([(gone, LIST), (gone, ()), (gone, LIST)]).reward, co.UNKNOWN)
 
     def test_each_missing_proof_leaves_the_result_unknown(self):
         gone, neither, moved = {'gone': (TARGET,)}, {'gone': (TARGET, OTHER)}, {'gone': (TARGET,), 'dx': 30}
@@ -239,13 +263,15 @@ class UpgradeTests(opens.Scene):
         xs = opens.XS if state else (opens.XS[0], opens.XS[2])
         chests = tuple(co.Chest((x, 400, 100, 80), one) for x, one in zip(xs, states))
         return co.View(**{'page': co.WORLD, 'chests': chests, 'reward': co.SHOWN, 'reward_owner': co.LISTED, 'still': True,
+                          'items': (('编号甲', 7), ('编号乙', 45)),
                           'no_prompt': True, 'ground': True, **fields})
 
     def finish(self, *frames):
         result = self.play([opens.READY], frames)
         self.assert_released()
         self.assertEqual((result.pending, self.journal.has_pending(), self.done), (result.pending, result.pending, set() if result.pending else {'box-2'}))
-        self.journal.path.unlink(missing_ok=True)
+        self.root = type(self.root)(self.root.path)
+        self.journal = self.root.for_module('exploration')
         self.keyboard.events.clear()
         return result.opened, result.reward, result.pending
 
@@ -265,6 +291,60 @@ class UpgradeTests(opens.Scene):
         for level in (co.SHOWN, co.RECEIVED):
             self.assertEqual(self.finish(self.seen(reward=level)), (False, co.SHOWN, True))
 
+    def test_unreliable_rows_never_upgrade_an_open_chest(self):
+        opened = self.seen(co.State.OPENED)
+        for rows in ((), (('编号甲', 7),), (('编号甲', 7), ('编号甲', 7)),
+                     (('编号甲', True), ('编号乙', 45)), (('编号甲', 0), ('编号乙', 45))):
+            with self.subTest(rows=rows):
+                self.assertEqual(self.finish(replace(opened, items=rows))[1:], (co.UNKNOWN, True))
+
+    def test_late_conflict_vetoes_an_otherwise_complete_receipt(self):
+        for view in (self.seen(co.State.OPENED), self.seen(None, empty=(opens.SPOT,))):
+            early = [view] * co.GONE_FRAMES
+            conflict = replace(view, items=(('编号甲', 8), ('编号乙', 45)))
+            self.assertEqual(self.finish(*early, conflict)[1:], (co.UNKNOWN, True))
+            # 一张读不准的画面不能把同一份列表分成两份，绕过数量冲突。
+            torn = replace(view, reward=co.UNKNOWN, reward_owner=None, items=())
+            self.assertEqual(self.finish(view, torn, conflict)[1:], (co.UNKNOWN, True))
+
+    def test_one_frame_of_a_different_list_before_a_clear_gap_blocks_confirmation(self):
+        first = self.seen(co.State.OPENED)
+        clear = replace(first, reward=co.NONE, reward_owner=None, items=())
+        later = replace(first, items=(('编号丙', 1), ('编号丁', 2)))
+        result = self.play([opens.READY], [first, clear, later, later])
+        self.assert_released()
+        self.assertEqual((result.reward, result.items, result.pending), (co.UNKNOWN, (), True))
+        self.assertIn('冲突', result.reason)
+        self.assertTrue(self.journal.has_pending())
+        self.assertFalse(self.done)
+
+    def test_restricted_target_does_not_hide_a_quantity_conflict_in_the_same_frame(self):
+        opened = self.seen(co.State.OPENED)
+        restricted = self.seen(co.State.RESTRICTED, items=(('编号甲', 8), ('编号乙', 45)))
+        result = self.play([opens.READY], [opened, opened, restricted])
+        self.assert_released()
+        self.assertEqual((result.opened, result.reward, result.items, result.pending), (False, co.UNKNOWN, (), True))
+        self.assertIn('冲突', result.reason)
+        self.assertTrue(self.journal.has_pending())
+        self.assertFalse(self.done)
+
+    def test_equal_counts_do_not_mask_reordered_or_replaced_items(self):
+        items = (('编号甲', 5), ('编号乙', 5))
+        opened = self.seen(co.State.OPENED, items=items)
+        for rows in (items[::-1], (('编号甲', 5), ('编号丙', 5))):
+            with self.subTest(rows=rows):
+                self.assertEqual(self.finish(opened, opened, replace(opened, items=rows)), (True, co.UNKNOWN, True))
+
+    def test_list_that_contradicts_an_empty_baseline_blocks_input(self):
+        for stale in (replace(opens.READY, items=(('编号甲', 5),)), replace(opens.READY, reward_owner=co.LISTED)):
+            self.assert_untouched(self.play([stale]))
+
+    def test_a_gap_breaks_consecutive_evidence(self):
+        opened = self.seen(co.State.OPENED)
+        torn = replace(opened, reward=co.UNKNOWN, reward_owner=None, items=())
+        self.assertEqual(self.finish(opened, torn, opened, torn), (True, co.UNKNOWN, True))
+        self.assertEqual(self.finish(opened, torn, opened), (True, co.RECEIVED, False))
+
     def test_candidate_needs_everything_else_unchanged(self):
         U, X, C = co.State.UNOPENED, co.State.UNKNOWN, co.State.CHANGED
         for name, frames in {'脚下未知': [self.seen(ground=False)], '脚下不是明确的真': [self.seen(ground='unknown')],
@@ -279,12 +359,13 @@ class UpgradeTests(opens.Scene):
                 result = self.play([opens.READY], frames)
                 self.assertTrue(result.pressed and result.pending and not result.opened)
                 self.assertNotIn('目标变了', result.reason)
-                self.journal.path.unlink()
+                self.root = type(self.root)(self.root.path)
+                self.journal = self.root.for_module('exploration')
 
 
-class NotWiredTests(unittest.TestCase):
-    def test_nothing_in_the_app_refers_to_the_module(self):
-        self.assertEqual(opens.NotWiredTests.mentions('chest_view'), set())
+class IntegrationBoundaryTests(unittest.TestCase):
+    def test_only_the_exploration_adapters_read_the_evidence(self):
+        self.assertEqual(opens.NotWiredTests.mentions('chest_view'), {'chest_station.py', 'chest_visual.py'})
         self.assertIn('chest_view', chest_view.__name__)
 
 

@@ -18,11 +18,14 @@ DEBOUNCE_SECONDS = 0.45
 _toggle_lock = threading.Lock()
 
 
-def _find_combat_assist(executor):
-    for task in getattr(executor, 'trigger_tasks', ()) or ():
-        if type(task).__name__ == 'CombatAssist':
-            return task
-    return None
+def find_onetime(class_name: str):
+    """只取已经登记的一次性任务，执行器尚未就绪时返回 None。"""
+    from ok import og
+    executor = og.executor
+    if executor is None:
+        return None
+    task = executor.get_task_by_class_name(class_name)
+    return task if task in executor.onetime_tasks else None
 
 
 def _emit_notice(message, title='F10 快捷键', error=False):
@@ -114,7 +117,9 @@ def _resolve_runtime(executor=None, start_controller=None):
 
 
 def _quick_state(executor, start_controller):
-    trigger = _find_combat_assist(executor)
+    trigger = executor.get_task_by_class_name('CombatAssist')
+    if trigger not in executor.trigger_tasks:
+        trigger = None
     current = getattr(executor, 'current_task', None)
     queued = [t for t in (getattr(executor, 'onetime_task_queue', ()) or ())
               if t is not trigger and getattr(t, 'enabled', False)]
@@ -269,14 +274,12 @@ class Hotkeys:
         """长按 F10 会开启的任务；None 表示开启实时辅助。
 
         开着实时辅助时，继续的是它们，或刚停下的单项任务，不会去开一键日常。"""
-        from ok import og
         last, live = self.last, assists()
         if last is not None and getattr(last, 'visible', True) and not (live and type(last).__name__ == DEFAULT_TASK):
             return last
         if live:
             return None
-        tasks = getattr(getattr(og, 'executor', None), 'onetime_tasks', None) or ()
-        return next((t for t in tasks if type(t).__name__ == DEFAULT_TASK), None)
+        return find_onetime(DEFAULT_TASK)
 
     def next_name(self):
         task = self.next_task()

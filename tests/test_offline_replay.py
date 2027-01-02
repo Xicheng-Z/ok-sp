@@ -499,17 +499,16 @@ class CombatFeatures:
 
     def __init__(self):
         mat = np.tile((np.arange(8, dtype=np.uint8) * 30)[None, :, None], (8, 1, 3))
-        self.feature_dict = {}
-        self.mat = mat
+        self.mark = NS(mat=mat)
 
     def check_size(self, frame):
         return True
 
     def feature_exists(self, name):
-        if name.endswith('_prompt'):
-            return False
-        self.feature_dict.setdefault(name, NS(mat=self.mat))
-        return True
+        return not name.endswith('_prompt')
+
+    def get_feature_by_name(self, frame, name):
+        return self.mark if self.feature_exists(name) else None
 
     def find_feature(self, frame, name, threshold=0, x=0, y=0, to_x=1, to_y=1, limit=2, template=None, **kw):
         if template is not None:  # 只在原尺寸给出命中

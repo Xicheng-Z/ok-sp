@@ -1,7 +1,7 @@
 """每日送礼的规则：设置是否有效、名字怎么认、缺的礼物买哪几件。只做计算，不读画面、不发输入。"""
 from collections import Counter
 from dataclasses import dataclass
-from itertools import product
+from itertools import combinations_with_replacement
 import re
 
 ENABLED, PEOPLE, EACH = '每日送礼', '每天送几个人', '每人送几件'
@@ -98,10 +98,17 @@ def purchase(liked, goods, need, money, order=BEST):
 
     贵的礼物加的好感多，但一件的钱能买好几件便宜的；钱不够时凑满件数加得更多。"""
     options = [good for good in goods if good.price > 0 and any(alike(good.name, name) for name in liked)]
-    best, chosen = (0, 0), ()
-    for counts in product(range(need + 1), repeat=len(options)):
-        total, cost = sum(counts), sum(n*good.price for n, good in zip(counts, options))
-        score = (total, cost if order == BEST else -cost)
-        if 0 < total <= need and cost <= money and score > best:
-            best, chosen = score, counts
-    return [(good, n) for good, n in zip(options, chosen) if n]
+    # 每人最多三件。按件数从多到少直接选商品，允许重复选同一件。
+    for total in range(need, 0, -1):
+        best = None
+        for indices in combinations_with_replacement(range(len(options)), total):
+            cost = sum(options[i].price for i in indices)
+            if cost > money:
+                continue
+            # 同价时沿用原来的件数组合顺序，优先少买排在前面的商品。
+            candidate = (cost if order == BEST else -cost, indices)
+            if best is None or candidate > best:
+                best = candidate
+        if best is not None:
+            return [(options[i], n) for i, n in Counter(best[1]).items()]
+    return []

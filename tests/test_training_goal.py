@@ -65,6 +65,86 @@ class ReadGoalTests(unittest.TestCase):
         self.assertEqual(self.read([], title='').page, 'other')
         self.assertEqual(self.read([], heading=False).page, 'unknown')
 
+    def test_title_tab_heading_and_stamina_resilience_without_weakening_safety(self):
+        # 标价 30 允许全角、空格、乘号及同行拆开的「×」+「30」。
+        for price_words in (
+            [Word('３０', 1385/1920, 740/1080)],
+            [Word(' 30 ', 1385/1920, 740/1080)],
+            [Word('×30', 1385/1920, 740/1080)],
+            [Word('x30', 1385/1920, 740/1080)],
+            [Word('X30', 1385/1920, 740/1080)],
+            [Word('30', 1395/1920, 740/1080), Word('×', 1380/1920, 740/1080)],
+        ):
+            with self.subTest(price=[w.text for w in price_words]):
+                words = [Word('·纯化实验', 640/1920, 740/1080), *price_words]
+                self.assertEqual(self.read(words).rows, (('纯化实验', 740),))
+
+        # 严格拒绝 60、花形图标百位误读（230/130）、300/305/30/240、残缺数字与同行多价。
+        for bad_prices in (
+            [Word('60', 1385/1920, 740/1080)],
+            [Word('×60', 1385/1920, 740/1080)],
+            [Word('x60', 1385/1920, 740/1080)],
+            [Word('230', 1385/1920, 740/1080)],
+            [Word('130', 1385/1920, 740/1080)],
+            [Word('300', 1385/1920, 740/1080)],
+            [Word('305', 1385/1920, 740/1080)],
+            [Word('30/240', 1385/1920, 740/1080)],
+            [Word('3000', 1385/1920, 740/1080)],
+            [Word('3', 1385/1920, 740/1080)],
+            [Word('30元', 1385/1920, 740/1080)],
+            [Word('30%', 1385/1920, 740/1080)],
+            [Word('30', 1380/1920, 740/1080), Word('0', 1400/1920, 740/1080)],
+            [Word('30', 1380/1920, 740/1080), Word('60', 1400/1920, 740/1080)],
+            [Word('30', 1380/1920, 740/1080), Word('30', 1400/1920, 740/1080)],
+            [Word('30', 1380/1920, 740/1080), Word('×', 1400/1920, 740/1080)],
+            [Word('×', 1390/1920, 740/1080), Word('30', 1390/1920, 740/1080)],
+            [Word('×', 1380/1920, 721/1080), Word('30', 1395/1920, 759/1080)],
+        ):
+            with self.subTest(bad_price=[w.text for w in bad_prices]):
+                words = [Word('纯化实验', 640/1920, 740/1080), *bad_prices]
+                self.assertEqual(self.read(words).rows, ())
+
+        # 标题/页签容忍非汉字噪点与乱序分块，绝不把「培养目标」误判为列表标题或其他分类误判为页签。
+        self.assertEqual(self.read([], title='·培养还需获取资源：').page, 'goal')
+        self.assertEqual(self.read([], title='培养目标').page, 'other')
+        self.assertEqual(self.read([], title='角色培养').page, 'other')
+
+        def read_custom(box_map, *, heading=True, frame=FRAME, notice=False,
+                        task=SimpleNamespace(ocr=lambda **kw: [])):
+            def hit(name, *a):
+                if name == 'training_heading':
+                    return (664, 239) if heading else None
+                if name == 'training_notice':
+                    return (960, 414) if notice else None
+                return None
+            with patch.object(tg, '_read', lambda t, f, box: box_map.get(box, [])):
+                return tg.read_goal(frame, task, hit)
+
+        # 乱序分块标题与带圆点页签。
+        self.assertEqual(read_custom({(545, 298, 770, 336): [Word('获取资源', .36, .3), Word('培养还需', .30, .3)]}).page, 'goal')
+        for good_tab in ('●培养目标', '培养目标1', ' 培养 目标 '):
+            self.assertEqual(read_custom({(296, 308, 406, 344): [Word(good_tab, .2, .3)]}).page, 'other')
+        for bad_tab in ('日常筹备', '潜质探索', '培养还需获取资源', '培养', '没有培养目标'):
+            self.assertEqual(read_custom({(296, 308, 406, 344): [Word(bad_tab, .2, .3)]}).page, 'unknown')
+
+        # training_heading 模板漏检时，仅在亮底历练页签 + 同行 OCR 确认「历练」（容忍前后红点）且无弹窗时补读（含 BGRA）。
+        bright = np.zeros((1080, 1920, 4), np.uint8)
+        bright[225:255, 540:600, :3] = 190
+        for heading_word in ('·历练', '历练·', '历练•'):
+            box_map = {(560, 182, 784, 290): [Word(heading_word, .35, .22)],
+                       (545, 298, 770, 336): [Word(tg.TITLE, .33, .3)]}
+            self.assertEqual(read_custom(box_map, heading=False, frame=bright).page, 'goal')
+        self.assertEqual(read_custom(box_map, heading=False, frame=bright, notice=True).page, 'unknown')
+        self.assertEqual(read_custom(box_map, heading=False, frame=FRAME).page, 'unknown')
+        self.assertEqual(read_custom({**box_map, (560, 182, 784, 290): [Word('日常历练', .35, .22)]},
+                                     heading=False, frame=bright).page, 'unknown')
+        # 108px 高页头裁区内跨行拼接的「历」+「练」绝不放行。
+        split_cross_y = [Word('历', 640/1920, 195/1080), Word('练', 680/1920, 280/1080)]
+        self.assertEqual(read_custom({**box_map, (560, 182, 784, 290): split_cross_y},
+                                     heading=False, frame=bright).page, 'unknown')
+        # 未替换 _read 时，亮底 + task=None 绝不抛 AttributeError。
+        self.assertEqual(tg.read_goal(np.full((1080, 1920, 3), 200, np.uint8), None, lambda *a: None), tg.Goal())
+
 
 class ChooseTests(unittest.TestCase):
     def choose(self, views, scroll=2, skipped=(), config={}, start='list'):
@@ -170,6 +250,39 @@ class ChooseTests(unittest.TestCase):
             error, native = self.choose([tg.Goal()]*9)
         self.assertIsInstance(error, TrainingSkip)
         self.assertNotIsInstance(error, tg.NoGoal)
+
+    def test_scroll_on_page_uses_heading_fallback_and_rejects_notice(self):
+        bright = np.zeros((1080, 1920, 3), np.uint8)
+        bright[225:255, 540:600] = 190
+        notice = [False]
+        checks = []
+        top = tg.Goal('goal', texts=(('于采集区获取', 60),), only=False)
+        low = tg.Goal('goal', None, (('凶手的执意', 700),), only=False)
+
+        def scroll(guard, step, on_page):
+            checks.append(on_page())
+            notice[0] = True
+            checks.append(on_page())
+            return step
+
+        def fake_unique_hit(frame, features, spec, threshold):
+            return (960, 414) if notice[0] and spec.name == 'sp_auto_training_notice' else None
+
+        views = iter([top, top, low, low])
+        native = Mock(goal_scroll=Mock(side_effect=scroll))
+        task = SimpleNamespace(config={tg.GOAL: True}, sleep=lambda s: None, info_set=Mock(),
+                               next_frame=Mock(), ocr=lambda **kw: [],
+                               executor=SimpleNamespace(feature_set=None))
+        session = SimpleNamespace(guard=Mock(), sample=Mock(return_value=SimpleNamespace(page='list')))
+        with (patch.object(tg, 'open_session', return_value=session),
+              patch.object(tg, 'read_goal', lambda *a: next(views)),
+              patch.object(tg, 'read_frame', return_value=bright),
+              patch.object(tg, 'unique_hit', fake_unique_hit),
+              patch.object(tg, '_read', lambda *a: [Word('历练·', .35, .22)]),
+              patch.object(tg, 'FrameGate', return_value=SimpleNamespace(resumed=False))):
+            got = tg.choose(task, native, None, None, lambda *a: a[4]())
+        self.assertEqual(got, '凶手的执意')
+        self.assertEqual(checks, [True, False])
 
 
 class RunGoalTests(unittest.TestCase):

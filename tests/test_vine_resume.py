@@ -32,7 +32,7 @@ class EntryTests(RunCase):
         self.enterContext(patch.object(vine, '_text', new=lambda f, t, box: '回合8/14' if box == vine.ROUND_BOX else ''))
         shop = self.journal.vine_shop()
         shop.begin(ActionPlan('vine', 'shop_refresh', 'shop', 'vine_refresh', '更换商品', mutating=True))
-        pending = shop.path.read_bytes()
+        pending = shop.current
         p = task.player()
         p.strategy.knowers = [dict(id='qiongtu', name='穷途之冠')]
         p.record.shop(p.strategy, Scene().base, task, '8/14')
@@ -41,7 +41,7 @@ class EntryTests(RunCase):
         self.finish(task)
         self.assertIn('恢复 1 名知情者', task.info['红藤续局'])
         self.assertEqual(game.inputs, [('shop', 'activity_shop')])
-        self.assertEqual(shop.path.read_bytes(), pending)
+        self.assertEqual(shop.current, pending)
 
 
 class PointerTests(unittest.TestCase):
@@ -296,7 +296,7 @@ class ResumeTests(unittest.TestCase):
         self.enterContext(patch.object(vine_shop, '_all_offers', new=lambda *a, **kw: [
             replace(wanted, owned=4, clues=29)]))
         self.enterContext(patch.object(vine_sale, 'execute_sale', new=lambda *a, **kw: 29))
-        self.enterContext(patch.object(vine_shop, '_buy_one', new=lambda *a: (True, {})))
+        self.enterContext(patch.object(vine_shop, '_buy_one', new=lambda *a, **kw: (True, {})))
         receipts = []
 
         def verified():

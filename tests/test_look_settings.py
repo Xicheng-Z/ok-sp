@@ -45,7 +45,7 @@ class SettingsCase(unittest.TestCase):
         with patch.object(look, '_log'):
             self.assertTrue(look.install())
         self.page = self.open_page()
-        self.bar, self.rail = self.page.scroll.verticalScrollBar(), self.page.rail
+        self.bar, self.reel = self.page.scroll.verticalScrollBar(), self.page.reel
 
     def open_page(self):
         from ok.ui.qt.settings.settings_page import SettingsPage
@@ -75,94 +75,115 @@ class SettingsCase(unittest.TestCase):
 
 
 class SettingsLookTests(SettingsCase):
-    def test_page_and_highlight_glide_to_the_clicked_entry(self):
-        first, item = self.page.anchors[0], self.page.anchors[3]
-        top = self.rail.mark()[0].top()
-        item.click()
+    def test_advanced_groups_share_original_settings_and_show_limits(self):
+        from types import SimpleNamespace
+        from ok import ConfigOption, og
+        from ok.ui.qt.kit import Label
+        from ok.util.GlobalConfig import GlobalConfig
+        from src import combat_preferences as prefs, task_settings
+        from src.daily_flow import reward_budget as budget
+        from src.look.advanced import Advanced, Group
+        from src.look.desk_meta import TIME
+        from src.task_registry import MAP_ACCESS
+
+        store = GlobalConfig([
+            ConfigOption(task_settings.COMBAT_SECTION, prefs.DEFAULTS.copy(), config_type={}),
+            ConfigOption(task_settings.MAP_SECTION, {MAP_ACCESS: []}, config_type={
+                MAP_ACCESS: {'type': 'multi_selection', 'options': ['自动悬赏']}}),
+        ])
+        daily = type('DailyUnifiedTask', (), {})()
+        daily.default_config = {**budget.DEFAULTS, TIME: 900, '保存执行报告': True}
+        daily.config, daily.config_type = daily.default_config.copy(), budget.CONFIG_TYPE
+        og.executor.global_config = store
+        og.executor.get_all_tasks.return_value = [daily]
+        page = Advanced(SimpleNamespace(dock=SimpleNamespace(desk=lambda: None)))
+        self.addCleanup(page.deleteLater)
+        page.resize(740, 720)
+        page.show()
+        self.app.processEvents()
+        self.assertIsNone(page.tabs)
+        body = page.scroll.widget()
+        self.assertEqual([label.text() for label in body.findChildren(Label) if label.property('role') == 'section'],
+                         ['玩法与资源', '运行与控制'])
+        play, run = body.findChildren(Group)
+        self.assertLess(play.geometry().bottom(), run.y())
+        self.assertEqual([f.key for f in play.fields], [prefs.ATTACK, prefs.LOCK_ONCE, prefs.SINGLE, prefs.RESTORE,
+                                                      '跨任务共享预算'])
+        self.assertEqual([f.name for f in run.fields], ['一键日常最长运行时间', '一键日常保存执行报告', '允许自动锁定小地图视角'])
+        self.assertEqual(run.fields[-1].key, '允许自动修改小地图锁定')
+        switch = play.fields[-1]
+        self.assertEqual(switch.name, '日常合算总精力')
+        self.assertIn('所有玩法合起来最多花这么多；具体哪项花精力，仍在各自卡片里开', switch.text)
+        self.assertIn('0', switch.text)
+        switch.control.click()
+        self.app.processEvents()
+        self.assertIs(daily.config['跨任务共享预算'], True)
+        self.assertNotIn('日常合算总精力', daily.config)
+        play, run = page.scroll.widget().findChildren(Group)
+        self.assertEqual([f.key for f in play.fields[-4:]], list(budget.MAXIMUM))
+        run.fields[-1].control.changed.emit(['自动悬赏'])
+        self.assertEqual(store.get_config(task_settings.MAP_SECTION)[MAP_ACCESS], ['自动悬赏'])
+
+    def go(self, n):
+        """从别处跳到第 n 组设置。"""
+        self.page.scroll_to(self.page.anchors[n].target)
+
+    def test_only_the_groups_are_left_on_the_page(self):
+        self.assertTrue(self.page.anchors[0].parentWidget().isHidden())     # 各页已经排在「设置」左边那一列，里面不再套一列
+        self.assertEqual(self.page.scroll.x(), 0)
+        self.assertEqual(self.page.appearance_section.layout().itemAt(0).widget().text(), '外观')
+        from src.look.settings import align
+        align(self.page)
+        self.win.resize(1700, 420)
+        self.app.processEvents()
+        self.assertLessEqual(self.page.appearance_section.width(), 860)     # 窗口再宽，一行也不拉长
+
+    def test_page_glides_to_a_group_asked_for_elsewhere(self):
+        item = self.page.anchors[3]
+        self.go(3)
         self.assertEqual(self.bar.value(), 0)  # 还没走一步，什么都没跳
-        self.assertEqual(self.rail.mark()[0].top(), top)
         self.step(.08)
-        mark, spot = self.rail.mark()[0], self.rail.box(item)
         self.assertTrue(0 < self.bar.value() < self.target(item))
-        self.assertTrue(top < mark.top() < spot.top())
-        self.assertGreater(mark.height(), spot.height())  # 走在路上时拉长
-        self.assertTrue(item.isChecked() and not first.isChecked())  # 路过的几行不跟着亮
         self.step(2)
         self.assertEqual(self.bar.value(), self.target(item))
-        self.assertEqual(self.rail.mark()[0], self.rail.box(item))
-        self.assertTrue(self.rail.reel.isHidden())
+        self.assertTrue(self.reel.isHidden())
         self.assertFalse(self.clock.moving)
 
-    def test_clicking_again_half_way_turns_round_without_a_jump(self):
-        self.page.anchors[4].click()
+    def test_going_elsewhere_half_way_turns_round_without_a_jump(self):
+        self.go(4)
         self.step(.1)
         before = self.bar.value()
-        self.page.anchors[2].click()
-        self.page.anchors[0].click()
+        self.go(2)
+        self.go(0)
         self.assertEqual(self.bar.value(), before)
         self.step(2)
         self.assertEqual(self.bar.value(), self.target(self.page.anchors[0]))
-        self.assertIs(self.rail.now, self.page.anchors[0])
         self.assertFalse(self.clock.moving)
 
     def test_own_scrolling_takes_over_at_once(self):
-        self.page.anchors[4].click()
+        self.go(4)
         self.step(.1)
         self.bar.setValue(self.bar.value() + 30)
         at = self.bar.value()
-        self.assertTrue(self.rail.reel.isHidden())
+        self.assertTrue(self.reel.isHidden())
         self.step(1)
         self.assertEqual(self.bar.value(), at)
-        self.assertLess(self.page.anchors.index(self.rail.now), 4)  # 亮块改跟着看到的那一段
-
-    def test_entry_stays_lit_when_the_page_cannot_scroll_that_far(self):
-        item = self.page.anchors[-2]
-        self.win.resize(900, 700)
-        self.app.processEvents()
-        self.assertGreater(item.target.y() - 8, self.bar.maximum())
-        item.click()
-        self.step(2)
-        self.assertEqual(self.bar.value(), self.bar.maximum())
-        self.assertIs(self.rail.now, item)
-        self.bar.setValue(0)
-        self.assertIs(self.rail.now, self.page.anchors[0])
-
-    def test_arrow_keys_move_the_highlight(self):
-        from PySide6.QtCore import QEvent, Qt
-        from PySide6.QtGui import QKeyEvent
-
-        def press(key):
-            self.app.sendEvent(self.rail.now, QKeyEvent(QEvent.KeyPress, key, Qt.NoModifier))
-
-        press(Qt.Key_Down)
-        self.assertIs(self.rail.now, self.page.anchors[1])
-        press(Qt.Key_Up)
-        press(Qt.Key_Up)
-        self.assertIs(self.rail.now, self.page.anchors[-1])
-        self.step(2)
-        self.assertEqual(self.bar.value(), self.bar.maximum())
 
     def test_everything_is_in_place_at_once_without_animations(self):
         self.moves = False
-        self.page.anchors[3].click()
+        self.go(3)
         self.assertEqual(self.bar.value(), self.target(self.page.anchors[3]))
-        self.assertTrue(self.rail.reel.isHidden())
-        self.assertEqual(self.rail.mark()[0], self.rail.box(self.page.anchors[3]))
+        self.assertTrue(self.reel.isHidden())
         self.assertFalse(self.clock.moving)
 
     def test_page_goes_back_to_the_original_after_a_rollback(self):
-        from ok.ui.qt.settings.settings_page import AnchorItem, SettingsPage
-        self.page.anchors[2].click()
+        self.go(2)
         self.step(.05)
         with patch.object(look, '_log'):
             look.uninstall()
-        self.assertEqual({'paintEvent', 'scroll_to'} & set(vars(SettingsPage)), {'scroll_to'})
-        self.assertNotIn('paintEvent', vars(AnchorItem))
-        self.assertTrue(self.rail.reel.isHidden())
-        with patch.object(type(self.rail), 'entry') as entry, patch.object(type(self.rail), 'draw') as draw:
-            self.page.grab()
-        entry.assert_not_called()
-        draw.assert_not_called()
+        self.assertTrue(self.reel.isHidden())
+        self.assertFalse(self.page.anchors[0].parentWidget().isHidden())
+        self.assertNotEqual(self.page.appearance_section.layout().itemAt(0).widget().text(), '外观')
         item = self.page.anchors[3]
         item.click()
         self.assertEqual(self.bar.value(), self.target(item))

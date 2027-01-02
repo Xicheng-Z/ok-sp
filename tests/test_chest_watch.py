@@ -227,6 +227,27 @@ class StillTests(WatchCase):
         for dx in (2, 4, 30, 100):
             self.assertFalse(self.look(dx=dx, paint=interface).still, dx)
 
+    def test_warning_line_at_the_bottom_is_not_ground(self):
+        # 箱子脚下只有这行固定文字有花纹：它不随镜头动，说明不了脚下没动。
+        left, top, right, bottom = 775, 890, 1185, 945
+
+        def warned(view):
+            view[top:bottom, left:right] = FIGURE[top:bottom, left:right]
+        x, y, w, h = TARGET
+        self.ground = GROUND.copy()
+        self.ground[y + EDGE + 90:, x + EDGE - 330:x + EDGE + w + 330] = 120
+        self.assertEqual(self.begin(gone=(OTHER,), paint=warned), [LOST] * cw.LOOKS)
+        self.ground = GROUND
+        self.assertEqual(self.begin(paint=warned), [SAME] * cw.LOOKS)  # 对照：地面有花纹时照常
+        for a, b in (*self.watch.marks, *self.watch.ground[0]):
+            self.assertFalse(a < right and a + cw.PATCH > left and b < bottom and b + cw.PATCH > top, (a, b))
+
+    def test_chest_reaching_the_warning_line_is_still_compared_there(self):
+        # 那一带只是不作地标：箱子压在上面时，那里变了仍要看得出来。
+        box = 900, 820, 180, 150
+        self.assertEqual(self.begin((box,)), [SAME] * cw.LOOKS)
+        self.assertEqual(self.look(paint=lambda view: view.__setitem__((slice(890, 945), slice(900, 1080)), noise(55, 180, 77))), CHANGED)
+
     def test_unknown_interface_over_much_of_the_picture_does_not_hide_a_pan(self):
         # 不认识的界面留在原处，其余画面在动。
         def strips(width):
@@ -411,7 +432,7 @@ class SameTests(WatchCase):
         self.assertTrue(all(tile[0] >= x + 60 for tile in self.watch.tiles[0]))
         self.assertEqual(self.look(paint=busy(y, x, y + h, x + w - 30)), CHANGED)
         # 脚下的地面大半一直在变，剩下的仍可作准。
-        self.assertEqual(self.begin(paint=busy(y + h - 20, x - 330, 1080, x + w + 170), looks=5), [SAME] * 5)
+        self.assertEqual(self.begin(paint=busy(y + h - 20, x - 330, 1080, x + w + 130), looks=5), [SAME] * 5)
 
     def test_spot_mostly_changing_from_the_start_is_not_used(self):
         # 剩下的小格一直没变，也说明不了整个箱子没变。
@@ -438,13 +459,13 @@ class SameTests(WatchCase):
 
 
 class NotWiredTests(unittest.TestCase):
-    def test_nothing_in_the_app_refers_to_the_module(self):
+    def test_only_views_and_verified_ground_use_watch(self):
         files = [ROOT / 'main.py', *(ROOT / 'src').rglob('*.py')]
 
         def mentions(word):
             return {path.name for path in files if word in path.read_text(encoding='utf8')} - {word + '.py'}
         self.assertTrue(mentions('frame_gate'))  # 对照
-        self.assertEqual(mentions('chest_watch'), {'chest_view.py'})
+        self.assertEqual(mentions('chest_watch'), {'chest_view.py', 'explore_routes.py', 'nearby.py'})
 
 
 if __name__ == '__main__':

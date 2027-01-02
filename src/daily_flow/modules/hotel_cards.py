@@ -1,7 +1,9 @@
 """希尔伯特旅馆战后三选一。每帧只给出一个候选操作，不发送输入。"""
+import re
+
 from src.daily_flow.modules import hotel_policy, hotel_refresh
 from src.daily_flow.modules.hotel_catalog import exact_item
-from src.daily_flow.ocr import read_region_words as _read
+from src.daily_flow.ocr import norm, read_region_words as _read
 from src.daily_flow.modules.hotel_special import (
     CHOICE_CONFIRM, ROOM_TITLE, choice_button, choice_key, choice_light, choice_scale,
 )
@@ -17,6 +19,9 @@ CARD_CENTERS = ((506, 512), (960, 512), (1416, 512))
 NAME_X = CENTERS = (506, 962, 1416)
 CLICK_X = tuple(p[0] for p in CARD_CENTERS)
 BUFF_KINDS = frozenset(('催化剂', '礼宾卡'))
+_CARD_CJK = re.compile(r'[\u4e00-\u9fff]')
+_CARD_NOISE = '·•・‧.,:;-_ 【】「」[]()'
+
 
 def picking(frame, task):
     """三选一页是哪一类牌，不是就返回 None。1、2、3 键帽都在才去读标题，别的画面几乎不花时间。"""
@@ -40,16 +45,42 @@ def card_names(frame, task, kind='礼宾卡') -> tuple[str, str, str] | None:
     return tuple(''.join(_read(frame, task, x - 126, top, x + 126, bottom)) for x in NAME_X)
 
 
+def exact_names(kind, titles):
+    """完整识别三张不同的已知卡，付费刷新和确认前复核只用这个结果。"""
+    if not titles or len(titles) != 3:
+        return None
+    items = (exact_item(kind, name) for name in titles)
+    names = tuple(item.name for item in items if item is not None)
+    return names if len(set(names)) == 3 else None
+
+
 def group_names(frame, task, kind):
-    """只用三张不同的、本类已知的完整牌名区分同房不同组。"""
+    """点击前用新画面复核三张已知的增益卡。"""
+    if kind in BUFF_KINDS:
+        return exact_names(kind, card_names(frame, task, kind))
+
+
+def buff_group(frame, task, kind):
+    """从同一组标题返回精确牌名和用于区分前后两组的牌名。后者允许出现新卡。"""
     if kind not in BUFF_KINDS:
-        return None
-    names = card_names(frame, task, kind)
-    if not names or len(names) != 3:
-        return None
-    items = tuple(exact_item(kind, name) for name in names)
-    canonical = tuple(item.name for item in items if item is not None)
-    return canonical if len(set(canonical)) == 3 else None
+        return None, None
+    titles = card_names(frame, task, kind)
+    if not titles or len(titles) != 3:
+        return None, None
+    if exact := exact_names(kind, titles):
+        return exact, exact
+    names = []
+    for title in titles:
+        if not isinstance(title, str):
+            return None, None
+        if item := exact_item(kind, title):
+            names.append(item.name)
+        else:
+            cleaned = norm(title).strip(_CARD_NOISE)
+            if len(_CARD_CJK.findall(cleaned)) < 2:
+                return None, None
+            names.append(cleaned)
+    return None, tuple(names) if len(set(names)) == 3 else None
 
 
 def cards_action(frame, task, *, selected_x=None, pending_kind=None, team=None, preferred_tags=(), picked_tags=(), smart=None) -> tuple[str, tuple[int, int]] | None:

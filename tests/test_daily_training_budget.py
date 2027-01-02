@@ -538,9 +538,24 @@ class DailyPlanExecutorTests(TestCase):
                          (ModuleStatus.UNCERTAIN, 1, 2))
         self.assertFalse(result.returned_home)
 
+        self.assertIn('计划上限 90 精力，已核验结算 1 场，共 30 精力', result.note)
+        self.assertIn('各场领奖前精力依次为 150，另有 1 场未核实费用', result.note)
+
+    def test_duplicate_receipt_is_reported_only_once(self):
+        class RepeatedReceipt(PlanGame):
+            def execute(self, *args, receipt, **kwargs):
+                note = super().execute(*args, receipt=receipt, **kwargs)
+                receipt.later_rounds.append(receipt)
+                return note
+
+        _, _, _, result = self.play(RepeatedReceipt(150), entries=(('凶手的执意', 30),))
+        self.assertEqual((result.actions, result.verified_actions), (1, 1))
+        self.assertIn('已核验结算 1 场，共 30 精力，各场领奖前精力依次为 150。', result.note)
+
     def test_all_executor_distributes_actual_energy_across_groups(self):
         targets = ('资金筹集', '凶手的执意')
         module, game, seen, result = self.play(PlanGame(170), targets=targets)
+        self.assertIn('初始分配 150 精力，已核验结算 3 场，共 150 精力，各场领奖前精力依次为 170、110、80。', result.note)
         self.assertEqual(seen[0]['all_plan_targets'], targets)
         self.assertIs(seen[0]['potions'], module.potions)
         self.assertIsNone(seen[1]['potions'])
@@ -606,6 +621,7 @@ class DailyPlanSkipReturnTests(TestCase):
         self.assertFalse(result.returned_home)
         self.assertFalse(result.returned_menu)
         self.assertIn('未确认返回', result.note)
+        self.assertIn('已核验结算 2 场，共 60 精力', result.note)
         self.assertEqual(result.verified_actions, 2)  # 已核验的第一副本仍然计入
 
     def test_all_later_group_skip_verifies_world_return(self):
@@ -707,3 +723,65 @@ class DailyPlanSkipReturnTests(TestCase):
         self.assertEqual(result.status, ModuleStatus.FAILED)
         self.assertIn('历练消耗计划或授权已变化', result.note)
         self.assertFalse(result.returned_home)
+
+
+@skipIf(tr is None, '需要 numpy')
+class LastBalanceTests(TestCase):
+    def read(self, readings, reserve=0, common=0, limit=150, cap=240, pending=False, slow=0.):
+        cfg = {reward_budget.ENABLED: True, reward_budget.ENERGY_LIMIT: limit,
+               reward_budget.ENERGY_RESERVE: common, tr.RESERVE: reserve}
+        task = SimpleNamespace(config=cfg, shared_budget=reward_budget.SharedBudget.start(cfg),
+                               sleep=Mock(), info_set=Mock())
+        shared = task.shared_budget.energy
+        shared.journal_locked = pending
+        gateway = SimpleNamespace(expired=lambda:False, journal=NoPendingJournal())
+        last = tr.TrainingReceipt(energy_before=89 + max(reserve, common), charged=60, energy_cap=240)
+        now = [0.]
+
+        def frames():
+            for n in readings:
+                now[0] += slow
+                yield tr.Scene() if n == '漏认' else tr.Scene('list', energy=n, energy_cap=cap)
+
+        session = SimpleNamespace(guard=Mock(), sample=Mock(side_effect=frames()))
+        with patch.object(tr, 'open_session', return_value=session), patch.object(daily_training.training_nav, 'prepare'), \
+                patch.object(daily_training, 'monotonic', lambda: now[0]):
+            usable = daily_training._settled_balance(task, Mock(), Mock(), gateway, tr.EXERCISE, last,
+                                                   lambda:None, shared, reserve)
+
+        self.assertEqual(last.charged, 60)
+        if usable is not None:
+            self.assertEqual(last.energy_after, readings[-1])
+        return usable
+
+    def test_recovery_keeps_actual_balance_separate_from_shared_permission(self):
+        # 89 恢复到 90，较高的预留为 60。回执记实读值，可用量还受共享上限约束。
+        for limit in (29, 30, 31):
+            with self.subTest(limit=limit):
+                self.assertEqual(self.read([89, 90, 90], reserve=30, common=60, limit=limit), min(30, limit))
+
+    def test_recovery_can_cross_threshold(self):
+        self.assertEqual(self.read([29,30,30]), 30)
+        self.assertEqual(self.read([29,29]), 29)
+
+    def test_preserves_both_reserves_and_shared_limit(self):
+        for personal, common in [(30, 0), (0, 30), (30, 60), (60, 30)]:
+            value = 29 + max(personal, common)
+            self.assertEqual(self.read([value, value], personal, common), 29)
+        self.assertEqual(self.read([30,30],limit=29),29)
+        with self.assertRaises(RuntimeError):
+            self.read([30,30],pending=True)
+
+    def test_unreliable_reading_does_not_authorize_a_round(self):
+        # 读不清、上限变了或和扣费对不上：看满时限后返回 None，由调用处放弃追加，不停整轮。
+        for values,cap in [([None],240),([30],350),([28],240),([60],240),([30,29],240)]:
+            with self.subTest(values=values,cap=cap):
+                self.assertIsNone(self.read(values*40,cap=cap))
+
+    def test_one_unread_frame_does_not_lose_the_settled_balance(self):
+        self.assertEqual(self.read([30,None,30,30]), 30)
+        self.assertEqual(self.read(['漏认',30,30]), 30)
+        self.assertEqual(self.read([30,'漏认',30,30]), 30)
+
+    def test_balance_read_after_the_limit_is_not_used(self):
+        self.assertIsNone(self.read([30,30], slow=3.))

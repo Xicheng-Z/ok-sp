@@ -1,4 +1,4 @@
-"""合成旅馆大厅和会平移的特权树。用实际旅馆入口、识别、点击前复核和待核记录。"""
+"""合成旅馆大厅和会平移的特权树。用实际旅馆入口、识别、点击前复核和操作回执。"""
 from math import dist
 from types import SimpleNamespace as NS
 from unittest.mock import patch
@@ -118,7 +118,7 @@ class PerkTests(RunCase):
         check()
         self.native.point = point
         if point == perks.ACTIVATE:
-            self.assertTrue(self.journal.for_module(perks.KIND).path.exists())
+            self.assertTrue(self.journal.for_module(perks.KIND).has_pending())
             if self.mode in ('手动接管', 'F10'):
                 self.stop = self.mode
             if self.mode == '变价':
@@ -234,6 +234,18 @@ class PerkTests(RunCase):
         self.assertIn('点了特殊保障', self.task.logs[0])
         self.assertEqual(self.actions.count(perks.ACTIVATE), 1)
 
+    def test_offer_accepts_dark_gold_trim_on_right_edge(self):
+        self.here, self.selected = '特权', '逾期清算'
+        frame = self.read()
+        frame[960:1010, 1740:1780] = (100, 155, 190)
+        self.assertEqual(perks.offer(frame, self.task), perks.Offer(self.selected, BONUS.rstrip('。'), 95, 50))
+
+    def test_offer_rejects_dim_right_wing_even_with_bright_trim(self):
+        self.here, self.selected = '特权', '逾期清算'
+        frame = self.read()
+        frame[960:1010, 1680:1740] = 80
+        self.assertIsNone(perks.offer(frame, self.task))
+
     def test_cannot_pay_or_read(self):
         for self.price, self.mode in [('100', ''), ('', ''), ('5O', ''), ('50', '暗按钮'), ('50', '红字'),
                                       ('50', '按钮不明'), ('50', '标签不明'), ('50', '效果不明'),
@@ -249,8 +261,8 @@ class PerkTests(RunCase):
         self.mode = '无反应'
         self.play(2)
         record, = list_pending_records(self.journal)
-        self.assertTrue(record.archivable)
-        self.assertIn('印章', record.check_hint())
+        self.assertTrue(bool(record.token))
+        self.assertIn('印章', record.plan.expected_effect)
         self.journal.for_module('hotel').assert_clear()
         self.assertEqual(self.actions.count(perks.ACTIVATE), 1)
         self.assertEqual(self.actions.count(perks.CLOSE), 1)
@@ -279,14 +291,17 @@ class PerkTests(RunCase):
 
     def test_balance_alone_is_not_success(self):
         self.mode = '只扣款'
-        self.play()
+        self.play(2)
         self.assertTrue(self.journal.for_module(perks.KIND).has_pending())
+        self.assertEqual(self.actions.count(perks.ACTIVATE), 1)
 
     def test_changed_after_hover(self):
         self.mode = '变价'
         self.play()
         self.assertNotIn(perks.ACTIVATE, self.actions)
         self.assertIn(perks.CLOSE, self.actions)
+        self.assertFalse(self.journal.for_module(perks.KIND).has_pending())
+        self.journal.for_module('hotel').assert_clear()
 
     def test_failed_open_is_skipped_until_next_start(self):
         self.mode = '没打开'
@@ -349,7 +364,7 @@ class PerkTests(RunCase):
         with self.assertRaisesRegex(RuntimeError, reason):
             self.play()
         self.assertEqual(self.actions, [perks.ENTRY, perks.CENTER])
-        self.assertTrue(self.journal.for_module(perks.KIND).has_pending())
+        self.assertFalse(self.journal.for_module(perks.KIND).has_pending())
 
     def test_only_closed_rings_away_from_controls(self):
         f = np.full((1080, 1920, 3), 210, np.uint8)
@@ -359,3 +374,106 @@ class PerkTests(RunCase):
         cv2.circle(f, (700, 540), 55, YELLOW, -1)
         cv2.circle(f, (760, 540), 4, YELLOW, -1)
         self.assertEqual(perks.rings(f, False), [(960, 540)])
+
+    def test_price_box_starts_right_of_stamp_and_strips_leading_specks_safely(self):
+        self.assertEqual(perks.PRICE, (1641, 911, 1708, 948))
+        self.here, self.selected = '特权', '逾期清算'
+        frame = self.read()
+        for raw, expected in (('50', 50), ('·50', 50), ('•50', 50), (':50', 50), ('0', 0),
+                              ('5O', None), ('-50', None), ('50/100', None), ('50个', None),
+                              ('123456', None), ('', None)):
+            with self.subTest(raw=raw):
+                self.price = raw
+                self.assertEqual(perks._number(frame, self.task, perks.PRICE), expected)
+
+    def test_zero_stamp_activation_confirms_without_uncertain_and_blocks_ambiguous_balance(self):
+        # 50 印章花到 0 时，OCR 常把孤立的 0 误读成 O/o/〇 或带噪点；核验页面+名称+已激活+印章图标+明确零读数后确认。
+        for zero_text in ('0', 'O', 'o', '〇', '·0', '0·'):
+            with self.subTest(zero_text=zero_text):
+                self.setUp()
+                self.stamps = 50
+                orig_text = self.text
+
+                def text_with_zero(frame, task, box):
+                    if self.here == '特权' and box == perks.BALANCE and self.stamps == 0:
+                        return zero_text
+                    return orig_text(frame, task, box)
+
+                with patch.object(perks, '_text', text_with_zero):
+                    self.play()
+                self.assertEqual(self.actions.count(perks.ACTIVATE), 1)
+                self.assertEqual(list_pending_records(self.journal), [])
+                self.assertIn('还剩 0 个印章', ''.join(self.task.logs))
+
+        # 红线：空串、纯标点、非零数字、1 误读为 l/I/|、5O、缺印章、left>0 或未变已激活绝不可误判成功。
+        self.setUp()
+        self.here, self.selected, self.done = '特权', '逾期清算', ['逾期清算']
+        frame = self.read()
+        zero_item = perks.Offer('逾期清算', BONUS, 50, 50)
+        nonzero_item = perks.Offer('逾期清算', BONUS, 95, 50)
+        for bad_balance in ('', ' ', '·', '•·', '.,:：', '1', '50', 'l', 'I', '|', '5O', '·50', '50个', '123456', '?'):
+            with self.subTest(bad_balance=bad_balance), patch.object(
+                    perks, '_text', lambda f, t, b, val=bad_balance: val if b == perks.BALANCE else self.text(f, t, b)):
+                self.assertFalse(perks.activated(frame, self.task, zero_item))
+        # left > 0 绝不走零余额兜底
+        for zero_text in ('', '0', 'O'):
+            with self.subTest(nonzero_left=zero_text), patch.object(
+                    perks, '_text', lambda f, t, b, val=zero_text: val if b == perks.BALANCE else self.text(f, t, b)):
+                self.assertFalse(perks.activated(frame, self.task, nonzero_item))
+        # 右上角印章图标缺失或被遮挡时，即使 left==0 且读到明确零字符也不确认
+        no_stamp = frame.copy()
+        no_stamp[30:70, 1640:1680] = 205
+        with patch.object(perks, '_text', lambda f, t, b: 'O' if b == perks.BALANCE else self.text(f, t, b)):
+            self.assertFalse(perks.activated(no_stamp, self.task, zero_item))
+        # 未变成「已激活」时绝不确认
+        self.done = []
+        with patch.object(perks, '_text', lambda f, t, b: 'O' if b == perks.BALANCE else self.text(f, t, b)):
+            self.assertFalse(perks.activated(frame, self.task, zero_item))
+
+    def test_underdeducted_blank_then_one_balance_keeps_pending_record(self):
+        # 50 扣 50 但实际少扣剩 1：首帧余额漏读成空串、下帧读到 1 时必须保留待核验记录，不可提前 confirm；
+        # 若首帧空串后下一帧恢复明确零读数（O），wait() 正常等待并确认；持续纯标点/空串则保留记录。
+        for mode, seq, should_confirm in (
+                ('少扣', ('', '1'), False),
+                ('少扣', ('·', '1'), False),
+                ('', ('', 'O'), True),
+                ('', ('', ''), False),
+                ('', ('·', '·'), False),
+        ):
+            with self.subTest(mode=mode, seq=seq):
+                self.setUp()
+                self.stamps = 50
+                self.mode = mode
+                orig_text = self.text
+                reads = iter(seq)
+
+                def flaky_balance(frame, task, box):
+                    if self.here == '特权' and box == perks.BALANCE and self.selected in self.done:
+                        return next(reads, seq[-1])
+                    return orig_text(frame, task, box)
+
+                with patch.object(perks, '_text', flaky_balance):
+                    self.play()
+                self.assertEqual(self.actions.count(perks.ACTIVATE), 1)
+                if should_confirm:
+                    self.assertEqual(list_pending_records(self.journal), [])
+                    self.assertIn('还剩 0 个印章', ''.join(self.task.logs))
+                else:
+                    self.assertTrue(self.journal.for_module(perks.KIND).has_pending())
+                    self.assertNotIn('点了', ''.join(self.task.logs))
+
+    def test_entry_tolerates_dot_noise_but_rejects_unrelated_text(self):
+        for label, should_open in (('会员特权', True), ('·会员特权', True), ('会员特权·', True),
+                                   ('会员特权o', True), ('确认购买会员特权礼包', False), ('每周报酬', False)):
+            with self.subTest(label=label):
+                self.setUp()
+                orig_text = self.text
+
+                def text_with_entry(frame, task, box):
+                    if self.here == '大厅' and box == (74, 189, 182, 225):
+                        return label
+                    return orig_text(frame, task, box)
+
+                with patch.object(perks, '_text', text_with_entry):
+                    self.play()
+                self.assertEqual(perks.ENTRY in self.actions, should_open)

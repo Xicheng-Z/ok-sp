@@ -11,7 +11,7 @@ from src.daily_flow import turn_rate
 from src.daily_flow.modules import bounty_ui as ui, story, street_vision
 from src.daily_flow.modules.combat import run_combat
 from src.daily_flow.modules.marker_vision import BOUNTY, FOCAL
-from src.daily_flow.modules.marker_walk import ARRIVED, Eyes, jump_forward, start_gain, walk_to
+from src.daily_flow.modules.marker_walk import ARRIVED, Eyes, Limits, Walker, jump_forward, start_gain, stop, walk_to
 from src.daily_flow.modules.reward_types import HOME, MENU
 
 LIMIT, WAIT, SKIP = '最多做几个悬赏', '等告示板补新悬赏', '跳过这些悬赏'
@@ -37,6 +37,36 @@ CLUE_CLICKS = 30    # 找线索最多点几下
 BOARD_STEPS = 16    # 走向告示板最多几小步
 BOARD_TRIES = 3     # 「前往万事公契栏」连同没反应时的补点，最多点几次
 PICKS = 3           # 点开的海报和告示板上选中的对不上时，最多重挑几次
+LEAD_JITTER_PX = 8  # 前置目标头像半径 70–92 像素；霍夫圆心相邻帧抖动不超过此值仍视为同一头像
+UNWALKABLE = '没有确认能自由走动的大世界画面，已停下'
+
+
+class _UnwalkableJump(RuntimeError):
+    """试跳前当前帧未确认大世界：先退出持键松开 W，再原地等恢复并重新规划。"""
+
+
+def _same_leads(first, second) -> bool:
+    """两帧头像能一一配对，每对完成状态相同，圆心横纵偏移各不超过容差。"""
+    if len(first) != len(second):
+        return False
+    paired = {}
+
+    def match(i, visited):
+        (x, y), complete = first[i]
+        for j, ((ox, oy), other_complete) in enumerate(second):
+            if j in visited or complete != other_complete:
+                continue
+            dx, dy = abs(float(x) - float(ox)), abs(float(y) - float(oy))
+            if not (dx <= LEAD_JITTER_PX and dy <= LEAD_JITTER_PX):
+                continue
+            # 候选重叠时，先给占用这个位置的头像另找配对，避免遍历顺序影响结果。
+            visited.add(j)
+            if j not in paired or match(paired[j], visited):
+                paired[j] = i
+                return True
+        return False
+
+    return all(match(i, set()) for i in range(len(first)))
 
 
 @dataclass(frozen=True)
@@ -148,34 +178,60 @@ class BountyRun(PageRun):
         return self.act(lambda: self.click('portrait', point), lambda frame: self.sheet(frame) == SHUT,
                         lambda frame: ui.panel(frame, self.task), '没有打开目标说明')
 
-    def choose(self):
+    def choose(self, *, revealed=False):
         """点开下一个目标，停在它的说明上。悬赏目标解锁了就选它，否则挑一个没做的前置，先挑要打的。"""
         task = self.task
-        named = lambda frame: bool(ui.target(frame, task))
         self.close_panel()
-        found = self.wait(lambda frame: ui.leads(frame, task), 4) or ()     # 头像都摆好了，页面才算打开完
+        peak_leads = 0  # 本轮所有有效读帧的峰值，含恢复前的读数。揭晓后另起一轮。
+
+        def named(frame):
+            return bool(ui.target(frame, task))
+
+        def read_leads(frame):
+            nonlocal peak_leads
+            seen = ui.leads(frame, task)
+            if seen:
+                peak_leads = max(peak_leads, len(seen))
+            return seen
+
+        found = self.wait(read_leads, 4, same=_same_leads) or ()     # 头像都摆好了，页面才算打开完
         known = self.wait(named, 1.5)   # 有的悬赏目标起初是个问号，没有名字
+        big_ready = '未检查'
         if known:
             panel = self.look_at(ui.BIG)
+            big_ready = panel.ready
             if panel.ready:
                 return panel
             self.close_panel()
         left, talk = [point for point, complete in found if not complete], None
+        lead_locked = 0
         for point in left:
             panel = self.look_at(point)
             if panel.ready and not panel.fight:     # 敌人预览可能晚一点才显示
                 panel = self.wait(lambda frame: (seen := ui.panel(frame, task)) and seen.fight and seen, 1.5) or panel
             if panel.ready and (panel.fight or point == left[-1]):
                 return panel
-            talk = point if panel.ready else talk
+            if panel.ready:
+                talk = point
+            else:
+                lead_locked += 1
             self.close_panel()
         if talk:
             return self.look_at(talk)
-        if left or known or not found:
+        # 已确认揭晓后，即使名字暂时读不到，也不能再按问号目标补点。
+        if left or known or not found or revealed:
+            log = getattr(task, 'log_info', None)
+            if callable(log):
+                status = 'True' if known or revealed else '未确认'
+                log(
+                    f'悬赏缉录选目标诊断：目标已揭晓={status}，大头像可追踪={big_ready}，'
+                    f'稳定前置={len(found)}（未完成={len(left)}，不可追踪={lead_locked}），'
+                    f'瞬时最高前置={peak_leads}'
+                )
             raise RuntimeError('悬赏目标还没解锁，也没有能追踪的前置目标')
         # 问号目标的线索找齐了：点一下才揭晓，同时多出新的前置。
         self.act(lambda: self.click('portrait', ui.BIG), lambda frame: not named(frame), named, '线索找齐了，但没有揭晓悬赏目标')
-        return self.choose()
+        return self.choose(revealed=True)
 
     # ---- 路上 ----
     def travel(self, name, still):
@@ -249,9 +305,62 @@ class BountyRun(PageRun):
         self.act(lambda: self.click('confirm', confirm), asked, lambda frame: asked(frame) is None, '点了「确认」没有反应')
         self.wait(self.world, 60, '传送后没有回到大世界')
 
+    def walkable(self, frame):
+        """大世界且未进入观察/瞄准状态时才允许自由走动或试跳。"""
+        return bool(self.world(frame) and not street_vision.watching(frame))
+
+    def wait_walkable(self, seconds=2.):
+        """松键后等待连续两帧确认大世界可自由走动，返回最后确认的画面；超时则停止。"""
+        latest = None
+
+        def check(frame):
+            nonlocal latest
+            if self.walkable(frame):
+                latest = frame
+                return True
+            latest = None
+            return False
+
+        if not self.wait(check, seconds):
+            raise RuntimeError(UNWALKABLE)
+        return self.frame() if latest is None else latest
+
+    def walk_retry(self, run, total):
+        """试跳前单帧未确认大世界时先松开 W 等恢复，再以剩余时限重新判断方向和障碍。
+
+        run(剩余秒数, walker)，walker(限制) 给出接着上次试跳和绕行次数的 Walker，同一障碍不会因为重来而多跳。"""
+        deadline = monotonic() + total
+        last = None
+
+        def walker(limits):
+            nonlocal last
+            fresh = Walker(limits)
+            if last is not None:
+                fresh.resume(last)
+            last = fresh
+            return fresh
+
+        while True:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                return stop(f'走向目标超过 {total:g} 秒，已停下')
+            try:
+                return run(remaining, walker)
+            except _UnwalkableJump:
+                if last is not None:
+                    last.jump_unsent()
+                left = deadline - monotonic()
+                if left <= 0:
+                    raise RuntimeError(UNWALKABLE) from None
+                waits = self.reading.count
+                try:
+                    self.wait_walkable(min(2., left))
+                finally:
+                    self.reading.count = waits + self.reading.count
+
     def jump(self, frame, angle):
-        if not self.world(frame) or street_vision.watching(frame):
-            raise RuntimeError('没有确认能自由走动的大世界画面，已停下')
+        if not self.walkable(frame):
+            raise _UnwalkableJump(UNWALKABLE)
         jump_forward(self.native, self.guard, self.task.log_info, angle)
 
     def approach(self, panel):
@@ -263,12 +372,16 @@ class BountyRun(PageRun):
                 return ui.challenge(sight.picture, self.task) or self.fighting(sight.picture)
             return ui.talk_rows(sight.picture, self.task)[0]
 
-        def walk():
+        total = Limits().total
+
+        def walk(remaining, walker):
             turn_rate.ready(self.native, self.picture, self.guard, self.task.sleep)
-            return walk_to(self.native, Eyes(self.frame, self.task, BOUNTY), self.guard, arrived=near, jump=self.jump)
-        # 窗口失焦时键已经松开：等它恢复，再照新画面重新走。一段路最多等 3 次。
+            return walk_to(self.native, Eyes(self.frame, self.task, BOUNTY), self.guard,
+                           walker(Limits(total=remaining)), near, jump=self.jump)
+
+        # 窗口失焦或试跳前单帧漏认时键已经松开：等恢复后照新画面重新判断方向与障碍。
         self.reading.clear()
-        return self.reading.read(walk)
+        return self.walk_retry(lambda remaining, walker: self.reading.read(lambda: walk(remaining, walker)), total)
 
     def reach(self, panel):
         """传送并走到目标跟前。没走到就重新传送一次；还不行就停下。"""

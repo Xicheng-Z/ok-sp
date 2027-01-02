@@ -14,6 +14,7 @@ SIZE = 1920, 1080
 # 常驻界面和交互提示所在的区域（左、上、右、下）。它们不随镜头移动，不能作地标。
 FIXED = ((0, 0, 370, 340), (0, 740, 340, 1080), (1740, 740, 1920, 1080), (1380, 0, 1920, 130),
          (870, 505, 1400, 610))
+NO_MARKS = *FIXED, (775, 890, 1185, 945)  # 底部中间那行固定警示文字也不能作地标；箱子压在它上面时，小格照常比较
 
 # 以下都是初值，等更多画面再校准。
 PATCH, STEP = 48, 24  # 地标小块的边长和间隔
@@ -45,10 +46,10 @@ def _touch(x, y, size, box, margin=0):
             and y < box[1] + box[3] + margin and y + size > box[1] - margin)
 
 
-def _free(x, y, size, boxes, margin=0):
+def _free(x, y, size, boxes, margin=0, fixed=NO_MARKS):
     """小块在画面内，不碰固定界面和这些位置。"""
     return (0 <= x <= SIZE[0] - size and 0 <= y <= SIZE[1] - size
-            and not any(x < r and x + size > a and y < b and y + size > c for a, c, r, b in FIXED)
+            and not any(x < r and x + size > a and y < b and y + size > c for a, c, r, b in fixed)
             and not any(_touch(x, y, size, box, margin) for box in boxes))
 
 
@@ -111,7 +112,7 @@ class Watch:
         others = self.boxes[:index] + self.boxes[index + 1:]
         return [(x, y) for y in range(box[1], box[1] + box[3] - TILE + 1, TILE)
                 for x in range(box[0], box[0] + box[2] - TILE + 1, TILE)
-                if _free(x, y, TILE, others) and self._part(self.gray, x, y).std() >= CONTRAST]
+                if _free(x, y, TILE, others, fixed=FIXED) and self._part(self.gray, x, y).std() >= CONTRAST]
 
     def _ground(self, box):
         """箱子脚下那一带的地标：不高于底边，所以不会比箱子更远。远处的墙不动，不说明这里没动。"""

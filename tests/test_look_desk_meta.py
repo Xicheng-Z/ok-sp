@@ -77,23 +77,68 @@ assert desk_meta.symbol_of(daily) == 'dots'
 assert desk_meta.summary(daily) == '原始说明'
 assert desk_meta.summary(daily, lambda s: f'TR:{s}') == 'TR:原始说明'
 assert desk_meta.summary(coffee) != ''
-assert desk_meta.fighting()
-assert desk_meta.fight_text(SimpleNamespace(config={'左键长按普攻': True, '大招 Q': False}), ['左键长按普攻', '大招 Q']) == '普攻'
-assert desk_meta.fight_text(SimpleNamespace(config={}), ['大招 Q']) == '全部关闭'
+assert desk_meta.regular(coffee) == ['领取次数', '通关后进入下一关']
+assert desk_meta.regular(type('CombatAssist', (), {})()) == []
+assert desk_meta.regular(type('CombatTask', (), {})()) == []
 assert desk_meta.minutes(daily, ['总超时（秒）']) == '最长 10 分钟'
 assert desk_meta.times(coffee, ['领取次数']) == '领 2 次'
 assert desk_meta.times(SimpleNamespace(config={'领取次数': 0}), ['领取次数']) == '不领奖'
 assert desk_meta.setting_keys(coffee, ['领取次数'], coffee.default_config) == ['领取次数']
-assert [g[0] for g in desk_meta.groups(daily)] == ['其他']
+assert desk_meta.task_advanced_label(desk_meta.TIME) == '最长运行时间'
+assert desk_meta.task_advanced_label('自动刷新三选一') == '自动刷新选牌（每次 20 招待券）'
+assert desk_meta.task_advanced_sections(coffee) == [('更多设置', ('当前关为末关', desk_meta.TIME))]
+assert desk_meta.task_advanced_keys(coffee) == [desk_meta.TIME]
+assert desk_meta.task_advanced_keys(daily) == []
+assert desk_meta.task_advanced_sections(SimpleNamespace())[0:] == []
 after = desk_meta.after_items(daily)
 assert len(after) == 1 and after[0][0] == '咖啡工坊' and after[0][2] == 'cup'
 items = desk_meta.daily_items(daily)
-assert [group for group, _ in items] == ['每日领取', '消耗精力', '日常做完接着跑', '更多设置']
+assert [group for group, _ in items] == ['每日领取', '消耗精力', '其他玩法']
 print('OK')
 '''
 
 
 class DeskMetaPureTests(unittest.TestCase):
+    def test_supply_summary_only_shows_active_limits(self):
+        from src.daily_flow import reward_budget as budget
+        from src.daily_flow.modules import energy_refill
+
+        config = {**budget.DEFAULTS, budget.ENERGY_LIMIT: 180, budget.ENERGY_RESERVE: 30}
+        for shared, label in ((False, '各玩法按自己设置花精力'), (True, '本次最多花 180 精力 · 至少留 30')):
+            config[budget.ENABLED] = shared
+            for cap in (0, 3):
+                config[energy_refill.LIMIT] = cap
+                self.assertEqual(desk_meta.supply_summary(config), f'精力与补给 · {label} · 历练体力药 {cap} 瓶')
+        config[budget.TRIP_LIMIT] = 120
+        config[budget.TRIP_RESERVE] = 20
+        self.assertIn('空闲行程最多花 120，至少留 20', desk_meta.supply_summary(config))
+        config[budget.ENABLED] = False
+        self.assertEqual(desk_meta.supply_summary(config), '精力与补给 · 各玩法按自己设置花精力 · 历练体力药 3 瓶')
+
+    def test_active_rules_follow_parent_switches_and_sale_policy(self):
+        from src.daily_flow.modules.vine_plan import CLASSIC_POLICY, ES_POLICY, POLICY_OPTION
+
+        shop, sale = '使用秘密线索升级牌型', 'E_s 自动出售知情者换卡'
+        config = {shop: True, sale: True, '自动更换商品': True, POLICY_OPTION: ES_POLICY, '当前关为末关': True}
+
+        def summaries():
+            return [rule.text for rule in desk_meta.active_rules(config, config)]
+
+        self.assertEqual(summaries(), ['自动出售知情者换卡', '花线索换商品'])
+        config[POLICY_OPTION] = CLASSIC_POLICY
+        self.assertNotIn('自动出售知情者换卡', summaries())
+        config[POLICY_OPTION] = ES_POLICY
+        config[shop] = False
+        self.assertEqual(summaries(), ['当前关为末关'])
+        config['当前关为末关'] = False
+        self.assertEqual(summaries(), [])
+        self.assertEqual(desk_meta.active_rules(config, [desk_meta.TIME]), [])
+
+    def test_advanced_timeout_is_always_last(self):
+        for name in ('WeeklyReviewTask', 'HotelTask', 'VineTask', 'CoffeeTask', 'HerdTask'):
+            task = type(name, (), {})()
+            self.assertEqual(desk_meta.task_advanced_sections(task)[-1][1][-1], desk_meta.TIME)
+
     def test_desk_meta_has_no_qt_ok_or_look_imports(self):
         source = (ROOT / 'src/look/desk_meta.py').read_text(encoding='utf-8')
         tree = ast.parse(source, filename='src/look/desk_meta.py')
@@ -183,13 +228,12 @@ class DeskControlsDedupTests(unittest.TestCase):
     def test_shared_identity_and_non_colliding_short(self):
         from src.look import controls, desk, tasklist
         self.assertIs(desk.font, controls.font)
-        self.assertIs(desk.blend, controls.blend)
         self.assertIs(desk.Roll, controls.Roll)
-        self.assertIs(desk.elide, controls.short)
+        self.assertIsNot(desk.short, controls.short)
         self.assertIs(desk.short, desk_meta.short)
         self.assertIs(desk.shown, desk_meta.shown)
         self.assertIs(desk.common, desk_meta.common)
-        self.assertIs(desk.groups, desk_meta.groups)
+        self.assertIs(desk.regular, desk_meta.regular)
         self.assertIs(desk.setting_keys, desk_meta.setting_keys)
         self.assertIs(desk.after_items, desk_meta.after_items)
         self.assertIs(desk.daily_items, desk_meta.daily_items)

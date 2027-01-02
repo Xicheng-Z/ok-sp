@@ -539,7 +539,7 @@ class ResourceStatus:
     installed_ids: tuple[str, ...] = ()
 
 
-def load_manifest(root: Path | str) -> MapResourceManifest:
+def load_manifest(root: Path | str, *, expected_sha256: str | None = None) -> MapResourceManifest:
     """仅读取并校验资源目录中的 manifest.json（不校验图片字节）。"""
     try:
         base = Path(root).expanduser()
@@ -555,6 +555,8 @@ def load_manifest(root: Path | str) -> MapResourceManifest:
     with _io_guard('地图资源目录'):
         resolved = base.resolve()
     raw = _read_regular_bytes(resolved, resolved / MANIFEST_NAME, MANIFEST_NAME, MAX_MANIFEST_BYTES)
+    if expected_sha256 is not None and hashlib.sha256(raw).hexdigest() != expected_sha256:
+        raise ResourceError('corrupt', '内置地图清单与随包版本不符', '请重新安装完整的助手。')
     try:
         parsed = json.loads(raw.decode('utf-8-sig'), object_pairs_hook=_unique_keys)
     except ResourceError:
@@ -568,11 +570,12 @@ def verify_resource_dir(
     root: Path | str,
     *,
     expected_coord_version: str | None = None,
+    expected_manifest_sha256: str | None = None,
     tracker=None,
 ) -> LoadedMapResource:
     """完整校验地图资源目录：清单、路径安全、PNG 尺寸、SHA-256 摘要与网格结构。"""
     try:
-        manifest = load_manifest(root)
+        manifest = load_manifest(root, expected_sha256=expected_manifest_sha256)
         if manifest.coord_system != COORD_SYSTEM_MAP_PX:
             raise ResourceError(
                 'version',

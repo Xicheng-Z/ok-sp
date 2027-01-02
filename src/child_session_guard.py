@@ -26,6 +26,14 @@ from contextlib import contextmanager
 # session shell, security/input stacks, drivers/GPU containers and the
 # game/launcher/ok-sp itself. Case-insensitive exact names and prefixes.
 PROTECTED_NAMES = frozenset(name.lower() for name in (
+    "ctfmon", "msctfmonitor.exe", "inputapp.exe", "tabtip32.exe", "osk.exe",
+    "magnify.exe", "narrator.exe", "utilman.exe", "consent.exe",
+    "credentialuibroker.exe", "lsm.exe", "dashost.exe", "taskhost.exe", "taskeng.exe",
+    "rdpshell.exe", "rdpinit.exe", "rdpsa.exe", "rdpbus.exe", "rdpclip",
+    "microsoftsecurityapp.exe", "msascuil.exe", "mpcmdrun.exe", "securityhealthsetup.exe",
+    "wsc_proxy.exe", "msseces.exe", "wuauclt.exe", "musnotification.exe",
+    "amdrsserv.exe", "amdnoisesuppression.exe", "systraycomponent.exe", "dareudriver.exe",
+    "audiosrv.exe", "igfxem.exe", "igfxtray.exe", "igfxhk.exe", "hkcmd.exe",
     # Windows core / session / shell
     "system", "system idle process", "registry", "memory compression", "secure system",
     "smss.exe", "csrss.exe", "wininit.exe", "services.exe", "lsass.exe", "lsaiso.exe",
@@ -66,6 +74,29 @@ def is_protected_name(name):
     if not lowered:
         return False
     return lowered in PROTECTED_NAMES or any(lowered.startswith(prefix) for prefix in PROTECTED_PREFIXES)
+
+
+def protection_reason(name):
+    key = str(name or '').strip().casefold()
+    if not is_protected_name(key):
+        return ''
+    if key in {'ctfmon', 'ctfmon.exe', 'msctfmonitor.exe', 'inputapp.exe', 'textinputhost.exe',
+               'tabtip.exe', 'tabtip32.exe', 'chsf.exe', 'chsime.exe', 'sgtool.exe',
+               'sogoucloud.exe', 'sogouimebroker.exe', 'baidupinyin.exe'}:
+        return '输入法与文字输入'
+    if key in {'osk.exe', 'narrator.exe', 'magnify.exe', 'utilman.exe'}:
+        return 'Windows 辅助功能'
+    if key.startswith(('rdp', 'ok-sp', 'silverpalace')) or key in {'launcher.exe','epicwebhelper.exe'}:
+        return '子会话或游戏运行所需'
+    if key in {'amdnoisesuppression.exe', 'dareudriver.exe', 'systraycomponent.exe',
+               'amdrsserv.exe', 'audiodg.exe', 'audiosrv.exe', 'hkcmd.exe'} or key.startswith(('nv','igfx','rtkaudu')):
+        return '设备驱动或音频辅助'
+    if key.startswith(('securityhealth','msmp','mp','microsoftsecurity','smart','nissrv','windefend',
+                       'mssense','msasc','mssec','wsc','360','hips','qqpc','qmper','usys','zhudong')):
+        return '系统安全与防护'
+    if key in {'wuauclt.exe','musnotification.exe'}:
+        return 'Windows 更新'
+    return 'Windows 登录与桌面组件'
 
 
 @contextmanager

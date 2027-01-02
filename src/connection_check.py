@@ -19,7 +19,7 @@ from src.resolution import unsupported_reason
 
 PASS, FAIL, SUSPECT, UNCHECKED, UNKNOWN, INFO = '通过', '异常', '可能异常', '未检查', '未知', '参考'
 HIGH_INTEGRITY = 0x3000  # 管理员（高完整性）级别
-TEMPLATE_NAME = r'sp_auto_[a-zA-Z0-9_]+_1920x1080_\d+_\d+\.png'  # 与 tools/verify_release.py 一致
+TEMPLATE_NAME = r'(?:sp_auto_[a-zA-Z0-9_]+_1920x1080_\d+_\d+|sheets/[a-zA-Z0-9_]+)\.png'  # 与 tools/verify_release.py 一致
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE_DIR = ROOT / 'assets' / 'templates'
@@ -368,10 +368,11 @@ def check_templates(folder=TEMPLATE_DIR, manifest=TEMPLATE_MANIFEST, audited_dig
     keys = {name.rsplit('_1920x1080_', 1)[0].casefold() for _, name in rows}
     if len(keys) != len(rows):
         return Templates(manifest='unreadable', audited=audited)
+    folder = Path(folder)
     missing = mismatched = 0
     for digest, name in rows:
         try:
-            data = (Path(folder) / name).read_bytes()
+            data = (folder / name).read_bytes()
         except FileNotFoundError:
             missing += 1
             continue
@@ -382,7 +383,7 @@ def check_templates(folder=TEMPLATE_DIR, manifest=TEMPLATE_MANIFEST, audited_dig
             mismatched += 1
     listed = {name for _, name in rows}
     try:
-        extra = sum(1 for path in Path(folder).iterdir() if path.is_file() and path.name not in listed)
+        extra = sum(1 for p in folder.rglob('*') if p.is_file() and p.relative_to(folder).as_posix() not in listed)
     except OSError:
         extra = 0
     return Templates(len(rows), missing, mismatched, 'ok', audited, extra)

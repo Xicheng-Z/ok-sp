@@ -64,11 +64,10 @@ def step(frame, task, hit):
     prompt = hit('vine_nav_prompt', 992, 521, 1186, 611, threshold=.79)
     if prompt and not key:
         # 亮背景会透过键帽外沿。只在提示左侧同一行比对 F 内部，还要读对全名。
-        features = getattr(getattr(task, 'executor', None), 'feature_set', None)
-        feature = getattr(features, 'feature_dict', {}).get('sp_auto_vine_nav_key')
+        cap = activity_marker.template(frame, task, 'vine_nav_key')
         x, y = prompt
         area = x-158, y-18, x-112, y+18
-        if (feature is not None and key_inside(frame, feature.mat, area, slice(5, 31), slice(7, 31))
+        if (cap is not None and key_inside(frame, cap, area, slice(5, 31), slice(7, 31))
                 and activity_marker.prompt_words(frame, task, (x-130, y), 200) == ('红藤秘弈',)):
             return 'interact', 'f'
         return None

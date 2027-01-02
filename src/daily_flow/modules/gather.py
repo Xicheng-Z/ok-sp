@@ -100,7 +100,7 @@ class GatherRun(street.HuntRun):
     def land(self, spot):
         if self.hide_display is not None:
             self.hide_display()
-        self.say(f'前往{spot}')
+        self.say(f'前往{spot.area}')
         if not self.travel(self.open_map(), spot):
             raise RuntimeError('地图上点不开采集路线的巡逻点')
         ground = street.Ground()
@@ -152,9 +152,12 @@ class GatherRun(street.HuntRun):
             ground.recording = True
         points, pickups, seconds, lost = self.take(route, ground)
         stamp = now()
-        name = f'{spot} {stamp}'
+        number = 1 + sum(SPOT[r['巡逻点']].area == spot.area for r in routes.all.values())
+        while (name := f'{spot.area} {number}') in routes.all or name in routes.last:
+            number += 1
         routes.saved[name] = dict(巡逻点=str(spot), 日期=stamp, 轨迹=clean(points), 原始轨迹=points, 录制秒数=seconds)
         routes.save()
+        self.saved_name = name
         if lost:
             return f'小地图定位丢失，已保存前面的路段「{name}」'
         return f'已录好路线「{name}」，{summary(pickups.total)}'
@@ -391,7 +394,8 @@ class GatherRun(street.HuntRun):
         total, walked, skipped = Counter(), 0, []
         for _ in range(self.rounds):
             for name, road in self.chosen:
-                self.say(routes.description(name))
+                label = getattr(self, 'route_label', None)
+                self.say(label or routes.description(name))
                 found = self.walk(road)
                 total.update(found)
                 walked += 1
@@ -405,7 +409,7 @@ class GatherRun(street.HuntRun):
                 else:
                     routes.last[name] = now()
                     routes.save()
-                self.task.info_set(f'第 {walked} 条路线', f'{name}，{summary(found)}，{timing}')
+                self.task.info_set(f'第 {walked} 条路线', f'{label or name}，{summary(found)}，{timing}')
         detail = '，'+timing if walked == 1 else ''
         if skipped:
             return f'采集有路段未走完，{summary(total)}' + (detail or '，跳过'+'、'.join(skipped))
