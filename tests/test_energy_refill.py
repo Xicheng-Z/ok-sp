@@ -73,6 +73,7 @@ class RefillTest(unittest.TestCase):
             journal.confirm.assert_called_once()
             self.assertEqual([c.args[0] for c in native.click_client.call_args_list],
                              ['energy_reward_open', 'energy_choose'] + ['energy_confirm']*second)
+            er.spent(task, lease)   # 领到奖以后才轮到下一瓶
         self.assertFalse(er.can_cover(task, lease, 1, 60))
         self.assertFalse(er.can_cover(task, SimpleNamespace(), 60, 60))
         task.config[er.LIMIT] = 0
@@ -699,8 +700,10 @@ class RefillTest(unittest.TestCase):
             back = er.Refill('back', energy=Balance(70, 240))
             pages = iter([before]*3 + [back]*2)
             with patch.object(er, 'reader', return_value=Mock()), patch.object(er, 'read', lambda *_: next(pages)):
-                return er.replenish(task, Mock(), lease, ActionJournal().for_module('training'),
+                left = er.replenish(task, Mock(), lease, ActionJournal().for_module('training'),
                                     Mock(), Balance(10, 240), (1131, 763), offer_balance=lambda _: Balance(10, 240))
+            er.spent(task, lease)   # 领到奖以后才轮到下一瓶
+            return left
 
         # 一键日常里：历练（1）+ 重案回顾（2）+ 旅馆换新租约（3）共用同一份计数器。
         self.assertEqual(drink_once(daily, SimpleNamespace()), 70)
