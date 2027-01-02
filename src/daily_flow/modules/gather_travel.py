@@ -1,7 +1,6 @@
 """采集路线的传送点书签。只点已展开在视野里的地图，不以同图标或固定屏幕位置代替识别。"""
 from base64 import b64decode, b64encode
 from math import dist
-from time import monotonic
 
 import cv2
 import numpy as np
@@ -10,7 +9,7 @@ from src.daily_flow.frame_gate import FrameGate
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.modules import map_travel, street_ui, street_vision
 from src.daily_flow.ocr import read
-from src.daily_flow.reconnect import recoveries
+from src.daily_flow.reconnect import monotonic, recoveries
 from src.resolution import supported_size
 
 
@@ -18,7 +17,7 @@ from src.resolution import supported_size
 W, H = 240, 200
 AREA = (90, 140, 1770, 980)
 F7 = 0x76
-RECHECK_SECONDS = 2.5   # 点之前那一眼没认清时，最多再看这么久
+RECHECK_SECONDS = 2.5   # 点之前的复核最多用这么久，从取第一张画面算起，不含断线
 SHIFT_PX = 4            # 同一个按钮在两张画面里最多差几像素
 
 
@@ -118,21 +117,20 @@ def still(page, task, same):
     """点之前的最后一眼。same 返回 True 对得上，False 读出来不一样，None 没认清。
 
     第一眼就对上直接放行。否则先不点，限时接着看，连着两张都对上才放行。连着两张都不一样说明真的变了，不再等。
-    认出是别的页面时，由 same 直接报错。"""
-    until = last = None
+    认出是别的页面时，由 same 直接报错。第一张就耗时过久也不放行，坐标可能已经过期。"""
+    until = monotonic() + RECHECK_SECONDS
+    first, last = True, None
     epoch = recoveries()
     while True:
         seen = same(page.frame())
-        now = monotonic()
-        if until is not None and now >= until:
+        if monotonic() >= until:
             return False        # 取帧太慢，过了时限才看到的不算
         if epoch != recoveries():
             epoch = recoveries()
             seen = last = None  # 断线前后的画面不能算连着两张，取两张之间断过也一样
-        if seen is not None and (seen == last or seen and until is None):
+        if seen is not None and (seen == last or seen and first):
             return seen
-        last = seen
-        until = until or now + RECHECK_SECONDS
+        first, last = False, seen
         task.sleep(.1)
 
 

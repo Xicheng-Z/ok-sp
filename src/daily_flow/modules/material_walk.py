@@ -8,6 +8,7 @@ from time import monotonic, sleep
 
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.player_input import PlayerInput
+from src.daily_flow.reconnect import recoveries
 from src.daily_flow.walk_intent import wrap
 from src.resolution import supported_size
 
@@ -103,6 +104,7 @@ def walk(task, points, sample, note, native, lease, actions=None):
 
     index = 0
     previous = lost = seen = None
+    epoch = recoveries()
     doubt = Doubt(1.4, 4.)
     started = last_hit = last_sample = monotonic()
     deadline = started + min(3600, 30 + 3*len(points))
@@ -125,7 +127,7 @@ def walk(task, points, sample, note, native, lease, actions=None):
 
     def read(held=None, strict=False):
         nonlocal extra, terminal_idle_until
-        nonlocal index, previous, lost, last_hit, last_sample, seen
+        nonlocal index, previous, lost, last_hit, last_sample, seen, epoch
         guard()
         before = monotonic()
         pose = sample()
@@ -134,15 +136,16 @@ def walk(task, points, sample, note, native, lease, actions=None):
         if pose is not None and (len(pose) != 3 or not all(map(isfinite, pose))):
             raise RuntimeError('采集定位坐标无效')
         pose = doubt.sift(pose, previous, now-last_sample, now-before, held is not None, strict)
-        if pose is not None and doubt.error:
-            # 出过错，要松键后连着两张对得上才接着走。
-            if seen is None or dist(seen, pose[:2]) > RADIUS:
-                seen, pose = pose[:2], None
+        if epoch != recoveries():
+            epoch, seen, pose = recoveries(), None, None    # 断线前后的位置不能算连着两张
         elif pose is None:
             seen = None
+        elif lost is not None and (seen is None or dist(seen, pose[:2]) > RADIUS):
+            # 没认出、跳变或过慢都一样，松键后连着两张对得上才接着走。
+            seen, pose = pose[:2], None
         if pose is None:
             extra = ()
-            if actions and doubt.error:
+            if actions:
                 actions.until.pop('jump', None)     # 空格已经按出去了，恢复后不补按
             if lost is None:
                 lost = now

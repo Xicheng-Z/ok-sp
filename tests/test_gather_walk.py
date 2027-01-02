@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 from src.daily_flow.camera_turn import check_run
 from src.daily_flow.modules import material_walk as gw
+from src.daily_flow.reconnect import recovered
 
 
 class World:
@@ -132,5 +133,43 @@ class TestGatherWalk(unittest.TestCase):
             return w.sample()
 
         w.follow([(0, 0), (0, 3)], sample)
-        self.assertEqual(held[:3], [False, True, False])
+        # 只是没认出来，也要松着键连看两张才接着走。
+        self.assertEqual(held[:5], [False, True, False, False, True])
         self.assertFalse(w.held)
+
+    def test_reconnect_while_looking_again_starts_counting_again(self):
+        w, held = World(), []
+
+        def sample():
+            held.append(w.held)
+            if len(held) == 2:
+                return None
+            if len(held) == 4:
+                recovered()
+            return w.sample()
+
+        w.follow([(0, 0), (0, 3)], sample)
+        # 第 4 张取图时断过线，它和前一张都不算，要再连看两张。
+        self.assertEqual(held[:7], [False, True, False, False, False, False, True])
+
+    def test_reconnect_while_holding_releases_first(self):
+        w, held = World(), []
+
+        def sample():
+            held.append(w.held)
+            if len(held) == 2:
+                recovered()
+            return w.sample()
+
+        w.follow([(0, 0), (0, 3)], sample)
+        self.assertEqual(held[:5], [False, True, False, False, True])
+
+    def test_loss_that_never_gives_two_frames_in_a_row_stops(self):
+        w, seen = World(), []
+
+        def sample():
+            seen.append(1)
+            return w.sample() if len(seen) == 1 or len(seen) % 2 else None
+        with self.assertRaisesRegex(RuntimeError, '定位丢失'):
+            w.follow([(0, 0), (0, 3)], sample)
+        self.assertEqual(len(w.keys), 1)

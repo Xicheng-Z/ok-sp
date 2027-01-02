@@ -192,6 +192,27 @@ class GatherTravelTests(unittest.TestCase):
         # 过了时限才取到的画面，就算对得上也不点。
         self.assertEqual(self.press([None, GOOD, '卡住', GOOD])[0], [])
 
+    def test_slow_first_look_is_not_clicked(self):
+        for pin in (False, True):
+            with self.subTest(pin=pin):
+                self.assertEqual(self.press(['卡住'], pin=pin)[:2], ([], 1))
+
+    def test_recovery_during_the_first_look_neither_counts_nor_uses_up_the_limit(self):
+        now, looks = [0.], []
+        task = MagicMock()
+        task.sleep.side_effect = lambda seconds: now.__setitem__(0, now[0]+seconds)
+
+        def probe():
+            now[0] += 10
+            return self.map
+
+        def frame():
+            looks.append(1)
+            return reconnect.wait(task, probe, MagicMock()) if len(looks) == 1 else self.map
+        with patch.object(reconnect, 'wall_time', lambda: now[0]):
+            self.assertTrue(travel.still(SimpleNamespace(frame=frame), task, lambda _: True))
+        self.assertEqual(len(looks), 3)
+
     def test_pin_is_pressed_only_after_the_map_is_recognized_again(self):
         for name, looks, count in (('照常', [True], 1), ('没认清一张', [None, True], 3), ('位置读错一张', [False, True], 3)):
             with self.subTest(name):

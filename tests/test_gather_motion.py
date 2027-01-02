@@ -89,6 +89,37 @@ class MotionTests(TestCase):
             self.assertLessEqual(abs(presses[0]-4),1.2)
             self.assertGreaterEqual(w.point[1],9.1)
 
+    def test_lost_frame_after_a_jump_does_not_press_space_again(self):
+        w, pressed, lost = World(), [], []
+        points = [(0, y) for y in range(0, 13, 2)]
+        event = dict(type='press', action='jump', route_index=2, position=points[2], duration_ms=900)
+
+        def action(direction, extras, guard, next_keys):
+            step, held = (direction, extras), False
+            while step:
+                if 'space' in step[1] and not held:
+                    pressed.append(w.point[1])
+                held = 'space' in step[1]
+                guard()
+                w.now += .04
+                w.point = 0, w.point[1]+.28
+                step = next_keys(step[0])
+
+        def sample():
+            if pressed and not lost:
+                lost.append(1)
+                return None
+            return w.sample()
+        w.run_route_action = action
+        with (patch.object(gather_walk, 'PlayerInput') as person, patch.object(gather_walk, 'sleep', w.sleep),
+              patch.object(gather_walk, 'monotonic', lambda: w.now)):
+            person.return_value.__enter__.return_value.acting.return_value = False
+            gather_walk.walk(w, points, sample, w.note, w, SimpleNamespace(assert_valid=Mock()),
+                             motion.Actions(dict(points=points, events=[event])))
+        self.assertTrue(lost)
+        self.assertEqual(len(pressed), 1)
+        self.assertLess(abs(w.point[1]-12), 1)
+
     def test_terminal_jump_is_sent_without_walking_past_the_last_point(self):
         w = World()
         route = {'points': [(0, 0), (0, 2), (0, 4)],
