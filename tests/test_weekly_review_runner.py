@@ -1552,8 +1552,8 @@ class WeeklyClaimTests(_FakeGameCase):
         self.assertTrue(self._activities('f'))
         self.assertEqual(self.game.claim_clicks, 1)
 
-    def test_eternal_misses_one_circle_stops_without_look_up_walk_or_f(self):
-        """小场景一圈仍看不见就停手；新副本不抬视角、不找屋顶、不前进不按F。"""
+    def test_eternal_misses_two_circles_stops_without_look_up_walk_or_f(self):
+        """小场景两圈仍看不见就停手；新副本不抬视角、不找屋顶、不前进不按F。"""
         self.game.title = wr.DUNGEONS[0]
         self.task.config['重案回顾副本'] = wr.DUNGEONS[0]
         roof = Mock(side_effect=AssertionError('roof lookup used for eternal'))
@@ -1562,10 +1562,10 @@ class WeeklyClaimTests(_FakeGameCase):
             result = self._run_claim(glow=None, roof=None)
         self.assertIs(result.status, ModuleStatus.UNCONFIRMED)
         self.assertIn('《永恒与瞬息》', result.note)
-        self.assertIn('旋转一圈', result.note)
+        self.assertIn('旋转两圈', result.note)
         self.assertEqual([c for c in self.native.calls if c == ('continuous_scan',
                                                                 runner.CLAIM_SCAN_UNITS)],
-                         [('continuous_scan', runner.CLAIM_SCAN_UNITS)])
+                         [('continuous_scan', runner.CLAIM_SCAN_UNITS)] * 2)
         self.assertFalse([c for c in self.native.calls if c[0] == 'look_up'])
         self.assertFalse(self._activities('w'))
         self.assertFalse(self._activities('f'))
@@ -1865,6 +1865,57 @@ class WeeklyClaimTests(_FakeGameCase):
                     self.assertIs(result.status, ModuleStatus.COMPLETED)
                     self.assertLessEqual(turns, (runner.CLAIM_SCAN_STEPS+2)*(3 if rate < .001 else 1))
                     self.assertFalse([c for c in self.native.calls if c[0] in ('smooth_turn', 'continuous_scan', 'look_up')])
+
+    def eternal_world(self, bearing, form):
+        """光点在 bearing 度方向，连着在画面里待满 form 秒才聚成能认的光团，转出画面就重新算。返回结果和转过几次。"""
+        self.game.title = wr.DUNGEONS[0]
+        self.task.config['重案回顾副本'] = wr.DUNGEONS[0]
+        turns, yaw, since = [], [0.], [None]
+
+        def place():
+            off = (bearing-yaw[0]+180) % 360-180
+            if abs(off) >= 44:
+                since[0] = None
+            elif since[0] is None:
+                since[0] = self.clock[0]
+            return off
+
+        def view(units, guard):
+            guard()
+            place()
+            turns.append(units)
+            yaw[0] += units*.0062
+            place()
+
+        def seen(_frame):
+            off = place()
+            if self.game.state != 'victory' or since[0] is None or self.clock[0]-since[0] < form:
+                return None
+            return round(960+960*tan(radians(off))), 440
+        self.native.view_turn = view
+        turn = runner.turn_rate.TurnRate()
+        with patch.object(runner.turn_rate, 'TURN', turn), patch.object(runner, '_eternal_glow_point', side_effect=seen), \
+                patch.object(runner.turn_rate, 'ready', side_effect=lambda *_: turn.learn(1, .0062)):
+            return self._run_claim(glow=None, roof=None, prompt_at=2.), len(turns)
+
+    def test_eternal_light_that_forms_slowly_is_found_on_the_second_circle(self):
+        for bearing in (60, 100, 180, -100, -60):
+            with self.subTest(bearing=bearing):
+                self.setUp()
+                result, turns = self.eternal_world(bearing, 1.6)
+                self.assertIs(result.status, ModuleStatus.COMPLETED, result.note)
+                self.assertGreater(turns, runner.CLAIM_SCAN_STEPS)
+                self.assertLessEqual(turns, 2*runner.CLAIM_SCAN_STEPS+2)
+
+    def test_eternal_light_already_formed_needs_no_second_circle(self):
+        result, turns = self.eternal_world(100, 0)
+        self.assertIs(result.status, ModuleStatus.COMPLETED, result.note)
+        self.assertLessEqual(turns, runner.CLAIM_SCAN_STEPS+2)
+
+    def test_eternal_light_that_never_forms_stops_after_two_circles(self):
+        result, turns = self.eternal_world(100, 999)
+        self.assertIs(result.status, ModuleStatus.UNCONFIRMED)
+        self.assertEqual((turns, self.game.walked, self.game.claim_clicks), (2*runner.CLAIM_SCAN_STEPS, 0, 0))
 
     def test_turning_stops_once_the_arena_is_gone(self):
         """转到一半换成别的页面，或断线恢复后已经不在场地里：马上停，不再转视角、不抬头、不走也不按键。"""

@@ -116,6 +116,9 @@ CLAIM_STEER_OFF_AXIS_PX = 55  # 前进中白光仍可见但偏出中轴超过此
 CLAIM_SCAN_TURNS = 28
 # 上面几个按鼠标单位写的数，只对当时的镜头灵敏度成立。量出每单位转多少度以后，改按角度转。
 CLAIM_SCAN_STEP, CLAIM_SCAN_STEPS = 40, 9   # 每次 40 度，9 次一圈；画面横着能看 90 度，每个方向至少看到两次
+# 《永恒与瞬息》的光点刚进画面时只是零散粒子，实机约 1.6 秒后才聚成能认的光团，转得快会错过。
+# 第一圈没找到就再转一圈，每步多停这么多秒：光点会连着两三步都在画面里，合计够它成形。
+CLAIM_GLOW_FORM_SECONDS = .7
 CLAIM_OCCLUSION_ANGLE = 12  # 光点被角色挡住时，每次向左让开多少度
 # 光点从边缘进入后需多次收口；实机 21:56 已对到 x=927（距中线仅 33px），
 # 但 12 次预算耗尽被判失败。24 次只增加几秒，覆盖大角度进入后的收口。
@@ -650,11 +653,13 @@ class WeeklyReviewModule:
             swing(angle) if measured else native.weekly_scan_turn(guard, units)
             return True
 
-        def scan(locate, remaining):
+        def scan(locate, remaining, pause=0):
             if measured:
                 still_there()
                 for _ in range(CLAIM_SCAN_STEPS):
                     swing(CLAIM_SCAN_STEP)
+                    if pause:
+                        task.sleep(pause)
                     for _ in range(2):
                         if (found := locate(still_there())) is not None:
                             return found
@@ -805,12 +810,14 @@ class WeeklyReviewModule:
         roof = None
         if glow is None:
             glow = scan(locate_glow, CLAIM_SCAN_UNITS)
+            if glow is None and dungeon == DUNGEONS[0]:
+                glow = scan(locate_glow, CLAIM_SCAN_UNITS, CLAIM_GLOW_FORM_SECONDS)
         if glow is None:
             # 扫描停在终点时主线程可能刚错过末帧；停下后只复核这一帧。
             glow = locate_glow(capture())
         if glow is None and dungeon == DUNGEONS[0]:
             return stop(ModuleStatus.UNCONFIRMED,
-                        '已确认「历练完成」，但《永恒与瞬息》原地连续旋转一圈仍未识别到'
+                        '已确认「历练完成」，但《永恒与瞬息》原地旋转两圈仍未识别到'
                         '冷白领奖光点；未向前走、未抬头找屋顶、未按 F，需人工核对。')
         if glow is None:
             # 整圈都没看到白光（距离太远）：抬头找屋顶圆形缺口。
