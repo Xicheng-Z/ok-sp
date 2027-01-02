@@ -5,9 +5,10 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 import re
+from unicodedata import category
 
-from src.daily_flow.modules.gift_plan import DAILY_LIMIT, Good, plain, who
-from src.daily_flow.ocr import blank_hint, crop_region
+from src.daily_flow.modules.gift_plan import DAILY_LIMIT, NAMES, Good, plain, who
+from src.daily_flow.ocr import blank_hint, crop_region, norm
 
 # 点击位置
 ROSTER, BACK = (1610, 61), (1846, 61)       # 同谋页右上角的「角色列表」，和列表里的返回
@@ -78,28 +79,62 @@ class Order:
     confirm: tuple[int, int]
 
 
+def _is_foreign_num(ch):
+    """非 ASCII 且非全角 0-9 的 Unicode 数值字符（Nd/Nl/No，如 ١/𝟙/²/⑩/Ⅰ/½）。"""
+    return category(ch).startswith('N') and not ('0' <= ch <= '9' or '\uff10' <= ch <= '\uff19')
+
+
+def _has_foreign_num(text):
+    return any(_is_foreign_num(ch) for ch in text)
+
+
+def _norm(text):
+    """NFKC 规范化并去空白，但保留 ASCII 与全角数字以外的 Unicode 数值字符，避免被误折成普通数字。"""
+    if any(_is_foreign_num(ch) for ch in text):
+        return ''.join(ch if _is_foreign_num(ch) else norm(ch) for ch in text)
+    return norm(text)
+
+
 def read(frame, task, area, *, scale=1):
-    """一小块里的文字：[(去空白的文字, 中心点)]。"""
+    """一小块里的文字：[(规范化且去空白的文字, 中心点)]。"""
     x0, y0, x1, y1 = area
     boxes = task.ocr(frame=crop_region(frame, (x0, y0, x1, y1), scale=scale), threshold=.8, log=False, screenshot=False)
-    return [(re.sub(r'\s', '', b.name), (round(x0 + (b.x + b.width/2)/scale), round(y0 + (b.y + b.height/2)/scale)))
-            for b in boxes]
+    return [(word, (round(x0 + (b.x + b.width/2)/scale), round(y0 + (b.y + b.height/2)/scale)))
+            for b in boxes or () if (word := _norm(b.name))]
+
+
+def match_label(text, name):
+    """匹配按钮或标题文字：允许前后粘着 1–2 个非字非数的图标/标点噪声，不接受多出来的词或数字。"""
+    text = text.strip('|丨｜')
+    if not name or name not in text or len(text) - len(name) > 2:
+        return False
+    return not any(ch.isalnum() for ch in text.replace(name, '', 1).replace('丨', ''))
 
 
 def find(frame, task, area, name):
-    """唯一写着这几个字的位置。选项的图标和字之间有道竖线，有时会连着字读出来，成了「|对话」。"""
-    points = [point for text, point in read(frame, task, area) if text.strip('|丨｜') == name]
+    """唯一写着这几个字的位置。允许图标竖线或 1–2 个非字非数噪声，多出实词、数字或重框仍不认。"""
+    points = [point for text, point in read(frame, task, area) if match_label(text, name)]
     return points[0] if len(points) == 1 else None
 
 
+def _trailing_int(text):
+    if _has_foreign_num(text):
+        return None
+    m = re.search(r'(?<!\d)([0-9]+)$', text)
+    return int(m[1]) if m else None
+
+
 def number(frame, task, area):
-    """一小块里唯一的一串数字。左边的古董币图标常被读成 0，不影响数值。"""
-    found = [int(m[1]) for text, _ in read(frame, task, area) if (m := re.search(r'(\d+)$', text))]
+    """一小块里唯一的一串数字。左边的古董币图标常被读成 0，不影响数值；拒绝含非 ASCII 数值字符的歧义串。"""
+    boxes = read(frame, task, area)
+    if any(_has_foreign_num(text) for text, _ in boxes):
+        return None
+    found = [value for text, _ in boxes if (value := _trailing_int(text)) is not None]
     return found[0] if len(found) == 1 else None
 
 
 def single(frame, task, area):
-    texts = [text for text, _ in read(frame, task, area)]
+    texts = [text for text, _ in read(frame, task, area) if text]
     return texts[0] if len(texts) == 1 else None
 
 
@@ -112,7 +147,10 @@ def companion(frame, task):
 
 def progress(frame, task):
     """这一级的默契进度，如 (310, 800)。满级后没有这一行。"""
-    m = re.search(r'(\d+)/(\d+)', single(frame, task, PROGRESS_AREA) or '')
+    text = single(frame, task, PROGRESS_AREA) or ''
+    if _has_foreign_num(text):
+        return None
+    m = re.search(r'(?<!\d)([0-9]+)/([0-9]+)(?!\d)', text)
     return (int(m[1]), int(m[2])) if m else None
 
 
@@ -132,19 +170,25 @@ def guide(frame, task):
 
 
 def _owned_count(frame, task):
-    """标签已读到，单独读下方的白字。用整串笔画的宽度核对位数，防止把 10 读成 0。"""
+    """标签已读到，单独读下方的白字。用整串笔画的宽度核对位数，防止把 10 读成 0；三位及以上库存未实机校准，先拒认。"""
+    if frame is None:
+        return None
     import cv2
     line = frame[615:647, 598:694, :3]
     strokes = (line.min(axis=2) > 130).astype('uint8')
     left, _, width, height = cv2.boundingRect(strokes)
     if not 14 <= height <= 22 or abs(left + width/2 - line.shape[1]/2) > 4:
         return None
-    if not (4 <= width <= 16 or 18 <= width <= 32):
+    digits = next((n for n, (low, high) in ((1, (4, 16)), (2, (18, 32))) if low <= width <= high), None)
+    if digits is None:
         return None
-    rows = task.executor.ocr_lib('default').ocr(line[:, left-4:left+width+4], det=False)[0]
+    crop = line[:, max(0, left - 4):min(line.shape[1], left + width + 4)]
+    result = task.executor.ocr_lib('default').ocr(crop, det=False)
+    rows = result[0] if result else None
     if rows and len(rows) == 1:
         text, score = rows[0]
-        if score >= .90 and re.fullmatch(r'0|[1-9][0-9]?', text) and len(text) == (1 if width <= 16 else 2):
+        text = _norm(text)
+        if score >= .90 and re.fullmatch(r'0|[1-9][0-9]?', text) and len(text) == digits:
             return int(text)
 
 
@@ -153,12 +197,21 @@ def stock(frame, task):
     if find(frame, task, DETAIL_TITLE_AREA, '道具详情') is None:
         return None
     name = plain(single(frame, task, DETAIL_AREA) or '')
-    texts = [text for text, _ in read(frame, task, OWNED_AREA, scale=2)]
-    if name and texts == ['当前拥有数量']:
-        count = _owned_count(frame, task)
-        return Stock(name, count) if count is not None else None
-    counts = [int(text) for text in texts if text.isdigit()]
-    return Stock(name, counts[0]) if name and '当前拥有数量' in texts and len(counts) == 1 else None
+    if not name:
+        return None
+    boxes = sorted(((text, point) for text, point in read(frame, task, OWNED_AREA, scale=2) if text),
+                   key=lambda item: (item[1][1] >= 615, item[1][0]))
+    counts = [text for text, _ in boxes if re.fullmatch(r'0|[1-9][0-9]*', text)]
+    label = ''.join(text for text, _ in boxes if not re.fullmatch(r'0|[1-9][0-9]*', text))
+    if not counts:
+        if re.fullmatch(r'当前拥有数量:?', label):
+            count = _owned_count(frame, task)
+            return Stock(name, count) if count is not None else None
+        m = re.fullmatch(r'当前拥有数量:?(0|[1-9][0-9]*)', label)
+        return Stock(name, int(m[1])) if m else None
+    if len(counts) == 1 and re.fullmatch(r'当前拥有数量:?', label):
+        return Stock(name, int(counts[0]))
+    return None
 
 
 def goods(frame, task):
@@ -173,7 +226,10 @@ def goods(frame, task):
             at = lambda y, reach: sorted((point[1], text) for text, point in texts
                                          if abs(point[0]-x) < 90 and abs(point[1]-y) < reach)
             name = plain(''.join(text for _, text in at(name_y, 24)))
-            price = [int(m[1]) for _, text in at(price_y, 14) if (m := re.search(r'(\d+)$', text))]
+            price_texts = [text for _, text in at(price_y, 14)]
+            if any(_has_foreign_num(text) for text in price_texts):
+                continue
+            price = [value for text in price_texts if (value := _trailing_int(text)) is not None]
             if name and len(price) == 1:
                 found.append((Good(name, price[0]), (x, price_y - 110)))
     return tuple(found)
@@ -189,7 +245,11 @@ def order(frame, task):
     if find(frame, task, ORDER_TITLE_AREA, '道具详情') is None:
         return None
     name, total = plain(single(frame, task, ORDER_NAME_AREA) or ''), number(frame, task, TOTAL_AREA)
-    count = re.search(r'兑换数量[：:]?(\d+)$', ''.join(text for text, _ in read(frame, task, COUNT_AREA)))
+    count_words = [text for text, _ in sorted(read(frame, task, COUNT_AREA), key=lambda item: item[1][0]) if text]
+    count_line = ''.join(count_words)
+    count = (re.fullmatch(r'[^\d]*兑换数量:?(0|[1-9][0-9]*)', count_line)
+             if not _has_foreign_num(count_line)
+             and sum(bool(re.search(r'[0-9]', word)) for word in count_words) == 1 else None)
     confirm = find(frame, task, ORDER_CONFIRM_AREA, '确认')
     return Order(name, int(count[1]), total, confirm) if name and total and count and confirm else None
 
@@ -200,10 +260,69 @@ def received(frame, task):
             and sum(blank_hint(text, '点击空白区域关闭') for text, _ in read(frame, task, GOT_HINT_AREA)) == 1)
 
 
+def _one_char_off(a, b):
+    return len(a) >= 3 and len(a) == len(b) and sum(x != y for x, y in zip(a, b)) == 1
+
+
+_NEGATION_CHARS = '不未无非否别禁拒'
+
+
+def _same_person(shown, name):
+    """核对弹窗里的人名：允许名单内前置单字粘连或 3 字及以上生僻字同位单字误差，绝不放过短名错字、数字、否定词、换位/倒序或串名。"""
+    if not shown or any(ch.isdigit() or _is_foreign_num(ch) for ch in shown):
+        return False
+    if plain(shown) != shown:  # plain 会去掉名单里的顿号，「甲、阿芙」就成了前面粘着一个字的「阿芙」
+        return False
+    shown, target = plain(shown), plain(name)
+    if not shown or not target:
+        return False
+    if shown == target:
+        return True
+    if any(known != name and (known in shown or _one_char_off(shown, known)) for known in NAMES):
+        return False
+    if (name in NAMES and len(shown) == len(target) + 1
+            and shown.endswith(target) and shown[0] not in _NEGATION_CHARS):
+        return True
+    return (_one_char_off(shown, target)
+            and all(x not in _NEGATION_CHARS for x, y in zip(shown, target) if x != y))
+
+
+def _row_order(boxes, *, gap=12):
+    """按动态同行聚类分行，每行内部按 x 排序；相邻碎片仅差 ≤4px 却跨行时视为行界歧义返回 None。"""
+    rows = []
+    for word, point in sorted(boxes, key=lambda item: (item[1][1], item[1][0])):
+        if rows and point[1] - rows[-1][0] <= gap:
+            rows[-1][1].append((word, point))
+        else:
+            if rows and point[1] - rows[-1][1][-1][1][1] <= 4:
+                return None
+            rows.append((point[1], [(word, point)]))
+    return [item for _, row in rows for item in sorted(row, key=lambda item: item[1][0])]
+
+
 def prompt(frame, task, name):
     """「是否…向某某赠送礼物？」的「确认」。人名和问句都对上才给。"""
-    text = ''.join(text for text, _ in read(frame, task, PROMPT_AREA)).rstrip('?？')
-    if not ('是否' in text and text.endswith(f'向{name}赠送礼物')):
+    raw = [(word, point) for word, point in read(frame, task, PROMPT_AREA) if word]
+    if not raw:
+        return None
+    boxes = _row_order(raw)
+    if boxes is None:
+        return None
+    text = ''.join(word for word, _ in boxes)
+    if text.count('赠送礼物') != 1:
+        return None
+    head, sep, tail = text.rpartition('赠送礼物')
+    if (not sep or '是否' not in head or len(tail) > 3 or any(ch.isalnum() for ch in tail)
+            or any(ch in _NEGATION_CHARS for ch in head.replace('是否', ''))):
+        return None
+    clause = re.split(r'[，,。；;]', head)[-1]
+    if clause.startswith('向'):
+        shown = clause[1:]
+    else:
+        prefix, has_to, shown = clause.rpartition('向')
+        if not has_to or any(ch in _NEGATION_CHARS for ch in prefix.replace('是否', '')):
+            return None
+    if not _same_person(shown, name):
         return None
     return find(frame, task, CONFIRM_AREA, '确认')
 
@@ -246,14 +365,19 @@ def cards(frame):
 def gift_page(frame, task):
     if find(frame, task, TITLE_AREA, '赠送礼物') is None:
         return None
-    today = [m for text, _ in read(frame, task, TODAY_AREA) if (m := re.search(r'可赠送[：:](\d+)$', text))]
+    # 各框之间留空格。旁边的图标或短句不影响；右边另一框还有数字时，可能是一个数读成了两半，不认
+    line = ' '.join(text for text, _ in sorted(read(frame, task, TODAY_AREA), key=lambda item: item[1][0]))
+    today = re.fullmatch(r'.*可 ?赠 ?送 ?[:;·.]? ?(0|[1-9][0-9]*)[次件]?[。.!|丨·,、]*(?: \D*)?', line)
+    if today is None or line.replace(' ', '').count('可赠送') != 1:
+        return None
     # 如「1/3 (+1)」：还能收 1 件，今天多给了 1 次。不扣掉多给的，送到 3 件看上去只少了 2 件
-    line = ''.join(text for text, _ in read(frame, task, LEFT_AREA, scale=2))
-    row = re.match(r'(\d)/(\d)(?:.*[(（]\+(\d)[)）])?$', line)
-    if len(today) != 1 or row is None or int(row[2]) != DAILY_LIMIT:
+    line = ''.join(text for text, _ in sorted(read(frame, task, LEFT_AREA, scale=2), key=lambda item: item[1][0]))
+    # 上限固定是 3，括号读全时，中间的图标读成什么都不影响，如「3/30(+0)」。前面有负号不认
+    row = re.fullmatch(r'[^\d(+/\-−–—]*([0-9])/([0-9])(?:[^(+/]*\(\+([0-9])\))?', line)
+    if row is None or int(row[2]) != DAILY_LIMIT or _has_foreign_num(line[:row.start(1)]):
         return None
     left = int(row[1]) - int(row[3] or 0)
-    return GiftPage(left, int(today[0][1]), cards(frame)) if left <= DAILY_LIMIT else None
+    return GiftPage(left, int(today[1]), cards(frame)) if left <= DAILY_LIMIT else None
 
 
 @lru_cache(None)
