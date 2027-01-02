@@ -303,6 +303,122 @@ class ClaimOnceTests(TestCase):
         self.assertEqual((task._sp_bottles, shared.energy.spent), (2, 360))
         self.assertTrue(r3.next_short)
 
+    def test_hotel_refill_contradiction_before_claim_never_refills_twice(self):
+        """65 精力喝药确认 125 后，领奖前若连续误读回 65 或空白，须保留已确认补药余额并停止，绝不对同一宝箱再喝第二瓶。"""
+        from src.daily_flow import reward_budget as rb
+        er = reward.energy_refill
+        cfg = {rb.ENABLED: True, rb.ENERGY_LIMIT: 360, er.LIMIT: 2}
+        f0 = np.broadcast_to(np.uint8(100), (1080, 1920, 3))
+        f1 = np.broadcast_to(np.uint8(103), (1080, 1920, 3))
+        f2 = np.broadcast_to(np.uint8(108), (1080, 1920, 3))
+
+        def run_case(pages, refill_views, refill_frames):
+            self.pressed.clear()
+            self.journal = ActionJournal().for_module('hotel')
+            self.frames = 0
+            self.config[special.CFG_REWARD_MULT] = DOUBLE
+            self.config[special.CFG_SINGLE_FALLBACK] = True
+            shown = list(pages)
+            order = iter(range(len(pages)))
+            shared = rb.SharedBudget.start(cfg)
+            lease = NS(_sp_bottles=0)
+            clock = [0.]
+            task = NS(config=self.config, energy_config=cfg, shared_budget=shared,
+                      sleep=lambda s: clock.__setitem__(0, clock[0]+s), info_set=Mock(),
+                      executor=NS(ocr_lib=lambda name: NS(ocr=lambda crop, det: [
+                          [(shown[crop[0, 0, 0]-100].get('energy', ''), .99)]])))
+
+            def read():
+                self.frames += 1
+                return np.broadcast_to(np.uint8(100+next(order, len(pages)-1)), (1080, 1920, 3))
+
+            views_iter = iter(refill_views)
+            frames_iter = iter(refill_frames)
+            last_view = refill_views[-1] if refill_views else er.Refill()
+            last_frame = refill_frames[-1] if refill_frames else f0
+
+            with (patch.object(reward, 'monotonic', new=lambda: self.frames*.18),
+                  patch.object(er, 'monotonic', new=lambda: clock[0]),
+                  patch.object(reward, '_read', new=lambda frame, _, *box: tuple(
+                      filter(None, [shown[frame[0, 0, 0]-100].get(box, '')]))),
+                  patch.object(er, 'reader', return_value=lambda: next(frames_iter, last_frame)),
+                  patch.object(er, 'read', side_effect=lambda *_: next(views_iter, last_view))):
+                return lease, shared, reward.claim_once(
+                    task, self.native, self.journal, read, Mock(), lease=lease)
+
+        one_bottle_views = [er.Refill('choose', 3, er.Balance(65, 240))]*4 + [er.Refill()]*2
+        one_bottle_frames = [f0]*6 + [f1]*2
+
+        # 1) 对照：点击前漏读一帧后恢复 125（或自然恢复到 126），仍只喝 1 瓶并正常领双倍。
+        for recovered in (125, 126):
+            with self.subTest(recovered=recovered):
+                pages = [offer(65)]*3 + [offer(125)]*2 + [{}, offer(recovered), offer(recovered), offer(recovered),
+                                                          energy(recovered - 120), GOT, GOT]
+                lease, shared, result = run_case(pages, one_bottle_views, one_bottle_frames)
+                self.assertEqual(result, (120, ''))
+                self.assertEqual(lease._sp_bottles, 1)
+                self.assertEqual(shared.energy.spent, 120)
+                self.assertEqual([label for label, _ in self.pressed],
+                                 ['energy_reward_open', 'energy_choose', 'hotel_'+DOUBLE])
+                self.assertFalse(self.journal.has_pending())
+
+        # 2) 回归：已确认补到 125，点击前连续误读回 65，无论后续空白还是再次出现选药页，
+        # 都不得再次点击补药入口或确认第二瓶，且不改领单倍、不留未核领奖记录。
+        two_bottle_views = (one_bottle_views
+                            + [er.Refill('choose', 2, er.Balance(65, 240))]*4 + [er.Refill()]*2)
+        two_bottle_frames = one_bottle_frames + [f0]*6 + [f2]*2
+        for name, tail, views, frames in (
+            ('连续误读回65后空白', [offer(65)]*3 + [{}]*16, one_bottle_views + [er.Refill()], one_bottle_frames + [f0]),
+            ('连续误读回65后选药页', [offer(65)]*3 + [offer(125)]*3 + [energy(5), GOT, GOT], two_bottle_views, two_bottle_frames),
+            ('补药后弹窗持续空白', [{}]*16, one_bottle_views, one_bottle_frames),
+            ('补药后每次按下前都漏读', [{}, offer(125), offer(125), {}, offer(125), offer(125), {}],
+             one_bottle_views, one_bottle_frames),
+        ):
+            with self.subTest(blocked=name):
+                pages = [offer(65)]*3 + [offer(125)]*2 + tail
+                with self.assertRaisesRegex(RuntimeError, '用药后未确认原住宿激励'):
+                    run_case(pages, views, frames)
+                self.assertEqual([label for label, _ in self.pressed],
+                                 ['energy_reward_open', 'energy_choose'])
+                self.assertFalse(self.journal.has_pending())
+                self.assertFalse(self.journal.for_module('training').has_pending())
+
+        # 3) 明确核对 shared.energy.spent 和 lease._sp_bottles 未被扣费/未喝第二瓶。
+        self.pressed.clear()
+        self.journal = ActionJournal().for_module('hotel')
+        self.frames = 0
+        self.config[special.CFG_REWARD_MULT] = DOUBLE
+        self.config[special.CFG_SINGLE_FALLBACK] = True
+        pages = [offer(65)]*3 + [offer(125)]*2 + [offer(65)]*3 + [offer(125)]*3 + [energy(5), GOT, GOT]
+        order = iter(range(len(pages)))
+        shared = rb.SharedBudget.start(cfg)
+        lease = NS(_sp_bottles=0)
+        clock = [0.]
+        task = NS(config=self.config, energy_config=cfg, shared_budget=shared,
+                  sleep=lambda s: clock.__setitem__(0, clock[0]+s), info_set=Mock(),
+                  executor=NS(ocr_lib=lambda name: NS(ocr=lambda crop, det: [
+                      [(pages[crop[0, 0, 0]-100].get('energy', ''), .99)]])))
+        views_iter = iter(two_bottle_views)
+        frames_iter = iter(two_bottle_frames)
+        with (patch.object(reward, 'monotonic', new=lambda: self.frames*.18),
+              patch.object(er, 'monotonic', new=lambda: clock[0]),
+              patch.object(reward, '_read', new=lambda frame, _, *box: tuple(
+                  filter(None, [pages[frame[0, 0, 0]-100].get(box, '')]))),
+              patch.object(er, 'reader', return_value=lambda: next(frames_iter, f2)),
+              patch.object(er, 'read', side_effect=lambda *_: next(views_iter, er.Refill())),
+              self.assertRaisesRegex(RuntimeError, '用药后未确认原住宿激励')):
+            reward.claim_once(
+                task, self.native, self.journal,
+                lambda: (setattr(self, 'frames', self.frames+1),
+                         np.broadcast_to(np.uint8(100+next(order, len(pages)-1)), (1080, 1920, 3)))[1],
+                Mock(), lease=lease)
+        self.assertEqual(lease._sp_bottles, 1)
+        self.assertEqual(shared.energy.spent, 0)
+        self.assertIsNone(shared.energy.pending)
+        self.assertEqual([label for label, _ in self.pressed], ['energy_reward_open', 'energy_choose'])
+        explained = failure.error_cause(RuntimeError('用药后未确认原住宿激励、费用和精力，停止领取'))
+        self.assertEqual(explained.kind, failure.Kind.CONFLICT)
+
     def test_single_and_double_with_deduction_and_receipt(self):
         for name, cost, x in ((SINGLE, 60, 1007), (DOUBLE, 120, 1355)):
             with self.subTest(name):

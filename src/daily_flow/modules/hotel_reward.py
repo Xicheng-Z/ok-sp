@@ -190,17 +190,24 @@ def claim_once(task, native, journal, read, guard, *, receipt=None, lease=None):
         return current, used_potion
 
     journal.assert_clear()
-    drank = False
+    refilled = None
     for _ in range(TRIES):
         multiple = configured  # 提交前画面变化时，重新核对原倍率，不能沿用上次降档。
         offer = quote()
         if offer is None:
+            if refilled is not None:
+                raise RuntimeError('用药后未确认原住宿激励、费用和精力，停止领取')
             return None, UNREAD[0]
-        # 允许喝药时先按原倍率补足；瓶数、上限或结果不允许时才按设置改领单倍，同一次领奖只走一种。
-        offer, used_potion = refill_offer(offer)
-        drank = drank or used_potion
+        if refilled is not None:
+            if offer not in (refilled, replace(refilled, energy=refilled.energy + 1)):
+                raise RuntimeError('用药后未确认原住宿激励、费用和精力，停止领取')
+        else:
+            # 允许喝药时先按原倍率补足；瓶数、上限或结果不允许时才按设置改领单倍，同一次领奖只走一种。
+            offer, used_potion = refill_offer(offer)
+            if used_potion:
+                refilled = offer
         # 双倍的费用和余额须已连续核实。另外核实单倍，绝不因识别失败换按钮。
-        if (not drank and fallback and multiple == special.REWARD_MULT_DOUBLE
+        if (refilled is None and fallback and multiple == special.REWARD_MULT_DOUBLE
                 and BUTTONS[special.REWARD_MULT_SINGLE][0] <= offer.energy < offer.cost):
             previous = offer
             multiple = special.REWARD_MULT_SINGLE
@@ -303,4 +310,6 @@ def claim_once(task, native, journal, read, guard, *, receipt=None, lease=None):
             if str(error) == special.MODALS['客房寻珍']:
                 raise
             raise RuntimeError('住宿激励领奖结果不明，已保留记录，不重试') from error
+    if refilled is not None:
+        raise RuntimeError('用药后未确认原住宿激励、费用和精力，停止领取')
     return None, UNREAD[1]
