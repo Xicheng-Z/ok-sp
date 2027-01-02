@@ -39,6 +39,7 @@ class WeeklyPlanModule:
         self._client = ''
         self._week_key: str | None = None
         self._last_remaining: int | None = None
+        self._opened: tuple[str, ...] = ()      # 上一次开打前失焦时，本轮打开过的页面，只交给紧接着的重进
 
     def _result(self, status, note, *, home=True, actions=0, verified=0):
         return ModuleResult(self.module_id, status, self.title, self.evidence_level,
@@ -158,7 +159,9 @@ class WeeklyPlanModule:
                 single.remaining_after = None
                 single.dungeon_claims = 0
                 single.claim_authorizer = lambda current: self._claim_authorized(current, started)
+                single.opened = self._opened
                 result = single.run(task, lease, gateway, keep_menu=keep_menu)
+                self._opened = single.opened
                 actions += result.actions
                 verified += result.verified_actions
                 if result.status is ModuleStatus.SKIPPED_COOLDOWN:

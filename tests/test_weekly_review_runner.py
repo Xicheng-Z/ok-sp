@@ -1201,6 +1201,31 @@ class WeeklyOrchestratorTests(_FakeGameCase):
         self.assertEqual(pages, ['world', 'settings'])
         fight.assert_called_once()
 
+    def test_pages_the_player_opened_are_left_alone(self):
+        """首次启动，或恢复后停在本轮没打开过的页面（可能是玩家打开的其他玩法编队页）：什么也不按。"""
+        for page in ('todo', 'cards', 'detail', 'formation', 'settings'):
+            for simple in (True, False):
+                with self.subTest(page=page, simple=simple):
+                    self.setUp()
+                    self.task._daily_simple_confirmed = simple
+                    self.task.prepare_daily = Mock()
+                    with patch.object(runner.battle_mode, 'available', return_value=True):
+                        report, _follower = self._daily(state=page)
+                    self.assertIn('未确认起点', report.modules[0].note)
+                    self.assertEqual((self.native.calls, self.game.state), ([], page))
+                    self.task.prepare_daily.assert_not_called()
+        self.setUp()
+        lost = self._lose_focus_at('cards')
+        back = self.task.wait_window_ready.side_effect
+
+        def back_elsewhere(*args):
+            self.game.state = 'formation'
+            return back(*args)
+        self.task.wait_window_ready.side_effect = back_elsewhere
+        report, _follower = self._daily()
+        self.assertIn('未确认起点', report.modules[0].note)
+        self.assertEqual((len(self.native.calls), self.game.state), (lost[0], 'formation'))
+
     def test_focus_loss_before_the_fight_never_says_it_may_have_paid(self):
         """一直没切回来，或反复切走：停下整轮，写明没开打，不说可能已经扣了。"""
         for name, times, back in (('没切回来', 1, False), ('反复切走', 9, True)):
