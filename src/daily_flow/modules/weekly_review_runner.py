@@ -145,6 +145,7 @@ CLAIM_DETAIL_ENERGY_FRAMES = 60
 CLAIM_RETURN_SECONDS = 30.  # 结算页点「确认」后等下一页出来，读盘的时间另算
 CLAIM_ESC_WAIT = 2.5        # 按 Esc 后这么久还停在同一页，才当作没按上
 CLAIM_ESC_TRIES = 6         # 一路退回大世界最多按几次 Esc
+ESC_AGAIN = 3               # 没开战时一路退回大世界，没按上的 Esc（或进场提示上的「取消」）最多补几次
 CLAIM_EXIT_STEPS = 8        # 没领到时退出副本，最多按几下（含没按上重按的）
 CLAIM_RESULT_CONFIRM_POINT = (960, 990)
 
@@ -160,6 +161,7 @@ ARENA, PAUSED, LEAVING, FULL = 'arena', 'paused', 'leaving', 'full'  # 打完还
 EXIT_POINTS = {PAUSED: (189, 984), LEAVING: (1130, 640), FULL: (788, 640)}  # 场地里没有可点的，按 Esc
 CANCEL_POINT = (788, 640)   # 进场前的提示上的「取消」
 WAIT_FRAMES = 40
+CANCEL_LOOKS = 25            # 点「取消」后看这么多张（至少 2 秒多）还是原来的提示，才当作没点上
 START_FRAMES = 30
 RECHECK_FRAMES = 20          # 点之前那一眼对不上时，最多再看几张
 RECHECK_SECONDS = 2.5        # 领奖面板还没显示全，或点之前对不上时，最多再看这么久
@@ -277,24 +279,30 @@ def _wait_for(task, sample, accept, *, limit=WAIT_FRAMES, sleep=.1):
     return None
 
 
-def _still(task, sample, wanted):
-    """点之前的最后一眼。对不上时还没点，接着看，连着两张都对上才算；一直对不上返回 False。
+class _PageChanged(Exception):
+    """按下前的最后一眼对不上，这一下没有发出去。"""
+
+
+def _glance(sample, wanted):
+    """看一眼，对得上就返回当时的恢复代次，否则返回 None。
 
     取一张画面用了太久，看到的已经旧了，不算对上。"""
-    def matched_epoch():
-        began, before = monotonic(), recoveries()
-        if sample() == wanted and before == recoveries() and monotonic()-began < RECHECK_SECONDS:
-            return before
-        return None
+    began, before = monotonic(), recoveries()
+    if sample() == wanted and before == recoveries() and monotonic()-began < RECHECK_SECONDS:
+        return before
+    return None
 
-    if matched_epoch() is not None:
+
+def _still(task, sample, wanted):
+    """点之前的最后一眼。对不上时还没点，接着看，连着两张都对上才算；一直对不上返回 False。"""
+    if _glance(sample, wanted) is not None:
         return True
     until, previous = monotonic()+RECHECK_SECONDS, None
     for _ in range(RECHECK_FRAMES):
         task.sleep(.1)
         if monotonic() >= until:
             break
-        current = matched_epoch()
+        current = _glance(sample, wanted)
         # 连续两帧不仅各自未断线，还必须来自同一个恢复代次。
         if current is not None and current == previous:
             return monotonic() < until
@@ -386,7 +394,8 @@ class WeeklyReviewModule:
     order = 34
     evidence_level = EvidenceLevel.PC_TEST
     supports_menu = True  # 接受上一项停在主菜单，自己先 Esc 回大世界。
-    halt_on_failure = True  # 失败/未确认时编排器必须停止后续模块，且不再走通用恢复。没领到但已经退出副本时改为 False。
+    # 失败/未确认时编排器必须停止后续模块，且不再走通用恢复。没领到但已经退出副本，或只差没退回大世界时改为 False。
+    halt_on_failure = True
 
     def __init__(self, ledger=None, *, dungeon=None, claim_allowed=None):
         self.ledger = ledger or WeeklyLedger()
@@ -429,6 +438,15 @@ class WeeklyReviewModule:
                             actions=actions, verified_actions=verified,
                             returned_home=home, returned_menu=False, note=note)
 
+    def _not_back(self, status, note, *, actions=0, verified=0):
+        """本项已经收尾，只差没退回大世界：不停整轮，由一键日常现有的返回流程接手，它认不出页面时自己会停。
+
+        没开战时它可以按认出的页面退；开过战的只许它读画面确认。中途失过焦的照旧停。"""
+        self.halt_on_failure = INTERRUPTIONS.resumable()
+        result = self._result(status, note, home=False, actions=actions, verified=verified)
+        result.navigation_only = not actions
+        return result
+
     def _claim(self, task, native, gateway, *, dungeon, guard, guard_inflight, capture,
                capture_inflight, outcome, actions, claim_allowed=None, loader=None):
         """战后领奖状态机：只在 OCR 证据齐全时前进，任何缺口都停在原地。
@@ -447,6 +465,9 @@ class WeeklyReviewModule:
                     home = leave_arena()
                 except RuntimeError as error:
                     note += f'退出副本时停下：{str(error).rstrip("。")}。'
+                else:
+                    if not home:
+                        return self._not_back(status, note, actions=actions)
             if home:
                 self.halt_on_failure = False
                 status = ModuleStatus.FAILED
@@ -1229,16 +1250,16 @@ class WeeklyReviewModule:
                     f'变为 {post_energy}（核对消耗 {panel.cost}）')
         gateway.journal.confirm(token, evidence)
         # 已到账的操作不能因退页异常再变成未确认，尤其不能在失焦恢复后重进战斗。
+        stuck = '周本奖励已核验，没能退回大世界。'
         try:
             returned = back_to_world(landing)
         except Exception as error:
             if type(error).__name__ in ('TaskDisabledException', 'FinishedException'):
                 raise
             logging.getLogger(__name__).warning('周本到账后退页中断（%s）', type(error).__name__)
-            returned = False
+            return self._result(ModuleStatus.NOT_RETURNED, stuck, home=False, actions=actions, verified=actions)
         if not returned:
-            return self._result(ModuleStatus.NOT_RETURNED, '周本奖励已核验，没能退回大世界。',
-                                home=False, actions=actions, verified=actions)
+            return self._not_back(ModuleStatus.NOT_RETURNED, stuck, actions=actions, verified=actions)
         task.info_set('周本返回', f'{dungeon} · 已确认回到大世界')
         shared_note = ''
         if shared is not None:
@@ -1334,15 +1355,28 @@ class WeeklyReviewModule:
             def wait_state(accept, *, limit=WAIT_FRAMES, classify_frame=classify):
                 return _wait_for(task, lambda: classify_frame(capture())[0], accept, limit=limit)
 
+            def unchanged(sample, wanted):
+                """给驱动用的 guard：真正按下前再看一眼，页面换了或断过线就不按，由调用方接着看。"""
+                epoch = recoveries()
+
+                def check():
+                    guard()
+                    if _glance(sample, wanted) != epoch:
+                        raise _PageChanged
+                    guard()
+                return check
+
             def escape_to_world():
                 """从已确认的页面按 Esc 逐级回退，确认到大世界为止。
 
-                同一页面只按一次 Esc；出现不在预期内的页面立即返回 False。
-                只读前两次确认后才按键；任何异常都会向上抛出。
+                连着两张认出同一页才按键。刚切过来时游戏会吞按键：过一会儿还停在这一页就补按。
+                认不出或不在预期内的页面只看不按；任何异常都会向上抛出。
                 """
                 allowed = None  # 首次 Esc 前，接受任何能识别的可回退页面（由调用方确认已在详情页）
                 previous = _MISSING
-                for _ in range(30):
+                pressed, again, retry_at, looks = None, ESC_AGAIN, 0., WAIT_FRAMES
+                while looks:
+                    looks -= 1
                     state, _view = classify(capture())
                     if state == WORLD:
                         # 单独一张大世界可能是切页时认错，连着两张才算回来了。
@@ -1351,27 +1385,33 @@ class WeeklyReviewModule:
                         previous = WORLD
                         task.sleep(.1)
                         continue
-                    if (not gate.resumed and state == previous and state in ESC_NEXT
-                            and (allowed is None or state in allowed)):
-                        guard()
-                        native.send_reward_esc(guard)
-                        allowed = ESC_NEXT[state]
+                    expected = state in ESC_NEXT and (allowed is None or state in allowed)
+                    stuck = state == pressed and again > 0
+                    if (not gate.resumed and state == previous
+                            and (expected or stuck and loader.now() >= retry_at)):
                         previous = _MISSING
+                        try:
+                            native.send_reward_esc(unchanged(lambda: classify(capture())[0], state))
+                        except _PageChanged:
+                            task.sleep(.1)
+                            continue
+                        again -= stuck
+                        pressed, allowed = state, ESC_NEXT[state]
+                        retry_at, looks = loader.now() + CLAIM_ESC_WAIT, WAIT_FRAMES
                         task.sleep(.1)
                         continue
-                    previous = state if (state in ESC_NEXT and
-                                         (allowed is None or state in allowed)) else _MISSING
+                    previous = state if expected or stuck else _MISSING
                     task.sleep(.1)
                 return False
 
             def give_up(note):
-                """还没开战：能退回大世界就只放弃周本，让后面的项目接着做；退不回去照旧停下。"""
+                """还没开战：只放弃周本，让后面的项目接着做。"""
                 if not escape_to_world():
-                    return self._result(ModuleStatus.FAILED, note, home=False)
+                    return self._not_back(ModuleStatus.FAILED, note)
                 self.halt_on_failure = False
                 return self._result(ModuleStatus.FAILED, note.rstrip('。') + '；已退回大世界，没有消耗精力和次数。', home=True)
 
-            # ---- 1. 确认起点：只接受大世界；主菜单允许一次 Esc 回大世界 ----
+            # ---- 1. 确认起点：只接受大世界；在主菜单时先按 Esc 回大世界 ----
             state = wait_state(lambda value: value in (WORLD, MENU_PAGE), limit=START_FRAMES)
             if state is None:
                 return self._result(ModuleStatus.FAILED,
@@ -1379,11 +1419,8 @@ class WeeklyReviewModule:
                                     home=False)
             if state == MENU_PAGE:
                 sent_input[0] = True
-                guard()
-                native.send_reward_esc(guard)
-                if wait_state(lambda value: value == WORLD) is None:
-                    return self._result(ModuleStatus.FAILED,
-                                        '主菜单按 Esc 后未确认回到大世界，已停止。', home=False)
+                if not escape_to_world():
+                    return self._not_back(ModuleStatus.FAILED, '主菜单按 Esc 后未确认回到大世界，已停止。')
 
             # ---- 2. 简化模式：与历练相同的确认步骤；未确认时不进入周本 ----
             simple = getattr(task, '_daily_simple_confirmed', False)
@@ -1412,11 +1449,8 @@ class WeeklyReviewModule:
                         return self._result(ModuleStatus.FAILED,
                                             '简化模式准备后未确认回到大世界或主菜单，已停止。', home=False)
                     if state == MENU_PAGE:
-                        guard()
-                        native.send_reward_esc(guard)
-                        if wait_state(lambda value: value == WORLD) is None:
-                            return self._result(ModuleStatus.FAILED,
-                                                '简化模式准备后按 Esc 未确认回到大世界，已停止。', home=False)
+                        if not escape_to_world():
+                            return self._not_back(ModuleStatus.FAILED, '简化模式准备后按 Esc 未确认回到大世界，已停止。')
                     simple = True
             if not simple:
                 if prepared:
@@ -1471,9 +1505,8 @@ class WeeklyReviewModule:
                 home = escape_to_world()
                 suffix = f'；账本未写入：{record_error}' if record_error else ''
                 if not home:
-                    return self._result(ModuleStatus.NOT_RETURNED,
-                                        f'「{dungeon}」本周可收取次数为 0/{view.limit}，未确认回到大世界，'
-                                        f'停止后续自动模块{suffix}。', home=False)
+                    return self._not_back(ModuleStatus.NOT_RETURNED,
+                                          f'「{dungeon}」本周可收取次数为 0/{view.limit}，未确认回到大世界{suffix}。')
                 if record_error is not None:
                     return self._result(ModuleStatus.SKIPPED_COOLDOWN,
                                         f'「{dungeon}」本周可收取次数为 0/{view.limit}，已回到大世界；'
@@ -1507,14 +1540,26 @@ class WeeklyReviewModule:
                 return give_up('进入历练前复核失败（按钮文字或次数读数变化），未点击进入，已停止。')
             guard()
             native.click_client('weekly_enter', ENTER_POINT, guard)
-            entered = _wait_for(task, lambda: _entry_page(task, capture()), lambda value: value != UNKNOWN, limit=WAIT_FRAMES)
+
+            def entry_page(accept, limit=WAIT_FRAMES):
+                return _wait_for(task, lambda: _entry_page(task, capture()), accept, limit=limit)
+
+            entered = entry_page(lambda value: value != UNKNOWN)
             if entered in UNREWARDED:
-                guard()
-                native.click_client('weekly_entry_cancel', CANCEL_POINT, guard)
-                home = escape_to_world()
-                return self._result(ModuleStatus.SKIPPED_NO_WORK if home else ModuleStatus.NOT_RETURNED,
-                                    f'{UNREWARDED[entered]}，没有进去打，' + ('已回到大世界。' if home else '未确认回到大世界。'),
-                                    home=home)
+                for _ in range(1 + ESC_AGAIN):
+                    try:
+                        native.click_client('weekly_entry_cancel', CANCEL_POINT,
+                                            unchanged(lambda: _entry_page(task, capture()), entered))
+                    except _PageChanged:
+                        pass    # 没点出去，照样往下看是换了页还是只认错一张
+                    # 提示刚弹出来时会吞点击。过一会儿看清还是它才再点，不是它或认不清就不点。
+                    if (entry_page(lambda value: value != entered, CANCEL_LOOKS) is not None
+                            or entry_page(lambda value: value == entered, 3) is None):
+                        break
+                note = f'{UNREWARDED[entered]}，没有进去打，'
+                if not escape_to_world():
+                    return self._not_back(ModuleStatus.NOT_RETURNED, note + '未确认回到大世界。')
+                return self._result(ModuleStatus.SKIPPED_NO_WORK, note + '已回到大世界。', home=True)
             if entered != READY:
                 return give_up('点击「进入历练」后未确认「搭档」编队页，已停止（未继续点击）。')
 
