@@ -1,4 +1,8 @@
 {
+  "tests/fixtures/update_restart_dialog.png": {
+    "commit": "9503db9867ea41890e8dd8b595c76feb7bb68062",
+    "sha256": "1747b844d6b16e30477f49c6ed4ac6998624f00352f690240c8c1173a92f969f"
+  },
   "tests/fixtures/vine/counts_1.png": {
     "commit": "49eb74a2ca52434f81a04e3c4c8104ce31a374c2",
     "sha256": "d9f4634298b035b83c5a1b96fc48cd3ea0c3463897e8313a9a12775c5d7aacec"
