@@ -50,7 +50,10 @@ def recognize(frame, task, features, hit, *, after_fight=False):
             or hit('training_done', 838, 185, 1090, 296, .84)):
         return None
     if hit('training_payout', 438, 246, 701, 351):
-        return ('reward', None) if after_fight else None
+        # 只有标题还不算，要同时看到「可消耗精力领取对应奖励，请确认是否领取」或「领取奖励」按钮
+        sure = (hit('training_confirm_text', 513, 337, 1039, 415)
+                or hit('training_confirm', 1040, 711, 1223, 813, .83))
+        return ('reward', None) if after_fight and sure else None
     if not after_fight and hit('training_take', 1021, 505, 1223, 630, .84):
         return None
     notice = hit('training_notice', 878, 360, 1046, 476, .86)

@@ -174,10 +174,12 @@ class ReturnTests(TestCase):
         def view(**options):
             return training_return.recognize(frame, self.task, None, lambda k, *a: (1, 1) if k in names else None, **options)
         with patch.object(training_return.training_nav, 'navigation_scene', return_value=NS(page='world')):
-            for shown, before, after in ((('training_payout', 'training_take'), None, ('reward', None)),
+            for shown, before, after in ((('training_payout', 'training_confirm_text', 'training_take'), None, ('reward', None)),
+                                         (('training_payout', 'training_confirm'), None, ('reward', None)),
+                                         (('training_payout',), None, None),        # 只有标题，说不准是哪个窗口
                                          (('training_take',), None, ('world', None)),
-                                         (('training_payout', 'combat_clock'), None, None),
-                                         (('training_payout', 'training_done'), None, None),
+                                         (('training_payout', 'training_confirm', 'combat_clock'), None, None),
+                                         (('training_payout', 'training_confirm', 'training_done'), None, None),
                                          ((), ('world', None), ('world', None))):
                 with self.subTest(shown=shown):
                     names = set(shown)

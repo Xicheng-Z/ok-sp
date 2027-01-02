@@ -226,13 +226,21 @@ class _Training:
             return result(ModuleStatus.NOT_RETURNED, str(error))
         return result(ModuleStatus.FAILED, str(error))
 
+    def _unclaimed(self):
+        """最后一场打过，还没点过「领取」。"""
+        played = self.receipts if hasattr(self, 'receipts') else [self.receipt]
+        last = played[-1].rounds[-1] if played else None
+        return last is not None and last.entered and not last.submitted
+
     def leave_page(self, task, lease, gateway):
-        """没做成、后面还有别的要做时，由日常在确认大世界之前调用：从认得的页面一页页退回，领奖窗口只用 Esc 关掉。
+        """没做成、后面还有别的要做时，由日常在确认大世界之前调用：从认得的页面一页页退回。
+        最后一场打过、还没点「领取」时，领奖窗口也用 Esc 关掉。
 
         没退成也不算错，能不能接着做仍只看日常有没有认出大世界。"""
         try:
             with task_input(task) as native:
-                training_return.back(task, native, lease, gateway, None, settings=lambda: None, after_fight=True)
+                training_return.back(task, native, lease, gateway, None, settings=lambda: None,
+                                     after_fight=self._unclaimed())
         except RuntimeError as error:
             if isinstance(error, TakenOver) and INTERRUPTIONS.hard_stop is None:
                 hard_stop(str(error))

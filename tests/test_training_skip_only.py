@@ -187,10 +187,39 @@ class SkipOnlyTrainingTests(unittest.TestCase):
                 self.assertEqual((self.fights, self.escapes, self.followed), (1, escapes, []))
                 self.assertTrue(report.round_stopped)
 
+    def test_window_is_closed_only_when_this_fight_is_unclaimed(self):
+        """没进场就看到领奖窗口，或者这一场已经领过：不知道窗口是哪来的，不按 Esc，停下。"""
+        def not_entered(receipt):
+            receipt.entered = False
+            return RuntimeError('没有进场')
+
+        def claimed(receipt):
+            receipt.submitted = receipt.verified = True
+            return RuntimeError('领取后没有退出来')
+
+        def second_round(receipt):
+            receipt.submitted = receipt.verified = receipt.exited = True
+            receipt.later_rounds.append(tr.TrainingReceipt(entered=True))
+            return RuntimeError(MISSED)
+
+        for name, make, config in [*self.modules()]:
+            for ending, escapes in ((not_entered, 0), (claimed, 0), (second_round, 1)):
+                with self.subTest(name=name, ending=ending.__name__):
+                    self.reset()
+                    self.task.config.update(config)
+                    with self.fight(ending, 'reward'):
+                        report, _ = self.run_daily(make())
+                    self.assertEqual((self.escapes, len(self.followed)), (escapes, escapes))
+                    self.assertEqual(report.round_stopped, not escapes)
+
     def test_player_f10_focus_and_timeout_still_stop_the_round(self):
-        """玩家接手、F10、失焦没恢复、总超时：领奖窗口原样留着，一次 Esc 也不按。"""
+        """玩家接手、F10、失焦没恢复、总超时、换了窗口：领奖窗口原样留着，一次 Esc 也不按。"""
         def expire(receipt):
             self.now = 900
+            return RuntimeError(MISSED)
+
+        def another_window(receipt):
+            self.native.target = 20
             return RuntimeError(MISSED)
 
         def f10_while_leaving(receipt):
@@ -201,7 +230,8 @@ class SkipOnlyTrainingTests(unittest.TestCase):
             for ending in (TakenOver('检测到手动按键，停止活动输入'),
                            lambda receipt: hard_stop('检测到手动操作键盘或鼠标'),
                            lambda receipt: hard_stop('按下 F10，停止本次前台操作'),
-                           lambda receipt: blocked('所选窗口不在前台，已停止输入。'), expire, f10_while_leaving):
+                           lambda receipt: blocked('所选窗口不在前台，已停止输入。'), expire, another_window,
+                           f10_while_leaving):
                 with self.subTest(name=name, ending=getattr(ending, '__name__', ending)):
                     self.reset()
                     self.task.config.update(config)
