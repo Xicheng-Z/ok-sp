@@ -15,7 +15,8 @@ class Uncertain(ValueError):
     """请求可能已经送达。同一份投稿查到结果前不再发送。"""
 
 
-# 送达结果不明的投稿：(服务地址, 类型, 作品标识) -> (摘要, 发送前已有的修订号)。关掉窗口重开也记得，退出程序才清空。
+# 送达结果不明的投稿：(服务地址, 账号, 类型, 作品标识) -> (摘要, 版本, 发送前已有的修订号)。
+# 关掉窗口重开也记得，退出程序才清空。
 unconfirmed = {}
 
 
@@ -86,18 +87,17 @@ def latest(works):
 
 
 def same_works(client, form, slug):
-    """「我的投稿」里同一标识的记录，可能有以前退回的。"""
+    """「我的投稿」里同一标识的记录和当前登录名，可能有以前退回的。"""
     items, user = client.listing('mine')
     if not user:
         raise Expired
-    return tuple(w for w in items if w.kind == form.kind and w.id == slug)
+    return tuple(w for w in items if w.kind == form.kind and w.id == slug), user
 
 
 def delivered(records, sent):
-    """上次没收到确认的投稿。只认发送后才出现的修订，查不到不代表没送达，返回 None。"""
-    digest, seen = sent
-    fresh = [w for w in records if w.revision not in seen]
-    return next((w for w in fresh if w.sha256 == digest), fresh[0] if fresh else None)
+    """上次没收到确认的投稿。只认发送后才出现、内容和版本都相同的修订，查不到不代表没送达，返回 None。"""
+    digest, version, seen = sent
+    return next((w for w in records if w.revision not in seen and (w.sha256, w.version) == (digest, version)), None)
 
 
 def submit(client, form, raw, description, *, title, category, tags='', code='', version='', notes='', name=''):
@@ -112,8 +112,8 @@ def submit(client, form, raw, description, *, title, category, tags='', code='',
     works = own_versions(client, code, form) if code != '' else ()
     digest = sha256(raw).hexdigest()
     slug = works[0].id if works else f'{form.slug}-{digest[:16]}'
-    intent = client.origin, form.kind, slug
-    records = works or same_works(client, form, slug)
+    records, login = (works, works[0].author) if works else same_works(client, form, slug)
+    intent = client.origin, login, form.kind, slug
     if sent := unconfirmed.get(intent):
         found = delivered(records, sent)
         if not found:
@@ -149,7 +149,7 @@ def submit(client, form, raw, description, *, title, category, tags='', code='',
     if prior:
         info['expected'] = prior.id
     unsure = '没有收到工坊确认，可能已经送达。再点「提交审核」只核对上次的结果，不会重复投稿。'
-    unconfirmed[intent] = digest, frozenset(w.revision for w in records)
+    unconfirmed[intent] = digest, version, frozenset(w.revision for w in records)
     try:
         response = client.request('publish', info, upload=raw, kind=form.kind)
     except Refused:

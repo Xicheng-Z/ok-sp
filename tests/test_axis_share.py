@@ -101,7 +101,7 @@ class Publish(TestCase):
         self.assertEqual(len(service.posts), 2)
         service.answer = ConnectionError()
         # 查到上次的投稿被退回，才可以再投。再丢一次回复时，那条旧的退回记录不能当成这次的结果。
-        service.rows = [dict(work(), id=40, slug='axis-'+sha256(CONTENT).hexdigest()[:16], mine=1, status='rejected')]
+        service.rows = [dict(work(), id=40, version='1.0.0', slug='axis-'+sha256(CONTENT).hexdigest()[:16], mine=1, status='rejected')]
         for _ in range(3):
             self.assertRaises(publishing.Uncertain, self.send, service)
         self.assertEqual(len(service.posts), 3)
@@ -109,8 +109,29 @@ class Publish(TestCase):
         self.assertEqual(self.send(service), 'SP-40')
         self.assertEqual(len(service.posts), 3)
 
+    def test_another_device_or_account_never_settles_a_lost_reply(self):
+        # 另一台设备更新了同一作品，内容不同，不管什么状态都不算这次的结果。
+        row = dict(work(wa.export(replace(AXIS, name='旧版'))), mine=1, version='1.0.0')
+        other = dict(work(wa.export(replace(AXIS, name='别处'))), mine=1, revision=90)
+        for version in ('1.0.1', '1.0.2'):
+            for status in ('rejected', 'pending', 'published'):
+                with self.subTest(version=version, status=status), patch.dict(publishing.unconfirmed, clear=True):
+                    service = Service([row], ConnectionError())
+                    self.assertRaises(publishing.Uncertain, self.send, service, code='SP-31')
+                    service.rows = [dict(other, version=version, status=status), row]
+                    self.assertRaises(publishing.Uncertain, self.send, service, code='SP-31')
+                    self.assertEqual(len(service.posts), 1)
+        # 同一内容换账号投，互不影响。换回来仍要等原来那次的结果。
+        service = Service(answer=ConnectionError())
+        self.assertRaises(publishing.Uncertain, self.send, service)
+        service.login, service.answer = 'Other', {'code': 'SP-50'}
+        self.assertEqual(self.send(service), 'SP-50')
+        service.login = 'Helper'
+        self.assertRaises(publishing.Uncertain, self.send, service)
+        self.assertEqual(len(service.posts), 2)
+
     def test_old_rejected_record_is_not_taken_as_the_lost_reply(self):
-        rejected = dict(work(), id=40, slug='axis-'+sha256(CONTENT).hexdigest()[:16], mine=1, status='rejected')
+        rejected = dict(work(), id=40, version='1.0.0', slug='axis-'+sha256(CONTENT).hexdigest()[:16], mine=1, status='rejected')
         service = Service([rejected], ConnectionError())
         for _ in range(3):
             self.assertRaises(publishing.Uncertain, self.send, service)
@@ -316,7 +337,7 @@ class Window(PageCase):
 
     def test_lost_reply_is_checked_after_reopening_and_never_sent_twice(self):
         old = dict(work(wa.export(replace(AXIS, name='旧版'))), mine=1, description='原说明')
-        new = dict(work(), id=40, slug='axis-'+sha256(CONTENT).hexdigest()[:16], mine=1, status='pending')
+        new = dict(work(), id=40, version='1.0.0', slug='axis-'+sha256(CONTENT).hexdigest()[:16], mine=1, status='pending')
         update = dict(work(), slug='test-axis', mine=1, status='pending', version='1.2.1', revision=90)
         for index, arrived, code in ((0, new, 'SP-40'), (1, update, 'SP-31')):
             for answer in (ConnectionError(), {'code': 'SP-0'}):
