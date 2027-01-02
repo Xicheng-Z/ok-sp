@@ -354,7 +354,7 @@ class ChildReleaseTests(unittest.TestCase):
         client.ignore_move = True
         with tempfile.TemporaryDirectory() as folder:
             lock = Path(folder) / 'pending.txt'
-            with patch.object(rt, 'LOCK', lock), patch.object(rt, 'button', return_value=(110, 400)):
+            with patch.object(rt, 'button', return_value=(110, 400)):
                 with self.assertRaises(RuntimeError):
                     driver.send(BONUS, ())
                 self.assertFalse(lock.exists())
@@ -363,7 +363,7 @@ class ChildReleaseTests(unittest.TestCase):
                 client.refused['click'] = 1
                 with self.assertRaises(RuntimeError):
                     driver.send(BONUS, ())
-                self.assertTrue(lock.exists())  # 已进入点击，结果不明，保留待核验记录
+                self.assertFalse(lock.exists())  # 已进入点击，未确认状态只在驱动内。
                 self.assertEqual(driver.pending, BONUS)
         self.assert_released(client, driver)
 
@@ -372,7 +372,7 @@ class ChildReleaseTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         lock = Path(folder.name) / 'pending.txt'
-        for name, value in (('LOCK', lock), ('button', lambda action, boxes: (110, 400))):
+        for name, value in (('button', lambda action, boxes: (110, 400)),):
             mocker = patch.object(rt, name, value)
             mocker.start()
             self.addCleanup(mocker.stop)
@@ -402,7 +402,8 @@ class ChildReleaseTests(unittest.TestCase):
         with self.assertRaises(rt.InputUnclear):
             driver.send(BONUS, ())
         self.assert_released(client, driver)
-        self.assertTrue(lock.exists())
+        self.assertFalse(lock.exists())
+        self.assertEqual(driver.pending, BONUS)
 
     def test_estate_refuses_every_action_while_a_button_is_held(self):
         for action in (BONUS, ESC):

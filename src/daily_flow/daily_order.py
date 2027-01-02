@@ -36,15 +36,15 @@ def stored_order(config):
     if not order:
         return list(DEFAULT)
     for index, key in enumerate(DEFAULT):
-        if key not in order:  # 以后新增的项目，跟在默认顺序里它前面那一项后面
-            before = next((k for k in reversed(DEFAULT[:index]) if k in order), None)
-            order.insert(order.index(before) + 1 if before else 0, key)
-    return grouped(order)
-
-
-def grouped(order):
-    """接着跑的任务总在日常项目后面，两边各自的先后不变。"""
-    return sorted(order, key=lambda key: key not in DAILY)
+        if key in order:
+            continue
+        if index == len(DAILY):
+            # 旧方案可能把行令排在最前。缺少的单独任务仍默认接在全部日常后面。
+            at = max(order.index(item) for item in DAILY) + 1
+        else:
+            at = order.index(DEFAULT[index - 1]) + 1 if index else 0
+        order.insert(at, key)
+    return order
 
 
 def save(config, order):
@@ -98,8 +98,9 @@ def follow(task, report, modules):
     if _shown(task):
         task.daily_report, task.daily_now = report, None
         config = getattr(task, 'config', None) or {}
-        task.daily_round = Round([*(KEYS.get(module.module_id) for module in modules),
-                                  *(key for key in arranged(config) if key not in DAILY and config.get(key) is True)])
+        selected = {KEYS.get(module.module_id) for module in modules}
+        selected.update(key for key in EXTRAS.values() if config.get(key) is True)
+        task.daily_round = Round(key for key in arranged(config) if key in selected)
 
 
 def begin(task, module):
@@ -150,15 +151,11 @@ def progress(task):
         return {key: ('wait', '', 0.) for key in order if config.get(key) is True} if running else {}
     note, now = task.daily_round, task.daily_now
     out = {key: ('wait', '', 0.) for key in note.plan} if running else {}
-    blocked = words.blocked_by_previous(report)
     states = {words.DONE_GROUP: 'done', words.SKIPPED: 'skip', words.NOT_STARTED: 'skip'}
     skips = getattr(task, '_build_skips', None)  # 没选副本或没授权的历练，开跑前就已经跳过
     for result in words.final_modules([*(skips if isinstance(skips, list) else ()), *list(report.modules)]):
-        if blocked and result.status is ModuleStatus.UNCERTAIN:
-            group, label, reason = words.NOT_STARTED, '未开始', ''
-        else:
-            group, label = words.status_label(result)
-            reason = words.display_reason(result) if words.show_reason(result) else ''
+        group, label = words.status_label(result)
+        reason = words.display_reason(result) if words.show_reason(result) else ''
         key = KEYS.get(result.module_id)
         text = f'{label}：{reason}' if reason else label
         if result.module_id in EXTRAS and result.status is ModuleStatus.COMPLETED:

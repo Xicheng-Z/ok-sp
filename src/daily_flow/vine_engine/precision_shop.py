@@ -1,5 +1,5 @@
 """Deterministic paired shop rollouts. All gains are in projected seconds."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 import math
 import random
@@ -321,33 +321,35 @@ class PrecisionShop:
         role: int | None = None,
         cur_target: int | None = None,
     ):
+        if any(isinstance(v, bool) for v in (money, round_no, total_rounds, role)):
+            raise TypeError('money, round_no, total_rounds, and role must not be bool')
         self.st = dict(st, enhanced=True, no_face=st.get('no_face', role == 3))
         self.money = int(money)
         self.round_no = int(round_no)
         self.total_rounds = int(total_rounds)
-        self.role = role
-        self.left = max(0, total_rounds - round_no)
-        self.econ = economy_for_role(role)
+        self.role = None if role is None else int(role)
+        self.left = max(0, self.total_rounds - self.round_no)
+        self.econ = economy_for_role(self.role)
         # A future upgrade is harder to finance without interest. Larger
         # hands also make more of today's offers useful immediately.
-        option_rounds = 12 if not self.econ.interest_enabled else (8 if role == 5 else 5)
+        option_rounds = 12 if not self.econ.interest_enabled else (8 if self.role == 5 else 5)
         self._option_weight = min(1, max(0, self.left - 1) / option_rounds)
-        self.targets = project_targets(round_no, total_rounds, role, cur_target)
+        self.targets = project_targets(self.round_no, self.total_rounds, self.role, cur_target)
 
         # Clean base_hand (caller must pass base_hand WITHOUT 特权; safeguard >= 1)
-        self.base_hand = max(1, int(st.get('base_hand', 10 if role == 5 else 8)))
-        self.max_plays = max(1, int(st.get('max_plays', 3 if role == 2 else 4)))
+        self.base_hand = max(1, int(st.get('base_hand', 10 if self.role == 5 else 8)))
+        self.max_plays = max(1, int(st.get('max_plays', 3 if self.role == 2 else 4)))
         self.max_disc = max(0, int(st.get('max_disc', 3)))
 
         # Build base deck for this role once
         pool_st = dict(
-            suits=st.get('suits') or ('MF' if role == 6 else 'MRSF'),
-            copies=st.get('copies', 2 if role == 6 else 1),
-            no_face=bool(st.get('no_face', role == 3)),
+            suits=st.get('suits') or ('MF' if self.role == 6 else 'MRSF'),
+            copies=st.get('copies', 2 if self.role == 6 else 1),
+            no_face=bool(st.get('no_face', self.role == 3)),
             seen=(),
         )
         self.full_deck = list(build_pool((), pool_st).cards)
-        self._scenario = _Scenario(role, round_no, total_rounds, self.targets, tuple(self.full_deck),
+        self._scenario = _Scenario(self.role, self.round_no, self.total_rounds, self.targets, tuple(self.full_deck),
                                    self.max_plays, self.max_disc,
                                    self._coin_value() * self.econ.remaining_play_income,
                                    self._coin_value() * self.econ.remaining_discard_income)
@@ -674,7 +676,22 @@ class PrecisionShop:
         lager = 1 - (1 - 1 / len(market.LAGER)) * (1 - .4 / len(market.LAGER))
         risk = (1 - next_s) + (next_s - survival) / (1 + self.left * 1.05)
         retry = 18 + self.round_no * (14.2 + 1.6 * PLAY)
-        upside = risk * retry + .45 * excess + .35 * (1 - one) * PLAY
+        restart_loss = risk * retry
+        if (self.role == 2 and self.total_rounds == 14 and self.round_no == 2 and self.max_plays == 3
+                and count == 0 and len(self.targets) >= 2 and self.money - price >= 7
+                and not self.st['knowers'] and not self.st['levels']
+                and rollout_from_state is _NATIVE_ROLLOUT
+                and self.targets[1] >= 3 * self.targets[0]):
+            # Stop on R4 to isolate its first losses on the same paired decks.
+            short = replace(self._scenario, targets=self.targets[:2])
+            probe = short.simulate(self._state_key(self.st, 0), self._hand_size(self.st),
+                                   0, len(paths), rollout_from_state)
+            fail4 = sum(p.won and not p.survived for p in probe) / len(probe)
+            miss = ((1 - knower) * (1 - lager)) ** 3
+            step_cost = 14.2 + 1.6 * PLAY
+            cliff = (1 - next_s) * (18 + 3 * step_cost) + fail4 * miss * (18 + 4 * step_cost)
+            restart_loss = max(restart_loss, cliff)
+        upside = restart_loss + .45 * excess + .35 * (1 - one) * PLAY
         purchase = BUY + (SELL if can_swap else 0)
         gain = knower * max(0, upside - purchase)
         gain += (1 - knower) * lager * max(0, .4 * upside - BUY)
@@ -738,7 +755,15 @@ class PrecisionShop:
                 finalists.append(max(pairs, key=lambda x: x[0]))
             if expired():
                 return timeout
-            for _, first, second in finalists:
+            primary = len(finalists)
+            if (self.role == 2 and self.max_plays == 3 and self.total_rounds == 14
+                    and 1 <= self.round_no <= 3
+                    and not self.st['knowers'] and not self.st['levels']):
+                tested = {a.slot for _, a, b in finalists if b is None}
+                finalists.extend((v, a, None) for v, a in ranked if a.slot not in tested)
+            for i, (_, first, second) in enumerate(finalists):
+                if i == primary and best.kind != 'leave':
+                    break
                 if expired():
                     return timeout
                 gain = self._confirm(first, second, items, expired)

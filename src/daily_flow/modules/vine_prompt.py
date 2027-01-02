@@ -48,7 +48,7 @@ CONTRAST = .15      # 笔画对比度相对模板的下限，排除几乎看不�
 OFF = (12, 8)       # 文字中心允许的偏移
 
 
-@lru_cache(maxsize=None)
+@lru_cache(maxsize=8)  # 牌桌四条、商店两条，另留两组离线诊断缩放档
 def _glyphs(line, scales):
     """每个缩放档的整行宽高和 [(笔画边缘, x 偏移)]。模板缺失或校验不符时为 None。"""
     import cv2
@@ -82,19 +82,33 @@ def lettering(frame, line, scales=None):
     area = _edges(frame[y-1:b+1, x-1:r+1, :3])[1:-1, 1:-1]
     best = None
     for (width, height), glyphs in sizes:
-        maps = [cv2.matchTemplate(area, glyph, cv2.TM_CCOEFF_NORMED) for glyph, _ in glyphs]
         span = area.shape[1]-width+1
-        # 各字可比整行位置偏 1 像素（取整和字距误差）。
-        total = sum(cv2.dilate(m, np.ones((3, 3), np.uint8))[:, at:at+span] for m, (_, at) in zip(maps, glyphs))
+        # 逐字累加，只膨胀整行能用到的列。左右多留一列，保留原有的 ±1 像素容差。
+        maps = []
+        total = None
+        for glyph, at in glyphs:
+            start = max(0, at-1)
+            m = cv2.matchTemplate(area, glyph, cv2.TM_CCOEFF_NORMED)
+            local = m[:, start:at+span+1].copy()
+            maps.append((local, start))
+            part = cv2.dilate(local, None)[:, at-start:at-start+span]
+            if total is None:
+                total = part
+            else:
+                total += part
         _, value, _, (left, top) = cv2.minMaxLoc(total)
         if best is None or value > best[0]:
-            best = value, left, top, width, height, glyphs, maps
-    _, left, top, width, height, glyphs, maps = best
+            # 后面只需要最佳位置附近的九个分数，避免跨缩放档保留整组相关图。
+            peaks = []
+            for (local, start), (glyph, at) in zip(maps, glyphs):
+                x0, y0 = max(0, left+at-1), max(0, top-1)
+                _, score, _, (dx, dy) = cv2.minMaxLoc(local[y0:top+2, x0-start:left+at+2-start])
+                peaks.append((score, glyph, x0+dx, y0+dy))
+            best = value, left, top, width, height, peaks
+    _, left, top, width, height, peaks = best
     scores, contrasts = [], []
-    for m, (glyph, at) in zip(maps, glyphs):
-        x0, y0 = max(0, left+at-1), max(0, top-1)
-        _, score, _, (dx, dy) = cv2.minMaxLoc(m[y0:top+2, x0:left+at+2])
-        patch = area[y0+dy:y0+dy+glyph.shape[0], x0+dx:x0+dx+glyph.shape[1]]
+    for score, glyph, px, py in peaks:
+        patch = area[py:py+glyph.shape[0], px:px+glyph.shape[1]]
         scores.append(score)
         contrasts.append(float((patch*glyph).sum() / (glyph*glyph).sum()))
     return min(scores), min(contrasts), (x+left+width//2, y+top+height//2)

@@ -27,9 +27,9 @@ def wanted(folder):
 
 def _patches():
     """安装入口统一收集各组件的改动，先替换全部方法，再追加行为。"""
-    from src.look import pages, popups, settings, shell
+    from src.look import pages, plates, popups, settings, shell
     changes, afters = [], []
-    for component in (shell, settings, popups, pages):
+    for component in (shell, settings, plates, popups, pages):
         change, after = component.patches()
         changes.extend(change)
         afters.extend(after)
@@ -100,7 +100,7 @@ def install():
         from ok.ui.qt.kit import qss, theme
         from ok.ui.qt.MainWindow import MainWindow
         from ok.ui.qt.tasks.tasks_page import TasksPage
-        from src.look import shell, style
+        from src.look import settings, shell, style
 
         _undo.append(style.restore)
         style.fill()
@@ -125,6 +125,15 @@ def install():
         def dress(win):
             _wins.append(win)
             shell.dress(win)
+            from src.look.advanced import Advanced
+            from src.look.patching import restore
+            advanced = Advanced(win)
+            win.add_page(advanced, 'settings', '高级设置', 'run')
+            restore(win, lambda: win.remove_page(advanced))
+            system = Advanced(win, system=True)
+            win.add_page(system, 'settings', '系统', 'run')
+            restore(win, lambda: win.remove_page(system))
+            win.side = settings.Side(win)
             QTimer.singleShot(0, win, lambda: win in _wins and _using.append(win))
 
         _patch(MainWindow, '__init__', build)

@@ -315,6 +315,14 @@ class IsolationTest(unittest.TestCase):
                     out.append((is_top, f'{base}.{alias.name}' if base else alias.name))
         return out
 
+    def test_nearby_only_reads(self):
+        """#875 常驻入口经 nearby 只能接触画面识别，不能带进输入、窗口、开箱或任务。"""
+        inside = 'src.daily_flow.modules.exploration'
+        tree = ast.parse((self.PACKAGE / 'nearby.py').read_text(encoding='utf-8'))
+        self.assertEqual({name for _, name in self._imported_targets(tree) if name.startswith('src')},
+                         {'src.daily_flow', 'src.daily_flow.key_vision', inside, f'{inside}.chest_read',
+                          f'{inside}.chest_watch', f'{inside}.step_scene'})
+
     def test_nothing_else_mentions_the_package(self):
         files = [ROOT / 'main.py', *(ROOT / 'src').rglob('*.py')]
         self.assertGreater(len(files), 80)
@@ -333,6 +341,24 @@ class IsolationTest(unittest.TestCase):
                 bad_users.append(f'{rel}: 禁止引用 explore_replay')
             tree = ast.parse(text, filename=rel)
             mentioned_by_regex = bool(re.search(r'modules[./]exploration|import exploration', text))
+            if rel == 'src/tasks/ExploreTask.py':
+                # #871 仅候选设置可在入口加载。运行时才能引入巡宝协调器。
+                targets = [(top, name) for top, name in self._imported_targets(tree)
+                           if name == inside or name.startswith(inside + '.')]
+                options = f'{inside}.explore_options'
+                runner = f'{inside}.explore_run'
+                self.assertEqual(targets, [
+                    (True, options), (True, options + '.REGIONS'), (True, options + '.availability'),
+                    (False, runner), (False, runner + '.run_exploration'),
+                ])
+                continue
+            if rel == 'src/tasks/AssistTask.py':
+                # #875 常驻提醒只能用附近宝箱的只读判断，不能引入开箱、走位或巡宝。
+                self.assertEqual([(top, name) for top, name in self._imported_targets(tree)
+                                  if name == inside or name.startswith(inside + '.')],
+                                 [(True, f'{inside}.nearby'), (True, f'{inside}.nearby.Nearby')])
+                self.assertEqual(len(re.findall(r'modules[./]exploration|import exploration', text)), 1)
+                continue
             if rel in self.GATHER_READONLY:
                 module = self.GATHER_READONLY[rel]
                 # 仅此文件既有的一条精确导入；不允许另加 replay、geo、资源库或动态包入口。

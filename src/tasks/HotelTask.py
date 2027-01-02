@@ -1,11 +1,10 @@
 """希尔伯特旅馆独立实验入口。"""
 
-from src.daily_flow import battle_mode
 from src import task_settings
 from src.daily_flow.reconnect import monotonic
 from src.daily_flow import stop_outcome
 from src.tasks.CombatTask import TIMEOUT, CombatTask
-from src.daily_flow.modules import combat, hotel_difficulty, hotel_fight, hotel_roster, hotel_strategy, hotel_policy, hotel_special
+from src.daily_flow.modules import hotel_difficulty, hotel_roster, hotel_strategy, hotel_policy, hotel_special
 from src.daily_flow.modules import hotel_support
 from src.daily_flow.modules.hotel import GO_ON_NOTE, HAND_NOTE, run_hotel
 from src.daily_flow.modules.hotel_free import CFG_FREE
@@ -15,6 +14,11 @@ from src.daily_flow.modules.hotel_reward import BUTTONS
 from src.daily_flow.reward_budget import shared_resource
 
 CFG_RUN_COUNT = '刷取次数'
+
+
+def _recommend():
+    from src.party_advice_ui import show_advice
+    show_advice()
 
 
 class HotelTask(CombatTask):
@@ -27,20 +31,21 @@ class HotelTask(CombatTask):
         self.name = '希尔伯特旅馆（实验）'
         self.description = '实验功能。从大世界任何地方开始，支持循环刷取、四层速刷与可选宝箱领奖。按 F10 停止。'
         self.instructions = ('实验功能，宝箱领奖与四层速刷默认关闭。在大世界任何地方都能启动，停在别的页面会先退出来；请别停在选人页启动，避免登记到错误难度。'
-                             '「旅馆自动选人」默认关闭。开启后按主 C 配击破、生存、辅助各一名，先看练度再看搭配。'
+                             '默认自动选人，按主 C 配击破、生存、辅助各一名，先看练度再看搭配。'
                              '跟随队伍时保留已有队伍，新队用灰姑娘。填了「旅馆目标阵容」就以第一位为主控。'
                              '按设置选择层级和难度，优先走战斗门，并按三档选牌策略（伤害 / 平衡 / 保守）与重塑/熔铸/跨卡联动自动选择催化剂、礼宾卡、随机事件和免费纪念品（伤害档纪念品：伤害 > 给/刷礼宾卡 > 钱；商店优先买纪念品与礼宾卡）。'
                              '补给房里先回血，再用本局的入住招待券买东西，认不准或买不起就直接去下一间。'
                              '识别到退房结算页后退出，不重新挑战。'
                              '走不进下一扇门时停手等 3 分钟，手动走进去再松开键盘鼠标，就自动接着打。'
                              '窗口失焦、遮挡、手动操作或按 F10 停止并松开按键。')
-        for option in (combat.SINGLE, combat.FINISH, combat.OPTIONAL['dodge']):
-            self.default_config.pop(option, None)
         self.default_config[hotel_support.AUTO] = True
         self.default_config[hotel_support.ORDER] = hotel_support.ORDERS[0]
         self.config_type[hotel_support.ORDER] = {'type': 'drop_down', 'options': list(hotel_support.ORDERS)}
         hotel_difficulty.configure(self)
         hotel_roster.configure(self)
+        self.config_type['配队推荐'] = {
+            'type': 'button', 'buttons': [{'text': '按等级推荐', 'callback': _recommend}],
+        }
         hotel_policy.configure(self)
         self.default_config[CFG_RUN_COUNT] = 1
         self.default_config[CFG_FREE] = True
@@ -53,11 +58,8 @@ class HotelTask(CombatTask):
             'options': list(hotel_special.REWARD_MULT_OPTIONS),
         }
         self.default_config[hotel_special.CFG_FOUR_FLOOR] = False
-        # 旅馆沿用专用的闪避开关和识别适配；普攻、格挡、闪避默认开启，开场锁敌默认关闭。
-        self.default_config[hotel_fight.DODGE] = True
         self.default_config[hotel_strategy.CFG_SMART_CARDS] = True
         self.default_config[hotel_strategy.CFG_AUTO_REFRESH] = True
-        self.default_config[combat.OPTIONAL['parry']] = True
         self.default_config['总超时（秒）'] = 1800
         self.config_type['总超时（秒）'] = {'min': 60, 'max': 5400}
         self._hotel_deadline = None
@@ -73,13 +75,12 @@ class HotelTask(CombatTask):
                    hotel_roster.CFG_LEAD, hotel_policy.MODE],
             [CFG_RUN_COUNT, CFG_PERKS, CFG_FREE, hotel_special.CFG_CLAIM_REWARD, hotel_special.CFG_REWARD_MULT,
              hotel_special.CFG_FOUR_FLOOR,
-             hotel_roster.CFG_LINEUP,
+             hotel_roster.CFG_LINEUP, '配队推荐',
              hotel_roster.CFG_AUTO_REGISTER, hotel_strategy.CFG_SMART_CARDS, hotel_strategy.CFG_AUTO_REFRESH, hotel_policy.TRACK,
-             hotel_policy.WISHLIST, combat.ATTACK, combat.LOCK_ONCE, combat.OPTIONAL['parry'],
-             hotel_fight.DODGE, '大招 Q', '技能 E', hotel_support.AUTO, hotel_support.ORDER, battle_mode.restore_option(self), TIMEOUT],
+             hotel_policy.WISHLIST, hotel_support.AUTO, hotel_support.ORDER, TIMEOUT],
             descriptions={
-                **combat.DESCRIPTIONS,
-                hotel_roster.CFG_AUTO_ROSTER: '默认关闭。开启后按主 C 配队，跟随队伍时保留已有队伍。',
+                '配队推荐': '按等级、用途和核心推荐阵容，不改设置。',
+                hotel_roster.CFG_AUTO_ROSTER: '按主 C 自动配队，跟随队伍时保留已有队伍。',
                 hotel_policy.MODE: '伤害先输出与联动，平衡成型后补辅助保命，保守优先防御保命。',
                 CFG_PERKS: '打完攒的会员印章自动加点，不花别的货币',
                 CFG_FREE: '最后一轮退房后只领每周报酬和积分兑换，会员特权单独设置。',
@@ -93,12 +94,11 @@ class HotelTask(CombatTask):
                 hotel_strategy.CFG_AUTO_REFRESH: '默认开启，单次消耗 20 招待券（上限 3 次）；在高级设置中可关闭。',
                 hotel_policy.TRACK: '偏向普攻/技能/绝技催化剂，选定后强绑定契合礼宾卡与纪念品。',
                 hotel_policy.WISHLIST: '逗号分隔，置顶优先于三档策略与联动评分。',
-                hotel_fight.DODGE: '核对战斗中的中央 Shift 和闪避提示。',
                 hotel_support.AUTO: '战斗中轮盘显示数字时放支援技，优先格挡和闪避。',
                 hotel_support.ORDER: '轮流按 2、3、4 号出招，选优先则只用该队友。',
             },
             tips={
-                **combat.TIPS, **moved,
+                **moved,
                 hotel_difficulty.LEVEL: '停在某个层级的登记页或房间里启动时，就打那个层级。',
                 hotel_difficulty.MODE: '最高-X 最低降到难度 I。',
                 hotel_roster.CFG_LEAD: '开启自动选人后，选人页会按指定的主 C 重新配队。找不到时保留原队。'
@@ -135,7 +135,6 @@ class HotelTask(CombatTask):
                 hotel_special.CFG_CLAIM_REWARD: '开启后在 5/12 与 12/12 自动靠近紫色宝箱「住宿激励」按 F 并按「领奖倍率」领取（消耗精力）；关闭时 5/12 仅借紫箱定位后跳过、12/12 直接找退房离店门。',
                 hotel_special.CFG_REWARD_MULT: '开启自动领取宝箱奖励时生效：单倍领取消耗 60 精力，双倍领取消耗 120 精力。',
                 hotel_special.CFG_FOUR_FLOOR: '开启后在第四层打完精英房（5/12）自动结束：开了领奖则领完再退，没开直接退出。',
-                hotel_fight.DODGE: combat.TIPS[combat.OPTIONAL['dodge']],
             })
 
     def load_config(self):
@@ -161,9 +160,8 @@ class HotelTask(CombatTask):
 
     def task_journal(self, journal):
         selected = journal.for_module('hotel') if self.will_claim else journal
-        # 已有宝箱或全局保护优先；再检查独立刷新待核记录，哪怕此次关闭了刷新也不绕过。
+        # 刷新券记录只限制本局刷新，由旅馆确认新登记和首房后收起。
         selected.assert_clear()
-        journal.for_module('hotel_refresh').assert_clear()
         return selected
 
     def shared_short(self):

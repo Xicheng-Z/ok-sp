@@ -1,5 +1,6 @@
 """自动规划采集簇：按材料把传送点附近的采集物聚类，并规划一次传送后的连续走访路线。"""
 from dataclasses import dataclass
+from heapq import heappop, heappush
 from math import hypot, isfinite
 
 from src.daily_flow.modules import harvest_nav, harvest_tour
@@ -57,23 +58,52 @@ def _mean_z(points):
 def cluster_points(points, radius_m=12.0, z_tol_m=6.0, check=lambda: None):
     """平均连接聚类：同一片、同高度带的材料点归为一簇。"""
     clusters = [[p] for p in sorted(points, key=lambda p: (str(p.get('id')), p.get('x', 0), p.get('y', 0)))]
-    while len(clusters) > 1:
-        check()
-        best = None
-        for i in range(len(clusters)):
-            a = clusters[i]
-            for j in range(i + 1, len(clusters)):
-                b = clusters[j]
-                if abs(_mean_z(a) - _mean_z(b)) > z_tol_m:
-                    continue
-                avg = sum(_horizontal(p, q) for p in a for q in b) / (len(a) * len(b))
-                if avg <= radius_m and (best is None or avg < best[0]):
-                    best = (avg, i, j)
-        if best is None:
-            break
-        _, i, j = best
+    if len(clusters) < 2:
+        return clusters
+    check()
+    heights = [_mean_z(group) for group in clusters]
+    neighbors = [set() for _ in clusters]
+    queue = []
+
+    # 平均距离达标，至少有一对点在半径内。高度会随合并改变，不能据此永久排除邻居。
+    order = sorted(range(len(clusters)), key=lambda i: clusters[i][0]['x'])
+    for pos, i in enumerate(order):
+        p = clusters[i][0]
+        for k in range(pos + 1, len(order)):
+            j = order[k]
+            q = clusters[j][0]
+            if (q['x'] - p['x']) / 100.0 > radius_m:
+                break
+            distance = _horizontal(p, q)
+            if distance <= radius_m:
+                neighbors[i].add(j)
+                neighbors[j].add(i)
+                if abs(heights[i] - heights[j]) <= z_tol_m:
+                    heappush(queue, (distance, min(i, j), max(i, j), 1, 1))
+
+    # 保留原下标打破平局。簇只会增大或清空，长度变化就说明队列中的旧距离已失效。
+    while queue:
+        _, i, j, left, right = heappop(queue)
+        if len(clusters[i]) != left or len(clusters[j]) != right:
+            continue
         clusters[i].extend(clusters[j])
-        del clusters[j]
+        clusters[j].clear()
+        heights[i] = _mean_z(clusters[i])
+        neighbors[i].update(neighbors[j])
+        neighbors[i].difference_update((i, j))
+        neighbors[j].clear()
+        check()
+        for other in neighbors[i]:
+            neighbors[other].discard(j)
+            neighbors[other].add(i)
+            if abs(heights[i] - heights[other]) > z_tol_m:
+                continue
+            a, b = min(i, other), max(i, other)
+            first, second = clusters[a], clusters[b]
+            avg = sum(_horizontal(p, q) for p in first for q in second) / (len(first) * len(second))
+            if avg <= radius_m:
+                heappush(queue, (avg, a, b, len(first), len(second)))
+    clusters = [group for group in clusters if group]
     clusters.sort(key=lambda c: (-len(c), str(c[0].get('id'))))
     return clusters
 

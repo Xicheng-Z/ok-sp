@@ -134,7 +134,7 @@ def kicker_moves(cards, st, choices, base):
     return result
 
 
-def _scorer(st):
+def scorer(st):
     @lru_cache(None)
     def state(last, pairs, fives):
         ks = [dict(k) for k in st['knowers']]
@@ -183,7 +183,7 @@ def last_stand(cards, st, need):
             moves[tuple(move['位置'])] = move
 
     # 各方案共用同一批补牌，只算本手和留到最后的一手，中间还有出牌机会时逐手重算。
-    score = _scorer(st)
+    score = scorer(st)
     rng = random.Random(''.join(cards))
     draws = [rng.sample(pool, 5) for _ in range(32)]
 
@@ -204,7 +204,7 @@ def last_stand(cards, st, need):
 def evaluator(cards, st, need):
     """Return a pure round evaluator shared by search and offline comparisons."""
     owned = strategy.names(st)
-    score = _scorer(st)
+    score = scorer(st)
 
     def rollout(action, deck):
         kind, idx, b = action

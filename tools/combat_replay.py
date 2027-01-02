@@ -185,9 +185,10 @@ def page_evidence(client, features):
         x, y, right, bottom = box
         found = (-1.0, 0, 0)
         for name in names:
-            if not features.feature_exists("sp_auto_combat_" + name):
+            feature = features.get_feature_by_name(client, "sp_auto_combat_" + name)
+            if feature is None:
                 continue
-            mat = features.feature_dict["sp_auto_combat_" + name].mat
+            mat = feature.mat
             crop = client[max(0, y):bottom, x:min(1920, right)]
             if mat.shape[0] > crop.shape[0] or mat.shape[1] > crop.shape[1]:
                 continue
@@ -195,7 +196,6 @@ def page_evidence(client, features):
             found = max(found, (score, round(x + at[0] + mat.shape[1]/2), round(y + at[1] + mat.shape[0]/2)))
         return found
 
-    features.check_size(client)
     row = {name: f"{best(names, box)[0]:.5f}" for name, (box, names) in EVIDENCE_BOXES.items()}
     _, x, y = best(("objective_light",), EVIDENCE_BOXES["objective_light"][0])
     left, top = 218+x-144, 259+y-270  # 计数随目标行移动，与 Player 相同

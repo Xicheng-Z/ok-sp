@@ -17,7 +17,8 @@ class DistributionTests(TestCase):
         from main import register_tasks
         activities = ['CoffeeTask', 'CoffeeIdleTask', 'VineTask']
         manual = ['DailyUnifiedTask', 'CombatTask', 'WeeklyReviewTask', 'TrainingTask', *activities, 'HotelTask',
-                  'BountyTask', 'StreetHuntTask', 'GatherTask', 'HerdTask', 'GachaTask', 'WorkshopRouteTask']
+                  'BountyTask', 'StreetHuntTask', 'GatherTask', 'HerdTask', 'GachaTask', 'WorkshopRouteTask',
+                  'ExploreTask']
         for flags, names in [({}, manual), ({'activities':True}, [*activities, 'GachaTask']), ({'combat':True}, ['CombatTask', 'GachaTask'])]:
             config = build_config('test.exe')
             with patch.object(Path, 'glob', return_value=iter(())):
@@ -39,8 +40,8 @@ class DistributionTests(TestCase):
     def test_task_names_on_the_page(self):
         import src.config
         MANUAL_TASKS = getattr(src.config, 'MANUAL_TASKS', ())
-        self.assertEqual(len(MANUAL_TASKS), 13)
-        self.assertEqual(len(set(MANUAL_TASKS)), 13)
+        self.assertEqual(len(MANUAL_TASKS), 14)
+        self.assertEqual(len(set(MANUAL_TASKS)), 14)
         self.assertIn(('src.tasks.WorkshopRouteTask', 'WorkshopRouteTask'), MANUAL_TASKS)
 
     def test_retired_riding_shortcuts_do_not_start_other_tasks(self):
@@ -104,7 +105,7 @@ class DistributionTests(TestCase):
         folder = ROOT/'assets/templates'
         manifest = (ROOT/'assets/templates.sha256').read_bytes()
         approved = approved_templates(manifest)
-        self.assertEqual({p.name for p in folder.iterdir() if p.is_file()}, set(approved))
+        self.assertEqual({p.relative_to(folder).as_posix() for p in folder.rglob('*') if p.is_file()}, set(approved))
         for filename, digest in approved.items():
             self.assertEqual(hashlib.sha256((folder/filename).read_bytes()).hexdigest(), digest)
         keys = {name.rsplit('_1920x1080_', 1)[0] for name in approved}
@@ -134,7 +135,7 @@ class DistributionTests(TestCase):
                 with patch('tools.verify_release.TEMPLATE_MANIFEST', digest(manifest)):
                     verify_templates(bundle, '')
 
-        a, b = 'sp_auto_a_1920x1080_1_1.png', 'sp_auto_b_1920x1080_2_2.png'
+        a, b = 'sp_auto_a_1920x1080_1_1.png', 'sheets/b.png'
         files = {a: a.encode(), b: b.encode()}
         check([a], {a: a.encode()})
         check([a, b], files)
@@ -143,6 +144,7 @@ class DistributionTests(TestCase):
             check([a, alias], {a: a.encode(), alias: alias.encode()})
         for names, supplied in [
             ([], {}), ([a, a], {a: a.encode()}),
+            (['sheets/../b.png'], {'sheets/../b.png': b'sheets/../b.png'}),
             ([a, b], {a: a.encode()}), ([a], files), ([a, b], {**files, b: b'changed'}),
         ]:
             with self.subTest(names=names, files=list(supplied)), self.assertRaises(ValueError):
@@ -165,6 +167,18 @@ class DistributionTests(TestCase):
 
 def _sha(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def _synthetic_map():
+    """用一像素分块测试打包规则，避免每个反例重复打包整张底图。"""
+    import json
+    from src.daily_flow.modules.exploration.resource_export import _encode_gray_png_pure
+    from tools.verify_release import MAP_DIR, MAP_TILES
+
+    tile = _encode_gray_png_pure(1, 1, b'\x7f')
+    entries = [{'file': name, 'sha256': _sha(tile)} for name in sorted(MAP_TILES)]
+    return {MAP_DIR + 'manifest.json': json.dumps({'tiles': entries}).encode(),
+            **{MAP_DIR + name: tile for name in MAP_TILES}}
 
 
 class PackageFixture:
@@ -190,6 +204,7 @@ class PackageFixture:
             'assets/ok-sp.png': b'icon',
             'docs/guide.md': b'line one\nline two\n',
         }
+        self.source.update(_synthetic_map())
         self.launcher = b'MZ-launcher'
         self.app = {'name': 'ok-sp', 'current_version': version, 'app_starting_version': None,
                     'update_target_version': None, 'current_profile': 'Windows', 'update_method': 'AUTO_UPDATE',
@@ -289,6 +304,9 @@ class ReleaseCheckTests(TestCase):
     def setUp(self):
         import tools.verify_release as verify
         self.verify = verify
+        self.real_map_digest = verify.MAP_MANIFEST
+        synthetic_digest = _sha(_synthetic_map()[verify.MAP_DIR + 'manifest.json'])
+        self.enterContext(patch.object(verify, 'MAP_MANIFEST', synthetic_digest))
         self.tmp = TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
@@ -481,6 +499,27 @@ class ReleaseCheckTests(TestCase):
         fix.source = {k: v for k, v in fix.source.items() if not k.startswith('assets/chars/')}
         self.assertOnlyFails(self.release(fix), '旅馆角色图', '缺少旅馆角色识别图')
 
+    def test_only_the_approved_map_manifest_and_tiles_may_ship(self):
+        prefix = self.verify.MAP_DIR
+        tile = prefix + 'tiles/tile_1001.png'
+        fix = self.fixture('absent')
+        del fix.source[tile]
+        self.assertOnlyFails(self.release(fix), '内置灰度底图', '缺', 'tile_1001.png')
+        fix = self.fixture('other_tile')
+        fix.source[tile] = b'changed'
+        self.assertOnlyFails(self.release(fix), '内置灰度底图', '灰度分块')
+        fix = self.fixture('other_manifest')
+        fix.source[prefix + 'manifest.json'] += b' '
+        self.assertOnlyFails(self.release(fix), '内置灰度底图', '清单与审核版本不符')
+        fix = self.fixture('extra')
+        fix.source[prefix + 'tiles/tile_1006.png'] = b'unknown'
+        report = self.release(fix)
+        self.assertFails(report, '内置灰度底图', '多', 'tile_1006.png')
+        self.assertFails(report, '拒绝个人数据', '未授权原始素材或截图')
+        fix = self.fixture('unmanaged')
+        fix.unmanaged.add('data/apps/ok-sp/working/' + tile)
+        self.assertOnlyFails(self.release(fix), '受管文件清单', 'tile_1001.png')
+
     def test_package_identity_and_update_source(self):
         for key, value in (('app', 'other'), ('platform', 'linux'), ('profile', 'Mac'), ('index_name', 'x.json')):
             fix = self.fixture(key)
@@ -619,6 +658,8 @@ class ReleaseCheckTests(TestCase):
         self.assertIsNone(self.verify.private_reason('ok-sp/data/apps/ok-sp/python/Lib/site-packages/certifi/cacert.pem'))
         self.assertIsNone(self.verify.private_reason('ok-sp/data/apps/ok-sp/working/tests/test_pending_records.py'))
         self.assertIsNone(self.verify.private_reason('ok-sp/data/apps/ok-sp/working/assets/ok-sp.png'))
+        self.assertIsNone(self.verify.private_reason(self.verify.WORKING + 'assets/gacha/mpcode.png'))
+        self.assertTrue(self.verify.private_reason(self.verify.WORKING + 'assets/gacha/other.png'))
 
     # ---- 运行要求 ----
 
@@ -702,7 +743,8 @@ class ReleaseCheckTests(TestCase):
     def test_preflight_on_this_checkout_and_on_bad_sources(self):
         import shutil
         from src.config import VERSION
-        report = self.verify.preflight(ROOT, VERSION, self.verify.channel_of(VERSION))
+        with patch.object(self.verify, 'MAP_MANIFEST', self.real_map_digest):
+            report = self.verify.preflight(ROOT, VERSION, self.verify.channel_of(VERSION))
         self.assertTrue(report.ok, report.text())
         fix = self.fixture(version='v0.0.40')
         repo = self.root/'repo'

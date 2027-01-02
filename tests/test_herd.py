@@ -296,6 +296,48 @@ class Vision(unittest.TestCase):
             self.assertEqual(drops.result(), (0, {'盎司': 210, '爪牙': 2}))
             read.assert_not_called()
 
+    def test_quantity_needs_a_majority_in_its_own_row(self):
+        def counted(amounts):
+            return self.lines([([('盎司x180', (1750, 410)), (f'爪牙x{n}', (1750, 452))], (False, False))
+                               for n in amounts])
+
+        for amounts in ((1, 9), (9, 1), (1, 9, 2), (1, 9, 9, 2)):
+            with self.subTest(amounts=amounts):
+                self.assertEqual(counted(amounts), (0, {'盎司': 180}))
+        self.assertEqual(counted((9, 1, 1)), (0, {'盎司': 180, '爪牙': 1}))
+
+    def test_stitched_reread_does_not_keep_the_first_of_two_different_counts(self):
+        drops = loot.Drops(None)
+        drops.shots = [[np.zeros((196, 218, 3), np.uint8)]*5]
+
+        def scroll(shots, y):
+            if y == 72:
+                return np.zeros((24, 98), np.uint8), False
+
+        # 首次漏掉滚动行。放大补读时若另一行数量矛盾就不计，一致也只计一次。
+        for n, expected in ((18, {'爪牙': 2}), (180, {'盎司': 180, '爪牙': 2})):
+            pages = [[('盎司x180', (75, 30))], [(f'盎司x{n}', (75, 30)), ('爪牙x2', (75, 72))]]
+            with self.subTest(n=n), patch.object(loot, 'scroll', scroll), patch.object(loot, 'read', side_effect=pages):
+                self.assertEqual(drops.result(), (0, expected))
+
+    def test_disputed_drop_does_not_turn_the_opening_goal_into_kills(self):
+        drops = loot.Drops(None)
+        drops.goal.update([3, 3])
+        drops.rows = lambda: {72: [('爪牙', 1), ('爪牙', 9)]}
+        self.assertIsNone(drops.result())
+        self.assertIsNone(drops.result(interrupted=True))
+        drops.full.update([3, 3])
+        self.assertEqual(drops.result(), (3, {}))
+
+    def test_opening_count_cannot_override_a_conflicting_finish(self):
+        drops = loot.Drops(None)
+        drops.goal.update([2, 2])
+        drops.rows = lambda: {30: [('盎司', 180)]}
+        for full, expected in (([3, 3, 2], 0), ([3], 0), ([2], 2), ([3, 3], 3)):
+            with self.subTest(full=full):
+                drops.full = Counter(full)
+                self.assertEqual(drops.result(), (expected, {'盎司': 180}))
+
     def test_pictures_are_kept_during_the_fight_and_read_after_it(self):
         """12-29 实机：材料名和交叉剑同时在，三秒就没了，等看清打完再读只剩后半截。"""
         plain, listed, bright = np.zeros((3, 1080, 1920, 3), np.uint8)
@@ -467,6 +509,30 @@ class Round(unittest.TestCase):
     def walked(self):
         return [where for name, where in (item for item in self.log if type(item) is tuple and len(item) == 2) if name == '走路']
 
+    def test_only_second_road_ignores_first_marker_and_saved_limits(self):
+        self.task.config.update({herd.MATERIAL: '女仆', herd.LIMIT: 5, herd.RECORD: True})
+        saved = self.task.config.copy()
+        self.run.only = [self.run.routes.saved[1]]
+        self.run.run()
+        self.assertEqual(self.walked(), [200])
+        self.assertEqual(self.task.config, saved)
+        self.assertEqual(self.log.count(('herd_row', (1523, 730))), 1)
+
+    def test_only_roads_can_cross_monster_kinds(self):
+        self.task.config[herd.LIMIT] = 1
+        self.run.only = [self.run.routes.saved[1], self.run.routes.saved[2]]
+        self.run.run()
+        self.assertEqual(self.walked(), [200, 0])
+        self.assertEqual(self.task.config[herd.LIMIT], 1)
+
+    def test_only_road_missing_from_training_goals(self):
+        self.goals.pop()
+        self.run.only = [self.run.routes.saved[1]]
+        result = self.run.run()
+        self.assertIn('先在游戏里把这种怪加进培养目标', result)
+        self.assertNotIn('没有要打的怪物', result)
+        self.assertFalse(self.walked())
+
     def test_every_recorded_place_is_visited_once(self):
         self.task.config[herd.LIMIT] = 5
         result = self.run.run()
@@ -476,6 +542,15 @@ class Round(unittest.TestCase):
         self.assertEqual(self.log.count(('herd_challenge', (960, 540))), 2)
         self.assertEqual(self.info[herd.COUNT], result)
         self.assertEqual(known_cause(result).kind, Kind.FINISHED)
+
+    def test_uncertain_material_does_not_inflate_the_round_summary(self):
+        self.task.config[herd.LIMIT] = 1
+        rows = [[(32, ('盎司', 180)), (74, ('爪牙', n))] for n in (9, 2, 1)]
+        with patch.object(loot, 'fragments', side_effect=rows):
+            result = self.run.run()
+        self.assertEqual(self.fights, 1)
+        self.assertEqual(result, '打了 1 处 3 只，掉落 盎司 180')
+        self.assertEqual(self.info[herd.COUNT], result)
 
     def test_ambush_recovery_continues_to_next_area(self):
         self.task.config[herd.LIMIT] = 1
@@ -506,6 +581,18 @@ class Round(unittest.TestCase):
         self.run.fight_area = lambda drops: (3, {'盎司': 180})
         with patch.object(goal, 'choose', side_effect=[street.Ambushed(), None]):
             self.assertEqual(self.run.run(), '打了 1 处 3 只，掉落 盎司 180')
+
+    def test_ambush_before_selected_road_keeps_the_route_and_drops(self):
+        self.run.only = [self.run.routes.saved[1]]
+        visit = self.run.visit
+        def ambush(*args):
+            self.run.visit = visit
+            raise street.Ambushed()
+        self.run.visit = ambush
+        with patch.object(self.run, 'fight_area', return_value=(3, {'盎司': 180})):
+            result = self.run.run()
+        self.assertEqual(self.walked(), [200])
+        self.assertIn('盎司 360', result)
 
     def test_failed_ambush_before_first_road_is_reported(self):
         self.step = 'goal'
@@ -776,6 +863,91 @@ class Round(unittest.TestCase):
         self.assertIn('转向', self.log)
         self.assertIn(('w',), self.log)
         self.assertFalse(self.fights)
+
+    def test_still_off_target_after_three_turns_never_walks_forward(self):
+        self.prompts.clear()
+        self.people = []
+        for mark in (True, False):
+            with self.subTest(marker=mark):
+                self.log.clear()
+                def bearing():
+                    return 30 if self.log.count('转向') % 2 == 0 else -30
+                def seen(*_):
+                    if mark:
+                        return NS(x=1200, y=500, metres=9, bearing=bearing())
+                with patch.object(vision, 'marker', seen), patch.object(herd, 'others', lambda _: [(bearing(), 9)]):
+                    result = self.run.search_area(self.run.ground, (0, 0))
+                self.assertEqual(self.log, ['转向']*3)
+                self.assertEqual(result, herd.MISSED)
+
+    def test_pinned_at_a_marker_uses_existing_next_road_and_retry(self):
+        self.prompts.clear()
+        self.people = []
+        def enter(current):
+            self.walk(current)
+            self.prompts.clear()  # 第二处战斗结束后，回到第一处仍然被墙挡住
+        self.run.walk = enter
+        def seen(*_):
+            if self.selection == 0:
+                return NS(x=960, y=500, metres=9, bearing=0)
+            self.prompts = ['宣战']*5
+        with patch.object(vision, 'marker', seen):
+            result = self.run.run()
+        self.assertEqual(self.walked(), [0, 200, 0])
+        self.assertIn('打了 1 处', result)
+        self.assertLessEqual(self.log.count(('w',)), 7)
+        self.assertLess(self.now, herd.SEARCH)
+
+    def test_pinned_chasing_someone_is_not_an_empty_area(self):
+        self.prompts.clear()
+        self.activity_keys = lambda keys, seconds, *_a, **_k: (self.log.append(keys), self.advance(seconds))
+        self.assertEqual(self.run.search_area(self.run.ground, (0, 0)), herd.MISSED)
+        self.assertTrue(1 < self.log.count(('w',)) <= 3)
+
+    def test_short_advances_accumulate_and_reset_the_stall_count(self):
+        self.prompts.clear()
+        location = [0., 0., 0.]
+        def step(keys, seconds, guard, release_when):
+            self.log.append(keys)
+            self.advance(seconds)
+            location[1] += .2
+            if location[1] > 1.:
+                self.prompts = ['宣战']*5
+        self.activity_keys = step
+        self.assertEqual(self.run.search_area(lambda *_: tuple(location), (0, 0)), herd.FIGHT)
+        self.assertEqual(self.log.count(('w',)), 6)
+
+    def test_a_flash_and_jittering_relock_can_still_declare(self):
+        self.prompts = ['宣战']*5
+        seen = 0
+        def ground(frame, now):
+            nonlocal seen
+            seen += 1
+            if seen > 1:
+                return seen*.01, 0, 0
+        self.assertEqual(self.run.search_area(ground, (0, 0)), herd.FIGHT)
+        self.assertNotIn(('w',), self.log)
+        self.assertGreaterEqual(seen, 4)
+
+    def test_relock_must_not_follow_jumping_coordinates(self):
+        self.prompts.clear()
+        positions = iter([None]+[(x, 0, 0) for x in (1, 8)]*30)
+        result = self.run.search_area(lambda *_: next(positions), (0, 0))
+        self.assertEqual(result, herd.MISSED)
+        self.assertFalse(self.log)
+
+    def test_lost_during_step_requires_relock_after_release(self):
+        self.prompts.clear()
+        positions = iter([(0, 0, 0), None]+[(x, 0, 0) for x in (8, 1)]*30)
+        def step(keys, seconds, guard, release_when):
+            self.log.append(keys)
+            try:
+                self.assertTrue(release_when())
+            finally:
+                self.log.append('松开')
+        self.activity_keys = step
+        self.assertEqual(self.run.search_area(lambda *_: next(positions), (0, 0)), herd.MISSED)
+        self.assertEqual(self.log, [('w',), '松开'])
 
     def test_walks_up_to_the_marker_and_ignores_people_on_the_way(self):
         """标记右前方 9 米，左边三米有个路人。先转向标记，走到跟前才宣战。"""

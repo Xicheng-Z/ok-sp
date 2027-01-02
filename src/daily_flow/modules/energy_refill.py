@@ -129,14 +129,15 @@ def before_training(task, native, journal, sample, guard, policy, used=None, cos
 def refill(task, native, journal, frame, guard, plus, balance, count, used=None):
     """从带「+」的页面补 count 瓶，返回补充后的精力。frame() 返回一张新画面。
 
-    每瓶都写待核记录，并核对药数减 1、精力加 60（容许自然恢复 1 点）；对不上就停，不重试。"""
+    每瓶都写操作回执，并核对药数减 1、精力加 60（容许自然恢复 1 点）；对不上就停，不重试。"""
     def wait(*pages, timeout=6):
         until, last = monotonic()+timeout, None
         while monotonic() < until:
             guard()
             view = read(frame(), task)
             now = view, recoveries()     # 断线前后的画面不算连续两帧
-            if view.page in pages and now == last:
+            # 弹窗刚淡入时精力可能还读不出，接着等，不拿空读数去核对。
+            if view.page in pages and now == last and (view.page == 'obtained' or view.energy):
                 return view
             last = now
             task.sleep(.1)

@@ -79,8 +79,101 @@ class MapTrailTests(TestCase):
         return captures
 
     def painted(self,m,point):
-        pixel=m.canvas.grab().toImage().pixelColor(m.canvas.xy(point).toPoint())
+        image = m.canvas.grab().toImage()
+        pixel = image.pixelColor((m.canvas.xy(point) * image.devicePixelRatio()).toPoint())
         return pixel.green()>180 and pixel.green()>pixel.red()+60 and pixel.blue()>140
+
+    def test_paint_projects_edge_markers_but_skips_distant_points_after_pan(self):
+        owner = NS(center=(100, 100), zoom=2, selected='near', focus=(100, 100), unit=1, reach=50)
+        edge, far = (185, 100), (100, 300)
+        owner.ports = [('near', edge), ('far', far)]
+        owner.points = [edge, far]
+        owner.matches = [NS(uv=edge, key='near'), NS(uv=far, key='far')]
+        owner.catalog = NS(completed=set())
+        owner.current = owner.matches[0]
+        image = QImage(320, 240, QImage.Format_RGB32)
+        for cls, count in ((self.view.Canvas, 2), (self.view.ClueCanvas, 1)):
+            canvas = cls(owner)
+            canvas.resize(320, 240)
+            for center, visible in (((100, 100), edge), ((100, 300), far)):
+                owner.center = center
+                with patch.object(canvas, 'xy', wraps=canvas.xy) as project, QPainter(image) as painter:
+                    canvas.paint_points(painter)
+                    self.assertEqual([call.args[0] for call in project.call_args_list], [visible] * count)
+
+    def test_clues_use_existing_pose_and_only_manual_progress(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from src.daily_flow.modules import atlas_clues as clues
+
+        m = self.open()
+        m.pose = (90, 74, 0)
+        items = [clues.Marker('SP1', 5, '测试区', (90, 74), '0012', '高处'),
+                 clues.Marker('SP2', 59, '测试区', (102, 83), '', '楼梯'),
+                 clues.Marker('SP3', 2, '测试区', (123, 80), '', '楼层未知', 500, True),
+                 clues.Marker('SP4', 3, '测试区', (133, 80), '', '楼层未知', 0, False),
+                 clues.Marker('SP5', 2, '测试区', (633, 80), '', '楼层未知')]
+        with TemporaryDirectory() as folder:
+            catalog = clues.Catalog({p.key: p for p in items}, Path(folder)/'flags.json')
+            with (patch.object(clues, 'load', return_value=catalog),
+                  patch.object(self.view.QFileDialog, 'getOpenFileName', return_value=('fixture', '')),
+                  patch.object(self.view.Thread, 'start', side_effect=AssertionError('不应另起取帧线程'))):
+                m.open_clues()
+                self.app.processEvents()
+                panel = m.findChild(self.view.ClueMap)
+                self.assertIsNotNone(panel)
+                self.addCleanup(panel.close)
+                self.assertFalse(panel.windowFlags() & self.view.Qt.WindowDoesNotAcceptFocus)
+                panel.search.setText('0012')
+                self.assertIn('0012', panel.description.text())
+                self.assertEqual(panel.pose, m.pose)
+                self.assertEqual(panel.current.key, 'SP1')
+                self.assertFalse(catalog.path.exists())
+                panel.arrived.click()
+                self.assertTrue(panel.arrived.isChecked())
+                self.assertFalse(panel.finished_flag.isChecked())
+                panel.related(1)
+                self.assertEqual(panel.current.key, 'SP2')
+                panel.finished_flag.click()
+                self.assertEqual(catalog.arrived, {'SP1'})
+                self.assertEqual(catalog.completed, {'SP2'})
+                panel.kind.setCurrentText(clues.WITH_CONDITION)
+                self.assertEqual(panel.current.key, 'SP3')
+                self.assertIn('全图条件资料覆盖 2/3 箱', panel.count.text())
+                self.assertEqual(panel.results.count(), 1)
+                self.assertIn('箱体高度 Z 500', panel.description.text())
+                self.assertIn('有解锁条件', panel.description.text())
+                self.assertIn('高差 -500', panel.links.itemText(1))
+                self.assertEqual(catalog.completed, {'SP2'})
+                panel.search.setText('无匹配')
+                self.assertIn('匹配 0 个', panel.count.text())
+                self.assertIn('全图条件资料覆盖 2/3 箱', panel.count.text())
+                self.assertIsNone(panel.current)
+                self.assertFalse(panel.finished_flag.isEnabled())
+                m.pose = None
+                panel.tick()
+                self.assertFalse(panel.nearest.isEnabled())
+                self.assertFalse(panel.canvas.grab().isNull())
+
+    def test_condition_filter_distinguishes_unknown_from_no_matches(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from src.daily_flow.modules import atlas_clues as clues
+
+        m = self.open()
+        box = clues.Marker('SP1', 2, '测试区', (90, 74), '', '楼层未知')
+        with TemporaryDirectory() as folder:
+            catalog = clues.Catalog({box.key: box}, Path(folder)/'flags.json')
+            panel = self.view.ClueMap(m, catalog)
+            self.addCleanup(panel.close)
+            panel.kind.setCurrentText(clues.WITH_CONDITION)
+            self.assertIn('暂无可核对的宝箱条件资料', panel.count.text())
+            self.assertIsNone(panel.current)
+            self.assertFalse(panel.finished_flag.isEnabled())
+            panel.kind.setCurrentIndex(0)
+            self.assertIn('1 个地面点位', panel.count.text())
+            self.assertEqual(panel.current, box)
+            self.assertFalse(catalog.path.exists())
 
     def test_generic_map_keeps_ports_and_track_without_reading_materials(self):
         with patch.object(self.h.harvest_materials,'breakthrough_materials',side_effect=AssertionError):

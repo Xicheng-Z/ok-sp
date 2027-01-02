@@ -7,6 +7,8 @@ from pathlib import Path
 from types import SimpleNamespace
 import unittest
 
+from src import combat_preferences as prefs
+
 try:
     from src.daily_flow.modules import combat, hotel_fight
     from tests import test_hotel_combat_regression as hotel_tests
@@ -21,13 +23,66 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def defaults(name):
     from tests.test_task_settings import make
-    return dict(make(name).default_config)
+    task = make(name)
+    task.config = dict(task.default_config)
+    task.shared_preferences = prefs.DEFAULTS.copy()
+    return prefs.effective(task)
 
 
 def state(**flags):
     base = dict(page='combat', label='限时战斗', timed=True, layout=0, lock_hint=True, parry=False, dodge=False,
-                ultimate_ready=True, skill_ready=True, ultimate_dim=False, skill_dim=False)
+                ultimate_ready=False, skill_ready=False, ultimate_dim=True, skill_dim=True)
     return dict(base, **flags)
+
+
+class PreferencesTests(unittest.TestCase):
+    def test_fresh_defaults_enable_defense_and_finish_without_changing_hotel_or_opt_ins(self):
+        self.assertEqual(prefs.migrate({}, {}), prefs.DEFAULTS)
+        for key in (prefs.ATTACK, prefs.PARRY, prefs.DODGE, prefs.FINISH, prefs.SKILL, prefs.ULTIMATE, prefs.SINGLE):
+            self.assertIs(prefs.DEFAULTS[key], True, key)
+        for key in (prefs.LOCK_ONCE, prefs.RESTORE):
+            self.assertIs(prefs.DEFAULTS[key], False, key)
+        hotel = prefs.for_task('HotelTask', prefs.DEFAULTS)
+        self.assertNotIn(prefs.FINISH, hotel)
+        self.assertIs(hotel[prefs.PARRY], True)
+        self.assertIs(hotel[prefs.HOTEL_DODGE], True)
+        self.assertIs(prefs.for_task('CombatTask', prefs.DEFAULTS)[prefs.FINISH], True)
+
+    def test_saved_global_wins_and_single_task_off_does_not_disable_defense(self):
+        old = {'CombatTask': {prefs.ATTACK: False, prefs.PARRY: False, prefs.OLD_DODGE: False, prefs.FINISH: False},
+               'DailyUnifiedTask': {prefs.ATTACK: True, prefs.SKILL: False, prefs.ULTIMATE: False, prefs.FINISH: False},
+               'HotelTask': {prefs.HOTEL_DODGE: False, prefs.LOCK_ONCE: True},
+               'AxisTask': {prefs.PARRY: False}}
+        migrated = prefs.migrate({prefs.SKILL: False}, old)
+        self.assertEqual(migrated, {**prefs.DEFAULTS, prefs.ATTACK: False, prefs.SKILL: False})
+        self.assertTrue(prefs.for_task('HotelTask', migrated)[prefs.HOTEL_DODGE])
+        self.assertEqual(prefs.migrate(migrated, {'CombatTask': {prefs.PARRY: False}}), migrated)
+        # 所有适用任务都明确关闭格挡或闪避时沿用关闭；少一个任务则保持开启。
+        all_parry_off = {name: {prefs.PARRY: False} for name in prefs.TASKS}
+        self.assertFalse(prefs.migrate({}, all_parry_off)[prefs.PARRY])
+        all_parry_off['HotelTask'] = {prefs.PARRY: True}
+        self.assertTrue(prefs.migrate({}, all_parry_off)[prefs.PARRY])
+        all_dodge_off = {name: {prefs.HOTEL_DODGE if name == 'HotelTask' else prefs.OLD_DODGE: False}
+                         for name in prefs.TASKS}
+        self.assertFalse(prefs.migrate({}, all_dodge_off)[prefs.DODGE])
+        self.assertFalse(prefs.for_task('HotelTask', prefs.migrate({}, all_dodge_off))[prefs.HOTEL_DODGE])
+        del all_dodge_off['BountyTask']
+        self.assertTrue(prefs.migrate({}, all_dodge_off)[prefs.DODGE])
+
+    def test_finish_uses_new_default_and_only_unanimous_opt_ins_become_global(self):
+        old = {'BountyTask': {prefs.FINISH: False, prefs.RESTORE: True},
+               'DailyUnifiedTask': {prefs.FINISH: False, prefs.RESTORE: False},
+               'CombatAssist': {prefs.SINGLE: False, prefs.LOCK_ONCE: True}}
+        self.assertEqual(prefs.migrate({}, old), prefs.DEFAULTS)
+        self.assertFalse(prefs.migrate({prefs.FINISH: False}, old)[prefs.FINISH])
+        all_finish_off = {name: {prefs.FINISH: False} for name in prefs.TASKS if name != 'HotelTask'}
+        self.assertTrue(prefs.migrate({}, all_finish_off)[prefs.FINISH])
+        all_lock_on = {name: {prefs.LOCK_ONCE: True} for name in prefs.TASKS}
+        self.assertTrue(prefs.migrate({}, all_lock_on)[prefs.LOCK_ONCE])
+        all_restore_on = {name: {prefs.RESTORE: True} for name in prefs.TASKS
+                          if name not in ('CombatAssist', 'GatherTask', 'HerdTask')}
+        self.assertTrue(prefs.migrate({}, all_restore_on)[prefs.RESTORE])
+        self.assertEqual(prefs.migrate({}, {}), prefs.DEFAULTS)
 
 
 @unittest.skipIf(combat is None, '需要 NumPy')
@@ -67,8 +122,47 @@ class DefaultDecisionTests(unittest.TestCase):
                     self.assertEqual(actions.count(flag), 1)
                     self.assertEqual(actions[3], flag)
                     self.assertIn('attack', actions[:2] + actions[-2:])
-                    # 开场锁敌和 Q/E 默认不派发。
+                    # 技能未就绪，不盲按。
                     self.assertFalse({'lock', 'ultimate_ready', 'skill_ready'} & set(actions))
+
+    def test_skills_dispatch_after_two_confirmed_frames(self):
+        for chain, config in self.configs().items():
+            for flag in ('ultimate_ready', 'skill_ready'):
+                with self.subTest(chain=chain, flag=flag):
+                    ready = state(**{flag: True, flag.replace('ready', 'dim'): False})
+                    self.assertEqual(self.play(config, [(0, ready), (.05, ready)]), [None, flag])
+
+    def test_finish_dispatches_by_default_except_in_hotel(self):
+        for chain, config in self.configs().items():
+            with self.subTest(chain=chain):
+                ready = state(finish=True)
+                expected = [None, 'attack'] if chain == '旅馆' else [None, 'finish']
+                self.assertEqual(self.play(config, [(0, ready), (.05, ready)]), expected)
+
+    def test_shared_choices_override_task_and_preset_values_but_not_axes(self):
+        from tests.test_task_settings import make
+        from src.tasks.AssistTask import AxisTask, CombatAssist
+        shared = prefs.DEFAULTS.copy()
+        for name in (*prefs.TASKS, 'AxisTask'):
+            with self.subTest(name=name):
+                if name in ('AxisTask', 'CombatAssist'):
+                    cls = AxisTask if name == 'AxisTask' else CombatAssist
+                    task = cls(executor=SimpleNamespace(scene=None), app=None)
+                else:
+                    task = make(name)
+                task.config = {prefs.PARRY: False, prefs.ULTIMATE: False, prefs.SKILL: True}
+                task.shared_preferences = shared
+                if name == 'AxisTask':
+                    self.assertEqual(combat.Player().options(task), task.config)
+                    continue
+                shared[prefs.SKILL] = False
+                options = combat.Player().options(task)
+                self.assertTrue(options[prefs.ULTIMATE])
+                self.assertTrue(options[prefs.PARRY])
+                self.assertFalse(options[prefs.SKILL])
+                shared[prefs.SKILL] = True
+                self.assertTrue(combat.Player().options(task)[prefs.SKILL])
+                self.assertFalse(task.config[prefs.PARRY])
 
     def test_parry_and_dodge_never_fire_together(self):
         for chain, config in self.configs().items():
@@ -109,6 +203,8 @@ class HotelDefaultsTests(unittest.TestCase):
 
     def test_default_hotel_config_attacks_parries_and_dodges_once_each(self):
         self.use_defaults()
+        self.task.shared_preferences = prefs.DEFAULTS.copy()
+        self.assertIs(hotel_fight.RoomPlayer(task=self.task).options(self.task)[combat.FINISH], False)
         self.play([(0,'combat'), (.04,'combat'), (.08,'dodge'), (.14,'dodge'), (.20,'dodge'),
                    (.26,'parry'), (.31,'parry'), (.37,'parry'), (.41,'combat'), (.47,'combat'),
                    (.51,'combat'), (.7,'win')])

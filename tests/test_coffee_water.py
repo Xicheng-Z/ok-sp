@@ -8,6 +8,7 @@ try:
     import cv2
     import numpy as np
     from ok.feature.FeatureSet import FeatureSet
+    from ok.task.task import FindFeature
 except ImportError:
     FeatureSet = None
 
@@ -26,7 +27,7 @@ class WaterOrderTests(TestCase):
         self.player = Player()
         self.frame = np.zeros((1080, 1920, 3), np.uint8)
         self.frame[337:352, 1446:1471] = 220
-        self.task = SimpleNamespace(executor=SimpleNamespace(feature_set=self.fs))
+        self.task = FindFeature(SimpleNamespace(scene=None, feature_set=self.fs), None)
         self.panel = 'beans'
 
     def place(self, *items, soft=('water',)):

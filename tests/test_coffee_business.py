@@ -396,11 +396,11 @@ class BusinessTest(unittest.TestCase):
         with patch.object(cb, '_read', side_effect=lambda f, t, x, *_: ocr_map.get(x, ())):
             action = cb.business(frame, NS(), lambda *a: None, cb.DAILY)
         self.assertEqual((action['page'], action['level'], action['click']), ('list', cb.LAST, (1667, 932)))
-        # 末关未解锁时明确返回 stuck
+        # 末关未亮时先返回带原因的 transition，交由调用方限时等待后再决定停止
         locked = self._list_frame(3, 3, stars=[3] * 4, bgra=True)
         with patch.object(cb, '_read', side_effect=lambda f, t, x, *_: {64: ('日常营业',), 526: (cb.STAGES[3], '6')}.get(x, ())):
             self.assertEqual(cb.business(locked, NS(), lambda *a: None, cb.DAILY),
-                             {'page': 'stuck', 'label': '未确认「理论与实践」已解锁'})
+                             {'page': 'transition', 'why': '未确认「理论与实践」已解锁'})
         # 720p 峰值营业页：变暗的 daily_tab 模板未命中，DAILY 切回日常、PEAK 正常开局
         peak_frame = np.zeros((1080, 1920, 4), np.uint8)
         peak_frame[105:138, 368:468, :3] = 220

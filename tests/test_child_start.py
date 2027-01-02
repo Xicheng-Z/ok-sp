@@ -151,6 +151,9 @@ class StartCase(base.ExecutorLoopTests):
         if cmd == 'launcher_info':
             self.on_info()
             return dict(self.launcher)
+        if cmd == 'ok_size_probe' and kwargs.get('loading') and not self.client.state['foreground']:
+            # 失焦等待用 Task.sleep，不经过此测试的虚拟时钟。每次复核推进一个轮询周期。
+            self.now += .3
         if cmd not in COMMANDS:
             reply = self.agent_call(cmd, **kwargs)
             if cmd == 'click' and not reply.get('error'):

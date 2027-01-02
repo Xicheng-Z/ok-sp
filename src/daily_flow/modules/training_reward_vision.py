@@ -132,7 +132,7 @@ def glow_marker(frame, templates):
         top, at, score, (h, w) = best[0], best[1], best[2], best[3][:2]
         if top < .70:
             return None
-        score = score.copy()
+        # 匹配结果由本次调用独占，直接遮掉最高点再核对第二处。
         cv2.rectangle(score, (at[0]-30, at[1]-30), (at[0]+30, at[1]+30), 0, -1)
         if score.max() > top - .25:
             return None

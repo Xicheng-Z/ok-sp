@@ -352,8 +352,8 @@ class CollectTest(unittest.TestCase):
         self.assertEqual(result.expected, expected)
         with TemporaryDirectory() as tmp:
             folder = Path(tmp) / 'templates'
-            folder.mkdir()
-            names = [f'sp_auto_x{i}_1920x1080_1_1.png' for i in range(3)]
+            (folder / 'sheets').mkdir(parents=True)
+            names = ['sp_auto_x0_1920x1080_1_1.png', 'sheets/a.png', 'sheets/b.png']
             for name in names:
                 (folder / name).write_bytes(name.encode())
             manifest = Path(tmp) / 'templates.sha256'
@@ -371,7 +371,7 @@ class CollectTest(unittest.TestCase):
             result = cc.check_templates(folder, manifest, digest)
             self.assertEqual((result.missing, result.mismatched), (1, 1))
             self.assertIs(cc.check_templates(folder, manifest, '0' * 64).audited, False)
-            (folder / 'my_crop.png').write_bytes(b'x')
+            (folder / 'sheets/my_crop.png').write_bytes(b'x')
             result = cc.check_templates(folder, manifest, digest)
             self.assertEqual(result.extra, 1)
             self.assertIn('另有 1 个清单外文件', cc.summary(cc.evaluate(good(templates=cc.Templates(3, extra=1)))))
@@ -413,7 +413,7 @@ class ReadOnlyTest(unittest.TestCase):
         spy.win32gui.GetAncestor.side_effect = lambda hwnd, flag: {0x7778: 0x7777}.get(hwnd, hwnd)
         spy.win32gui.GetWindowLong.return_value = 0
         spy.win32process.GetWindowThreadProcessId.side_effect = lambda hwnd: (
-            1, os.getpid() if hwnd == 0x7777 else PID if hwnd == HWND else 5556)
+            1, OWN if hwnd == 0x7777 else PID if hwnd == HWND else 5556)
         spy.psutil.process_iter.return_value = [SimpleNamespace(info={'name': GAME_EXE})]
         spy.estate_live.integrity.return_value = 0x3000
         selected = object()
@@ -424,8 +424,11 @@ class ReadOnlyTest(unittest.TestCase):
                    'win32con': win32con,
                    'ok': SimpleNamespace(util=ok_util), 'ok.util': ok_util, 'ok.util.win32_window': spy.win32_window,
                    'src.estate_live': spy.estate_live}
-        with patch.dict(sys.modules, modules):
+        # 真实进程号可能恰为 5556，混用会把其他窗口也当成助手自身。
+        spy.os.getpid.return_value = OWN
+        with patch.dict(sys.modules, modules), patch.object(cc, 'os', spy.os):
             report, body, brief = cc.run_check()
+        spy.os.getpid.assert_called()
         self.assertEqual(report.failures, ())
         names = {name.split('.')[-1] for name, _, _ in spy.mock_calls if name}
         self.assertTrue(names, spy.mock_calls)

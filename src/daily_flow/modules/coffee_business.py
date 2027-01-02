@@ -178,7 +178,7 @@ def business(frame, task, find, mode, cleared=None, *, read=None):
             if cleared is not None and target <= cleared:
                 return {'page': 'transition'}
         if target >= len(stars):
-            return {'page': 'stuck', 'label': '未确认「理论与实践」已解锁'}
+            return {'page': 'transition', 'why': '未确认「理论与实践」已解锁'}
         y = stage_row_y(target)
         if not stage_row_matches(frame, task, target, read=read):
             return {'page': 'transition'}

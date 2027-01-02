@@ -1,21 +1,25 @@
 """在人物前方找同一图标的不同大小。玩法给出图标、搜索范围和下方的名字。"""
 
 
+def template(frame, task, name):
+    """按整帧尺寸取活动模板，离线读图没有任务或模板时返回 None。"""
+    features = getattr(getattr(task, 'executor', None), 'feature_set', None)
+    if features is None:
+        return None
+    feature = features.get_feature_by_name(frame, 'sp_auto_' + name)
+    return feature.mat if feature is not None else None
+
+
 def signs(frame, task, icon, area, threshold):
     """每个大小只取最高分及其附近以外的另一处，供调用方排除多个目标。"""
     import cv2
 
-    features = getattr(getattr(task, 'executor', None), 'feature_set', None)
-    key = 'sp_auto_'+icon
-    # OK 按需加载模板。离线读图时也可以直接使用已载入的模板。
-    if callable(getattr(features, 'feature_exists', None)):
-        features.feature_exists(key)
-    feature = getattr(features, 'feature_dict', {}).get(key)
-    if feature is None:
+    mark = template(frame, task, icon)
+    if mark is None:
         return []
     x, y, r, b = area
     view = cv2.cvtColor(frame[y:b, x:r, :3], cv2.COLOR_BGR2GRAY)
-    image = cv2.cvtColor(feature.mat, cv2.COLOR_BGR2GRAY)
+    image = cv2.cvtColor(mark, cv2.COLOR_BGR2GRAY)
     found = []
     for scale in (.83, .88, .93, .98, 1.03, 1.08, 1.13):
         sample = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)

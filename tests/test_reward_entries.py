@@ -1,5 +1,5 @@
-"""四个领奖入口共用合成画面序列，核对点击、待核验记录和停止位置。"""
-import json
+"""四个领奖入口共用合成画面序列，核对点击、操作回执和停止位置。"""
+from tests.test_pending_records import snapshot
 import unittest
 
 from src.daily_flow.actions import WindowLeaseManager
@@ -27,7 +27,7 @@ class RewardEntryTests(detective.StageHarness):
         def record(key, boxes):
             pending = None
             if self.journal.has_pending():
-                pending = json.loads(self.journal.path.read_text(encoding='utf-8'))['target_key']
+                pending = self.journal.current.target
             target, = (t for t in boxes if t.key == key)
             actions.append((key, target.point, pending))
             send(key, boxes)
@@ -56,17 +56,17 @@ class RewardEntryTests(detective.StageHarness):
         self.replay(module, [*start, [unknown, unknown, done], *tail, [home]],
                     [*clicks, *extra, (ESC, None, None)], ModuleStatus.COMPLETED, 1, 2)
 
-        # 同样的点击后直接回到主界面，不能当作到账，下一轮也不能再点。
+        # 同样的点击后直接回到主界面，不能当作到账，同一轮也不能再点。
         stopped = self.replay(module, [*start, [unknown, unknown, home]], clicks,
                               ModuleStatus.UNCERTAIN, 0, 2)
         self.assertIn('领取结果不明，未重试', stopped.note)
-        saved = self.journal.path.read_bytes()
-        pending = json.loads(saved)
+        saved = self.journal.current
+        pending = snapshot(self.journal)
         self.assertEqual((pending['module_id'], pending['target_key'], pending['expected_page']),
                          (module.module_id, key, ready.page))
         self.assertTrue(pending['overlay_close_attempted'])
         self.replay(module, start, [], ModuleStatus.UNCERTAIN, 0, 0)
-        self.assertEqual(self.journal.path.read_bytes(), saved)
+        self.assertEqual(self.journal.current, saved)
 
     def test_signin(self):
         self.check_entry(SignInModule, signin.MENU_V, ('events_entry', (449, 481)),

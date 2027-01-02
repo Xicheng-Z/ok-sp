@@ -8,7 +8,7 @@ from src.daily_flow.modules.esc_retry import (
 )
 from src.daily_flow.modules.reward_types import (
     HOME, MENU, SIGN, EVENTS, MAIL, ROAM, OVERLAY, CLOSE, PASS_CONFIRM, ESC, ENTRY, TODO_TRAINING,
-    TRACK, TASKS, READY, DONE, FlowError, PRESEND_REJECTED, UnstableEvidence,
+    TRACK, TASKS, READY, DONE, FlowError, PRESEND_REJECTED, UnstableEvidence, same_snapshot,
 )
 from src.daily_flow.window_retry import INTERRUPTIONS
 from src.daily_flow.modules.detective_reader import verified as pass_verified, weekly_full, weekly_refused
@@ -26,7 +26,7 @@ _RETREAT = {
 }
 
 
-# #103：只有邮件页在首次 Esc 后可有限补按。按模式启用，其他模块照旧只按一次。
+# #103：玩法内部仅邮件页可补按。最后从主菜单返回时各模块共用一次补按机会。
 _ESC_RETRY = {'mail': MAIL}
 _ESC_SETTLE, _ESC_RETRIES = 16, 3
 
@@ -36,6 +36,8 @@ def leave_with_retry(before, destinations, stable, send, gateway, module=None):
     与发送前确认的页面完全相同、无待核验记录、未失焦或接管、剩余读取足以核验时才补按，
     补按仍经网关发送前复读。补按过就守住 _ESC_HOLD 次读取，按最后连续不变的页面报告，
     不把迟到的按键留给下一项。未知页、弹层或页面状态变化只等待，用完共用次数即停止。"""
+    menu_exit = before.page == MENU
+    retries = 1 if menu_exit else _ESC_RETRIES
     used = 0
 
     def counted(predicate):
@@ -49,7 +51,7 @@ def leave_with_retry(before, destinations, stable, send, gateway, module=None):
         return _read_one(stable, counted)
 
     def hold(view, last):
-        # 补按后：读到最后一次补按之后 _ESC_HOLD 次，且末尾 _ESC_QUIET 帧完全相同才报告该页。
+        # 补按后读满 _ESC_HOLD 次，且末尾 _ESC_QUIET 帧页面、状态和目标一致才报告该页。
         # used 只随成功读取增加（每次后等待一次读取间隔），截图失败在此直接抛出、不计入守候。
         streak, empty = 2, 0
         while used < last + _ESC_HOLD or streak < _ESC_QUIET:
@@ -60,23 +62,29 @@ def leave_with_retry(before, destinations, stable, send, gateway, module=None):
                 empty += 1
                 streak = 0  # 没有画面证据，连续计数作废
                 continue
-            view, streak = (view, streak + 1) if frame == view else (frame, 1)
-        if not arrived(view):
+            view, streak = (view, streak + 1) if same_snapshot(view, frame) else (frame, 1)
+        if not arrived(view) and not (menu_exit and view.page == MENU):
             raise UnstableEvidence('补按 Esc 后页面未稳定')
         if module is not None:
             module._esc_unsettled = None
         return view
 
-    arrived = lambda v: v.page in destinations
+    def arrived(view):
+        return view.page in destinations
+
     send(before, ESC)
     pressed = last = 0
     try:
-        for retry in range(_ESC_RETRIES + 1):
-            if retry < _ESC_RETRIES:
+        for retry in range(retries + 1):
+            if retry < retries:
                 try:
                     current = stable(counted(arrived), budget=min(_ESC_SETTLE, _ESC_TOTAL - used))
                 except UnstableEvidence:
                     current = stable(counted(lambda v: arrived(v) or v == before), budget=_ESC_TOTAL - used)
+            elif menu_exit and pressed:
+                # 补按后守候到画面稳定。即使仍在菜单，也保留已经核实的领奖结果。
+                current = stable(counted(lambda v: arrived(v) or v.page == MENU), budget=_ESC_TOTAL - used)
+                return hold(current, last), pressed
             else:
                 current = stable(counted(arrived), budget=_ESC_TOTAL - used)
             if arrived(current):
@@ -86,7 +94,7 @@ def leave_with_retry(before, destinations, stable, send, gateway, module=None):
                 return (hold(stable(counted(arrived), budget=_ESC_TOTAL - used), last) if pressed
                         else stable(counted(arrived), budget=_ESC_TOTAL - used)), pressed
             if gateway.journal.has_pending():
-                raise FlowError('存在待核验记录，未补按 Esc')
+                raise FlowError('上一步没看清结果，未补按 Esc')
             if INTERRUPTIONS.blocked is not None or INTERRUPTIONS.hard_stop is not None:
                 raise FlowError('窗口失焦或用户接管，未补按 Esc 返回')
             used += 1  # 网关发送前复读也占用共用次数
@@ -105,6 +113,8 @@ def leave_with_retry(before, destinations, stable, send, gateway, module=None):
                 if module is not None:
                     module._esc_unsettled = gateway if pressed else previous
     except UnstableEvidence as error:
+        if menu_exit and not pressed:
+            raise  # 保留行令等模块原有的分阶段诊断。
         raise UnstableEvidence(f'Esc 后未确认离开原页（已补按 {pressed} 次）') from error
 
 
@@ -128,7 +138,7 @@ def _read_one(stable, wrap=lambda predicate: predicate):
 
 def _recover_after_retry(stable):
     """补按过而守候未完成（异常、截图暂时失败或次数用完）：不按键，先成功读满 _ESC_HOLD 张新帧、
-    且末尾 _ESC_QUIET 帧完全相同，才按该页报告；守不住即不确认。
+    且末尾 _ESC_QUIET 帧页面、状态和目标一致，才按该页报告；守不住即不确认。
 
     守候按成功读取计：每次成功读取后 stable 才等待一次读取间隔，快速失败的截图不耗时，
     不计入守候（#122），只打断连续计数。成功读取与失败各有上限，用完即不确认。"""
@@ -140,7 +150,7 @@ def _recover_after_retry(stable):
                 raise
             return None
 
-    view = settled_after_retry(read)
+    view = settled_after_retry(read, equal=same_snapshot)
     return view is not None and view.page == HOME
 
 
@@ -212,7 +222,7 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
     notes = []
     pass_capped = False
     partial = False
-    if module.mode in _ESC_RETRY and getattr(module, '_esc_unsettled', None) is not gateway:
+    if getattr(module, '_esc_unsettled', None) is not gateway:
         # 只清除其他轮遗留的标记；同一轮（同一网关）被打断后接着做时保留，恢复仍须守候。
         module._esc_unsettled = None
 
@@ -421,9 +431,9 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
     elif current.page == MAIL:
         if current.payload == ('all_ready',):
             current = claim(current, 'mail_all', lambda v: v.page == MAIL and v.payload == ('all_done',))
-            notes.append('领取全部已变灰')
+            notes.append('邮件附件已领完（领取全部已变灰）')
         elif current.payload == ('all_done',):
-            notes.append('领取全部未亮')
+            notes.append('没有可领的')
         else:
             raise FlowError('未确认邮件按钮状态')
     elif current.page == ROAM:
@@ -441,7 +451,7 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
             progress = f'足迹 {total}，距 100 档还差 {plan.deficit}' if plan.deficit else f'足迹 {total}，已达 100 档'
             task.info_set('漫游复核', f'{progress}，可领任务 {len(rows)}，可领礼盒 {len(gifts)}，已领 {len(done)}/5')
             if plan.reason in ('blocked', 'inconsistent_snapshot'):
-                raise FlowError('漫游状态冲突或存在待核验记录，已停止')
+                raise FlowError('漫游页面前后不一致或上一步没看清结果，已停止')
             identity = plan.next_action
             if not identity:
                 if paging is None:
@@ -523,12 +533,17 @@ def run_pc(module, current, task, gateway, counts, stable, send, check, *, keep_
     # 菜单型模块可以停在主菜单交接；未完成（partial）并不等于页面不明。
     # 后续模块同样支持从主菜单进入时，不为“重开菜单”先 Esc 回大世界。
     if current.page == MENU and not keep_menu:
-        current = goto(current, ESC, {HOME})
+        current, pressed = leave_with_retry(current, {HOME}, stable, send, gateway, module)
+        if current.page == MENU:
+            partial = True
+            notes.append('补按一次返回后仍停在主菜单')
+        elif pressed:
+            notes.append('补按一次返回后已回到大世界')
     if current.page not in (HOME, MENU):
         raise FlowError('未确认返回主界面')
     status = (ModuleStatus.PARTIAL if partial else ModuleStatus.COMPLETED
               if counts.verified or pass_capped else ModuleStatus.SKIPPED_NO_WORK)
-    if current.page == MENU:
+    if current.page == MENU and keep_menu:
         notes.append('已回到主菜单，继续下一项')
     result = module.result(status, counts, current.page == HOME, '，'.join(notes))
     result.returned_menu = current.page == MENU

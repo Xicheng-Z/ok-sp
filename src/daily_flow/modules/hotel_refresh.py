@@ -46,7 +46,10 @@ def _refresh_enabled(frame) -> bool:
     """核验刷新按钮是可点的金边亮态（实测亮态 ~271 像素，置灰禁用态为 0）。"""
     x0, y0, x1, y1 = REFRESH_BORDER_BOX
     roi = frame[y0:y1, x0:x1, :3]
-    b, g, r = roi[:, :, 0].astype(int), roi[:, :, 1].astype(int), roi[:, :, 2].astype(int)
+    if roi.dtype == 'uint8':
+        b, g, r = roi[:, :, 0], roi[:, :, 1], roi[:, :, 2].astype('int16')
+    else:
+        b, g, r = (roi[:, :, i].astype(int) for i in range(3))
     gold = ((r > 180) & (g > 170) & (r - b > 15)).sum()
     return int(gold) >= 100
 

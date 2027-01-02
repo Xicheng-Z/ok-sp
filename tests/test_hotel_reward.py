@@ -1,4 +1,5 @@
 """旅馆住宿激励的单次领奖和按局计数。只替换画面文字和输入，不连接游戏。"""
+from tests.test_pending_records import snapshot, next_round
 from itertools import cycle
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -83,10 +84,86 @@ class ClaimOnceTests(TestCase):
                 self.assertFalse(self.journal.has_pending())
 
     def test_changed_cap_is_not_a_deduction(self):
-        with self.assertRaisesRegex(RuntimeError, '结果不明'):
+        with self.assertRaisesRegex(RuntimeError, '结果不明') as error:
             self.claim(*[offer()]*4, {'energy': '119/350'}, GOT, GOT)
+        self.assertEqual(str(error.exception.__cause__), '精力上限前后不一致')
+        self.assertEqual(self.frames, 80)
         self.assertEqual(len(self.pressed), 1)
         self.assertTrue(self.journal.has_pending())
+
+    def test_single_cap_misread_recovers_after_verified_cap_without_reclick(self):
+        """单帧精力上限误读后，须重新连续核对到正确上限和扣减后余额才确认，绝不补领。"""
+        for after in (
+            [{'energy': '119/210'}, energy(119), energy(119), GOT, GOT],
+            [{'energy': '119/350'}, GOT, energy(119) | GOT, energy(119) | GOT],
+            [{'energy': '119/350'}, GOT, GOT, energy(119), energy(119)],
+            [{'energy': '119/350'}, GOT, GOT, energy(119), energy(120)],
+        ):
+            with self.subTest(after=after):
+                self.pressed.clear()
+                self.assertEqual(self.claim(*[offer()]*4, *after), (60, ''))
+                self.assertEqual(self.frames, len(after))
+                self.assertEqual(len(self.pressed), 1)
+                self.assertFalse(self.journal.has_pending())
+            next_round(self.journal)
+
+    def test_energy_contradiction_invalidates_prior_deduction_and_requires_consecutive_recheck(self):
+        """精力读数出现矛盾时作废旧扣减证据，未重新连续核对到正确上限和扣减后余额绝不确认、绝不补领。"""
+        blocked = (
+            ('先扣减再错上限后未扣减', [energy(119), {'energy': '119/350'}, GOT, GOT, energy(179)], energy(179)),
+            ('先扣减再余额异常后未扣减', [energy(119), GOT, energy(59) | GOT, energy(179)], energy(179)),
+            ('先扣减再余额异常后仅有已获得且最终未扣减', [energy(119), energy(59), GOT, GOT, energy(179)], energy(179)),
+            ('先扣减再错上限后见未扣减再见已获得', [energy(119), {'energy': '119/350'}, energy(179), GOT, GOT], energy(179)),
+            ('先扣减后变回未扣减精力', [energy(119), energy(179), GOT, GOT], energy(179)),
+            ('上限矛盾后仅单帧扣减即变回未扣减', [energy(119), {'energy': '119/350'}, GOT, GOT, energy(119), energy(179)], energy(179)),
+            ('余额矛盾后仅单帧扣减即变回未扣减', [energy(119), GOT, energy(59) | GOT, energy(119), energy(179)], energy(179)),
+            ('矛盾后两帧扣减被空帧打断不算连续', [energy(119), {'energy': '119/350'}, energy(119), {}, energy(119), GOT, GOT], {}),
+            ('错上限后只读到未扣减再见已获得', [{'energy': '179/210'}, energy(179), GOT, GOT], {}),
+        )
+        for name, after, last in blocked:
+            with self.subTest(blocked=name):
+                self.pressed.clear()
+                with self.assertRaisesRegex(RuntimeError, '结果不明，已保留记录，不重试') as error:
+                    self.claim(*[offer()]*4, *after, last=last)
+                self.assertEqual(str(error.exception.__cause__), '未读到精力扣减')
+                self.assertEqual(self.frames, 80)
+                self.assertEqual(len(self.pressed), 1)
+                self.assertTrue(self.journal.has_pending())
+            next_round(self.journal)
+
+        recovered = (
+            [energy(119), {'energy': '119/350'}, GOT, GOT, energy(119), energy(119)],
+            [energy(119), GOT, energy(59) | GOT, energy(119), energy(120)],
+            [energy(119), energy(59), energy(119), energy(119), GOT, GOT],
+            [energy(119), energy(179), energy(119), energy(119), GOT, GOT],
+        )
+        for after in recovered:
+            with self.subTest(recovered=after):
+                self.pressed.clear()
+                self.assertEqual(self.claim(*[offer()]*4, *after), (60, ''))
+                self.assertEqual(self.frames, len(after))
+                self.assertEqual(len(self.pressed), 1)
+                self.assertFalse(self.journal.has_pending())
+            next_round(self.journal)
+
+    def test_persistent_cap_mismatch_waits_full_timeout_and_never_confirms_on_got_alone(self):
+        """上限异常继续读满 10 秒；未重新核对到正确上限与合理余额时不能仅凭「已获得」确认，绝不补领。"""
+        cases = (
+            ('持续错上限带已获得', [], {'energy': '119/350'} | GOT, '精力上限前后不一致'),
+            ('错上限后仅有已获得', [{'energy': '119/210'}, GOT, GOT], GOT, '精力上限前后不一致'),
+            ('错上限后余额异常的帧不能解除矛盾', [{'energy': '119/210'}, energy(59), GOT, GOT], {}, '精力上限前后不一致'),
+            ('错上限后已获得消失再见未扣减精力', [{'energy': '119/210'}, GOT, GOT, energy(179)], {}, '未读到精力扣减'),
+        )
+        for name, after, last, cause in cases:
+            with self.subTest(name):
+                self.pressed.clear()
+                with self.assertRaisesRegex(RuntimeError, '结果不明，已保留记录，不重试') as error:
+                    self.claim(*[offer()]*4, *after, last=last)
+                self.assertEqual(str(error.exception.__cause__), cause)
+                self.assertEqual(self.frames, 80)
+                self.assertEqual(len(self.pressed), 1)
+                self.assertTrue(self.journal.has_pending())
+            next_round(self.journal)
 
     def test_settlement_during_claim_keeps_the_reason_and_record(self):
         reason = special.MODALS['客房寻珍']
@@ -105,7 +182,7 @@ class ClaimOnceTests(TestCase):
                 self.assertEqual(self.frames, len(after))
                 self.assertEqual(len(self.pressed), 1)
                 self.assertFalse(self.journal.has_pending())
-            self.journal.path.unlink(missing_ok=True)
+            next_round(self.journal)
 
     def test_slow_reader_catches_the_receipt_before_timeout(self):
         self.assertEqual(self.claim(*[offer()]*4, *[{}]*37, GOT, GOT, seconds=.25), (60, ''))
@@ -113,7 +190,7 @@ class ClaimOnceTests(TestCase):
         self.assertFalse(self.journal.has_pending())
 
     def test_popup_that_changes_after_the_check_gets_no_click(self):
-        """三帧核对过以后、真正按下之前，弹窗关了或内容变了：一次都不按，也不留待核记录。"""
+        """三帧核对过以后、真正按下之前，弹窗关了或内容变了：一次都不按，也不留操作回执。"""
         for name, now in (('弹窗关了', {}), ('换成别的弹窗', offer(title='客房寻珍')), ('费用变了', offer(price='x80')),
                           ('按钮变了', offer(button='')), ('精力少了', offer(119)), ('精力多出不止 1 点', offer(181))):
             with self.subTest(name):
@@ -188,6 +265,21 @@ class ClaimOnceTests(TestCase):
                     self.assertEqual(reward.decline(NS(sleep=lambda s: None), native, lambda: None, lambda: None), closed)
                 self.assertEqual(clicks, [('hotel_放弃', (620, 760))]*min(lost+1, 3))
 
+    def test_focus_lost_after_claim_cannot_resubmit(self):
+        from src.daily_flow.window_retry import WindowTemporarilyBlocked
+
+        def interrupted(*args):
+            self.click(*args)
+            raise WindowTemporarilyBlocked('领奖后失焦')
+
+        self.native.click_client.side_effect = interrupted
+        with self.assertRaisesRegex(RuntimeError, '结果不明，已保留记录，不重试'):
+            self.claim(*[offer()] * 4)
+        self.assertTrue(self.journal.has_pending())
+        with self.assertRaises(RuntimeError):
+            self.claim(*[offer()] * 4)
+        self.assertEqual(len(self.pressed), 1)
+
     def test_unclear_result_keeps_the_record_and_is_never_resent(self):
         ready = [offer()]*4
         for after, last, frames, cause in (
@@ -205,11 +297,11 @@ class ClaimOnceTests(TestCase):
                     self.claim(*ready, *after, last=last)
                 self.assertEqual(str(error.exception.__cause__), cause)
                 self.assertEqual(self.frames, frames)
-                self.assertIn('住宿激励领奖未核验', self.journal._read()['uncertain'])
+                self.assertIn('住宿激励领奖未核验', snapshot(self.journal)['uncertain'])
                 with self.assertRaises(PendingOperationError):
                     self.claim(*ready, energy(119), last=GOT)
                 self.assertEqual(len(self.pressed), 1)
-            self.journal.path.unlink(missing_ok=True)
+            next_round(self.journal)
 
     def test_setting_changed_before_the_click_sends_nothing(self):
         def click(label, point, guard):
@@ -373,6 +465,28 @@ class RoundTests(TestCase):
                                       *self.QUIT])
         self.assertIn('四层速刷完成', message)
         self.assertNotIn('hotel_确认退出战斗', actions)
+
+    def test_four_floor_speedrun_exception_allows_quit_settlement_dialog(self):
+        """保留四层速刷例外：点击「退出战斗」后出现真实「客房寻珍」弹窗时正常确认退出，不触发硬停。"""
+        from src.daily_flow.window_retry import INTERRUPTIONS
+        self.addCleanup(INTERRUPTIONS.clear)
+        INTERRUPTIONS.clear()
+        confirmed = [False]
+        orig_confirm = self.confirm
+
+        def confirm(frame, task):
+            hit = orig_confirm(frame, task)
+            if hit:
+                confirmed[0] = True
+            return hit
+
+        self.confirm = confirm
+        with patch.object(special, 'is_settlement', side_effect=lambda f, t: f[0] == 'confirm' and not confirmed[0]):
+            message, actions = self.play([('battle', None), ('chest', 1), ('popup', None), ('seen', 1),
+                                          *self.QUIT])
+        self.assertIn('四层速刷完成', message)
+        self.assertIn('hotel_确认退出战斗', actions)
+        self.assertIsNone(INTERRUPTIONS.hard_stop)
 
     def test_quit_confirmation_wobbles_during_hover(self):
         """光标停上去后文字框会差几个像素，仍在同一个按钮上就照点，挪远了不点。"""

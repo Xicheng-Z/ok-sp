@@ -179,7 +179,8 @@ def stitched(shots, task):
             center = min(CENTERS, key=lambda c: abs(y-c))
             if center in names and names[center][1]:
                 name = '…'+name
-            rows.setdefault(center, [(name, amount)])
+            # 放大补读时，已读过的行也可能报出不同数量。保留两次读数，结算时只计一行。
+            rows.setdefault(center, []).append((name, amount))
         if names.keys() <= rows.keys():
             break
     return rows
@@ -239,13 +240,16 @@ class Drops:
         """打了几只和掉落。没看到打满也没有掉落时，说不清打没打完，返回 None；只有掉落、读不清总数时只数记 0。"""
         batch = []
         for y, readings in sorted(self.rows().items()):
-            amount = Counter(n for _, n in readings).most_common(1)[0][0]
+            amount, votes = Counter(n for _, n in readings).most_common(1)[0]
+            if votes*2 <= len(readings):  # 与拼名字一样，读数须过半。平票不能取先读到的那个。
+                continue
             name = ticker([part for part, n in readings if n == amount])
             batch.append((y, (name, amount)))
         pickups = gather.Pickups()
         pickups.update(batch)
-        # 没读到掉落或战斗中断时，只认打满的计数，不能拿开场总数代替。
-        counts = (self.full, self.goal) if pickups.total and not interrupted else (self.full,)
+        # 秒杀时可能看不到打满。只有读到掉落、战斗没中断且打满读数不反驳开场总数时，才用开场数兜底。
+        fallback = pickups.total and not interrupted and self.full.keys() <= self.goal.keys()
+        counts = (self.full, self.goal) if fallback else (self.full,)
         sure = [next(iter(c)) for c in counts if len(c) == 1 and max(c.values()) >= 2]
         if not pickups.total and not sure:
             return None

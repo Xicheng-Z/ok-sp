@@ -703,7 +703,12 @@ _EXACT_TITLES = {
 
 def exact_item(kind: str, name: str | None) -> CatalystInfo | PrivilegeCardInfo | CurioInfo | None:
     """自动选卡只用规范化后的精确名字，不用相似字符串猜牌。"""
-    return _EXACT_TITLES.get(kind, {}).get(_title_key(name))
+    index = _EXACT_TITLES.get(kind)
+    if not index:
+        return None
+    if isinstance(name, str) and name in index:
+        return index[name]
+    return index.get(_title_key(name))
 
 
 def _clean_name(raw: str | None) -> str:

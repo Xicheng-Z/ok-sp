@@ -97,7 +97,8 @@ class GachaPageTests(unittest.TestCase):
         self.assertEqual(tabs.current, index)
 
     def remove(self, page):
-        page._remove() if self.NEW else page.remove.click()  # 新界面收在「更多」里
+        self.assertTrue(page.remove.isVisible())
+        page.remove.click()
 
     def switch(self, page, uid):
         if self.NEW:
@@ -230,6 +231,70 @@ class GachaPageTests(unittest.TestCase):
             page.empty_button.click()
             self.settle(lambda: page._stop is None, 5)
         self.assertEqual((page.empty_button.text(), page.what.text()), ('一键导入', '没有连上游戏'))
+
+    def test_add_switch_and_delete_through_the_header(self):
+        from PySide6.QtWidgets import QLineEdit
+        from ok.ui.qt.kit.dialogs import Dialog
+
+        self.store.add('1', ROLES)
+        page = self.page(width=620)
+        self.assertTrue(page.account.isVisible())
+        self.assertTrue(page.add_account.isVisible())
+        page.add_account.click()
+        dialog = page.findChild(Dialog)
+        entry = dialog.findChild(QLineEdit)
+        entry.setText('../1')
+        dialog.ok_button.click()
+        self.assertTrue(dialog.isVisible())
+        self.assertIn('数字', ' '.join(self.words(dialog)))
+        self.assertEqual((self.store.accounts(), page.uid), (['1'], '1'))
+        entry.setText(' 0002 ')
+        dialog.ok_button.click()
+        self.assertFalse(dialog.isVisible())
+        self.assertEqual((page.uid, page.saved, page.summary.total), ('0002', 0, 0))
+        self.assertEqual(set(self.store.accounts()), {'0002', '1'})
+        page.pools.pick('3001')
+        self.switch(page, '1')
+        self.assertEqual((page.pools.current, page.records.only), ('', ''))
+        self.assertEqual((page.uid, page.summary.total), ('1', len(ROLES)))
+        with patch('src.gacha.page.confirm', return_value=True) as asked:
+            self.remove(page)
+            self.assertIn(f'UID 1 的 {len(ROLES)} 条', asked.call_args.args[2])
+            self.assertFalse((self.store.folder/'1.json').exists())
+            self.assertEqual((page.uid, page.summary.total), ('0002', 0))
+            self.assertTrue(page.account.isVisible())
+            self.remove(page)
+            self.assertIn('UID 0002 的 0 条', asked.call_args.args[2])
+        self.assertEqual(list(self.store.folder.iterdir()), [])
+        self.assertEqual((page.uid, page.when.text(), page.summary.total), ('', '', 0))
+        self.assertEqual(page.account.index if self.NEW else page.account.currentIndex(), -1)
+        self.assertFalse(page.account.isVisible() or page.remove.isVisible() or page.body.isVisible())
+        self.assertTrue(page.empty.isVisible() and page.empty_button.isEnabled() and page.add_account.isVisible())
+
+    def test_delete_only_account_includes_unconfirmed_segments(self):
+        gap = dict(page=3, why='没有翻过去', least=1, most=5, cut=True)
+        self.store.keep('1', '2001', ROLES[:10], gap)
+        self.store.keep('1', '2001', ROLES[20:30], gap)
+        page = self.page()
+        self.assertEqual(page.summary.total, 0)
+        with patch('src.gacha.page.confirm', return_value=True) as asked:
+            self.remove(page)
+        self.assertIn('UID 1 的 20 条', asked.call_args.args[2])
+        self.assertEqual((page.uid, self.store.accounts()), ('', []))
+        self.assertTrue(page.empty.isVisible())
+
+    def test_account_actions_are_locked_during_import(self):
+        self.store.add('1', ROLES)
+        page = self.page()
+        with patch('src.gacha.page.threading.Thread'), patch('src.gacha.page.confirm') as asked:
+            page.button.click()
+            for widget in (page.account, page.add_account, page.remove):
+                self.assertFalse(widget.isEnabled())
+            page._remove()
+            asked.assert_not_called()
+        with patch('src.gacha.page.show_toast'):
+            page._done(Result(problem=PROBLEMS['stopped']))
+        self.assertTrue(all(widget.isEnabled() for widget in (page.account, page.add_account, page.remove)))
 
     def test_accounts_filter_and_delete(self):
         self.store.add('1', ROLES)
@@ -480,6 +545,9 @@ class GachaPageTests(unittest.TestCase):
         path.write_text('{', 'utf-8')
         page = self.page()
         self.assertEqual((page.what.text(), page.summary.total), ('存在电脑上的记录读不出来', 0))
+        with patch('src.gacha.page.confirm', return_value=False) as asked:
+            self.remove(page)
+        self.assertIn('无法读取条数', asked.call_args.args[2])
         self.assertEqual(path.read_text('utf-8'), '{')
 
     def test_draws_at_every_width_and_rests_afterwards(self):

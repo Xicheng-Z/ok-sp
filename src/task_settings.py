@@ -8,9 +8,12 @@
 """
 
 import threading
+from pathlib import Path
+
+from src import combat_preferences as prefs
 
 from src.atomic_io import atomic_write_json
-from src.task_registry import ADVANCED
+from src.task_registry import ADVANCED, MAP_ACCESS, MAP_TASKS
 
 
 ADVANCED_TIP = '展开或收起不改变任何设置和运行结果；每次打开助手默认收起。'
@@ -67,6 +70,76 @@ def collapse(config):
         dict.__setitem__(config, ADVANCED, False)
 
 
+COMBAT_SECTION = '自动战斗'
+MAP_SECTION = '路线授权'
+_DEFENSE_NAMES = ((prefs.PARRY, '右键格挡'), (prefs.DODGE, 'Shift 闪避'), (prefs.FINISH, '红圈 F 追击'))
+COMBAT_HELP = {
+    prefs.ATTACK: '关掉后可自己控制普攻，仍会按设置放技能和防御。',
+    prefs.SKILL: '技能就绪后自动按 E。',
+    prefs.ULTIMATE: '大招就绪后自动按 Q，想留给首领时可关闭。',
+    prefs.PARRY: '看到化解提示时按右键。',
+    prefs.DODGE: '看到闪避提示时按 Shift。',
+    prefs.FINISH: '出现红圈时按 F，旅馆除外。',
+    prefs.LOCK_ONCE: '从未锁定状态开始，看到提示时按一次中键。',
+    prefs.SINGLE: '自动战斗也接手没有倒计时的单目标战斗。',
+    prefs.RESTORE: '本轮自动切到简化模式后，结束时改回经典模式。',
+}
+
+
+def _shared_config(task, section):
+    """Read all old choices before OK prunes unknown keys from the first task."""
+    from ok.util.GlobalConfig import GlobalConfig
+    from ok.util.config import Config, ConfigOption
+    from ok.util.file import read_json_file
+
+    registry = getattr(task.executor, 'global_config', None)
+    if not isinstance(registry, GlobalConfig):
+        registry = GlobalConfig([])
+        task.executor.global_config = registry
+    if section in registry.configs:
+        return registry.get_config(section)
+
+    folder = Path(Config.config_folder)
+    path = folder / (section + '.json')
+    saved = read_json_file(path)
+    if path.exists() and not isinstance(saved, dict):
+        raise ValueError(f'{section}设置读取失败，已保留原文件')
+    if section == MAP_SECTION:
+        if saved is None:
+            allowed = []
+            for name, label in MAP_TASKS.items():
+                old = read_json_file(folder / (name + '.json'))
+                if isinstance(old, dict) and old.get(MAP_ACCESS) is True:
+                    allowed.append(label)
+            _write(path, {MAP_ACCESS: allowed})
+        option = ConfigOption(section, {MAP_ACCESS: []},
+                              config_description={MAP_ACCESS: '仅所选任务可改为锁定玩家视角，游戏会保留改动。'},
+                              config_type={MAP_ACCESS: {'type': 'multi_selection', 'options': list(MAP_TASKS.values())}})
+    else:
+        complete = isinstance(saved, dict) and all(isinstance(saved.get(key), bool) for key in prefs.DEFAULTS)
+        if not complete:
+            legacy = {name: read_json_file(folder / (name + '.json')) for name in prefs.TASKS}
+            values = prefs.migrate(saved or {}, legacy)
+            _write(path, {**values, prefs.DEFENSE_CHECKED: True})
+            legacy_keys = prefs.DEFAULTS.keys() | prefs.ALIASES.keys()
+            if not saved and any(isinstance(old, dict) and old.keys() & legacy_keys for old in legacy.values()):
+                task.log_info('战斗偏好已合并至「高级设置 → 战斗」。技能 E、大招 Q、红圈 F 追击和无计时单目标'
+                              '首次迁移默认开启，已有全局选择不变。格挡和闪避仅在所有适用任务都已关闭时沿用关闭，'
+                              '锁敌和战后切回经典模式仅在所有适用任务都已开启时沿用。')
+        elif saved.get(prefs.DEFENSE_CHECKED) is not True:
+            values = {key: saved[key] for key in prefs.DEFAULTS}
+            turned_on = tuple(label for key, label in _DEFENSE_NAMES if values[key] is not True)
+            for key in prefs.DEFENSE_KEYS:
+                values[key] = True
+            _write(path, {**values, prefs.DEFENSE_CHECKED: True})
+            if turned_on:
+                task.log_info(f'自动战斗已一次性默认开启{"、".join(turned_on)}（旅馆不使用追击）。'
+                              '之后手动关闭会保留设置，可在「高级设置 → 战斗」中修改。')
+        option = ConfigOption(section, {**prefs.DEFAULTS, prefs.DEFENSE_CHECKED: True},
+                              config_description=COMBAT_HELP, config_type={})
+    return registry.get_config(option)
+
+
 def load(task, load_config, migrate=None, fail_safe=None):
     """迁移旧 json 后交给 OK 加载，「高级设置」只留在内存。
 
@@ -74,6 +147,10 @@ def load(task, load_config, migrate=None, fail_safe=None):
     并整份原子写回，再交给 OK：任一步中断都只会留下旧文件（下次重做）或已迁移的新文件，
     不会出现「旧键已丢、新值未写」的中间状态。迁移出错时按 fail_safe 写回（如关闭消费授权）后继续加载。
     """
+    if type(task).__name__ in prefs.TASKS:
+        task.shared_preferences = _shared_config(task, COMBAT_SECTION)
+    if type(task).__name__ in MAP_TASKS:
+        task.map_permissions = _shared_config(task, MAP_SECTION)
     full = task.default_config
     raw = _read(task) if migrate is not None else None
     if isinstance(raw, dict):

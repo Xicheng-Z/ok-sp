@@ -374,7 +374,7 @@ class PurchaseTests(ShopCase):
                 self.shop()
             self.assertEqual(len(self.sent), 1)
             self.assertTrue(self.journal.has_pending())
-            self.assertTrue(self.journal.archive_vine_shop_after_new_game(self.journal.vine_shop_record_id()))
+            self.assertTrue(self.journal.new_vine_game(self.journal.vine_shop_record()))
             self.sent.clear()
             setattr(self, field, old)
 
@@ -431,7 +431,7 @@ class RefreshTests(ShopCase):
                 self.shop()
             self.assertEqual(len(self.sent), 1)
             self.assertTrue(self.journal.has_pending())
-            self.assertTrue(self.journal.archive_vine_shop_after_new_game(self.journal.vine_shop_record_id()))
+            self.assertTrue(self.journal.new_vine_game(self.journal.vine_shop_record()))
             self.sent.clear()
             setattr(self, field, old)
 
@@ -807,6 +807,119 @@ class RefreshTests(ShopCase):
         self.assertFalse(self.sent)
         self.assertFalse(self.journal.has_pending())
 
+    def test_single_frame_extra_prompt_before_refresh_recovers_and_refreshes_once(self):
+        self.balance = 7
+        sleeps = 0
+
+        def wait(seconds):
+            nonlocal sleeps
+            sleeps += 1
+            if sleeps == 4:
+                self.dialog = '确定'
+            elif sleeps == 5:
+                self.dialog = ''
+
+        self.task.sleep = wait
+        self.shop()
+        self.assertEqual(self.sent, [('vine_refresh', (747, 968))])
+        self.assertEqual(self.verified, [3])
+        self.assertFalse(self.journal.has_pending())
+
+    def test_flapping_extra_prompt_before_refresh_skips_at_deadline_without_clicking(self):
+        self.clock()
+        self.balance = 7
+        sleeps = 0
+        started = None
+
+        def wait(seconds):
+            nonlocal sleeps, started
+            self.next_picture(seconds)
+            sleeps += 1
+            if sleeps == 4:
+                started = self.now
+                self.dialog = '确定'
+            elif sleeps > 4:
+                if sleeps % 2 == 1:
+                    self.dialog = ''
+                    self.names[0] = '?'
+                else:
+                    self.dialog = '确定'
+                    self.names[0] = '甲甲'
+
+        self.task.sleep = wait
+        self.shop()
+        self.assertIsNotNone(started)
+        self.assertGreaterEqual(self.now - started, 2.0)
+        self.assertFalse(self.sent)
+        self.assertFalse(self.journal.has_pending())
+
+    def test_single_frame_extra_prompt_after_refresh_recovers_and_verifies_once(self):
+        self.balance = 7
+        after_polls = 0
+
+        def act():
+            self.change()
+            self.dialog = '确定'
+
+        def wait(seconds):
+            nonlocal after_polls
+            if self.sent and seconds == .20:
+                after_polls += 1
+                if after_polls >= 2:
+                    self.dialog = ''
+
+        self.after = act
+        self.task.sleep = wait
+        self.shop()
+        self.assertEqual(self.sent, [('vine_refresh', (747, 968))])
+        self.assertEqual(self.verified, [3])
+        self.assertFalse(self.journal.has_pending())
+
+    def test_single_frame_extra_prompt_after_missed_refresh_never_retries_and_times_out_uncertain(self):
+        self.clock()
+        self.balance = 7
+        self.after = lambda: None
+        after_polls = 0
+
+        def wait(seconds):
+            nonlocal after_polls
+            self.next_picture(seconds)
+            if self.sent and seconds != shop.LEAVE_BUTTON_DELAY:
+                after_polls += 1
+                self.dialog = '确定' if after_polls == 2 else ''
+
+        self.task.sleep = wait
+        with self.assertRaises(shop.VineShopUncertain):
+            self.shop()
+        self.assertGreaterEqual(self.now - self.click_times[0], 12.0)
+        self.assertEqual(len(self.sent), 1)
+        self.assertFalse(self.verified)
+        self.assertTrue(self.journal.has_pending())
+
+    def test_persistent_extra_prompt_after_refresh_stops_without_second_click(self):
+        self.clock()
+        self.balance = 7
+        after_polls = 0
+
+        def act():
+            self.change()
+            self.dialog = '确定'
+
+        def wait(seconds):
+            nonlocal after_polls
+            self.next_picture(seconds)
+            if self.sent and seconds != shop.LEAVE_BUTTON_DELAY:
+                after_polls += 1
+
+        self.after = act
+        self.task.sleep = wait
+        with self.assertRaisesRegex(RuntimeError, '出现额外确认提示'):
+            self.shop()
+        self.assertGreaterEqual(after_polls, 3)
+        self.assertEqual(len(self.sent), 1)
+        self.assertFalse(self.verified)
+        self.assertTrue(self.journal.has_pending())
+
     def test_original_policy_skips_refresh_checks(self):
         self.strategy.policy = vine_plan.LOCAL_POLICY
         with patch.object(shop, '_refresh_view') as view:
@@ -858,16 +971,16 @@ class RefreshTests(ShopCase):
         except RuntimeError as error:
             result = stop_outcome.vine_result('红藤秘弈', error, {}, run)
             self.assertEqual(result.step, '局内商店')
-            self.assertIn('更换商品', result.headline())
+            self.assertIn('局内商店没看清结果', result.headline())
         else:
             self.fail('货架未变，不能确认')
         self.assertTrue(self.journal.has_pending())
-        self.assertIn('shop_refresh', self.journal.path.read_text(encoding='utf8'))
+        self.assertIn('shop_refresh', self.journal.current.operation)
         with self.assertRaises(RuntimeError):
             self.shop()
         self.assertEqual(len(self.sent), 1)
         self.assertFalse(self.verified)
-        self.assertTrue(self.journal.archive_vine_shop_after_new_game(self.journal.vine_shop_record_id()))
+        self.assertTrue(self.journal.new_vine_game(self.journal.vine_shop_record()))
 
     def test_wrong_debit_or_popup_stops_before_another_press(self):
         for field, value in [('balance', 25), ('balance', 30), ('dialog', '提示'), ('dialog', '确定'),
@@ -880,7 +993,7 @@ class RefreshTests(ShopCase):
                 self.shop()
             self.assertEqual(len(self.sent), 1)
             self.assertFalse(self.verified)
-            self.assertTrue(self.journal.archive_vine_shop_after_new_game(self.journal.vine_shop_record_id()))
+            self.assertTrue(self.journal.new_vine_game(self.journal.vine_shop_record()))
             self.sent.clear()
             self.balance, self.price, self.dialog, self.missing = 30, '4', '', set()
             self.names[2] = ''
@@ -1115,7 +1228,7 @@ class RefreshTests(ShopCase):
                 self.assertEqual(len(self.sent), 1)
                 self.assertFalse(self.verified)
                 self.assertTrue(self.journal.has_pending())
-                self.assertTrue(self.journal.archive_vine_shop_after_new_game(self.journal.vine_shop_record_id()))
+                self.assertTrue(self.journal.new_vine_game(self.journal.vine_shop_record()))
 
     def test_hard_stop_after_leave_delay_skips_center_propagates_and_keeps_journal(self):
         for mode in ('refresh', 'buy'):
@@ -1146,7 +1259,7 @@ class RefreshTests(ShopCase):
                 self.assertEqual(state['centers'], 0)
                 self.assertEqual(len(self.sent), 1)
                 self.assertTrue(self.journal.has_pending())
-                self.assertTrue(self.journal.archive_vine_shop_after_new_game(self.journal.vine_shop_record_id()))
+                self.assertTrue(self.journal.new_vine_game(self.journal.vine_shop_record()))
 
     def test_focus_pause_or_split_gap_across_leave_delay_disables_retry(self):
         self.clock()
@@ -1174,7 +1287,7 @@ class RefreshTests(ShopCase):
                     self.assertEqual(len(self.sent), 1)
                     self.assertFalse(self.verified)
                     self.assertTrue(self.journal.has_pending())
-                    self.assertTrue(self.journal.archive_vine_shop_after_new_game(self.journal.vine_shop_record_id()))
+                    self.assertTrue(self.journal.new_vine_game(self.journal.vine_shop_record()))
 
     def test_focus_pause_during_leave_delay_keeps_full_receipt_budget(self):
         self.clock()
@@ -1855,11 +1968,12 @@ class EsShopTests(ShopCase):
 
     def test_new_price_after_sale_stops_before_buying(self):
         self.full_shop(replacement_price='11')
-        with self.assertRaisesRegex(RuntimeError, '替换商品变更'):
-            self.shop()
+        self.shop()
         self.assertEqual([key for key, _ in self.sent], ['vine_inspect_knower', 'vine_sell'])
         self.assertEqual(self.verified, [13])
         self.assertEqual(self.strategy.stock, (4, 5))
+        self.assertTrue(any('结束本店购物' in note for note in self.notes))
+        self.assertFalse(self.journal.has_pending())
 
     def test_switching_policy_in_popup_cancels_sale(self):
         self.full_shop()
@@ -1873,6 +1987,252 @@ class EsShopTests(ShopCase):
         with self.assertRaisesRegex(RuntimeError, '自动卖卡已关闭'):
             self.shop()
         self.assertEqual(self.sent, [('vine_inspect_knower', (340, 277))])
+        self.assertFalse(self.journal.has_pending())
+
+    def test_replacement_recovers_after_one_bad_frame_without_repeat_sale(self):
+        self.full_shop()
+        orig_act = self.after
+        polls = 0
+
+        def act():
+            orig_act()
+            if self.sent[-1][0] == 'vine_sell':
+                self.cost = ''
+
+        def wait(seconds):
+            nonlocal polls
+            if self.strategy.sold and not self.cost:
+                polls += 1
+                if polls >= 1:
+                    self.cost = '10'
+
+        self.after = act
+        self.task.sleep = wait
+        self.shop()
+        self.assertEqual([key for key, _ in self.sent], ['vine_inspect_knower', 'vine_sell', 'vine_upgrade'])
+        self.assertEqual(self.verified, [13, 3])
+        self.assertFalse(self.journal.has_pending())
+
+    def test_replacement_seen_in_alternate_frames_is_never_bought(self):
+        """替换商品隔一帧才认出一次，凑不成连续两帧，不能买。"""
+        self.full_shop()
+        self.clock()
+        tick = self.task.sleep
+
+        def wait(seconds):
+            tick(seconds)
+            if self.strategy.sold:
+                self.cost = '10' if not self.cost else ''
+
+        self.task.sleep = wait
+        self.shop()
+        self.assertEqual([key for key, _ in self.sent], ['vine_inspect_knower', 'vine_sell'])
+        self.assertEqual(self.verified, [13])
+        self.assertTrue(any('结束本店购物' in note for note in self.notes))
+        self.assertFalse(self.journal.has_pending())
+
+    def test_replacement_changed_after_a_missed_click_is_not_bought(self):
+        """第一下没点上，再看时换成了别的商品：不改买别的，结束本店购物。"""
+        self.full_shop()
+        self.clock()
+        act, buy_one = self.after, shop._buy_one
+        self.after = lambda: act() if self.sent[-1][0] != 'vine_upgrade' or self.cost == '11' else None
+
+        def buy(*args, **kwargs):
+            result = buy_one(*args, **kwargs)
+            if result[0] is shop._MISSED:
+                self.names[0], self.cost = '二进之冠', '11'
+            return result
+
+        with patch.object(shop, '_buy_one', buy):
+            self.shop()
+        self.assertEqual([key for key, _ in self.sent], ['vine_inspect_knower', 'vine_sell', 'vine_upgrade'])
+        self.assertEqual(self.verified, [13])
+        self.assertTrue(any('没有点上' in note for note in self.notes))
+        self.assertFalse(self.journal.has_pending())
+
+    def test_replacement_changed_under_pointer_is_not_bought(self):
+        """鼠标移到替换商品上以后标价变了：撤回记录，不点，也不重复卖卡。"""
+        self.full_shop()
+        act = self.before
+
+        def before():
+            act()
+            if self.strategy.sold:
+                self.cost = '11'
+
+        self.before = before
+        self.shop()
+        self.assertEqual([key for key, _ in self.sent], ['vine_inspect_knower', 'vine_sell'])
+        self.assertEqual(self.verified, [13])
+        self.assertTrue(any('在点击前变了' in note for note in self.notes))
+        self.assertFalse(self.journal.has_pending())
+
+    def test_replacement_timeout_ends_shop_without_stopping_game_or_repeating_sale(self):
+        self.full_shop(replacement_price='11')
+        self.clock()
+        sold_at = None
+        orig_verified = self.verified.append
+
+        def on_verified():
+            nonlocal sold_at
+            if sold_at is None:
+                sold_at = self.now
+            orig_verified(self.balance)
+
+        shop.handle_shop(self.task, self.native, self.lease, self.journal,
+                         lambda: (self.frame, self.hit), lambda: None, strategy=self.strategy,
+                         on_verified=on_verified)
+        self.assertIsNotNone(sold_at)
+        self.assertGreaterEqual(self.now - sold_at, 3.0)
+        self.assertEqual([key for key, _ in self.sent], ['vine_inspect_knower', 'vine_sell'])
+        self.assertEqual(self.verified, [13])
+        self.assertEqual(self.strategy.stock, (4, 5))
+        self.assertTrue(any('结束本店购物' in note for note in self.notes))
+        self.assertFalse(self.journal.has_pending())
+
+    def test_open_guard_single_bad_frame_rechecks_and_completes_sale_once(self):
+        self.full_shop()
+        flaked = False
+
+        def before():
+            nonlocal flaked
+            if not flaked and self.native.point == (340, 277):
+                flaked = True
+                self.balance = 9
+
+        def wait(seconds):
+            if flaked and self.balance == 9:
+                self.balance = 10
+
+        self.before = before
+        self.task.sleep = wait
+        self.shop()
+        self.assertTrue(flaked)
+        self.assertEqual([key for key, _ in self.sent], ['vine_inspect_knower', 'vine_sell', 'vine_upgrade'])
+        self.assertEqual(self.verified, [13, 3])
+        self.assertFalse(self.journal.has_pending())
+
+    def test_open_guard_reidentifies_moved_row_instead_of_reusing_old_target(self):
+        self.full_shop()
+        moved = False
+        orig_ocr = self.task.ocr
+
+        def ocr(**kw):
+            if kw.get('x') == 246/1920:
+                y = 237 if moved else 229
+                return [NS(name='知情者5/5', center=lambda y=y: (320, y))]
+            return orig_ocr(**kw)
+
+        def before():
+            nonlocal moved
+            if not moved and self.native.point == (340, 277):
+                moved = True
+                self.row = 285
+                self.sell_point = (511, 285)
+
+        self.task.ocr = ocr
+        self.before = before
+        self.shop()
+        self.assertTrue(moved)
+        self.assertEqual(self.sent[0], ('vine_inspect_knower', (340, 285)))
+        self.assertEqual([key for key, _ in self.sent], ['vine_inspect_knower', 'vine_sell', 'vine_upgrade'])
+        self.assertEqual(self.verified, [13, 3])
+        self.assertFalse(self.journal.has_pending())
+
+    def test_open_guard_persistent_mismatch_skips_sale_at_deadline_without_clicking(self):
+        for mode in ('balance_changed', 'hover_always_bad'):
+            with self.subTest(mode=mode):
+                self.sent.clear()
+                self.verified.clear()
+                self.strategy = vine_plan.Strategy()
+                self.strategy.policy = self.policy
+                self.strategy.role = 1
+                self.strategy.round = '13/14'
+                self.strategy.round_shape = (8, 4, 3)
+                self.full_shop()
+                self.task.config[shop.REFRESH_OPTION] = True
+                self.clock()
+                started = None
+                hovers = 0
+
+                def before(mode=mode):
+                    nonlocal started, hovers
+                    if self.native.point == (340, 277):
+                        hovers += 1
+                        if started is None:
+                            started = self.now
+                        self.balance = 9
+
+                def wait(seconds, mode=mode):
+                    self.next_picture(seconds)
+                    if mode == 'hover_always_bad' and self.balance == 9:
+                        self.balance = 10
+
+                self.before = before
+                self.task.sleep = wait
+                self.shop()
+                self.assertIsNotNone(started)
+                if mode == 'balance_changed':
+                    self.assertGreaterEqual(self.now - started, 3.0)
+                    self.assertEqual(hovers, 1)
+                else:
+                    self.assertGreaterEqual(hovers, 2)
+                self.assertEqual(self.sent, [])
+                self.assertFalse(self.verified)
+                self.assertFalse(self.strategy.sold)
+                self.assertFalse(self.journal.has_pending())
+
+    def test_initial_open_source_recovers_after_one_bad_frame_and_times_out_on_flapping(self):
+        # 1) 进入 execute_sale 时首帧漏读知情者，随后恢复 → 顺利完成一次卖卡和替换
+        self.full_shop()
+        orig_ocr = self.task.ocr
+        reads = 0
+
+        def ocr_one_miss(**kw):
+            nonlocal reads
+            if kw.get('x') == 246/1920:
+                reads += 1
+                if reads == 1:
+                    return []
+            return orig_ocr(**kw)
+
+        self.task.ocr = ocr_one_miss
+        self.shop()
+        self.assertEqual([key for key, _ in self.sent], ['vine_inspect_knower', 'vine_sell', 'vine_upgrade'])
+        self.assertEqual(self.verified, [13, 3])
+        self.assertFalse(self.journal.has_pending())
+
+        # 2) 来回刷新始终无法连续两帧一致 → 共用同一截止时间，到时限放弃本次卖卡且零点击
+        self.sent.clear()
+        self.verified.clear()
+        self.strategy = vine_plan.Strategy()
+        self.strategy.policy = self.policy
+        self.strategy.role = 1
+        self.strategy.round = '13/14'
+        self.strategy.round_shape = (8, 4, 3)
+        self.full_shop()
+        self.clock()
+        flap_ocr = self.task.ocr
+        flap_reads = 0
+        started = None
+
+        def ocr_flap(**kw):
+            nonlocal flap_reads, started
+            if kw.get('x') == 246/1920:
+                if started is None:
+                    started = self.now
+                flap_reads += 1
+                if flap_reads % 2 == 1:
+                    return []
+            return flap_ocr(**kw)
+
+        self.task.ocr = ocr_flap
+        self.shop()
+        self.assertIsNotNone(started)
+        self.assertGreaterEqual(self.now - started, 3.0)
+        self.assertEqual(self.sent, [])
+        self.assertFalse(self.verified)
         self.assertFalse(self.journal.has_pending())
 
 

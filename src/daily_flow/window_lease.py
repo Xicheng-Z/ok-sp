@@ -1,4 +1,4 @@
-"""进程内的单一窗口租约，供任务输入、切换与待核记录归档共用。"""
+"""进程内的单一窗口租约，供任务输入、切换与操作回执归档共用。"""
 from contextlib import ExitStack
 from threading import Lock, get_ident
 

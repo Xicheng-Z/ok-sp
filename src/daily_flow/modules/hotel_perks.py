@@ -6,6 +6,7 @@ import re
 import cv2
 import numpy as np
 
+from src.daily_flow.reward_result import click_recorded
 from src.daily_flow.reconnect import monotonic
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.journal import PendingOperationError
@@ -18,7 +19,9 @@ ENTRY, CLOSE, ACTIVATE = (127, 210), (1845, 50), (1628, 985)
 CENTER, SELECTED = (960, 540), (690, 540)
 NAME, TAG = (1500, 142, 1830, 200), (1514, 199, 1625, 238)
 EFFECT, BUTTON = (1378, 288, 1860, 405), (1558, 959, 1700, 1011)
-BALANCE, PRICE = (1682, 23, 1760, 73), (1631, 911, 1708, 948)
+BALANCE, PRICE = (1682, 23, 1760, 73), (1641, 911, 1708, 948)
+_NUM_SPECKS = '·•・.,:：'
+_ZERO_BALANCE = frozenset(('0', 'O', 'o', '〇'))
 
 
 @dataclass(frozen=True)
@@ -68,17 +71,25 @@ def rings(frame, panel):
     return sorted(points, key=lambda p: dist(p, SELECTED if panel else CENTER))
 
 
-def _number(frame, task, area):
-    text = _text(frame, task, area)
+def _parse_number(raw):
+    text = raw.lstrip(_NUM_SPECKS)
     return int(text) if re.fullmatch('[0-9]{1,5}', text) else None
+
+
+def _number(frame, task, area):
+    return _parse_number(_text(frame, task, area))
 
 
 def _stamp(region):
     return cv2.countNonZero(cv2.inRange(region, (0, 0, 145), (110, 130, 255))) > 80
 
 
+def _has_balance_stamp(frame):
+    return _stamp(frame[30:70, 1640:1680, :3])
+
+
 def balance(frame, task):
-    if _stamp(frame[30:70, 1640:1680, :3]):
+    if _has_balance_stamp(frame):
         return _number(frame, task, BALANCE)
 
 
@@ -100,8 +111,9 @@ def offer(frame, task):
     # 买不起时也写着「可激活」，但价格是红字，按钮是黑底。
     if (frame[911:948, 1641:1708, :3].min(axis=2) > 150).sum() < 20:
         return None
-    for x in (1460, 1680):
-        wing = frame[970:1003, x:x+100, :3]
+    # 右端的金色装饰偏暗，只检查按钮主体。
+    for left, right in ((1460, 1560), (1680, 1740)):
+        wing = frame[970:1003, left:right, :3]
         if (cv2.inRange(wing, (118, 175, 205), (255, 255, 255)) > 0).mean() < .8:
             return None
     stamps, price = balance(frame, task), _number(frame, task, PRICE)
@@ -112,8 +124,12 @@ def offer(frame, task):
 
 
 def activated(frame, task, item):
-    return (page(frame, task) and _text(frame, task, NAME) == item.name
-            and _text(frame, task, TAG) == '已激活' and balance(frame, task) == item.stamps-item.price)
+    if not (page(frame, task) and _text(frame, task, NAME) == item.name
+            and _text(frame, task, TAG) == '已激活' and _has_balance_stamp(frame)):
+        return False
+    left, raw = item.stamps - item.price, _text(frame, task, BALANCE)
+    shown = _parse_number(raw)
+    return shown == left if shown is not None else left == 0 and raw.strip(_NUM_SPECKS + ' ') in _ZERO_BALANCE
 
 
 def _near(points, target):
@@ -141,7 +157,7 @@ def allocate(task, native, journal, frame, read, guard, level=None):
                 break
             task.sleep(.18)
 
-    def click(label, point, still):
+    def click(label, point, still, *, pending=None):
         def check():
             guard()
             # 黄圈一闪一闪，光标落上去叉号也会变色，有的画面正好认不出来，多看几张。
@@ -150,12 +166,13 @@ def allocate(task, native, journal, frame, read, guard, level=None):
             if point != CLOSE and task.config.get(CFG_PERKS, True) is not True:
                 raise _Skip('设置已关闭')
             guard()
-        native.click_client('hotel_' + label, point, check)
+        click_recorded(native, 'hotel_' + label, point, check, pending)
         task.sleep(.4)
 
     def entry(f):
-        return (hotel_free.is_lobby(f, task) and dot(f)
-                and _text(f, task, (74, 189, 182, 225)) == '会员特权')
+        return bool(hotel_free.is_lobby(f, task) and dot(f)
+                    and '会员特权' in (label := _text(f, task, (74, 189, 182, 225)))
+                    and len(label) <= 6)
 
     def choose(f, panel):
         # 先看离中心最近的。每点一次，整棵树平移，刚选的节点移到面板左边的中心。
@@ -213,8 +230,8 @@ def allocate(task, native, journal, frame, read, guard, level=None):
             try:
                 token = record.begin(plan)
             except (OSError, PendingOperationError):
-                raise _Skip('没能写入待核验记录，未点击激活')
-            click('激活会员特权', ACTIVATE, lambda new: offer(new, task) == item)
+                raise _Skip('无法登记本次操作，未点击激活')
+            click('激活会员特权', ACTIVATE, lambda new: offer(new, task) == item, pending=(record, token))
             f = wait(lambda new: activated(new, task, item))
             try:
                 if f is None:
@@ -222,7 +239,7 @@ def allocate(task, native, journal, frame, read, guard, level=None):
                     raise _Skip('激活结果不明，已保留记录')
                 record.confirm(token, plan.expected_effect)
             except (OSError, PendingOperationError):
-                raise _Skip('没能更新待核验记录，请手动核对')
+                raise _Skip('没看清结果，本轮跳过')
             task.log_info(f'会员特权：点了{item.name}（{item.effect}），还剩 {left} 个印章')
             if not left:
                 return
@@ -256,7 +273,7 @@ def allocate(task, native, journal, frame, read, guard, level=None):
             raise _Skip('没认准入口，已跳过')
         record = journal.for_module(KIND)
         if record.has_pending():
-            raise _Skip('有待核验记录，已跳过')
+            raise _Skip('存在未确认操作，已跳过')
         opened = True
         click('打开会员特权', ENTRY, entry)
         spend(record)

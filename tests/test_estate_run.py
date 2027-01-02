@@ -345,7 +345,7 @@ class EstateRunTests(unittest.TestCase):
             self.assertEqual(self.keys.count(INCOME),1)
 
     def test_status_only_confirms_real_400_regrowth_after_clear_and_slow_ocr(self):
-        """#400 实录复现：0/8,462 (300) -> 0/0 (299) -> 2/0 (298) 应在复核帧确认已到账，不误判待核验。"""
+        """#400 实录复现：0/8,462 (300) -> 0/0 (299) -> 2/0 (298) 应在复核帧确认已到账，不误判未确认。"""
         before = View(ESTATE, (192558, 8462), (144, 24), (720, 399950), True, None, (50000, 30000), 6, False, False)
         f1_half = replace(before, amount=(0, 8462), balance=(193282, 399950), available=False, cooldown=300)
         f2_zero = replace(before, amount=(0, 0), balance=(193282, 408412), available=False, cooldown=299)

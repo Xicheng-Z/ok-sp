@@ -4,6 +4,7 @@
 最后一个敌人倒下后图标还会留约 2 秒，所以另看数字。cleared 不认具体是几，只比较斜杠两边的字形；single 只认「0/1」。
 倒计时消失后由 full 读文字。"""
 import re
+from functools import lru_cache
 from pathlib import Path
 from unicodedata import normalize
 
@@ -33,12 +34,26 @@ def _image(name, flag):
     return _cache[name]
 
 
+def _dark(image):
+    return np.minimum(np.minimum(image[..., 0], image[..., 1]), image[..., 2])
+
+
+_KERNEL = np.ones((9, 9), np.uint8)
+
+
+@lru_cache(maxsize=8)
+def _disc(size, channels, radius):
+    import cv2
+    edge = np.arange(size)-(size-1)/2
+    disc = (np.hypot(edge, edge[:, None]) <= radius).astype(np.uint8)
+    return disc if channels == 1 else cv2.merge([disc]*3)
+
+
 def _inside(area, icon):
     """圆内最像的地方有多像，左上角在哪。"""
     import cv2
-    edge = np.arange(len(icon))-(len(icon)-1)/2
-    disc = (np.hypot(edge, edge[:, None]) <= DISC).astype(np.uint8)
-    score = cv2.matchTemplate(area, icon, cv2.TM_CCOEFF_NORMED, mask=disc if icon.ndim == 2 else cv2.merge([disc]*3))
+    mask = _disc(len(icon), 1 if icon.ndim == 2 else 3, DISC)
+    score = cv2.matchTemplate(area, icon, cv2.TM_CCOEFF_NORMED, mask=mask)
     score[~(score <= 1.001)] = -1       # 整块一个颜色的地方算不出来，得数没有意义
     _, best, _, at = cv2.minMaxLoc(score)
     return best, at
@@ -55,7 +70,7 @@ def _locate(frame):
     score, at = _inside(area, icon)
     if score < SCORE:
         # 火光和红色滤镜把背景染得和红底图标差不多，彩色比对会掉到 0.47；只看三个颜色里最暗的一个仍有 0.70 以上。
-        score, at = _inside(area.min(2), icon.min(2))
+        score, at = _inside(_dark(area), _dark(icon))
         blue, green, red = area[at[1]:at[1]+icon.shape[0], at[0]:at[0]+icon.shape[1]].mean((0, 1))
         if red-max(blue, green) < RED:
             return None
@@ -71,15 +86,17 @@ def _spread(glyph):
     return (glyph.astype(np.float32)-low)/max(20, high-low)
 
 
-def _count(frame):
+def _count(frame, at=None):
     """目标行的数字：最暗颜色的图、它的笔画、斜杠左上角 x 和 y、左边数字的宽度；斜杠看不清时为 None。"""
     import cv2
-    at, slash = _locate(frame), _image('sp_auto_fight_slash_1920x1080_234_260.png', cv2.IMREAD_GRAYSCALE)
+    if at is None:
+        at = _locate(frame)
+    slash = _image('sp_auto_fight_slash_1920x1080_234_260.png', cv2.IMREAD_GRAYSCALE)
     if at is None or slash is None:
         return None
     # 白字取三个颜色里最暗的一个，火光和红色滤镜就不会显得和字一样亮。
-    line = frame[at[1]-5:at[1]+35, at[0]:at[0]+270, :3].min(2)
-    strokes, slash = (cv2.morphologyEx(a, cv2.MORPH_TOPHAT, np.ones((9, 9), np.uint8)) for a in (line, slash))
+    line = _dark(frame[at[1]-5:at[1]+35, at[0]:at[0]+270, :3])
+    strokes, slash = (cv2.morphologyEx(a, cv2.MORPH_TOPHAT, _KERNEL) for a in (line, slash))
     _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(strokes[3:36, 188:226], slash, cv2.TM_CCOEFF_NORMED))
     if score < SLASH:
         return None
@@ -104,9 +121,20 @@ def _same(area, glyph):
     return float(np.abs(gap[1:-1, 1:-1]).max()) <= STROKE
 
 
+def swords_and_clear(frame: np.ndarray) -> tuple[bool, bool]:
+    """同一帧只定位一次交叉剑，返回是否看见、击败数字是否到齐。"""
+    at = _locate(frame)
+    if at is None:
+        return False, False
+    return True, _cleared(_count(frame, at))
+
+
 def cleared(frame):
+    return swords_and_clear(frame)[1]
+
+
+def _cleared(count):
     """「2/2」「12/12」这类两边相同的数字。看不清时为 False，由图标消失来停手。"""
-    count = _count(frame)
     if count is None or _longer(*count[1:]):
         return False
     line, _, x, y, wide = count
@@ -131,7 +159,7 @@ def progress(frame, task):
         return None
     x, y, r, b = LINE
     line = frame[y:b, x:r, :3]
-    strokes = cv2.morphologyEx(line.min(2), cv2.MORPH_TOPHAT, np.ones((9, 9), np.uint8))
+    strokes = cv2.morphologyEx(_dark(line), cv2.MORPH_TOPHAT, _KERNEL)
     if np.count_nonzero(strokes > 45) < INK:
         return None  # 演出时整行都没有，不必读
     words = task.ocr(frame=cv2.resize(line, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC),
@@ -187,5 +215,5 @@ def simple_mode(frame):
     mark = _image('sp_auto_fight_simple_1920x1080_1814_497.png', cv2.IMREAD_GRAYSCALE)
     if mark is None:
         return False
-    strokes = cv2.morphologyEx(frame[483:541, 1730:1920, :3].min(2), cv2.MORPH_TOPHAT, np.ones((9, 9), np.uint8))
+    strokes = cv2.morphologyEx(_dark(frame[483:541, 1730:1920, :3]), cv2.MORPH_TOPHAT, _KERNEL)
     return float(cv2.matchTemplate(strokes, mark, cv2.TM_CCOEFF_NORMED).max()) >= SIMPLE

@@ -41,10 +41,11 @@ def under(name, *roots):
 
 
 # 按职责而非包名分组：record_ui 是识别器，importer 是运行时适配器，不是 Qt 页面。
-PAGES += ('src.overview', 'src.daily_resume_dialog', 'src.daily_preset_dialog',
+PAGES += ('src.overview', 'src.daily_resume_dialog', 'src.daily_preset_dialog', 'src.gacha.mobile_dialog',
           'src.gacha.board', 'src.gacha.paint', 'src.gacha.poster', 'src.log_overlay', 'src.task_settings',
           'src.harvest_overlay', 'src.harvest_map_view', 'src.phone_page')
-DATA += ('src.gacha.names', 'src.gacha.sheets', 'src.gacha.records', 'src.gacha.stats')
+DATA += ('src.gacha.names', 'src.gacha.sheets', 'src.gacha.records', 'src.gacha.stats',
+         'src.gacha.mobile', FLOW + '.plain')
 GACHA_READER = 'src.gacha.record_ui'
 GACHA_RUNTIME = 'src.gacha.importer'
 FLOW_AND_READERS += (GACHA_READER,)
@@ -191,11 +192,12 @@ class ArchitectureTests(unittest.TestCase):
 
     def test_page_dialog_and_gacha_boundaries(self):
         for source in ('src.overview', 'src.daily_resume_dialog', 'src.daily_preset_dialog',
-                       'src.gacha.page', 'src.gacha.board', 'src.gacha.paint', 'src.gacha.poster'):
+                       'src.gacha.page', 'src.gacha.board', 'src.gacha.paint', 'src.gacha.poster',
+                       'src.gacha.mobile_dialog'):
             with self.subTest(source=source):
                 self.assertTrue(check_edge(source, FLOW + '.key_runtime.send'))
                 self.assertTrue(check_edge(FLOW + '.probe', source + '.Widget'))
-        for source in ('src.gacha.records', 'src.gacha.sheets', 'src.gacha.names', 'src.gacha.stats'):
+        for source in ('src.gacha.records', 'src.gacha.sheets', 'src.gacha.names', 'src.gacha.stats', 'src.gacha.mobile'):
             self.assertTrue(check_edge(source, 'src.gacha.board.Hero'), source)
             self.assertTrue(check_edge(source, GACHA_RUNTIME + '.run'), source)
         self.assertIsNone(check_edge(GACHA_RUNTIME, GACHA_READER + '.read'))

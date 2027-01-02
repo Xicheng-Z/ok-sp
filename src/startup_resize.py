@@ -10,7 +10,7 @@ from src import log_overlay
 from src.daily_flow.frame_gate import FrameGate, _same_capture
 from src.log_overlay import BAD, GOOD, INFO, WARN
 from src.resolution import BASE, MIN_SIZE, RESIZE_TO, size_problem, supported_size, unsupported_reason
-from src.title_readonly import title_screen
+from src.title_readonly import global_title_target, title_screen
 
 CONFIRM_FRAMES = 2      # 调窗后须连续取得的新帧数
 CONFIRM_SECONDS = 10.0  # 等待客户区与截图一致的时限，另加窗口稳定时间
@@ -122,6 +122,10 @@ def resize_page(frame, task):
             return 'loading'
         if text in ('点击进入', '点击进入游戏', 'CLICKTOSTART', '登录'):
             prompt = True
+    # 国际服的 CLICK TO START 会隐去。完整侧栏、标题和唯一区服条同样能确认加载已结束。
+    # 这里只放行调窗，进游仍由 launcher 在新画面上独立核验。
+    if not prompt and state == 'other' and global_title_target(boxes)[0] == 'wake':
+        return 'title'
     return 'title' if prompt else state
 
 

@@ -15,6 +15,7 @@ from unittest.mock import Mock, patch
 import main
 from src import daily_timer as timer, daily_timer_start as start
 from src.daily_flow.window_lease import default_lease_manager
+from tests.module_stubs import stub_modules
 
 SID = 'S-1-5-21-123'
 EXE = Path('D:/games & tools/ok-sp.exe')
@@ -189,6 +190,13 @@ class StartTests(unittest.TestCase):
         self.idle = self.enterContext(patch('src.daily_flow.player_input.player_idle', return_value=30))
         self.game = self.enterContext(patch.object(start, 'game_reason', return_value=''))
 
+    def test_child_capture_blocks_timer_even_after_preflight(self):
+        self.runtime.device_manager = NS(child_session_config=True, _active_capture=lambda: 'ChildSession')
+        self.assertEqual(start.reason(self.runtime), start.BUSY)
+        start.request_start(self.runtime)
+        self.controller.start.assert_not_called()
+        self.runtime.get_onetime_task.assert_not_called()
+
     def test_running_queued_exclusive_paused_and_held_are_skipped(self):
         for obj, field, value in ((self.controller, 'starting', True), (self.executor, 'onetime_task_queue', [1]),
                                   (self.executor, 'exclusive_owner', '其他任务'), (self.task, 'enabled', True)):
@@ -322,6 +330,7 @@ class StartTests(unittest.TestCase):
         with patch.dict(sys.modules, modules), patch.dict(os.environ, OK_SP_GAME_EXE=''), patch.object(os, 'chdir'), \
                 patch.object(main, 'create_app') as build, patch.object(main, 'ensure_task_admin') as admin, \
                 patch.object(start, 'prepare', return_value=self.state.due), patch.object(sys, 'platform', 'win32'):
+            build.return_value.device_manager = None
             for problem in ('', start.BUSY):
                 with patch.object(sys, 'argv', ['main.py', *timer.ARGS.split()]), \
                         patch.object(start, 'reason', return_value=problem):
@@ -394,8 +403,8 @@ class StartupNoticeTests(unittest.TestCase):
         os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
         app = QApplication.instance() or QApplication([])
         windows = NS(install_auto_connect=Mock(), install_game_start=Mock())
-        with patch.dict(sys.modules, {'src.windows': windows}), patch('src.update_notice.install') as update, \
-                patch('src.preview.PendingWatch'), patch('src.log_overlay.install'), patch('src.axis_overlay.install'), \
+        with stub_modules({'src.windows': windows}), patch('src.update_notice.install') as update, \
+                patch('src.log_overlay.install'), patch('src.axis_overlay.install'), \
                 patch('ok.core.events.communicate'):
             for timed in (True, False):
                 window = QWidget()

@@ -7,6 +7,12 @@ class Feature:
     name: str
     region: tuple[float, float, float, float]  # x0,y0,x1,y1
 
+    @classmethod
+    def auto(cls, name: str, left: float, top: float, right: float, bottom: float) -> 'Feature':
+        """给短名加 sp_auto_ 前缀，将 1920×1080 的搜索区域换成 OK 的相对坐标。"""
+        return cls('sp_auto_' + name, (left / 1920, top / 1080, right / 1920, bottom / 1080))
+
+
 def valid_point(point):
     return (isinstance(point, tuple) and len(point) == 2
             and all(type(v) is int for v in point)
@@ -17,12 +23,15 @@ def unique_hit(frame, features, spec, threshold=.92, *, gray=False, scale=1.0, b
     """Only existing OK FeatureSet; no OCR, image saves, or diagnostic output.
 
     below、trim_right：跳过被遮住的上面几行或右边几列，返回的仍是整个图标的中心。"""
-    if not features or not features.check_size(frame) or not features.feature_exists(spec.name):
+    if not features or not features.check_size(frame):
+        return None
+    feature = features.get_feature_by_name(frame, spec.name)
+    if feature is None:
         return None
     x, y, r, b = spec.region
     h, w = frame.shape[:2]
     import cv2
-    template = features.feature_dict[spec.name].mat
+    template = feature.mat
     options = {'use_gray_scale': True} if gray else {}
     if scale != 1.0:
         template = cv2.resize(template, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)

@@ -13,7 +13,6 @@ from src.daily_flow.actions import ActionGateway, acquire_window_lease
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow import reconnect, reward_budget
 from src.daily_flow.journal import ActionJournal, NoPendingJournal
-from src.daily_flow.journal_parse import record_kind
 from src.daily_flow.orchestrator import DailyOrchestrator
 from src.daily_flow.report import DailyReport
 from src.daily_flow.window_retry import INTERRUPTIONS
@@ -243,7 +242,7 @@ class _FakeGameCase(TestCase):
 
     def _read(self, task, frame, region):
         state = frame.state
-        if state == 'world' and tuple(region) == runner.WORLD_ENERGY_REGION:
+        if state == 'claim_return_detail' and tuple(region) == runner.DETAIL_ENERGY_REGION:
             if self.game.energy is None:
                 return []
             return [SimpleNamespace(text=f'{self.game.energy}/{self.game.cap}', x=.90, y=.055)]
@@ -317,10 +316,10 @@ class _FakeGameCase(TestCase):
 
 @skipIf(tr is None, '需要 NumPy')
 class WeeklyBuildModulesTests(TestCase):
-    def test_weekly_options_default_and_assemble_is_off(self):
+    def test_weekly_options_omit_unsupported_assembly(self):
         task, _ = load_task()
-        self.assertIs(task.default_config[runner.ASSEMBLE_KEY], False)
-        self.assertIn('尚未适配', task.config_description[runner.ASSEMBLE_KEY])
+        self.assertNotIn(runner.ASSEMBLE_KEY, task.default_config)
+        self.assertNotIn(runner.ASSEMBLE_KEY, task.config_description)
 
     def test_enabled_weekly_or_training_without_new_mode_is_explicitly_blocked(self):
         task, _ = load_task()
@@ -608,7 +607,7 @@ class WeeklyRunnerFlowTests(_FakeGameCase):
         return result
 
     def test_weekly_boss_text_unlocks_attack_until_settlement(self):
-        self.task.config.pop(runner.combat.ATTACK)
+        self.assertNotIn(runner.combat.ATTACK, self.task.config)
         result = self._fight([(44, '未知'), (44.1, '首领'), (44.14, '首领'), (44.18, '结算')])
         self.assertIn('已识别结算', result)
         self.assertEqual(self.events, [(44.14, 'down', 'left'), (44.18, 'up', 'left')])
@@ -690,16 +689,86 @@ class WeeklyRunnerFlowTests(_FakeGameCase):
         self.game.title = wr.DUNGEONS[0]
         result = self._run(重案回顾副本=wr.DUNGEONS[1])
         self.assertIs(result.status, ModuleStatus.FAILED)
-        self.assertIs(result.returned_home, False)
         self.assertIn('不符', result.note)
         self.assertEqual(self._clicks(), ['weekly_category', 'weekly_card'])
-        self.assertEqual(self.game.state, 'detail')
+        # 还没开战：退回大世界，只放弃周本，不停后面的项目。
+        self.assertIs(result.returned_home, True)
+        self.assertIs(self.module.halt_on_failure, False)
+        self.assertEqual(self.game.state, 'world')
+
+    def test_entry_that_stays_unreadable_gives_up_only_the_weekly(self):
+        words = self._read
+        with patch.object(runner, '_read', side_effect=lambda task, frame, region: (
+                [] if tuple(region) == runner.DETAIL_ENTER else words(task, frame, region))):
+            result = self._run()
+        self.assertIs(result.status, ModuleStatus.FAILED)
+        self.assertIn('进入历练前复核失败', result.note)
+        self.assertEqual(self._clicks(), ['weekly_category', 'weekly_card'])
+        self.assertIs(result.returned_home, True)
+        self.assertIs(self.module.halt_on_failure, False)
+
+    def test_one_frame_that_looks_like_the_world_is_not_home(self):
+        self.game.title = wr.DUNGEONS[0]
+        self.native.send_reward_esc = lambda guard: guard()     # 一直停在详情页
+        original, seen = self.task.executor.next_frame, [0]
+
+        def frame():
+            current = original()
+            if current.state == 'detail':
+                seen[0] += 1
+                if seen[0] % 7 == 0:
+                    current.state = 'world'
+            return current
+
+        self.task.executor.next_frame = frame
+        result = self._run(重案回顾副本=wr.DUNGEONS[1])
+        self.assertIs(result.returned_home, False)
+        self.assertIs(self.module.halt_on_failure, True)
+
+    def test_stage_changed_during_the_last_look_is_not_entered(self):
+        words, enters = self._read, [0]
+
+        def read(task, frame, region):
+            if tuple(region) == runner.DETAIL_ENTER:
+                enters[0] += 1
+                if enters[0] == 1:
+                    self.game.stage = '一阶'        # 玩家这时改选了别的阶段
+                    return []
+            return words(task, frame, region)
+
+        with patch.object(runner, '_read', side_effect=read):
+            result = self._run(重案回顾阶段='三阶')
+        self.assertIs(result.status, ModuleStatus.FAILED)
+        self.assertNotIn('weekly_enter', self._clicks())
+
+    def test_last_look_that_takes_too_long_is_not_used(self):
+        now, values = [0.], iter([False, True, True, True])
+        task = SimpleNamespace(sleep=lambda seconds: now.__setitem__(0, now[0]+seconds))
+
+        def sample(cost):
+            now[0] += cost
+            return next(values)
+
+        with patch.object(runner, 'monotonic', lambda: now[0]):
+            self.assertFalse(runner._still(task, lambda: sample(2.), True))
+            values = iter([False, True, True])
+            self.assertTrue(runner._still(task, lambda: sample(.1), True))
+            values = iter([True]*9)
+            self.assertFalse(runner._still(task, lambda: sample(4.), True))      # 第一眼就对上，但画面已经旧了
+
+    def test_entry_failure_that_cannot_get_home_still_stops_the_round(self):
+        self.game.title = wr.DUNGEONS[0]
+        self.native.send_reward_esc = lambda guard: guard()     # 按了没有反应
+        result = self._run(重案回顾副本=wr.DUNGEONS[1])
+        self.assertIs(result.returned_home, False)
+        self.assertIs(self.module.halt_on_failure, True)
 
     def test_missing_todo_after_f2_times_out_without_further_input(self):
         self.game.f2_works = False
         result = self._run()
         self.assertIs(result.status, ModuleStatus.FAILED)
-        self.assertIs(result.returned_home, False)
+        self.assertIs(result.returned_home, True)       # 一直在大世界，不用按 Esc
+        self.assertIs(self.module.halt_on_failure, False)
         self.assertIn('F2', result.note)
         self.assertEqual(self.native.calls, [('key', 'f2'),
                                               ('click', 'weekly_training_tab',
@@ -859,14 +928,14 @@ class WeeklyClaimTests(_FakeGameCase):
         self.assertEqual([c for c in self.native.calls if c == ('esc',)], [('esc',)])
         self.assertFalse(self.gateway.journal.has_pending())
 
-    def test_claim_return_detail_esc_that_does_not_return_world_keeps_pending(self):
+    def test_esc_failure_after_two_balance_readings_preserves_verified_reward(self):
         result = self._run_claim(claim_return_esc_works=False)
-        self.assertIs(result.status, ModuleStatus.UNCERTAIN)
-        self.assertIs(result.returned_home, False)
-        self.assertEqual(self.game.result_clicks, 1)
+        self.assertIs(result.status, ModuleStatus.NOT_RETURNED)
+        self.assertFalse(result.returned_home)
+        self.assertEqual((self.game.result_clicks, self.game.claim_clicks, result.verified_actions), (1, 1, 1))
         self.assertEqual([c for c in self.native.calls if c == ('esc',)], [('esc',)]*runner.CLAIM_ESC_TRIES)
-        self.assertTrue(self.gateway.journal.has_pending())
-        self.assertIn('未确认回到大世界', result.note)
+        self.assertFalse(self.gateway.journal.has_pending())
+        self.assertIn('没能退回大世界', result.note)
 
     def test_loading_after_the_claim_is_waited_out_before_esc(self):
         """领完要先读盘才到选难度的页面。读多久都等，读完再按一次 Esc，核对精力，这一笔算领到。"""
@@ -952,6 +1021,65 @@ class WeeklyClaimTests(_FakeGameCase):
         self.assertEqual(self.game.state, 'panel')
         self.assertEqual(self.game.claim_clicks, 0)
         self.assertFalse(self.gateway.journal.has_pending())
+
+    def test_any_single_unread_frame_changes_nothing(self):
+        """从进本到领完奖，逐张抹掉一张画面：点的东西和结果都不变。领完直接回大世界时也一样。"""
+        def run(skip, **fields):
+            self.setUp()
+            taken, original = [0], self.task.executor.next_frame
+
+            def frame():
+                current = original()
+                if self.game.result_clicks and current.state == 'detail':
+                    current.state = 'claim_return_detail'
+                if taken[0] == skip:
+                    current = SimpleNamespace(shape=current.shape, state='blank', percent=None, mean=lambda: 100.)
+                taken[0] += 1
+                return current
+
+            self.task.executor.next_frame = frame
+            result = self._run_claim(**fields)
+            return result, [call for call in self.native.calls if call[0] != 'activity'], taken[0]
+
+        with patch('src.daily_flow.mode_prompt.dialog_buttons', return_value=False):
+            for fields in ({}, {'result_returns_detail': False}):
+                whole, calls, frames = run(-1, **fields)
+                self.assertIs(whole.status, ModuleStatus.COMPLETED, whole.note)
+                for skip in range(frames):
+                    with self.subTest(skip=skip, **fields):
+                        result, now, _ = run(skip, **fields)
+                        self.assertIs(result.status, ModuleStatus.COMPLETED, result.note)
+                        self.assertEqual(now, calls)
+
+    def test_panel_energy_that_appears_late_is_waited_for(self):
+        reads, words = [0], self._read
+
+        def read(task, frame, region):
+            if frame.state == 'panel' and tuple(region) == runner.PANEL_ENERGY_REGION:
+                reads[0] += 1
+                if reads[0] <= 4:
+                    return []
+            return words(task, frame, region)
+
+        with patch.object(runner, '_read', side_effect=read):
+            result = self._run_claim()
+        self.assertIs(result.status, ModuleStatus.COMPLETED, result.note)
+        self.assertEqual(self.game.claim_clicks, 1)
+
+    def test_panel_that_keeps_changing_is_never_confirmed(self):
+        reads, words = [0], self._read
+
+        def read(task, frame, region):
+            if frame.state == 'panel' and tuple(region) == runner.PANEL_ENERGY_REGION:
+                reads[0] += 1
+                return [SimpleNamespace(text=f'{100+reads[0] % 2}/240', x=.93, y=.055)]
+            return words(task, frame, region)
+
+        with patch.object(runner, '_read', side_effect=read):
+            result = self._run_claim()
+        self.assertIs(result.status, ModuleStatus.UNCONFIRMED)
+        self.assertIn('复核面板不一致', result.note)
+        self.assertEqual(self.game.claim_clicks, 0)
 
     def test_unreadable_energy_stops_without_confirm(self):
         result = self._run_claim(energy=None)
@@ -1589,7 +1717,8 @@ class WeeklyClaimTests(_FakeGameCase):
             result = self._run_claim()
         self.assertIs(result.status, ModuleStatus.UNCERTAIN)
         self.assertEqual((result.actions, result.verified_actions), (1, 0))
-        self.assertIn('待核记录', result.note)
+        self.assertIn('周本领奖没看清结果，本轮跳过', result.note)
+        self.assertIn('确认后出错', result.note)
         self.assertTrue(self.gateway.journal.has_pending())
         self.assertEqual((self.game.claim_clicks, self.game.result_clicks), (1, 0))
 
@@ -1601,7 +1730,7 @@ class WeeklyClaimTests(_FakeGameCase):
         self.assertEqual(self.game.state, 'panel')
         self.assertIn('仍未消失', result.note)
         self.assertTrue(self.gateway.journal.has_pending())
-        self.assertIn('仍未消失', self.gateway.journal._read()['uncertain'])
+        self.assertIn('仍未消失', self.gateway.journal.current.uncertain)
         self.assertEqual(len(self._confirm_clicks()), 1)
         self.assertEqual(self.native.calls[-1][:2], ('click', 'weekly_claim_confirm'))
 
@@ -1662,7 +1791,7 @@ class WeeklyClaimTests(_FakeGameCase):
 
 @skipIf(tr is None, '需要 NumPy')
 class WeeklySharedBudgetTests(_FakeGameCase):
-    """重案回顾领奖接入 #435 共享精力预算：额度、待核锁与核验扣费。"""
+    """重案回顾领奖接入 #435 共享精力预算：额度、本轮限制与核验扣费。"""
 
     def setUp(self):
         super().setUp()
@@ -1726,14 +1855,14 @@ class WeeklySharedBudgetTests(_FakeGameCase):
         self.assertEqual(self.shared.spent, 60)
         self.assertIsNotNone(self.shared.pending)
         self.assertTrue(self.journal.has_pending())
-        self.assertEqual(record_kind(self.journal._read()), 'weekly_review')
+        self.assertEqual(self.journal.current.kind, 'weekly_review')
         self.assertTrue(self.journal.for_module('weekly_review').has_pending())
 
         # 后续训练检查账本时看到周本待核，不能把剩余额度当可消费，也不能补药加场。
         self.task.shared_budget.check_records(self.journal)
         self.assertTrue(self.shared.journal_locked)
         self.assertEqual(self.shared.available(balance=240, authorized=60), 0)
-        self.assertIn('上笔消费待核验', self.shared.blocked(60, balance=240, authorized=60))
+        self.assertIn('上笔消费未确认', self.shared.blocked(60, balance=240, authorized=60))
 
     def test_exact_deduction_uses_confirm_and_regen_uses_charge_receipt(self):
         self.game.energy = 106
@@ -1750,7 +1879,7 @@ class WeeklySharedBudgetTests(_FakeGameCase):
         original_read = self._read
 
         def regen_read(task, frame, region):
-            if frame.state == 'world' and tuple(region) == runner.WORLD_ENERGY_REGION:
+            if frame.state == 'claim_return_detail' and tuple(region) == runner.DETAIL_ENERGY_REGION:
                 return [SimpleNamespace(text='41/240', x=.90, y=.055)] if self.game.claim_clicks >= 2 else original_read(task, frame, region)
             return original_read(task, frame, region)
         with patch.object(runner, '_read', side_effect=regen_read):
@@ -1773,18 +1902,18 @@ class WeeklySharedBudgetTests(_FakeGameCase):
 
     def test_same_deduction_with_changed_cap_stays_pending(self):
         self.game.energy = 106
-        result = self._run_with_world_energy_after_claim(46, cap=350)
+        result = self._run_with_detail_energy_after_claim(46, cap=350)
         self.assertIs(result.status, ModuleStatus.UNCERTAIN)
         self.assertEqual(self.game.claim_clicks, 1)
         self.assertTrue(self.journal.has_pending())
         self.assertEqual(self.shared.spent, 0)
 
-    def _run_with_world_energy_after_claim(self, observed, cap=240):
-        """领奖后从大世界右上角读到的精力；None 表示这一帧读不到。"""
+    def _run_with_detail_energy_after_claim(self, observed, cap=240):
+        """领奖后从难度详情页右上角读到的精力；None 表示这一帧读不到。"""
         original_read = self._read
 
         def fake_read(task, frame, region):
-            if (frame.state == 'world' and tuple(region) == runner.WORLD_ENERGY_REGION
+            if (frame.state == 'claim_return_detail' and tuple(region) == runner.DETAIL_ENERGY_REGION
                     and self.game.claim_clicks >= 1):
                 if observed is None:
                     return []
@@ -1816,19 +1945,126 @@ class WeeklySharedBudgetTests(_FakeGameCase):
         self.assertEqual(self.shared.spent, 0)
         self.assertIsNone(self.shared.balance)
 
-    def test_unreadable_world_energy_after_claim_keeps_pending_without_retry(self):
+    def test_claim_235_reads_175_before_esc_without_world_hud(self):
+        self.game.energy = 235
+        result = self._run_claim()
+        self.assertIs(result.status, ModuleStatus.COMPLETED, result.note)
+        self.assertEqual(self.shared.balance, 175)
+        self.assertEqual(self.game.claim_clicks, 1)
+        self.assertEqual(self.game.state, 'world')
+        self.assertIn('周本详情页读到精力 175', result.note)
+
+    def test_same_balance_on_wrong_dungeon_or_unstable_count_cannot_verify(self):
+        for wrong_dungeon in (True, False):
+            with self.subTest(wrong_dungeon=wrong_dungeon):
+                self.setUp()
+                original = runner.read_weekly_view
+                remaining = 0
+
+                def read_view(task, frame):
+                    nonlocal remaining
+                    view = original(task, frame)
+                    if frame.state != 'claim_return_detail':
+                        return view
+                    remaining = 1 - remaining
+                    other = next(name for name in wr.DUNGEONS if name != view.title)
+                    return wr.WeeklyView(other if wrong_dungeon else view.title,
+                                         1 if wrong_dungeon else remaining, view.limit)
+
+                with patch.object(runner, 'read_weekly_view', side_effect=read_view):
+                    result = self._run_claim()
+                self.assertIs(result.status, ModuleStatus.UNCERTAIN, result.note)
+                self.assertTrue(self.journal.has_pending())
+                self.assertEqual(self.game.claim_clicks, 1)
+                self.assertEqual(self.shared.spent, 0)
+                self.assertNotIn(('esc',), self.native.calls)
+
+    def test_return_to_world_reopens_only_the_same_detail_once(self):
+        original = self.task.executor.next_frame
+
+        def frame():
+            current = original()
+            if self.game.result_clicks and current.state == 'detail':
+                current.state = 'claim_return_detail'
+            return current
+
+        self.task.next_frame = self.task.executor.next_frame = frame
+        self.game.result_returns_detail = False
+        with patch('src.daily_flow.mode_prompt.dialog_buttons', return_value=False):
+            result = self._run_claim()
+        self.assertIs(result.status, ModuleStatus.COMPLETED, result.note)
+        self.assertTrue(result.returned_home)
+        self.assertFalse(self.journal.has_pending())
+        self.assertEqual((self.shared.spent, self.game.claim_clicks, self.game.result_clicks), (60, 1, 1))
+        self.assertEqual(self.native.calls.count(('key', 'f2')), 2)
+        clicks = [c[1] for c in self.native.calls if c[0] == 'click']
+        self.assertEqual(clicks[clicks.index('weekly_claim_result_confirm')+1:], ['weekly_category', 'weekly_card'])
+
+    def test_direct_world_popup_prevents_the_extra_f2_and_keeps_the_hold(self):
+        self.game.result_returns_detail = False
+        with patch('src.daily_flow.mode_prompt.dialog_buttons', return_value=True):
+            result = self._run_claim()
+        self.assertIs(result.status, ModuleStatus.UNCERTAIN, result.note)
+        self.assertTrue(self.journal.has_pending() and self.shared.pending)
+        self.assertEqual((self.game.claim_clicks, self.game.result_clicks, self.shared.spent), (1, 1, 0))
+        self.assertEqual(self.native.calls.count(('key', 'f2')), 1)
+        self.assertNotIn(('esc',), self.native.calls)
+
+    def test_direct_world_without_readable_detail_keeps_the_charge_unconfirmed(self):
+        self.game.result_returns_detail = False
+        with patch('src.daily_flow.mode_prompt.dialog_buttons', return_value=False):
+            result = self._run_claim()
+        self.assertIs(result.status, ModuleStatus.UNCERTAIN, result.note)
+        self.assertFalse(result.returned_home)
+        self.assertTrue(self.journal.has_pending())
+        self.assertEqual((self.shared.spent, self.game.claim_clicks), (0, 1))
+        self.assertNotIn(('esc',), self.native.calls)
+
+    def test_focus_lost_leaving_verified_detail_never_restarts_or_runs_follower(self):
+        from src.daily_flow.window_retry import INTERRUPTIONS, blocked
+        self.addCleanup(INTERRUPTIONS.clear)
+        follower = SimpleNamespace(module_id='mail', title='邮件', order=99, evidence_level=EvidenceLevel.PC_TEST,
+                                   run=Mock())
+        self.task.wait_window_ready = Mock(return_value=True)
+
+        def lost(guard):
+            self.assertEqual(self.shared.spent, 60)
+            self.assertFalse(self.gateway.journal.has_pending())
+            raise blocked('窗口失焦')
+
+        self.native.send_reward_esc = lost
+        with patch.object(runner.combat, 'run_combat', self._battle()):
+            report = DailyOrchestrator(self.task, [self.module, follower], self.gateway).run()
+        self.assertTrue(report.round_stopped)
+        self.assertFalse(report.pending)
+        self.assertEqual((self.shared.spent, self.shared.pending, self.game.claim_clicks), (60, None, 1))
+        self.assertEqual(report.verified_count, 1)
+        self.assertEqual(report.modules[0].status, ModuleStatus.NOT_RETURNED)
+        follower.run.assert_not_called()
+        self.task.wait_window_ready.assert_not_called()
+        self.task.recover_daily.assert_not_called()
+
+    def test_confirmed_charge_stays_final_when_escape_never_works(self):
+        self.game.claim_return_esc_works = False
+        result = self._run_claim()
+        self.assertIs(result.status, ModuleStatus.NOT_RETURNED)
+        self.assertFalse(result.returned_home or self.journal.has_pending())
+        self.assertEqual((self.shared.spent, self.shared.remaining, self.game.claim_clicks), (60, 60, 1))
+        self.assertEqual(result.verified_actions, 1)
+
+    def test_unreadable_detail_energy_after_claim_keeps_pending_without_retry(self):
         self.game.energy = 240
-        result = self._run_with_world_energy_after_claim(None)
+        result = self._run_with_detail_energy_after_claim(None)
         self.assertIs(result.status, ModuleStatus.UNCERTAIN, result.note)
         self.assertIn('未读到符合本次消耗', result.note)
         self.assertEqual(self.game.claim_clicks, 1)
         self.assertTrue(self.journal.has_pending())
-        self.assertEqual(record_kind(self.journal._read()), 'weekly_review')
+        self.assertEqual(self.journal.current.kind, 'weekly_review')
         self.assertIsNotNone(self.shared.pending)
         self.assertEqual(self.shared.spent, 0)
         self.assertIsNone(self.shared.balance)
 
-    def test_world_energy_delta_zero_one_two_are_accepted_and_out_of_range_kept_uncertain(self):
+    def test_detail_energy_delta_zero_one_two_are_accepted_and_out_of_range_kept_uncertain(self):
         for index, (delta, accepted) in enumerate(((0, True), (1, True), (2, True),
                                                     (-1, False), (3, False), (10, False))):
             with self.subTest(delta=delta):
@@ -1845,7 +2081,7 @@ class WeeklySharedBudgetTests(_FakeGameCase):
                 self._set_budget(120, 0)
                 self.ledger = wr.WeeklyLedger(f'{self.folder.name}/weekly-delta-{index}.json')
                 self.module = runner.WeeklyReviewModule(self.ledger)
-                result = self._run_with_world_energy_after_claim(46 + delta)
+                result = self._run_with_detail_energy_after_claim(46 + delta)
                 if accepted:
                     self.assertIs(result.status, ModuleStatus.COMPLETED, result.note)
                     self.assertEqual(self.shared.spent, 60)
@@ -2008,7 +2244,6 @@ class _RealFrameGlowCase(TestCase):
 
     def test_real_glow_line_cannot_override_missing_orb_candidate(self):
         """白发帧的_raw竖线检测仍有输出；没有通过几何门槛的候选时必须早退None。"""
-        import cv2
         frame = self._frame('14')
         self.assertIsNotNone(runner._glow_line(frame))
         self.assertIsNone(runner._glow_point(frame))

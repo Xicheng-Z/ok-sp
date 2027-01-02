@@ -531,7 +531,7 @@ class DefaultOffTests(RoamListCase):
         for order in ((roam, failed), (failed, roam)):
             self.assertIn('侦探行令｜页面未识别：持续未识别页面', self.headline(*order))
         doubtful = other(ModuleStatus.UNCERTAIN, '领取结果不明，未重试')
-        self.assertIn('侦探行令｜提交结果不明', self.headline(roam, failed, doubtful))
+        self.assertIn('侦探行令没看清结果，本轮跳过', self.headline(roam, failed, doubtful))
         self.assertIn('城中漫游/足迹｜部分完成', self.headline(roam, other(ModuleStatus.COMPLETED, '')))
         report = DailyReport.create()                    # 真正停下整轮的项仍排第一
         report.modules += [failed, roam]
@@ -582,6 +582,7 @@ class DefaultOffTests(RoamListCase):
 
     def test_default_path_matches_the_recorded_baseline(self):
         # 基线由 #171 合入前的 main（b6270ac）生成；只比较输入和结果，不比较说明文字。
+        # 序号 4：领取前单帧未识别（第 6–9 帧 unknown）后原地重认两帧恢复并继续领取，不再单帧直接失败。
         # 序号 24：点最后一行时连同看不到的下一行一起领走，已确认到账。
         # 序号 11、23、37、41、52、70：强制停手后不再读图尝试返回，41 和 70 也不再按 Esc。
         # 有意改变漫游默认行为时，核对差异后在旧、新源码上各跑一次 random_run 再更新。

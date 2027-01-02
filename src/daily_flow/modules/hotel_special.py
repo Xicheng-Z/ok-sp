@@ -2,12 +2,15 @@
 import re
 
 from src.daily_flow.modules.hotel_door import _SPECKS, objective, whole
+from src.daily_flow.modules.hotel_sight import small_checkout_key
 from src.daily_flow.key_vision import button_key, f_prompt
 from src.daily_flow.mode_prompt import dialog_buttons
 from src.daily_flow.ocr import blank_hint, crop_region, norm, read_region_words as _read
 from src.daily_flow.window_retry import hard_stop
 
 MODAL_TITLE = (466, 262, 626, 326)
+TUTORIAL_TITLE = (537, 148, 1010, 203)
+TUTORIAL_CONTINUE = (840, 920, 1080, 965)
 SETTLE_ROW = 762  # 「客房寻珍」里「取消」「确认」那一行
 _MODAL_WORDS = re.compile('[\u4e00-\u9fff]{2}')  # 选牌时这里是第一张牌的图案，「火欧珀」的三角形会被认成 A
 BATTLE_TITLE = (815, 207, 1104, 279)
@@ -21,19 +24,50 @@ SHOP_PAGE = '已识别商店，未购买'
 SHOP_BUY = (1580, 965, 1743, 1015)
 SHOP_EXIT = ('退出补给商店', 'esc')
 SOUVENIR_STOP = '未确认免费纪念品选择状态，未选择或确认，请手动处理'
+TUTORIAL_STOP = '检测到旅馆首次教学引导，未操作，请手动完成首次教学后再启动'
 
 MODALS = {
     '住宿激励': '住宿激励可能消耗 60/120 精力，未领取或放弃，请手动处理',
     '客房寻珍': '这是终止结算确认，未提交，请手动处理',
 }
 ABORTED = '住宿中止，不视为通关，未退出或重新挑战'
-HOTEL_PAGES = frozenset({SHOP_PAGE, ABORTED, *MODALS.values()})  # 只有旅馆里才有的页面，不知道房号也认得准
+HOTEL_PAGES = frozenset({SHOP_PAGE, ABORTED, TUTORIAL_STOP, *MODALS.values()})  # 只有旅馆里才有的页面，不知道房号也认得准
+
+
+SETTLEMENT_CONFIRM_FRAMES = 3  # 第一帧松键冻结输入，再取两帧确认（共 3 帧）
+
+
+def is_settlement(frame, task) -> bool:
+    """走门和战斗也逐帧检查。先看两个按钮的底色，避免每帧都读字。"""
+    return bool(getattr(frame, 'shape', ())[:2] == (1080, 1920)
+                and callable(getattr(task, 'ocr', None))
+                and dialog_buttons(frame, SETTLE_ROW)
+                and ''.join(_read(frame, task, *MODAL_TITLE)) == '客房寻珍')
+
+
+def confirm_settlement(frame, task, read_next, *, sleep=None, frames=SETTLEMENT_CONFIRM_FRAMES, resumed=None):
+    """首帧疑似「客房寻珍」时（调用方已松键、冻结输入），再取新帧确认。
+
+    连续 frames 帧（含首帧）均匹配时硬停并禁止自动退页；任意一帧不匹配或发生中断恢复则视为未确认，
+    返回最后读到的那张非确认框画面，让调用方重新识别继续。
+    """
+    if not is_settlement(frame, task):
+        return frame, False
+    for _ in range(frames - 1):
+        if sleep is not None:
+            sleep(.06)
+        fresh = read_next()
+        if resumed is not None and resumed():
+            return fresh, True
+        if not is_settlement(fresh, task):
+            return fresh, True
+    # 一键日常也在这里停，不再尝试退回大世界。
+    raise hard_stop(MODALS['客房寻珍'])
 
 
 def check_settlement(frame, task):
-    """走门和战斗也逐帧检查。先看两个按钮的底色，避免每帧都读字。"""
-    if (getattr(frame, 'shape', ())[:2] == (1080, 1920) and callable(getattr(task, 'ocr', None))
-            and dialog_buttons(frame, SETTLE_ROW) and ''.join(_read(frame, task, *MODAL_TITLE)) == '客房寻珍'):
+    """单帧命中即硬停的底层入口，保留给直接调用方。"""
+    if is_settlement(frame, task):
         # 一键日常也在这里停，不再尝试退回大世界。
         raise hard_stop(MODALS['客房寻珍'])
 
@@ -63,6 +97,36 @@ def _is_shop_modal(modal) -> bool:
     return True
 
 
+def _gold_mask(frame, x, y, r, b):
+    patch = frame[y:b, x:r, :3].astype('int16')
+    blue, green, red = (patch[:, :, i] for i in range(3))
+    return (red > 165) & (green > 125) & (red - blue > 22)
+
+
+def tutorial_stop(frame, task, *, cards=False) -> str | None:
+    """识别新号首次进入旅馆弹出的通用教学框与选卡聚光引导；仅识别停手，不点击。"""
+    shape = getattr(frame, 'shape', ())
+    if (not hasattr(frame, '__array_interface__')
+            or getattr(getattr(frame, 'dtype', None), 'name', None) != 'uint8'
+            or len(shape) != 3 or shape[:2] != (1080, 1920) or shape[2] < 3
+            or not callable(getattr(task, 'ocr', None))):
+        return None
+    if (_gold_mask(frame, 534, 199, 1386, 211).any(axis=0).mean() >= .78
+            and _gold_mask(frame, 535, 698, 1385, 710).any(axis=0).mean() >= .78
+            and _gold_mask(frame, 515, 226, 530, 684).any(axis=1).mean() >= .78
+            and _gold_mask(frame, 1390, 222, 1406, 682).any(axis=1).mean() >= .78):
+        if ''.join(_read(frame, task, *TUTORIAL_TITLE)).strip(_SPECKS).startswith('希尔伯特旅馆'):
+            return TUTORIAL_STOP
+    if (_gold_mask(frame, 720, 848, 1200, 860).any(axis=0).mean() >= .78
+            and _gold_mask(frame, 720, 907, 1200, 920).any(axis=0).mean() >= .78
+            and (frame[860:908, 720:1200, :3].max(axis=2) < 55).mean() >= .50
+            and ''.join(_read(frame, task, *TUTORIAL_CONTINUE)).strip(_SPECKS) == '点击任意处继续'
+            and (cards or ''.join(_read(frame, task, *ROOM_TITLE)).strip(_SPECKS)
+                 in ('催化剂选择', '礼宾卡选择', '纪念品选择'))):
+        return TUTORIAL_STOP
+    return None
+
+
 def stop_reason(frame, task) -> str | None:
     """基于实录标题裁区的精确匹配；仅读取，未知画面不猜测。"""
     shape = getattr(frame, 'shape', ())
@@ -79,6 +143,8 @@ def stop_reason(frame, task) -> str | None:
         return '旅馆战斗失败，未终止结算或重新挑战'
     if ''.join(_read(frame, task, *SUMMARY_TITLE)) == '住宿中止':
         return ABORTED
+    if reason := tutorial_stop(frame, task):
+        return reason
     title = _read(frame, task, *ROOM_TITLE)
     if ''.join(title) in ('商店', '补给商店') and ''.join(_read(frame, task, *SHOP_BUY)) in ('购买','F购买'):
         if _is_shop_modal(modal):
@@ -133,16 +199,30 @@ def checkout_prompt(frame, task):
 
 def checkout_action(frame, task):
     """末房打完后：退房提示在手边就按 F，否则走过去。"""
+    if small_checkout_key(frame) and not f_prompt(frame):
+        # 单独读小键帽容易漏字。须整行认到 F，并排除同屏的其他交互和冲突按键。
+        if not checkout_prompt(frame, task):
+            return None
+        if (''.join(_read(frame, task, 1050, 537, 1300, 590)) == '退房离店'
+                and offers(frame, task) == '退房离店'
+                and ''.join(_read(frame, task, 870, 505, 1310, 610)) == 'F退房离店'
+                and ''.join(_read(frame, task, 920, 540, 970, 585)) in ('', 'F')):
+            return '退房离店', 'f'
+        return '走向退房离店', 'checkout_walk'
     if not checkout_prompt(frame,task):
         return None
-    label = ''.join(_read(frame,task,1050,537,1300,590))
-    if label == '退房离店' and f_prompt(frame):
-        return '退房离店','f'
-    key = ''.join(_read(frame,task,920,540,970,585))
-    if (key=='F' and label=='退房离店'
-            and ''.join(_read(frame,task,870,505,1310,610))=='F退房离店'):
-        return '退房离店','f'
-    return '走向退房离店','checkout_walk'
+    walk = '走向退房离店', 'checkout_walk'
+    label = ''.join(_read(frame, task, 1050, 537, 1300, 590))
+    if label != '退房离店':
+        return walk
+    # 两行提示可能共用一个 F。窄框外至少有一处能复核文字，任何一处有其他目标都不按。
+    names = offers(frame, task)
+    full = ''.join(_read(frame, task, 870, 505, 1310, 610))
+    if not (names or full) or names not in ('', label) or full not in ('', label, 'F' + label):
+        return walk
+    if f_prompt(frame) or full == 'F' + label and ''.join(_read(frame, task, 920, 540, 970, 585)) == 'F':
+        return '退房离店', 'f'
+    return walk
 
 
 def offers(frame, task):
@@ -427,6 +507,41 @@ def dialogue_line(frame, task) -> tuple[str, str] | None:
     return (speaker, line) if (speaker or line) else None
 
 
+def _phone_context(frame, task, room):
+    """返回已核对的对白信息和未通过的原因。提示只用固定说明，不带玩家名或识别原文。"""
+    if getattr(frame, 'shape', ())[:2] != (1080, 1920):
+        return None, '未确认电话事件画面'
+    cleaned = whole(w.strip(_SPECKS) for w in _read(frame, task, 36, 88, 213, 185) if w.strip(_SPECKS))
+    match = _EVENT_COUNTER_RE.fullmatch(''.join(cleaned))
+    if not match:
+        return None, '未读清电话事件房号'
+    cur, total = ((int(match.group(1)), int(match.group(2))) if match.group(1)
+                  else (int(match.group(3)), int(match.group(4))))
+    if cur > total or (room and (cur, total) != room):
+        return None, '电话事件房号不符'
+    # 单字背景噪点不封杀对白。商店、已知弹窗或两字以上的模态标题仍拦截。
+    modal_text = ''.join(_read(frame, task, *MODAL_TITLE))
+    if modal_text in MODALS or _MODAL_WORDS.search(modal_text):
+        return None, '弹窗标题区有其他文字'
+    room_title = ''.join(_read(frame, task, *ROOM_TITLE))
+    if room_title in ('商店', '补给商店'):
+        return None, '画面中有商店标题'
+    speaker = ''.join(_read(frame, task, *EVENT_DIALOGUE_SPEAKER))
+    line = ''.join(_read(frame, task, *EVENT_DIALOGUE_LINE))
+    if not speaker or not line:
+        return None, '未读清说话人或台词'
+    if not _safe_dialogue_line(speaker, line):
+        return None, '对白未通过安全检查'
+    return (room_title, speaker, line), ''
+
+
+def chef_notice(frame, task, room, meal):
+    """已派发选餐点击但还未确认后续页面。不可将诊断当成点击依据。"""
+    _, reason = _phone_context(frame, task, room)
+    reason = reason or '未连续确认下一步'
+    return f'地狱厨神点选「{meal}」后未确认后续对白或事件结果（{reason}）'
+
+
 def phone_dialogue(frame, task, room, *, begun=False):
     """处理本房随机事件对白推进与选项决策（覆盖全部 40 事件 / 96 选项）。
 
@@ -439,28 +554,10 @@ def phone_dialogue(frame, task, room, *, begun=False):
     begun：这间的事件对白已经开始过。玩家自己说话时写的是玩家的名字，事先认不出，也照常推进。
     room 为 None：对白进行到一半时启动，还不知道房号，左上角是「进度」和一个房号就行。
     """
-    if getattr(frame, 'shape', ())[:2] != (1080, 1920):
+    context, _ = _phone_context(frame, task, room)
+    if not context:
         return None
-    cleaned = whole(w.strip(_SPECKS) for w in _read(frame, task, 36, 88, 213, 185) if w.strip(_SPECKS))
-    match = _EVENT_COUNTER_RE.fullmatch(''.join(cleaned))
-    if not match:
-        return None
-    cur, total = ((int(match.group(1)), int(match.group(2))) if match.group(1)
-                  else (int(match.group(3)), int(match.group(4))))
-    if cur > total or (room and (cur, total) != room):
-        return None
-    # 若当前是商店/终止确认等已知界面，绝不当作随机事件对白点击。
-    # 仅在明确模态弹窗（已知弹窗标题或 2+ 汉字标题）或商店页出现时拦截，避免背景单字噪点误封杀对白。
-    modal_text = ''.join(_read(frame, task, *MODAL_TITLE))
-    if modal_text in MODALS or _MODAL_WORDS.search(modal_text):
-        return None
-    room_title = ''.join(_read(frame, task, *ROOM_TITLE))
-    if room_title in ('商店', '补给商店'):
-        return None
-    speaker = ''.join(_read(frame, task, *EVENT_DIALOGUE_SPEAKER))
-    line = ''.join(_read(frame, task, *EVENT_DIALOGUE_LINE))
-    if not _safe_dialogue_line(speaker, line):
-        return None
+    room_title, speaker, line = context
     advance = EVENT_DIALOGUE_ADVANCE
 
     # 1. 保留既有「地狱厨神」精确对白与双行校验（兼容已有单测与实录位置）。
@@ -738,6 +835,8 @@ def pause_cover(frame, task):
     """只用已有的标题和底部提示区域判断遮挡，不据此点按钮。"""
     if getattr(frame, 'shape', ())[:2] != (1080, 1920):
         return ''
+    if tutorial_stop(frame, task):
+        return '教学提示'
     areas = ROOM_TITLE, BATTLE_TITLE, MODAL_TITLE, SUMMARY_TITLE, (560, 840, 1360, 1060)
     text = ' '.join(''.join(_read(frame, task, *area)) for area in areas)
     if any(word in text for word in ('教程', '教学', '战斗方式')):

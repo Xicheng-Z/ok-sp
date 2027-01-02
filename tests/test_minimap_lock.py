@@ -88,7 +88,8 @@ class EntryTests(unittest.TestCase):
                        for _, name in runtime_imports(tree, package)):
                     callers.add(path.stem)
         self.assertEqual(callers, {'BountyTask', 'StreetHuntTask', 'GatherTask', 'HerdTask',
-                                   'WorkshopRouteTask', 'harvest_run'})
+                                   'harvest_run'})
+        self.assertEqual(set(lock.MAP_TASKS), (callers - {'harvest_run'}) | {'WorkshopRouteTask'})
 
 
 class SettingsTests(unittest.TestCase):
@@ -240,6 +241,228 @@ class SettingsTests(unittest.TestCase):
             self.stopped()
         self.assertEqual(self.actions[3:], ['e'])
 
+    def start_wolf(self, blocked_at, during_pause, *, repeat=False):
+        """运行真实刷狼人准备流程和 PageRun.send。遮挡发生在悬停复核后、点击发出前。"""
+        from src.daily_flow import window_retry
+        from src.tasks import StreetHuntTask as entry
+
+        window_retry.INTERRUPTIONS.clear()
+        self.addCleanup(window_retry.INTERRUPTIONS.clear)
+        self.enterContext(patch.object(window_retry, 'monotonic', lambda: self.now))
+        self.run.native._check_binding = lambda: None
+        self.blocked_at = []
+        self.attempts = []
+        self.person = NS(acting=lambda: False)
+
+        def click(action, point, guard):
+            self.attempts.append((action, point))
+            if action == blocked_at and (repeat or not self.blocked_at):
+                guard()
+                self.blocked_at.append(self.now)
+                raise window_retry.blocked('点击位置被遮挡，未点击。', point, probe=during_pause)
+            self.click(action, point, guard)
+
+        self.run.native.send_reward_point = click
+        run = entry.street_hunt.HuntRun
+        with (patch.object(entry, 'PlayerInput', lambda **kwargs: nullcontext(self.person)),
+              patch.object(run, 'leave', lambda _: None),
+              patch.object(run, 'frame', lambda _: self.follow),
+              patch.object(run, 'run', lambda _: self.actions.append('走路'))):
+            entry.StreetHuntTask.run_flow(self.task, self.run.native, self.run.lease, self.run.journal)
+
+    @unittest.skipUnless(find_spec('ok'), '需要 ok-script')
+    def test_wolf_uses_new_target_only_after_the_window_is_stable(self):
+        gear = [(1560, 315)]
+        reads = []
+
+        def classify(*args, **kwargs):
+            if self.page == 'menu':
+                reads.append((self.now, gear[0]))
+                return 'menu', gear[0]
+            return self.classify()
+
+        def probe():
+            if self.now - self.blocked_at[0] < 8:
+                return '目标仍被遮挡'
+            gear[0] = (1542, 317)
+
+        with patch.object(battle_mode, 'classify', classify):
+            self.start_wolf('settings_menu', probe)
+        self.assertEqual(self.attempts[:2], [('settings_menu', (1560, 315)), ('settings_menu', gear[0])])
+        self.assertEqual(self.actions, ['esc', gear[0], (1225, 60), 'e', (1829, 216), (1628, 304),
+                                        'esc', 'esc', '走路'])
+        fresh = [at for at, point in reads if point == gear[0]]
+        self.assertGreaterEqual(len(fresh), 3)  # 至少两帧确认，悬停时再看
+        self.assertGreaterEqual(fresh[0] - self.blocked_at[0], 10)
+        self.assertIn('窗口已恢复', self.info['窗口遮挡复核'])
+
+    @unittest.skipUnless(find_spec('ok'), '需要 ok-script')
+    def test_wolf_recovers_at_the_selected_option_without_repeating_the_previous_click(self):
+        self.start_wolf('settings_pick_view', lambda: None)
+        self.assertEqual(self.actions, ['esc', (1560, 315), (1225, 60), 'e', (1829, 216), (1628, 304),
+                                        'esc', 'esc', '走路'])
+        self.assertEqual(len(self.blocked_at), 1)
+
+    @unittest.skipUnless(find_spec('ok'), '需要 ok-script')
+    def test_wolf_does_not_click_if_the_page_changed_while_covered(self):
+        def probe():
+            self.page = 'world'
+
+        with self.assertRaises(RuntimeError):
+            self.start_wolf('settings_menu', probe)
+        self.assertEqual(self.actions, ['esc'])
+        self.assertEqual(self.page, 'world')
+        self.assertEqual(len(self.attempts), 1)
+
+    @unittest.skipUnless(find_spec('ok'), '需要 ok-script')
+    def test_wolf_does_not_change_the_map_if_permission_was_revoked(self):
+        def probe():
+            self.task.config[ALLOW] = False
+
+        with self.assertRaises(RuntimeError):
+            self.start_wolf('settings_pick_view', probe)
+        self.assertFalse(self.task.config[ALLOW])
+        self.assertEqual(self.actions[-1], (1829, 216))
+
+    @unittest.skipUnless(find_spec('ok'), '需要 ok-script')
+    def test_wolf_timeout_is_not_a_map_recognition_error(self):
+        from src.daily_flow.window_retry import RetryExhausted
+
+        with self.assertRaisesRegex(RetryExhausted, '窗口恢复超时'):
+            self.start_wolf('settings_fixed', lambda: '尚未恢复')
+        self.assertAlmostEqual(self.now - self.blocked_at[0], 120)
+        self.assertEqual(self.actions[-1], 'e')
+
+    @unittest.skipUnless(find_spec('ok'), '需要 ok-script')
+    def test_wolf_repeated_obstruction_is_bounded(self):
+        from src.daily_flow.window_retry import RetryExhausted
+
+        with self.assertRaises(RetryExhausted):
+            self.start_wolf('settings_menu', lambda: None, repeat=True)
+        self.assertEqual(len(self.attempts), 3)
+        self.assertEqual(self.actions, ['esc'])
+
+    @unittest.skipUnless(find_spec('ok'), '需要 ok-script')
+    def test_wolf_stop_during_window_wait_never_retries(self):
+        from src.daily_flow.window_retry import hard_stop
+
+        def probe():
+            raise hard_stop('按下 F10，停止本次前台操作')
+
+        with self.assertRaisesRegex(RuntimeError, 'F10'):
+            self.start_wolf('settings_fixed', probe)
+        self.assertEqual(self.actions[-1], 'e')
+
+    @unittest.skipUnless(find_spec('ok'), '需要 ok-script')
+    def test_wolf_manual_takeover_after_window_wait_never_retries(self):
+        def probe():
+            self.person.acting = lambda: True
+
+        with self.assertRaisesRegex(RuntimeError, '手动操作'):
+            self.start_wolf('settings_menu', probe)
+        self.assertEqual(self.actions, ['esc'])
+        self.assertEqual(len(self.attempts), 1)
+
+    @unittest.skipUnless(find_spec('ok'), '需要 ok-script')
+    def test_wolf_takeover_during_map_option_is_not_reported_as_unreadable(self):
+        def probe():
+            self.person.acting = lambda: True
+
+        with self.assertRaisesRegex(RuntimeError, '手动操作'):
+            self.start_wolf('settings_pick_view', probe)
+        self.assertEqual(self.actions[-1], (1829, 216))
+        self.assertNotIn('小地图', self.info)
+
+    @unittest.skipUnless(find_spec('ok'), '需要 ok-script')
+    def test_wolf_window_change_during_map_wait_preserves_the_real_reason(self):
+        def changed():
+            raise RuntimeError('窗口、进程或客户区发生变化，已停止输入。')
+
+        with self.assertRaisesRegex(RuntimeError, '客户区发生变化'):
+            self.start_wolf('settings_fixed', changed)
+        self.assertEqual(self.actions[-1], 'e')
+
+    @unittest.skipUnless(find_spec('ok'), '需要 ok-script')
+    def test_wolf_rechecks_hover_before_using_the_highlighted_option(self):
+        native = self.run.native
+        checks = []
+
+        def probe():
+            native.point = (1628, 304)  # 已悬停后才被遮挡，驱动记住的客户区落点
+
+        def read(frame, task, hit, hover):
+            if self.page == 'pick_view' and self.blocked_at and not hover:
+                return None  # 光标未移走，悬停后的亮底盖住了空圈
+            return self.other(frame, task, hit, hover)
+
+        native.clickable = lambda: checks.append(self.page) or True
+        with patch.object(lock, 'other', read):
+            self.start_wolf('settings_pick_view', probe)
+        self.assertGreaterEqual(checks.count('pick_view'), 2)
+        self.assertEqual(self.actions.count((1628, 304)), 1)
+        self.assertEqual(self.actions[-1], '走路')
+
+    @unittest.skipUnless(find_spec('ok'), '需要 ok-script')
+    def test_wolf_second_cover_during_hover_restarts_both_readings(self):
+        from src.daily_flow.window_retry import blocked
+
+        native = self.run.native
+        point = (1628, 304)
+        checks = []
+
+        def probe():
+            native.point = point
+
+        def clickable():
+            if self.page == 'pick_view' and self.blocked_at:
+                checks.append(self.now)
+                if len(checks) == 2:
+                    raise blocked('目标又被遮挡', point, probe=probe)
+            return True
+
+        def read(frame, task, hit, hover):
+            if self.page == 'pick_view' and self.blocked_at and not hover:
+                return None
+            return self.other(frame, task, hit, hover)
+
+        native.clickable = clickable
+        with patch.object(lock, 'other', read):
+            self.start_wolf('settings_pick_view', probe)
+        self.assertGreaterEqual(len(checks), 4)
+        self.assertGreaterEqual(checks[2] - checks[1], 2.)
+        self.assertEqual(self.actions.count(point), 1)
+        self.assertEqual(self.actions[-1], '走路')
+
+    @unittest.skipUnless(find_spec('ok'), '需要 ok-script')
+    def test_wolf_never_relaxes_the_empty_ring_when_hover_is_not_verified(self):
+        def probe():
+            self.run.native.point = (1628, 304)
+
+        def read(frame, task, hit, hover):
+            if self.page == 'pick_view' and self.blocked_at and not hover:
+                return None
+            return self.other(frame, task, hit, hover)
+
+        self.run.native.clickable = lambda: False
+        with patch.object(lock, 'other', read), self.assertRaisesRegex(RuntimeError, lock.STOP):
+            self.start_wolf('settings_pick_view', probe)
+        self.assertEqual(self.actions[-1], (1829, 216))
+
+    @unittest.skipUnless(find_spec('ok'), '需要 ok-script')
+    def test_wolf_hover_cannot_override_a_different_page(self):
+        def probe():
+            self.run.native.point = (1628, 304)
+
+        def read(frame, task, hit, hover):
+            if self.page == 'pick_view' and self.blocked_at and not hover:
+                return 'view', (1630, 218)
+            return self.other(frame, task, hit, hover)
+
+        self.run.native.clickable = lambda: True
+        with patch.object(lock, 'other', read), self.assertRaisesRegex(RuntimeError, lock.STOP):
+            self.start_wolf('settings_pick_view', probe)
+        self.assertEqual(self.actions[-1], (1829, 216))
+
     def entries(self):
         from src.tasks import BountyTask, CombatTask, StreetHuntTask
 
@@ -250,13 +473,16 @@ class SettingsTests(unittest.TestCase):
             return '已做完，本次完成 1 个悬赏'
 
         def scene(task, *args, **kwargs):
+            from src.daily_flow.page_run import PageRun
+            pages = PageRun(task, *args[:3])
+            self.run.guard, self.run.send = pages.guard, pages.send
             self.run.task = task
             self.run.run = walk
             return self.run
 
         self.enterContext(patch.object(BountyTask.bounty, 'BountyRun', scene))
         self.enterContext(patch.object(StreetHuntTask.street_hunt, 'HuntRun', scene))
-        self.enterContext(patch.object(StreetHuntTask, 'PlayerInput', nullcontext))
+        self.enterContext(patch.object(StreetHuntTask, 'PlayerInput', lambda **kwargs: nullcontext()))
         self.enterContext(patch.object(CombatTask, 'ActionJournal', lambda: self.run.journal))
         self.enterContext(patch.object(CombatTask, 'acquire_window_lease', lambda: nullcontext(self.run.lease)))
         self.enterContext(patch.object(extras, 'go_home', lambda *args: self.assertEqual(self.page, 'world')))
@@ -384,20 +610,22 @@ class SettingsTests(unittest.TestCase):
     def test_harvest_pending_record_blocks_before_first_frame_without_touching_record(self):
         from src.daily_flow.journal import PendingOperationError
         check,session,journal = self.material_check()
-        journal.legacy_path.write_bytes(b'test unknown reward')
+        from src.daily_flow.contracts import ActionPlan
+        token = journal.begin(ActionPlan('daily', 'check', 'home', 'go', '测试'))
         self.task.config[ALLOW] = True
         with self.assertRaises(PendingOperationError):
             check(session)
         self.read_material_frame.assert_not_called()
         self.assertEqual(self.actions,[])
-        self.assertEqual(journal.legacy_path.read_bytes(),b'test unknown reward')
+        self.assertEqual(journal.current.token, token)
 
     def test_harvest_pending_record_appearing_while_reading_stops_before_settings(self):
         from src.daily_flow.journal import PendingOperationError
         check,session,journal = self.material_check()
 
         def frame(*args, **kwargs):
-            journal.legacy_path.write_bytes(b'test record appeared')
+            from src.daily_flow.contracts import ActionPlan
+            journal.begin(ActionPlan('daily', 'check', 'home', 'go', '测试'))
             return False
 
         self.read_material_frame.side_effect = frame
@@ -406,7 +634,7 @@ class SettingsTests(unittest.TestCase):
             check(session)
         self.read_material_frame.assert_called_once()
         self.assertEqual(self.actions,[])
-        self.assertEqual(journal.legacy_path.read_bytes(),b'test record appeared')
+        self.assertTrue(journal.has_pending())
 
     def test_harvest_f10_before_frame_and_during_settings_stops(self):
         check,session,_ = self.material_check()
@@ -451,6 +679,7 @@ class SettingsTests(unittest.TestCase):
         from src.daily_flow.roam_runner import Topup
 
         street, _ = self.entries()
+        street.map_permissions = {ALLOW: []}
         daily = self.daily()
         daily.config.update({'城中漫游/足迹': True, top.ENABLED_KEY: True, top.WOLF: True})
         report = DailyReport.create().finish('partial')
@@ -462,10 +691,12 @@ class SettingsTests(unittest.TestCase):
         self.assertIn(PATH, report.notes[-1])
         self.assertEqual(self.actions[3:], ['e', 'esc', 'esc'])
         self.assertFalse(report.round_stopped)
-        self.assertIs(street.config[ALLOW], False)
+        self.assertNotIn(ALLOW, street.config)
+        self.assertFalse(lock.authorized(street))
 
         self.actions.clear()
-        street.config[ALLOW], daily.config[ALLOW] = True, False
+        street.map_permissions[ALLOW] = [lock.MAP_TASKS['StreetHuntTask']]
+        daily.config[ALLOW] = False
         step = runner.steps[top.WOLF]
         settings, reason = runner.prepare(step)
         self.assertEqual(reason, '')

@@ -1,6 +1,7 @@
 """按材料选择离传送落点最近的一组，沿街走访；到访不等于拾取。"""
 import csv
 from contextlib import nullcontext
+from heapq import nsmallest
 from io import StringIO
 from math import dist, isfinite
 from statistics import median
@@ -21,7 +22,7 @@ def uv(item):
 
 def separation(item, entry):
     # 两组坐标都来自世界表。楼顶和地面的投影可能重合，因此传送排序计入高度差。
-    return dist(tuple(item[k] for k in 'xyz'), tuple(entry[k] for k in 'xyz'))/100.
+    return dist((item['x'], item['y'], item['z']), (entry['x'], entry['y'], entry['z'])) / 100.
 
 
 def choose(points, ports, here):
@@ -34,9 +35,12 @@ def choose(points, ports, here):
     return target, sorted(ports, key=lambda e: separation(target, e[0]))
 
 
+def _nearby(points, ports, reach):
+    return [p for p in points if any(separation(p, r) <= reach for r, _ in ports)]
+
+
 def near_targets(material, points, ports, reach):
-    near = [p for p in points if any(separation(p, r) <= reach for r, _ in ports)]
-    return visible_materials(material, near)
+    return visible_materials(material, _nearby(points, ports, reach))
 
 
 def visible_materials(material, points):
@@ -44,15 +48,27 @@ def visible_materials(material, points):
     # 福荣区狼王的狩猎附近，实测未找到该株。保留同一入口及周围其他点。
     near = [p for p in points
             if not (material == '金枝槲寄生' and str(p.get('id')) == '1104002')]
-    if material != '可回收白砂':
+    if material != '可回收白砂' or not near:
         return near
-    refs = [p for name, group in harvest_materials.materials().items() if name != material for p in group]
+    # 可选楼层表缺失时同一批不重复尝试打开，下次筛选仍能使用新导入的表。
+    try:
+        table = harvest_nav.floors()
+    except harvest_nav.ERRORS:
+        table = {}
+    refs = None
+
     def elevated(p):
-        label = harvest_nav.floor(p)
+        nonlocal refs
+        label = harvest_nav.floor(p, table=table)
         if label and label != 'unknown':
             return label == 'roof'
-        samples = sorted(refs, key=lambda other: dist(uv(other), uv(p)))[:5]
-        return bool(samples) and p['z'] > median(other['z'] for other in samples)+800
+        if refs is None:
+            refs = [(uv(q), q['z']) for name, group in harvest_materials.materials().items()
+                    if name != material for q in group]
+        here = uv(p)
+        samples = nsmallest(5, refs, key=lambda other: dist(other[0], here))
+        return bool(samples) and p['z'] > median(z for _, z in samples) + 800
+
     return [p for p in near if not elevated(p)]
 
 
@@ -347,9 +363,10 @@ class Run:
         if (type(limit) is not int or not 0 <= limit <= 500 or type(radius) is not int or not 1 <= radius <= 5
                 or type(reach) is not int or not 10 <= reach <= 100):
             raise ValueError('采集点数、传送范围或靠近半径设置无效')
-        pending = near_targets(material, pool, self.ports, reach)
+        nearby = _nearby(pool, self.ports, reach)
+        pending = visible_materials(material, nearby)
         if material == '可回收白砂':
-            count = sum(any(separation(p, r) <= reach for r, _ in self.ports) for p in pool)
+            count = len(nearby)
             self.task.info_set('白砂筛选', f'范围内 {count} 个，疑似屋顶跳过 {count-len(pending)} 个')
             if count and not pending:
                 raise RuntimeError(f'传送点 {reach} 米内的 {count} 个白砂点均疑似在高处，未移动。高度为估算值')

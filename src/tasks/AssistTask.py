@@ -6,20 +6,21 @@ from contextlib import contextmanager
 from ok import TriggerTask
 from ok.ui.qt.kit import icon
 
-from src import task_settings
+from src import combat_preferences, log_overlay, task_settings
 from src.daily_flow.reconnect import monotonic
 from src.daily_flow import battle_mode, mode_prompt, reconnect
 from src.daily_flow.actions import LeaseBusy, acquire_window_lease, check_task_runtime
 from src.daily_flow.failure import HELD_ADVICE, HELD_INPUT
 from src.daily_flow.journal import ActionJournal, PendingOperationError
 from src.daily_flow.modules import combat, fight_icon, map_travel, qte, story
+from src.daily_flow.modules.exploration.nearby import Nearby
 from src.daily_flow.player_input import PlayerInput, f10_down, last_input_tick, player_idle
 from src.daily_flow.window_retry import INTERRUPTIONS, RetryExhausted, WindowTemporarilyBlocked
 from src.start_queue import onetime_active
 from src.tasks.AxisTask import AxisAssist
 from src.tasks.BaseSPTask import BaseSPTask, background_clicks
 from src.tasks.CombatTask import CombatTask
-from src.tasks.StoryTask import NUDGE, StoryTask
+from src.tasks.StoryTask import MODE, NUDGE, SKIP, StoryTask
 
 QUIET = 1.         # 玩家松手多少秒后才接手
 BG_INPUT = '优先后台输入（PostMessage，实验）'
@@ -28,6 +29,12 @@ FIGHT_LOST = 8.    # 战斗画面消失多少秒算打完；大招演出实测�
 STORY_LOST = 2.    # 剧情按钮消失多少秒就松手，让自动战斗能接手；这时还不算剧情结束
 FOLLOW = 1.        # 传送点完一下后，再盯多少秒看有没有下一个按钮
 STORY_OVER = 2.    # 回到能操作的画面满多少秒才算剧情真的结束
+SUMMARY_CHECK = .5  # 非可操作态下检查「剧情梗概」确认框的最小间隔（秒），避免黑屏或加载页高频 OCR
+NEARBY_KINDS, NEARBY_CHEST = '留意哪些', '普通宝箱'
+NEARBY_OPTIONS = [NEARBY_CHEST, '墙壁迷宫（未支持）', '觅闻锁箱（未支持）']
+NEARBY_HINT = '旁边有普通宝箱，请自己按 F 打开'
+NEARBY_PICK = '「附近自动交互与解谜」还没勾选普通宝箱，请到助手里勾上'
+NEARBY_WATCH = '正在留意普通宝箱'
 # 只让开、不算出错：玩家在操作、窗口被挡或切走、单场到时间、用户暂停。其余错误照常停止并报告。
 YIELD = ('手动', '按键或鼠标', '光标', '鼠标不在', '窗口失焦', '不在前台', '切换到前台', '允许切到前台',
          '总超时', '活动已暂停')
@@ -49,7 +56,7 @@ class Assist(TriggerTask):
         return bool(window and window.hwnd) and win32gui.GetForegroundWindow() == window.hwnd
 
     def wants_background(self):
-        return background_clicks(self)
+        return background_clicks(self.executor.interaction)
 
     def can_run_window(self):
         if not self.wants_background():
@@ -180,14 +187,11 @@ class CombatAssist(FightAssist, CombatTask):
 
     def arrange_settings(self):
         task_settings.arrange(
-            self, [combat.ATTACK, combat.OPTIONAL['parry'], combat.OPTIONAL['dodge']],
-            [AUTO_SIMPLE, BG_INPUT, combat.FINISH, combat.LOCK_ONCE, combat.SINGLE, '大招 Q', '技能 E', '总超时（秒）'],
+            self, [], [AUTO_SIMPLE, BG_INPUT, '总超时（秒）'],
             descriptions={
-                **combat.DESCRIPTIONS,
                 AUTO_SIMPLE: '打完这场去设置里切，不在战斗中切',
                 BG_INPUT: '实验功能，默认关闭。普攻/化解/闪避走后台消息，不抢鼠标焦点。',
-            },
-            tips=combat.TIPS)
+            })
 
     def wants_background(self):
         return super().wants_background() or bool(getattr(self, 'config', {}).get(BG_INPUT, False))
@@ -206,7 +210,7 @@ class CombatAssist(FightAssist, CombatTask):
 
     def _battle_page(self, frame):
         from types import SimpleNamespace
-        only = SimpleNamespace(config={combat.SINGLE: self.config.get(combat.SINGLE)})
+        only = SimpleNamespace(config=combat_preferences.effective(self), executor=self.executor)
         hit = combat.frame_hit(frame, self.executor.feature_set)
         player = combat.Player(untimed=True)
         page = player.step(frame, only, hit)['page']
@@ -328,6 +332,8 @@ class _ForegroundPlayer:
 
 
 class StoryAssist(Assist, StoryTask):
+    _summary_at = None
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = '自动剧情'
@@ -335,15 +341,30 @@ class StoryAssist(Assist, StoryTask):
         self._stuck_tick = None  # 没点上时的最后输入时刻；玩家动过键鼠才再试
         self._skips = None  # 还没宣布结束的这段剧情跳过了几次；None 表示没有剧情在等结束
         self._control_since = None
+        self._summary_at = None
 
     def seen(self, frame):
         in_story = story.skip_button(frame)[0] >= story.SKIP_SCORE
+        control = None
         if self._skips is not None:
-            self.watch_ending(not in_story and story.in_control(frame))
-        if not in_story and qte.find(frame):
+            control = False if in_story else story.in_control(frame)
+            self.watch_ending(control)
+        if in_story:
+            return True
+        if qte.find(frame):
             self._hits = 1  # QTE 时间短，看到一次就接手；圆盘判断够严
             return True
-        return in_story
+        if getattr(self, 'config', {}).get(MODE) != SKIP:
+            return False
+        if control is None:
+            control = story.in_control(frame)
+        if control:
+            return False
+        now = monotonic()
+        if not self._hits and self._summary_at is not None and now - self._summary_at < SUMMARY_CHECK:
+            return False
+        self._summary_at = now
+        return bool(story.summary_skip(frame, self))
 
     def watch_ending(self, control):
         """按钮变淡、过场不显示按钮、中间黑一下都不算结束，人物能操作了才算。"""
@@ -358,6 +379,11 @@ class StoryAssist(Assist, StoryTask):
 
     def run(self):
         if self._stuck_tick is not None:
+            if f10_down():
+                self._hits = 0
+                self.executor.pause()
+                self.info_set('状态', '已按 F10 停止实时辅助')
+                return False
             if last_input_tick() == self._stuck_tick:
                 return False
             self._stuck_tick = None
@@ -378,7 +404,9 @@ class StoryAssist(Assist, StoryTask):
         bg = getattr(native, 'is_background', False) is True
         with PlayerInput(foreground_target=native.target if bg else None) as raw_player:
             player = _ForegroundPlayer(raw_player, self.on_foreground) if bg else raw_player
-            self._skips += self.run_loop(native, lease, lost_after=STORY_LOST, player_acting=lambda: player.touched)
+            raw_player.yield_on_press = True
+            self._skips += self.run_loop(native, lease, lost_after=STORY_LOST,
+                                         player_acting=lambda: player.touched, player=raw_player)
 
 
 class _Changed(RuntimeError):
@@ -490,3 +518,54 @@ class TravelAssist(Assist, BaseSPTask):
         self._travel.clicked(monotonic())
         self.info_set('状态', f'没点上，请自己点一下：{error}')
         return True
+
+
+class NearbyAssist(Assist, BaseSPTask):
+    """玩家自己跑图，停在普通宝箱旁时提醒一次。现在不按键：还查不到是哪一只箱子。"""
+    sure = 1  # Nearby 每处只答一次，等不到第二次
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.icon = icon('scan')
+        self.name = '附近自动交互与解谜'
+        self.description = '你自己跑图，停在普通宝箱旁时提醒你一次。现在只提醒，不会替你按 F。'
+        self.instructions = ('先勾选「普通宝箱」，再打开开关。停在宝箱旁约 1 秒，画面上方会出现提醒，走开再回来才会再提醒。'
+                             '助手看不出要不要花钱，按 F 前请自己看清。墙壁迷宫和觅闻锁箱还没做好，勾了也没有作用。按 F10 停止。')
+        self.default_config[NEARBY_KINDS] = []
+        self.config_type[NEARBY_KINDS] = {'type': 'multi_selection', 'options': NEARBY_OPTIONS}
+        self.config_description[NEARBY_KINDS] = '现在只支持普通宝箱，另外两项勾了也没有作用'
+        self.trigger_interval = .2
+        self._nearby = Nearby(self)  # 答过哪里只记在它里面，切换开关和勾选时都不重建
+        self._due = False  # 该提醒了，还没显示出来
+
+    def find(self, frame) -> str | None:
+        """眼前这只箱子在随包数据里的编号，对不上或不能确定时为 None。箱子数据已随包（chest_data），
+        还缺定位用的灰度底图，所以现在一直是 None。"""
+        return None
+
+    def seen(self, frame):
+        # 提醒不碰键鼠，所以不等玩家松手，也不占窗口；查不到编号时返回 False，不会进入 engage。
+        if NEARBY_CHEST not in (self.config.get(NEARBY_KINDS) or ()):
+            if self._status(NEARBY_PICK) and not log_overlay.alerting():
+                log_overlay.alert([(log_overlay.INFO, NEARBY_PICK)], 4.)
+            return False
+        ready = self._nearby.look(frame, monotonic()).stopped_at_chest_price_unknown
+        here = self._nearby.answered
+        self._due = here and (ready or self._due)
+        self._status(NEARBY_HINT if here else NEARBY_WATCH)
+        # 不盖掉分辨率、旅馆等更要紧的大字提示。游戏在后台时玩家看不到，等切回来再说。
+        if self._due and not log_overlay.alerting() and self.on_foreground():
+            self._due = False
+            log_overlay.alert([(log_overlay.INFO, NEARBY_HINT)], 4.)
+        return ready and self.find(frame) is not None
+
+    def _status(self, text):
+        """状态有变才写，返回是否写了。暂停后继续、玩家走开时都会换掉旧的一句。"""
+        if self.info.get('状态') == text:
+            return False
+        self.info_set('状态', text)
+        return True
+
+    def engage(self, native, lease):
+        """还不按键。要接的步骤见 tasks/875-nearby-entry/HANDOFF.md。"""
+        return NEARBY_HINT

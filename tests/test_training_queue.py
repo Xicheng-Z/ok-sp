@@ -3,6 +3,7 @@
 真实的 run_rounds、execute 和 training_nav.prepare 走替身画面；只替换取帧会话、战斗和返回。
 不连接游戏、不发真实输入。真实跨副本导航（退出结算后的落点、换副本后列表与直达按钮）未实机验证。
 """
+from dataclasses import replace
 import importlib.util
 import json
 from pathlib import Path
@@ -193,7 +194,7 @@ class FakeGame:
             self.state = Scene('battle')
         elif name == 'training_confirm':
             journal = self.case.journal
-            self.case.assertTrue(journal.path.is_file() or journal.for_module('training').path.is_file())
+            self.case.assertTrue(journal.has_pending() or journal.for_module('training').has_pending())
             self.claims[self.target] = self.claims.get(self.target, 0)+1
             self.energy -= 30
             if self.unclear == (self.target, self.claims[self.target]):
@@ -638,9 +639,158 @@ class QueueRunTests(unittest.TestCase):
             return current
 
         game.hook, game.open_session = missed, session
-        with patch.object(tr, 'recoveries', lambda: len(outages)), self.assertRaisesRegex(RuntimeError, '历练目标已变化'):
+        with patch.object(tr, 'recoveries', lambda: len(outages)):
             self.run_queue([item('凶手的执意', 1)], game=game)
-        self.assertEqual(self.count('f'), 1)
+        self.assertIn('历练画面在操作前变了', str(self.report.stop))
+        self.assertEqual((self.count('f'), game.claims), (1, {}))
+
+    def glitch(self, change):
+        """每种页面连续确认两帧后，紧接着的那一眼按 change 改掉一次。"""
+        game = FakeGame(self)
+        original, done, same = game.open_session, set(), [None, 0]
+
+        def session(*args, **kwargs):
+            current = original(*args, **kwargs)
+            read = current.sample
+
+            def sample(*args, **kwargs):
+                view = read(*args, **kwargs)
+                same[:] = [view.page, same[1]+1 if view.page == same[0] else 1]
+                if same[1] >= 3 and view.page not in done and view.page != 'battle':
+                    done.add(view.page)
+                    return change(view)
+                return view
+
+            current.sample = sample
+            return current
+
+        game.open_session = session
+        return game, done
+
+    def test_one_bad_frame_before_any_training_click_is_read_again(self):
+        self.run_queue([item(A, 1)])
+        expected = list(self.game.moves)
+        for name, change in (('漏认', lambda view: Scene()), ('漏读精力', lambda view: replace(view, energy=None)),
+                             ('按钮挪动', lambda view: replace(view, point=view.point and (view.point[0]+1, view.point[1])))):
+            with self.subTest(name):
+                self.setUp()
+                game, done = self.glitch(change)
+                self.run_queue([item(A, 1)], game=game)
+                self.assertEqual(game.moves, expected)
+                self.assertEqual(game.claims, {A: 1})
+                self.assertTrue({'list', 'travel', 'enter'} <= done, done)
+
+    def last_look(self, page, on_third):
+        """在 page 连续确认两帧后的那一眼执行 on_third(game)，返回模拟游戏和之后看了几眼。"""
+        game = FakeGame(self)
+        original, seen = game.open_session, [0]
+
+        def session(*args, **kwargs):
+            current = original(*args, **kwargs)
+            read = current.sample
+
+            def sample(*args, **kwargs):
+                view = read(*args, **kwargs)
+                if view.page == page:
+                    seen[0] += 1
+                    if seen[0] >= 3:
+                        view = on_third(game, view, seen[0])
+                return view
+
+            current.sample = sample
+            return current
+
+        game.open_session = session
+        return game, seen
+
+    def test_reconnect_in_the_last_look_before_claiming_needs_two_new_frames(self):
+        for page in ('enter', 'single'):
+            with self.subTest(page):
+                self.setUp()
+                outages = []
+
+                def look(game, view, number):
+                    if number == 3:
+                        outages.append(1)
+                    return view
+
+                game, seen = self.last_look(page, look)
+                clicked, click = [], game.click
+
+                def record(name, point, guard):
+                    clicked.append((name, seen[0]))
+                    click(name, point, guard)
+
+                game.click = record
+                with patch.object(tr, 'recoveries', lambda: len(outages)):
+                    self.run_queue([item(A, 1)], game=game)
+                name = {'enter': 'training_enter', 'single': 'training_confirm'}[page]
+                self.assertEqual([count for key, count in clicked if key == name], [5])
+                self.assertEqual(game.claims, {A: 1})
+
+    def test_a_look_slower_than_the_limit_is_not_used(self):
+        def look(game, view, number):
+            if number == 3:
+                return Scene()
+            game.now[0] += 2.
+            return view
+
+        game, _ = self.last_look('enter', look)
+        self.run_queue([item(A, 1)], game=game)
+        self.assertEqual((self.count('training_enter'), game.claims), (0, {}))
+        self.assertIn('历练画面在操作前变了', str(self.report.stop))
+
+    def test_opening_energy_restarts_after_a_reconnect_and_gives_up_in_time(self):
+        now, outages = [0.], []
+
+        def energy(values, slow=0., outage=None):
+            now[0], feed = 0., iter(enumerate(values))
+            outages.clear()
+
+            def sample():
+                number, value = next(feed)
+                now[0] += slow
+                if number == outage:
+                    outages.append(1)
+                return Scene('list', energy=value)
+
+            task = SimpleNamespace(sleep=lambda seconds: now.__setitem__(0, now[0]+seconds))
+            with patch.object(tr, 'monotonic', lambda: now[0]), patch.object(tr, 'recoveries', lambda: len(outages)):
+                return tr._opening_energy(task, sample)
+
+        self.assertEqual(energy([170]), 170)
+        self.assertEqual(energy([None, 170, 170]), 170)
+        self.assertEqual(energy([None, 170, 160, 160, 160], outage=2), 160)
+        self.assertEqual(energy([170, 160, 160], outage=0), 160)
+        self.assertIsNone(energy([None]*80))
+        self.assertIsNone(energy([None, 170, 170], slow=3.))
+
+    def test_entry_button_that_stays_different_is_never_clicked(self):
+        game = FakeGame(self)
+        original = game.open_session
+        seen = [0]
+
+        def session(*args, **kwargs):
+            current = original(*args, **kwargs)
+            read = current.sample
+
+            def sample(*args, **kwargs):
+                view = read(*args, **kwargs)
+                if view.page == 'enter':
+                    seen[0] += 1
+                    if seen[0] > 2:
+                        return replace(view, energy=view.energy-60)
+                return view
+
+            current.sample = sample
+            return current
+
+        game.open_session = session
+        self.run_queue([item(A, 1)], game=game)
+        self.assertEqual(self.count('training_enter'), 0)
+        self.assertEqual(game.claims, {})
+        self.assertIn('历练画面在操作前变了', str(self.report.stop))
+        self.assertLess(seen[0], 40)
 
     def test_unexpected_battle_or_missing_battle_never_repeats_entry(self):
         for step, page, reason in (('training_travel', 'battle', '传送后已在战斗中，未确认副本，未接管'),
@@ -829,7 +979,7 @@ class QueueRunTests(unittest.TestCase):
         game = FakeGame(self)
         self.run_queue([item(B, 1)], game=game)
         self.assertEqual((game.moves, game.sessions), ([], []))
-        self.assertIn('待核验', self.report.stop)
+        self.assertIn('未确认', self.report.stop)
 
     def test_adjacent_same_target_continues_at_entrance_with_checked_balance(self):
         result = self.run_queue([item(A, 1), item(A, 1), item(B, 1)])
@@ -1080,7 +1230,7 @@ class StandaloneQueueTaskTests(display.StandaloneTrainingDisplayTests):
         self.assertEqual(info[tr.VERIFIED], '0/2')
         self.assertEqual(info[tr.STOP], '第 1 项：领取结果未明')
         self.assertIn('2. 日常筹备·资金筹集：未开始', info[tq.RESULT])
-        self.assertIn('｜提交结果不明：', info['结果'])  # #149：异常停止也写明结果，不写成已完成
+        self.assertIn('没看清结果，本轮跳过', info['结果'])  # #149：异常停止也写明结果，不写成已完成
 
 
 @unittest.skipIf(tr is None or not HAS_OK, '需要 NumPy 与 OK 运行库')

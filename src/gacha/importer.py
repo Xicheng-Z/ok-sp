@@ -173,7 +173,14 @@ class GachaRun(PageRun):
             for _ in range(COOL*2):
                 self.fresh()
                 self.task.sleep(.5)
-        self.settle(self.pick(next(other for other in ui.POOLS.values() if other != name)))
+        for other in ui.POOLS.values():
+            if other == name:
+                continue
+            try:
+                self.settle(self.pick(other))
+                return
+            except _Absent:
+                pass
 
     def first(self, name):
         """这个卡池的第一页。一条都没有的，隔一秒再看还是这样、页码也对得上，才当它是空的。"""

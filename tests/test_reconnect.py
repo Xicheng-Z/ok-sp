@@ -313,6 +313,7 @@ class NetworkTests(unittest.TestCase):
         for empty in (True, False):
             with self.subTest(empty=empty):
                 t = self.table(None)
+                t.executor.feature_set.get_feature_by_name = lambda frame, name: None
                 dark, player, holds = dim().base, coffee.Player(), []
                 t.native.capture = NS(get_frame_for_probe=lambda _: dark)
 

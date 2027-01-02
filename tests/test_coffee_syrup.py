@@ -14,11 +14,11 @@ except ImportError:
 @skipIf(np is None, '需要 NumPy 与 OpenCV')
 class SyrupTests(TestCase):
     def setUp(self):
-        from src.daily_flow.modules import coffee
+        from src.daily_flow.modules import coffee, coffee_order
         self.player = coffee.Player()
         root = Path(__file__).resolve().parents[1] / 'assets/templates'
         self.icons = {}
-        for key in ('vanilla', 'nut', 'sugar'):
+        for key in coffee_order.BEANS + coffee_order.CUPS + coffee_order.EXTRAS:
             path = next(root.glob(f'sp_auto_coffee_{key}_*.png'))
             self.icons['sp_auto_coffee_' + key] = SimpleNamespace(
                 mat=cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_COLOR))
@@ -26,22 +26,23 @@ class SyrupTests(TestCase):
         self.frame = np.zeros((1080, 1920, 3), np.uint8)
         self.frame[337:352, 1446:1471] = 220
         self.panel, self.x, self.cup = 'beans', 404, True
-        self.features = SimpleNamespace(feature_exists=lambda name: True, feature_dict=self.icons,
-                                        find_feature=Mock(side_effect=self.candidates))
-        self.task = SimpleNamespace(executor=SimpleNamespace(feature_set=self.features), info_set=Mock())
+        features = SimpleNamespace(get_feature_by_name=lambda frame, name: self.icons.get(name))
+        self.task = SimpleNamespace(executor=SimpleNamespace(feature_set=features), info_set=Mock(),
+                                    find_one=Mock(side_effect=self.candidate))
 
     def place(self, key, scores):
         self.scores = dict(zip(('vanilla', 'nut', 'sugar'), scores))
         self.frame[246:307, self.x-27:self.x+27] = self.icons['sp_auto_coffee_' + key].mat
 
-    def candidates(self, frame, name, *, x, y, to_x, to_y, threshold, limit):
+    def candidate(self, name, *, frame, x, y, to_x, to_y, threshold):
+        self.assertIs(frame, self.frame)
         key = name.removeprefix('sp_auto_coffee_')
         self.assertEqual(round(to_x*1920) - round(x*1920), 98)
         score = self.scores.get(key, 0.) if round(x*1920) == self.x-49 else 0.    # 别的格子里没有认得的图标
         if score < threshold:
-            return []
-        return [SimpleNamespace(x=self.x-27, y=246, width=54, height=61, confidence=score,
-                                crop_frame=lambda image: image[246:307, self.x-27:self.x+27])]
+            return None
+        return SimpleNamespace(x=self.x-27, y=246, width=54, height=61, confidence=score,
+                               crop_frame=lambda image: image[246:307, self.x-27:self.x+27])
 
     def hit(self, name, *box, threshold):
         key = name.removeprefix('coffee_')
@@ -108,12 +109,12 @@ class SyrupTests(TestCase):
     def test_out_of_slot_and_misaligned_bottles_do_not_authorize_clicks(self):
         self.place('sugar', (.729, .884, .870))
         for offset in (6, 30):
-            def shifted(frame, name, **kw):
-                hits = self.candidates(frame, name, **kw)
-                if hits and name.endswith('_nut'):
-                    hits[0].x += offset
-                return hits
-            self.features.find_feature.side_effect = shifted
+            def shifted(name, **kw):
+                box = self.candidate(name, **kw)
+                if box and name.endswith('_nut'):
+                    box.x += offset
+                return box
+            self.task.find_one.side_effect = shifted
             self.assertNotIn('click', self.step())
 
     def test_strict_match_and_blank_slot_do_not_invoke_fallback(self):
@@ -122,11 +123,12 @@ class SyrupTests(TestCase):
         self.assertEqual(self.step()['cards'], ('fruit', 'small', 'vanilla'))
         self.place('nut', (.73, .96, .97))
         self.assertNotIn('click', self.step())
-        self.features.find_feature.assert_not_called()
+        self.task.find_one.assert_not_called()
 
     def test_blurred_templates_with_packaged_matcher(self):
         try:
             from ok.feature.FeatureSet import FeatureSet
+            from ok.task.task import FindFeature
         except ImportError:
             self.skipTest('需要 OK 运行库')
         from src.daily_flow.modules import coffee
@@ -135,6 +137,7 @@ class SyrupTests(TestCase):
         fs = FeatureSet(debug=False, coco_json='assets/features.json', template_folder='assets/templates',
                         default_horizontal_variance=0, default_vertical_variance=0, default_threshold=0)
         fs.check_size(self.frame)
+        task = FindFeature(SimpleNamespace(scene=None, feature_set=fs), None)
 
         def find(key, x, y, r, b, threshold):
             if key == 'fruit':
@@ -149,4 +152,4 @@ class SyrupTests(TestCase):
                 image = self.icons['sp_auto_coffee_' + key].mat
                 self.frame[246:307, 377:431] = cv2.GaussianBlur(image, (11, 11), 1.9)
                 self.assertIsNone(coffee._order(self.frame, find))
-                self.assertEqual(coffee._order(self.frame, find, features=fs), ('fruit', 'small', key))
+                self.assertEqual(coffee._order(self.frame, find, task=task), ('fruit', 'small', key))

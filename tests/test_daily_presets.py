@@ -154,7 +154,7 @@ class PresetTests(TestCase):
         second = presets.capture(other)
         self.assertEqual(second['options'], dict(group='潜质探索', target='燃烧实验',
                                                 budget=240, reserve=60, rate=2, timeout=900, report=False))
-        self.assertEqual(second['enabled'], ['mail', 'training', 'extra_bounty', 'extra_coffee'])
+        self.assertEqual(second['enabled'], ['extra_bounty', 'mail', 'training', 'extra_coffee'])
         for data in (second, first):
             original = deepcopy(config)
             updates = presets.changes(config, data, set(order.KEYS))

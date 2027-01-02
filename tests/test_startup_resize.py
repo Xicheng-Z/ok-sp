@@ -248,6 +248,9 @@ class StartHarness(unittest.TestCase):
             sys.modules.pop(name, None)
         self.windows = importlib.import_module('src.windows')
         self.live = importlib.import_module('src.estate_live')
+        # 测试进程的真实 PID 也可能是模拟游戏的 7 或 8。
+        host_os = SimpleNamespace(path=self.live.os.path, getpid=lambda: 1)
+        self.enterContext(patch.object(self.live, 'os', host_os))
         capture = stubs['ok.device.capture_methods.windows_graphics'].WindowsGraphicsCaptureMethod(self.window)
         self.manager = SimpleNamespace(config={}, hwnd_window=self.window, capture_method=capture, do_refresh=Mock())
         self.og.device_manager = self.manager
@@ -342,6 +345,23 @@ class StartHarness(unittest.TestCase):
 
 @unittest.skipIf(np is None, '需要 NumPy 与 OpenCV')
 class LoadTest(StartHarness):
+    def test_global_title_between_prompt_flashes_still_allows_resize(self):
+        def label(name, x, y):
+            return SimpleNamespace(name=name, x=x, y=y, width=60, height=28)
+        boxes = [label(name, 1830, 255+100*i) for i, name in enumerate(('公告', '设置', '登出', '修复'))]
+        boxes.extend([label('白银之城', 920, 480), label('Asia', 930, 870)])
+        frame = np.full((1080, 1920, 3), 90, np.uint8)
+        with patch('src.startup_resize.title_screen', return_value=('other', boxes)):
+            self.assertEqual(resize_page(frame, object()), 'title')
+            boxes.append(label('正在更新', 920, 920))
+            self.assertEqual(resize_page(frame, object()), 'loading')
+            boxes.pop()
+            boxes.append(label('确认', 930, 650))
+            self.assertEqual(resize_page(frame, object()), 'other')
+            boxes.pop()
+            boxes.pop()
+            self.assertEqual(resize_page(frame, object()), 'other')
+
     def test_progress_bar_and_text_on_different_screens(self):
         self.build(SMALL)
         task = SimpleNamespace(ocr=lambda **kwargs: words)
@@ -525,7 +545,7 @@ class SmallWindowTest(StartHarness):
         with patch('src.start_queue.install_full_start') as install:
             self.windows.install_game_start(app)
             self.windows.install_game_start(app)
-            install.assert_called_once_with(self.ctrl)
+            install.assert_called_once_with(self.ctrl, connected_start=self.windows._connected_start)
 
     def test_waits_for_a_fighting_helper_before_resizing(self):
         """实时辅助正在操作游戏时不调整窗口；让开后照常调整，一直不让开就不运行任务。"""
@@ -571,7 +591,7 @@ class SmallWindowTest(StartHarness):
             self.assertEqual((desktop.resizes, self.approved, self.window._enforced_size), ([], [], None))
 
     def test_running_task_or_other_holder_is_waited_for(self):
-        """没有暂停，或占用窗口的不是执行器里的任务（例如待核验记录窗口）：等它让开。"""
+        """没有暂停，或占用窗口的不是执行器里的任务（例如操作回执窗口）：等它让开。"""
         from src.daily_flow.actions import acquire_window_lease
         task, pump = Mock(paused=False), Mock(paused=False, live_assist=False)
         for current, paused in ((task, False), (None, True), (pump, True)):
@@ -848,7 +868,9 @@ class ResizeGuardTest(StartHarness):
         for moment in ('resize', 'frame'):
             with self.subTest(moment=moment):
                 desktop = self.build(SMALL, resize=FULL_HD)
-                press = lambda: setattr(self.f10, 'return_value', True)
+                def press():
+                    self.f10.return_value = True
+
                 if moment == 'resize':
                     desktop.after_resize = press
                 else:
@@ -1086,7 +1108,7 @@ class ConsecutiveFrameTest(StartHarness):
     def test_missing_frame_between_two_good_ones_restarts_the_count(self):
         for resize in self.MODES:
             with self.subTest(resize=resize):
-                desktop = self.scripted(SMALL, resize, lambda n: False if n == 2 else None)
+                self.scripted(SMALL, resize, lambda n: False if n == 2 else None)
                 self.start()
                 self.assert_two_frames_of(self.A)
                 self.assertEqual(len(self.frames), 4)

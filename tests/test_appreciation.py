@@ -25,7 +25,7 @@ class AppreciationTests(unittest.TestCase):
         self.addCleanup(self.window.close)
         self.window.resize(900, 560)
         self.nav = self.window.navigation = NavigationView(self.window)
-        for title in ('任务', '日志', '待核验', '打轴', '抽卡', '路线', '工坊', '设置', '关于'):
+        for title in ('任务', '日志', '待核验', '打轴', '抽卡', '路线编辑', '工坊', '设置', '关于'):
             self.nav.add_item(title, title, 'info', 'run', bottom=title in ('设置', '关于'))
         self.nav.set_current('任务')
         self.nav.resize(self.nav.width(), self.window.height())
@@ -69,10 +69,20 @@ class AppreciationTests(unittest.TestCase):
 
         style.fill()
         self.addCleanup(style.restore)
+        from types import SimpleNamespace
+        page = SimpleNamespace(objectName=lambda: '任务')
+        self.window._pages = {'任务': page}
         dock = Dock(self.window)
         dock.setParent(self.window)
         self.addCleanup(dock.hide)
         dock.sync()
+        self.assertEqual(dock.keys['日常'], '任务')
+        self.assertEqual(dock.now, '日常')
+        self.assertNotIn('单做', dock.names)
+        self.assertNotIn('辅助', dock.names)
+        page.desk = SimpleNamespace(page=page, origin=None)
+        dock.sync()
+        self.assertEqual(dock.names, ['日常', '辅助', '打轴', '路线', '抽卡', '工坊', '设置'])
         dock.show()
         for height in (476, 716):
             dock.resize(84, height)
@@ -84,7 +94,7 @@ class AppreciationTests(unittest.TestCase):
         dialog, = self.dialogs()
         dialog.ok_button.click()
         self.assertFalse(self.dialogs())
-        self.assertEqual((dock.now, self.nav.current_key()), ('任务', '任务'))
+        self.assertEqual((dock.now, self.nav.current_key()), ('日常', '任务'))
 
     def test_missing_or_replaced_image_is_not_shown(self):
         from PySide6.QtWidgets import QLabel

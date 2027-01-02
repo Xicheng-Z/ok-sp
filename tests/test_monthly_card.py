@@ -228,7 +228,8 @@ class HostStartTest(unittest.TestCase):
 
     def test_late_popup_gets_time_of_its_own(self):
         """加载很慢、快到时限才出现弹窗：领取以后仍有时间回到大世界。"""
-        start = Start(('title', None), ('loading', 110), ('card', None), ('loading', 20), ('home', 9))
+        near_limit = int(title_readonly.TITLE_LOAD_TIMEOUT) - 10
+        start = Start(('title', None), ('loading', near_limit), ('card', None), ('loading', 20), ('home', 9))
         self.assertIsNone(start.run())
         self.assertGreater(start.now, title_readonly.TITLE_LOAD_TIMEOUT)
 

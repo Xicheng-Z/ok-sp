@@ -31,7 +31,6 @@ for path in ('client.exe', 'D:/SilverPalaceLauncherGlobal/Silver Palace/client.e
         launcher.enter_game(NS(foreground_input=lambda: driver), task, already_running=True)
         gate.assert_called_once()
     assert not driver.hwnd_window.visible_monitors
-assert launcher._global_title_point(()) is None
 blocked = {'src.child_session_agent', 'src.child_session_runtime', 'src.child_title'}
 assert not blocked.intersection(sys.modules), sorted(blocked.intersection(sys.modules))
 """)
@@ -43,6 +42,8 @@ assert reader.title_screen(None, None) == ('unreadable', ())
 assert not reader.title_entry_snapshot(None, None)
 assert reader.task_start_page(None, None) is None
 assert reader.global_title_target(()) == (None, None)
+assert reader.update_restart_target(()) is None
+assert reader.update_restart_prompt(None, None) is None
 blocked = {'src.launcher', 'src.game_start', 'src.child_session_runtime', 'src.child_session_agent',
            'src.child_title', 'src.estate_live', 'ok', 'numpy', 'cv2', 'win32gui', 'PySide6'}
 assert not blocked.intersection(sys.modules), sorted(blocked.intersection(sys.modules))
@@ -70,9 +71,8 @@ class GlobalTargetTests(unittest.TestCase):
         self.prompt = self.box('Click to Start', 744, 742, 432, 40, .90)
 
     def check(self, boxes, kind=None, point=None):
-        from src import launcher, title_readonly
+        from src import title_readonly
         self.assertEqual(title_readonly.global_title_target(boxes), (kind, point))
-        self.assertEqual(launcher._global_title_point(boxes), point)
 
     def test_server_required_for_wake_but_optional_for_visible_prompt(self):
         self.check(self.title)
@@ -91,6 +91,18 @@ class GlobalTargetTests(unittest.TestCase):
             self.check(boxes + [self.box('停服维护公告', 820, 300, 280, 40)])
             self.check(boxes + [self.server])
 
+    def test_logo_ocr_variant_requires_server_prompt_and_full_sidebar(self):
+        logo = self.box('日银之城', 735, 427, 426, 138, .8435)
+        title = [logo, *self.title[1:]]
+        self.check(title + [self.server, self.prompt], 'confirm', (960, 762))
+        self.check(title + [self.server])
+        self.check(title + [self.prompt])
+        self.check(title[:-1] + [self.server, self.prompt])
+        self.check(title + [self.server, self.prompt, self.box('确认', 820, 710)])
+        self.check(title + [self.server, self.prompt, self.title[0]])
+        for name in ('日银之城', '更新提示'):
+            self.check([self.box(name, 900, 450), *title[1:], self.server, self.prompt])
+
     def test_prompt_must_be_unique_confident_and_inside_the_strict_bounds(self):
         boxes = self.title + [self.server]
         self.check(boxes + [self.prompt, self.prompt])
@@ -103,3 +115,117 @@ class GlobalTargetTests(unittest.TestCase):
         self.check(self.title + [in_server_band])
         self.check(self.title + [self.prompt, in_server_band])
         self.check(self.title + [self.server, self.box(None, 900, 700, 100, 20, None)], 'wake', (960, 660))
+
+
+class UpdateRestartPromptTests(unittest.TestCase):
+    @staticmethod
+    def box(name, x, y, width=60, height=28, confidence=.99):
+        return SimpleNamespace(name=name, x=x, y=y, width=width, height=height, confidence=confidence)
+
+    def setUp(self):
+        # 与 1280×720 真实截图归一化到 1920×1080 后的三处文字框一致。
+        self.title = self.box('提示', 934, 375, 60, 36, 1.0)
+        self.body = self.box('更新已完成，请重新启动游戏', 816, 522, 288, 26, .9997)
+        self.confirm = self.box('确认', 940, 697, 46, 32, .9999)
+
+    def test_matches_exact_single_button_update_dialog(self):
+        from src.title_readonly import update_restart_target
+
+        self.assertEqual(update_restart_target([self.title, self.body, self.confirm]), (963, 713))
+        # 半角逗号、空白或同一行拆分成的两段正文均可识别；弹窗外的角落文字不影响判断。
+        ascii_body = self.box('更新已完成, 请重新启动游戏', 816, 522, 288, 26, .99)
+        corner = self.box('v1.2.8', 30, 20, 90, 24, .99)
+        self.assertEqual(update_restart_target([self.title, ascii_body, self.confirm, corner]), (963, 713))
+        split_body = [self.box('更新已完成，', 816, 522, 130, 26, .99),
+                      self.box('请重新启动游戏', 950, 522, 154, 26, .99)]
+        self.assertEqual(update_restart_target([self.title, *split_body, self.confirm]), (963, 713))
+
+    def test_rejects_similar_or_choice_dialogs(self):
+        from src.title_readonly import update_restart_target
+
+        # 登录失效、网络断开、维护、下载更新等其他正文一律不点。
+        for body_text in (
+            '登录状态已失效，请重新登录',
+            '网络连接已断开，请重新连接',
+            '服务器正在维护中，请稍后再试',
+            '发现新版本，请下载更新（128MB）',
+            '资源校验异常，请重新启动游戏',
+            '更新已完成',
+            '请重新启动游戏',
+        ):
+            with self.subTest(body=body_text):
+                self.assertIsNone(update_restart_target([
+                    self.title, self.box(body_text, 816, 522, 288, 26), self.confirm,
+                ]))
+
+        # 需要选择的双按钮弹窗（带「取消」或按钮偏右）一律不点。
+        cancel = self.box('取消', 760, 697, 46, 32)
+        right_confirm = self.box('确认', 1110, 697, 46, 32)
+        self.assertIsNone(update_restart_target([self.title, self.body, cancel, self.confirm]))
+        self.assertIsNone(update_restart_target([self.title, self.body, cancel, right_confirm]))
+        self.assertIsNone(update_restart_target([self.title, self.body, right_confirm]))
+
+        # 标题或按钮文字不对、缺少任一文字、弹窗内多出额外说明、位置错位或置信度不足一律不点。
+        for bad_boxes in (
+            [self.body, self.confirm],
+            [self.title, self.confirm],
+            [self.title, self.body],
+            [self.box('更新提示', 920, 375, 80, 36), self.body, self.confirm],
+            [self.title, self.body, self.box('确定', 940, 697, 46, 32)],
+            [self.title, self.body, self.box('重新启动', 920, 697, 80, 32)],
+            [self.title, self.body, self.confirm, self.box('是否立即重启', 880, 560, 160, 24)],
+            [self.title, self.body, self.confirm, self.box('不再提示', 880, 640, 120, 24)],
+            [self.box('提示', 934, 520, 60, 36), self.body, self.confirm],
+            [self.title, self.box('更新已完成，请重新启动游戏', 816, 380, 288, 26), self.confirm],
+            [self.title, self.body, self.box('确认', 940, 560, 46, 32)],
+            [self.title, self.body, self.box('确认', 940, 697, 46, 32, .79)],
+        ):
+            with self.subTest(bad=bad_boxes):
+                self.assertIsNone(update_restart_target(bad_boxes))
+
+    def test_real_dialog_crop_recognized_by_ocr(self):
+        from importlib.util import find_spec
+
+        for pkg in ('cv2', 'numpy', 'onnxocr', 'openvino', 'ok'):
+            if find_spec(pkg) is None:
+                self.skipTest(f'需要 {pkg}')
+        import cv2
+        import numpy as np
+        from ok.task.task import BaseTask
+        from onnxocr.onnx_paddleocr import ONNXPaddleOcr
+        from src.resolution import normalize_frame
+        from src.title_readonly import update_restart_prompt
+
+        fixture = Path(__file__).resolve().parent / 'fixtures' / 'update_restart_dialog.png'
+        self.assertTrue(fixture.is_file(), f'缺少真实弹窗裁剪图：{fixture}')
+        crop = cv2.imdecode(np.fromfile(fixture, dtype=np.uint8), cv2.IMREAD_COLOR)
+        self.assertEqual(crop.shape, (280, 640, 3))
+
+        ocr_engine = ONNXPaddleOcr(use_angle_cls=False, use_gpu=False, use_npu=False, use_openvino=True)
+        executor = SimpleNamespace(
+            current_task=None, current_job=None, trigger_tasks=[], paused=False, debug=False,
+            blocked_by_pause=lambda: False,
+            config={'ocr': {'default': {'lib': 'onnxocr'}}},
+            ocr_po_translation=None, feature_set=None, text_fix={},
+            ocr_lib=lambda name='default': ocr_engine,
+        )
+        task = object.__new__(BaseTask)
+        task._executor = executor
+        task.ocr_default_threshold = 0.8
+
+        # 真实 1280×720 截图裁出的弹窗按原位置贴回（模拟常规暗背景与纯黑背景），归一化到 1920×1080 后均可识别。
+        for bg in (12, 0):
+            with self.subTest(bg=bg):
+                canvas = np.full((720, 1280, 3), bg, dtype=np.uint8)
+                canvas[232:512, 320:960] = crop
+                frame = normalize_frame(canvas)
+                point = update_restart_prompt(frame, task)
+                self.assertIsNotNone(point)
+                self.assertLessEqual(abs(point[0] - 963), 10)
+                self.assertLessEqual(abs(point[1] - 713), 10)
+
+        # 遮住正文中的关键词后，真实 OCR 画面也不能误判。
+        altered = np.full((720, 1280, 3), 12, dtype=np.uint8)
+        altered[232:512, 320:960] = crop
+        altered[340:375, 535:745] = 18
+        self.assertIsNone(update_restart_prompt(normalize_frame(altered), task))

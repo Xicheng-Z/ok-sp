@@ -60,24 +60,71 @@ def paused_holder(executor):
             and (current in getattr(executor, 'onetime_tasks', ()) or getattr(current, 'live_assist', False)))
 
 
-def install_full_start(controller):
-    """只替换这个启动控制器实例的 _do_start；OK 内部逻辑变化时 tests/test_start_queue.py 会失败。"""
+def install_full_start(controller, use_child_backend=None, *, connected_start=None):
+    """保留 OK 的取消、互斥、排队和启动通知，只在单项启动时尝试复用宿主连接。"""
     native = controller._do_start
+
+    def start(task, exit_after, *, probe=None):
+        from ok import og
+        manager = og.device_manager
+        if use_child_backend is None or not use_child_backend(manager):
+            if probe is None:
+                return native(task, exit_after)
+            # OK 3.0.26 没有跳过首次刷新参数。只接管本次 _do_start 的首次同步刷新，
+            # 设备线程、手动刷新和失败后的重试仍用原方法。
+            import threading
+            owner = threading.current_thread()
+            had_override = 'do_refresh' in vars(manager)
+            refresh = manager.do_refresh
+            first = True
+
+            def refresh_once(current=False):
+                nonlocal first
+                if first and current and threading.current_thread() is owner:
+                    first = False
+                    if probe(manager):
+                        return
+                return refresh(current)
+
+            manager.do_refresh = refresh_once
+            try:
+                return native(task, exit_after)
+            finally:
+                if manager.do_refresh is refresh_once:
+                    if had_override:
+                        manager.do_refresh = refresh
+                    else:
+                        del manager.do_refresh
+        # 仅本次子会话启动由 OK 调用 start_device，失败或取消也要还原桌面默认值。
+        previous = controller.start_exe
+        controller.start_exe = True
+        try:
+            return native(task, exit_after)
+        finally:
+            controller.start_exe = previous
 
     def _do_start(task=None, exit_after=False):
         from ok import og
         if task is None or isinstance(task, int) or onetime_active(getattr(og, 'executor', None)):
-            return native(task, exit_after)
+            return start(task, exit_after)
         # 任务已在 OK 的待启动列表里。不带任务执行完整启动，OK 在最后启用列表里的任务；取消过的不在其中。
         mark = controller._mark_task_enabled
+        connection = None
+
+        def probe(manager):
+            nonlocal connection
+            connection = connected_start(manager)
+            return connection is not None
 
         def mark_enabled(enabled):
+            if hasattr(type(enabled), 'connected_start'):
+                enabled.connected_start = connection
             if enabled is task and exit_after:
                 enabled.exit_after_task = True
             mark(enabled)
         controller._mark_task_enabled = mark_enabled
         try:
-            return native(None, False)
+            return start(None, False, probe=probe if connected_start else None)
         finally:
             controller._mark_task_enabled = mark
     controller._do_start = _do_start

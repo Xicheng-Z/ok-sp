@@ -5,7 +5,7 @@
 没读全的卡池另放在 partial 里，接不上的分段留着。读全后只清掉核对过的组。
 """
 import json
-import os  # 兼容既有测试 patch('src.gacha.records.os.replace')
+import os
 import re
 import time
 from functools import wraps
@@ -15,6 +15,7 @@ from src.atomic_io import atomic_write_json
 from src.gacha import GachaError
 
 FOLDER = Path(__file__).resolve().parents[2]/'configs'/'gacha'
+UID = re.compile(r'\d{1,24}')
 FIELDS, GAP = {'pool', 'name', 'time', 'star', 'up'}, {'page', 'why', 'least', 'most', 'cut'}
 
 
@@ -39,8 +40,30 @@ class Store:
     @unnamed('damaged')
     def accounts(self):
         """存过的 UID，最近导入的在前。"""
-        files = [path for path in self.folder.glob('*.json') if re.fullmatch(r'\d{1,24}', path.stem)]
+        files = [path for path in self.folder.glob('*.json')
+                 if UID.fullmatch(path.stem) and not path.is_symlink() and path.is_file()]
         return [path.stem for path in sorted(files, key=lambda path: path.stat().st_mtime_ns, reverse=True)]
+
+    @unnamed('disk')
+    def ensure_account(self, uid: str) -> str:
+        """返回去掉首尾空白的 UID。只给新账号建空档，不改已有记录和导入时间。"""
+        path = self._path(uid)
+        self.folder.mkdir(parents=True, exist_ok=True)
+        try:
+            stream = path.open('x', encoding='utf-8')
+        except FileExistsError:
+            if not path.is_file():
+                raise
+            return path.stem
+        try:
+            with stream:
+                json.dump({'uid': path.stem, 'savedAt': 0, 'pulls': []}, stream, separators=(',', ':'))
+                stream.flush()
+                os.fsync(stream.fileno())
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
+        return path.stem
 
     @unnamed('damaged')
     def load(self, uid):
@@ -52,6 +75,11 @@ class Store:
         """没读全的卡池：每池一段 {pulls 从旧到新, gap 差在哪}，有接不上的旧段才多一个 others 列表。"""
         return self._read(uid)[2]
 
+    @unnamed('damaged')
+    def snapshot(self, uid: str) -> tuple[list[dict], float, dict]:
+        """一次读取同一份存档的正式记录、上次导入时间（秒）和未读全的卡池。"""
+        return self._read(uid)
+
     def _read(self, uid):
         path = self._path(uid)
         if not path.exists():
@@ -61,7 +89,7 @@ class Store:
             pulls, saved, partial = data['pulls'], data['savedAt']/1000, data.get('partial', {})
             parts = [piece for part in partial.values() for piece in fragments(part)]
             every = pulls+[pull for piece in parts for pull in piece['pulls']]
-            sound = (data['uid'] == uid and all(FIELDS <= pull.keys() for pull in every)
+            sound = (data['uid'] == path.stem and all(FIELDS <= pull.keys() for pull in every)
                      and all(GAP <= piece['gap'].keys() for piece in parts))
         except (ValueError, LookupError, TypeError, AttributeError):
             sound = False
@@ -111,7 +139,7 @@ class Store:
     def _write(self, uid, pulls, partial):
         """先写临时文件再换名，写到一半断电也不会损坏原来的。"""
         path = self._path(uid)
-        data = {'uid': uid, 'savedAt': int(time.time()*1000), 'pulls': pulls}
+        data = {'uid': path.stem, 'savedAt': int(time.time()*1000), 'pulls': pulls}
         payload = data | {'partial': partial} if partial else data
         atomic_write_json(path, payload, ensure_ascii=False, separators=(',', ':'), suffix='.saving', fsync=True)
 
@@ -120,7 +148,13 @@ class Store:
         self._path(uid).unlink(missing_ok=True)
 
     def _path(self, uid):
-        return self.folder/f'{uid}.json'
+        uid = uid.strip() if isinstance(uid, str) else ''
+        if not UID.fullmatch(uid):
+            raise GachaError('uid')
+        path = self.folder/f'{uid}.json'
+        if path.is_symlink():
+            raise GachaError('damaged')
+        return path
 
 
 def merge(before, fresh):

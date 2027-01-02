@@ -135,7 +135,9 @@ def nearer(frame, task):
 def ranked(frame, area):
     """海报左上角有红色的等级字母（A、S）。"""
     x0, y0, x1, y1 = area
-    blue, green, red = (frame[y0:y1, x0:x1, i].astype(int) for i in range(3))
+    # 8 位通道的最大乘积为 255×9，16 位有符号数足够。
+    dtype = 'int16' if frame.dtype == 'uint8' else int
+    blue, green, red = (frame[y0:y1, x0:x1, i].astype(dtype) for i in range(3))
     return int(((red > 90) & (red*5 > blue*9) & (red*5 > green*9)).sum()) > 1500
 
 

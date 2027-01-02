@@ -23,6 +23,7 @@ _PAGES = ('beans', 'cups', 'extras', 'syrup', 'next', 'heat', 'powder', 'foam',
           'daily', 'active', 'stage', 'start', 'complete', 'stars', 'paid', 'skip', 'again', 'exit', 'claim')
 _ENTRY = ('daily_tab', 'peak_tab', 'peak_title', 'enter_hint', 'enter_key')
 _LOADING = 30, 918, 190, 966   # 载入画面左下角的标题
+STARS_WAIT_SECONDS = 5          # 连关结算页等待通关星星动画的最长秒数
 
 
 def templates(*, required_only=False):
@@ -110,7 +111,7 @@ def first_gift(frame, task, find):
         return leave
 
 
-def _order(frame, find, *, features=None, report=None):
+def _order(frame, find, *, task=None, report=None):
     # 在首行整条搜索各图标。杯型、配料和雪顶都可以省略；
     # 图标位置只用于排除重叠和检查漏认，不决定它是什么。
     groups = (_BEANS, _CUPS, _LIQUIDS, ('ice',), _SYRUPS, ('cream',))
@@ -143,7 +144,7 @@ def _order(frame, find, *, features=None, report=None):
         if x == 204 or any(abs(at - x) < 46 for at in positions):
             key, detail = None, '图标没有落在格子正中'
         else:
-            key, detail = recover_addin(frame, features, x)
+            key, detail = recover_addin(frame, task, x)
         if key == 'water':
             # 热水与牛奶同组。补认时保持与常规识别相同的顺序。
             if any(k in _LIQUIDS for k in items) or any(
@@ -248,6 +249,7 @@ class Player:
         self.campaign_level = self.next_level = None
         self.campaign_played = self.campaign_won = self.next_was_locked = False
         self.or_next = False    # 只知道是同价的两关之一：campaign_level 或它的后一关
+        self.stars_since = None
 
     def resume_after_pause(self, seconds):
         if self.order:
@@ -256,6 +258,8 @@ class Player:
             self.opening += seconds
         if self.unread:
             self.unread = self.unread[0] + seconds, self.unread[1]
+        if self.stars_since is not None:
+            self.stars_since += seconds
         why, since = self.blocked
         self.blocked = why, since + seconds
 
@@ -263,6 +267,7 @@ class Player:
         if state['page'] == 'list' and 'level' in state:
             level = self.level = state['level']
             self.opening = monotonic()
+            self.stars_since = None
             if self.next_level is not None or (level < LAST and campaign_enabled(task)):
                 self.campaign_level, self.next_level, self.or_next = level, None, False
                 self.campaign_played = False
@@ -271,6 +276,7 @@ class Player:
             self.next_level = self.campaign_level + 1
             self.campaign_played = False
             self.campaign_won = state['won']
+            self.stars_since = None
 
     def _tell(self, task, key, detail):
         if detail != self.order_note and callable(getattr(task, 'info_set', None)):
@@ -343,7 +349,12 @@ class Player:
                     if skip:
                         return {'page': 'campaign_exit', 'click': skip, 'label': '不领奖并返回列表', 'won': won}
                 else:
-                    return {'page': 'stuck', 'label': '未确认本关通关，不自动进入下一关'}
+                    now = monotonic()
+                    if self.stars_since is None:
+                        self.stars_since = now
+                    if now - self.stars_since >= STARS_WAIT_SECONDS:
+                        return {'page': 'stuck', 'label': '未确认本关通关，不自动进入下一关'}
+                    return {'page': 'transition'}
                 return {'page': 'transition'}
             return result_view(frame, task, hit) or (
                 {'page': 'result', 'won': True} if first_gift(frame, task, find) else {'page': 'transition'})
@@ -380,7 +391,7 @@ class Player:
         beans = find('beans', 1426, 135, 1613, 200, .86)
         extras = find('extras', 1426, 135, 1613, 200, .86)
         if beans or extras:
-            self.entered, self.opening = True, None
+            self.entered, self.opening, self.stars_since = True, None, None
             self.campaign_played |= self.next_level is None
             if (beans and extras) or not find('cups' if beans else 'syrup', 1427, 355, 1544, 423, .86):
                 return {'page': 'transition'}
@@ -397,13 +408,12 @@ class Player:
             def report(detail):
                 self._tell(task, '咖啡订单复核', detail)
 
-            features = getattr(getattr(task, 'executor', None), 'feature_set', None)
-            order = self.order or _order(frame, find, features=features, report=report)
+            order = self.order or _order(frame, find, task=task, report=report)
             # 确认是瓶子但口味待定时，仅允许选择明确的豆和杯，不缓存、不翻页。
             if not order or ('?' in order and (not beans or not any(k in _CUPS for k in order))):
                 why = self.order_note
                 if why == '未匹配咖啡豆' and frame[244:306, 173:235, :3].std() > 15:
-                    why = '第1格 · ' + recover_addin(frame, features, 204)[1]
+                    why = '第1格 · ' + recover_addin(frame, task, 204)[1]
                 return self._unread(task, why)
             self.heated = False
             self.foam_armed = True
@@ -443,7 +453,7 @@ class Player:
 
         heat = find('heat', 1305, 396, 1464, 497, .85)
         if heat and find('powder', 1640, 800, 1810, 955, .81):
-            self.order = self.opening = None
+            self.order = self.opening = self.stars_since = None
             self.campaign_played |= self.next_level is None
             # 刚出现的按钮是暗的。空槽、亮按钮和精确火候同时成立才允许单次按住。
             empty = (frame[516:777, 1271:1287, 2] < 70).mean() > .97

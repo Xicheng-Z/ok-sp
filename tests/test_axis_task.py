@@ -707,11 +707,16 @@ class SwitchTests(unittest.TestCase):
 
 
 class OverlayTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import os
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
     def test_huginn_uses_his_own_picture_or_text(self):
         from tempfile import TemporaryDirectory
         from PySide6.QtGui import QImage
-        from PySide6.QtWidgets import QApplication
-        app = QApplication.instance() or QApplication([])
         folder = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(patch.object(axis_overlay, 'AVATARS', folder))
         axis_overlay.avatar.cache_clear()
@@ -731,12 +736,8 @@ class OverlayTests(unittest.TestCase):
             axis.parse('队伍: 海基, 雾宁\n侦探 普攻 1秒')
 
     def test_tile_names_fit_the_editor_and_the_small_strip(self):
-        import os
-        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
         from PySide6.QtCore import QRectF
         from PySide6.QtGui import QImage, QPainter
-        from PySide6.QtWidgets import QApplication
-        app = QApplication.instance() or QApplication([])
         found = axis.parse('队伍: 灰姑娘\n1 奇袭, 长按技能 9.99秒, 长按普攻 1秒, 普攻到充满')
 
         class Painter(QPainter):
@@ -756,14 +757,10 @@ class OverlayTests(unittest.TestCase):
                 for step in found.loop:
                     axis_overlay.paint_tile(painter, QRectF(0, 0, size, size), step, 1, found.team)
             self.assertEqual(labels, ['奇袭技', '技能长按9.99秒', '蓄力1秒', '普攻到充满'])
-        app.processEvents()
+        self.app.processEvents()
 
     def test_only_the_current_note_is_drawn_below_the_strip(self):
-        import os
-        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
         from PySide6.QtGui import QImage, QPainter
-        from PySide6.QtWidgets import QApplication
-        app = QApplication.instance() or QApplication([])
         found = axis.parse('队伍: 灰姑娘\n1 奇袭{满环}, 处决{<b>红圈</b>}, 普攻 2秒')
 
         def draw(view):
@@ -781,13 +778,9 @@ class OverlayTests(unittest.TestCase):
             before, _ = draw(axis_overlay.View(plain, n))
             self.assertEqual(image.copy(0, 0, 563, 80), before.copy(0, 0, 563, 80))
             self.assertNotEqual(image, before)
-        app.processEvents()
+        self.app.processEvents()
 
     def test_strip_uses_supported_client_sizes(self):
-        import os
-        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-        from PySide6.QtWidgets import QApplication
-        app = QApplication.instance() or QApplication([])
         gui = SimpleNamespace(IsWindow=lambda _: True, IsIconic=lambda _: False, IsWindowVisible=lambda _: True,
                               ClientToScreen=lambda _, point: point, WindowFromPoint=lambda _: 7, GetAncestor=lambda h, _: h)
         with patch.dict('sys.modules', win32gui=gui):
@@ -798,14 +791,10 @@ class OverlayTests(unittest.TestCase):
                     gui.GetClientRect = lambda _: (0, 0, *size)
                     self.assertEqual(strip._place() is not None, size not in ((1920, 1200), (960, 540)))
             strip.deleteLater()
-            app.processEvents()
+            self.app.processEvents()
 
     def test_untimed_words_fit_inside_small_high_dpi_strip(self):
-        import os
-        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
         from PySide6.QtGui import QImage, QPainter
-        from PySide6.QtWidgets import QApplication
-        app = QApplication.instance() or QApplication([])
         # 1280x720 客户区在 200% Windows 缩放下的逻辑尺寸约为 282x40。
         long_note = '一二三四五六七八九十一二三四五六七八九十'
         found = axis.parse(
@@ -838,7 +827,7 @@ class OverlayTests(unittest.TestCase):
                 if width == 180:
                     self.assertEqual(len(edges), 2)
                     self.assertIn(long_note, edges[-1][0])
-        app.processEvents()
+        self.app.processEvents()
 
 
 class ClassicScreenTests(unittest.TestCase):

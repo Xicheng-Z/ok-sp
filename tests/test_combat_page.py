@@ -349,6 +349,68 @@ class BridgeTests(unittest.TestCase):
                                      config=entries.settings(entry, **{off: False}))
                     self.assertEqual(answers(sim), [])
 
+    def test_single_ambiguous_frame_in_normal_combat_recovers_without_repeat_or_stop(self):
+        twice = RuntimeError('视觉目标存在多个匹配')
+        for name in ('combat_clock', 'combat_objective', 'combat_e_key', 'combat_shift_key', 'combat_parry_icon'):
+            scenes = {'x': {**CLEAR, name: twice}, 'y': {**CLEAR, **PARRY, name: twice}}
+            with patch.dict(entries.SCENES, scenes):
+                for entry, sim, result in self.run_all('6A x 6A'):
+                    with self.subTest(entry=entry, name=name, case='recover'):
+                        self.assertNotIsInstance(result, Exception, result)
+                        self.assertTrue([t for t in lefts(sim, 'up') if abs(t - 6*DT) < 1e-6], sim.events)
+                        self.assertTrue([t for t in lefts(sim) if t > 7*DT], sim.events)
+                self.expect('6A 5P y 5P 6A', ['right'])
+
+    def test_persistent_ambiguous_frames_stop_at_timeout_including_clock_handoff(self):
+        twice = RuntimeError('视觉目标存在多个匹配')
+        seq = [(round(i*DT, 4), 'A') for i in range(6)] + [(round(.24 + i*.5, 4), 'x') for i in range(60)]
+        with patch.dict(entries.SCENES, {'x': {**CLEAR, 'combat_clock': twice}}):
+            for entry, sim, result in self.run_all(seq):
+                with self.subTest(entry=entry):
+                    self.assertNotIsInstance(result, Exception, result)
+                    if entry == '旅馆':
+                        self.assertIn('旅馆战斗画面未恢复', result)
+                    else:
+                        self.assertIn('战斗画面消失，已停止', result)
+            handoff_seq = [(round(i*DT, 4), 'A') for i in range(6)] + [(round(.24 + i*.2, 4), 'x') for i in range(5)] + [(1.5, 'C')]
+            sim, result, _ = play('旅馆', handoff_seq)
+            self.assertNotIsInstance(result, Exception, result)
+            self.assertIn('交回旅馆复核', result)
+            self.assertEqual(sim.down, set())
+
+    def test_ambiguous_frames_release_first_and_never_count_as_finished(self):
+        """多匹配的帧读到「10/10」也不算打完，读结算前键已经松开；倒计时真的消失时照常结束。"""
+        twice = RuntimeError('视觉目标存在多个匹配')
+        with patch.dict(entries.SCENES, {'x': {**CLEAR, 'combat_clock': twice}}):
+            with patch.object(combat.fight_icon, 'full', return_value='10/10') as full:
+                for entry in ('独立战斗', '独立历练'):
+                    with self.subTest(entry=entry):
+                        sim, result, _ = play(entry, frames('6A 3x 6A'))
+                        self.assertNotIsInstance(result, Exception, result)
+                        self.assertTrue([t for t in lefts(sim) if t > 9*DT], sim.events)
+                full.reset_mock()
+                with patch.dict(entries.SCENES, {'y': {}}):
+                    _, result, _ = play('独立历练', frames('6A 3y'))
+                self.assertIn('已识别目标完成', str(result))
+
+    def test_invalid_template_in_normal_combat_and_clock_check_still_raises(self):
+        broken = RuntimeError('无效视觉模板')
+        for entry in ('独立战斗', '独立历练', '旅馆'):
+            with patch.dict(entries.SCENES, {'x': {**CLEAR, 'combat_clock': broken}}):
+                with self.subTest(entry=entry, phase='step'):
+                    sim, result, _ = play(entry, frames('6A 2x'))
+                    self.assertIsInstance(result, RuntimeError)
+                    self.assertEqual(str(result), '无效视觉模板')
+                    self.assertEqual(sim.down, set())
+            # 失图后在 handoff 时钟复核或 wait_for_clock 阶段遇到模板损坏同样必须上抛
+            if entry in ('独立历练', '旅馆'):
+                with patch.dict(entries.SCENES, {'x': {'combat_clock': broken}}):
+                    with self.subTest(entry=entry, phase='clock_only'):
+                        sim, result, _ = play(entry, frames('6A 2x'))
+                        self.assertIsInstance(result, RuntimeError)
+                        self.assertEqual(str(result), '无效视觉模板')
+                        self.assertEqual(sim.down, set())
+
 
 @unittest.skipIf(combat is None, '需要 NumPy')
 class PlayerBoundaryTests(unittest.TestCase):
@@ -385,6 +447,25 @@ class PlayerBoundaryTests(unittest.TestCase):
     def confirmed(self, player, image):
         for now in (0, .04, .08):
             self.assertEqual(player.step(image, self.task, scored_hit(CLEAR), now)['page'], 'combat')
+
+    def test_multiple_matches_while_bridging_also_discard_old_evidence(self):
+        for key in ('combat_objective_light', 'combat_e_key'):
+            with self.subTest(key=key):
+                player = combat.Player()
+                self.confirmed(player, self.image)
+                base = scored_hit(DIM['p'])
+
+                def hit(name, *args, **kwargs):
+                    if name == key and (key != 'combat_objective_light' or kwargs.get('threshold') == combat.DIM_OBJECTIVE):
+                        raise RuntimeError('视觉目标存在多个匹配')
+                    return base(name, *args, **kwargs)
+
+                hit.scaled, hit.score = True, base.score
+                state = player.step(self.image, self.task, hit, .12)
+                self.assertTrue(state.get('ambiguous'))
+                self.assertFalse(state['prompts_valid'])
+                self.assertIsNone(player.confirmed)
+                self.assertEqual(player.step(self.image, self.task, base, .16)['page'], 'unknown')
 
     def test_bridged_frame_never_reports_a_ready_skill(self):
         import cv2
@@ -440,6 +521,14 @@ class PlayerBoundaryTests(unittest.TestCase):
         del hit.score  # 旅馆选门等只给命中结果的调用方
         self.assertEqual(player.step(self.image, self.task, hit, .12)['page'], 'unknown')
 
+    def test_missing_single_marks_leave_timed_fights_available(self):
+        self.task.config[combat.SINGLE] = True
+        self.task.executor = SimpleNamespace(feature_set=SimpleNamespace(feature_exists=lambda _: False))
+        single = {k: v for k, v in CLEAR.items() if k != 'combat_clock'}
+        player = combat.Player()
+        self.assertEqual(player.step(self.image, self.task, scored_hit(single))['page'], 'unknown')
+        self.assertEqual(player.step(self.image, self.task, scored_hit(CLEAR))['page'], 'combat')
+
     def test_untimed_fight_is_not_bridged(self):
         self.task.config[combat.SINGLE] = True
         single = {k: v for k, v in CLEAR.items() if k != 'combat_clock'}
@@ -447,6 +536,31 @@ class PlayerBoundaryTests(unittest.TestCase):
         for now in (0, .04, .08):
             self.assertEqual(player.step(self.image, self.task, scored_hit(single), now)['page'], 'combat')
         self.assertEqual(player.step(self.image, self.task, scored_hit(DIM['p']), .12)['page'], 'unknown')
+
+    def test_ambiguous_match_without_clock_and_training_visible_degrades_but_invalid_template_raises(self):
+        for name in ('combat_clock', 'combat_objective', 'combat_e_key', 'combat_shift_key'):
+            base = scored_hit(CLEAR)
+
+            def make_hit(err, target=name):
+                def hit(key, *box, threshold=.90, scale=1.0):
+                    if key == target:
+                        raise RuntimeError(err)
+                    return base(key, *box, threshold=threshold, scale=scale)
+                hit.scaled = True
+                return hit
+
+            player = combat.Player()
+            state = player.step(self.image, self.task, make_hit('视觉目标存在多个匹配'))
+            self.assertEqual(state['page'], 'unknown', name)
+            self.assertFalse(player.clock, name)
+            with self.assertRaisesRegex(RuntimeError, '无效视觉模板'):
+                combat.Player().step(self.image, self.task, make_hit('无效视觉模板'))
+            with self.assertRaisesRegex(RuntimeError, '无效视觉模板'):
+                combat.Player().step(self.image, self.task, make_hit('无效视觉模板'), 1.0)
+            if name != 'combat_shift_key':
+                self.assertFalse(combat.training_visible(self.image, make_hit('视觉目标存在多个匹配')), name)
+                with self.assertRaisesRegex(RuntimeError, '无效视觉模板'):
+                    combat.training_visible(self.image, make_hit('无效视觉模板'))
 
 
 if __name__ == '__main__':

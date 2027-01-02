@@ -18,6 +18,7 @@ from src.daily_flow.reconnect import monotonic, release_on_reconnect
 
 MATERIAL, LIMIT, PROGRESS, COUNT = '刷哪种材料', '打几处就停', '刷怪进度', '本轮收获'
 RECORD = '录一条去聚集区的路'
+STOP_EXHAUSTED = '一二号位都力竭时停止'
 RANGE, SEARCH = 15, 40
 CLOSE, ASK, SAME = 2.5, .6, 2.      # 正对着这么近的人，过了这么多秒还没有「宣战」，就是路人；离他站的地方这么多米以内不再理
 TOGETHER = 5    # 隔这么多米以内的算站在一起
@@ -63,6 +64,9 @@ class HerdRun(GatherRun):
     marked_at = float('-inf')
     map_image = road = None
     recording = False
+    only = None
+    record_once = False
+    recorded = False
     already_near = BountyRun.already_near
 
     def __init__(self, *args, person):
@@ -103,12 +107,15 @@ class HerdRun(GatherRun):
             if any(s['怪物'] == kind and herd_routes.same(s['地名'], names) for s in self.routes.skipped):
                 return None
             return {'怪物': kind, '地名': names} if names and not road else None
+        if self.only is not None and road not in self.only:
+            return None
         return road if road not in self.over else None
 
     def left(self, kind):
         """还要去的几处和它们在城里的位置。"""
         return [(road, at) for road in self.routes.every(kind)
-                if road not in self.over and (at := herd_routes.where(road['地名']))]
+                if (self.only is None or road in self.only) and road not in self.over
+                and (at := herd_routes.where(road['地名']))]
 
     def next_road(self, kind, here, hidden):
         """还要去的里，离地图正中最近的一处。走不到过一次的最后再去。"""
@@ -180,6 +187,7 @@ class HerdRun(GatherRun):
         points = herd_routes.filled(points)
         self.routes.add({**self.road, '地名': [*names.values()], '落点': self.landing, '日期': now(), '录制秒数': seconds,
                          '轨迹': clean(points), '原始轨迹': points})
+        self.recorded = True
         return f'录好了，去这处{self.road["怪物"]}聚集区的路 {seconds:.0f} 秒'
 
     def forward(self, seconds, halt):
@@ -277,7 +285,9 @@ class HerdRun(GatherRun):
         """在 centre 周围找人。怪会来回走，看见标记就往标记走，没看见就转着找。"""
         self.say('在聚集区找人')
         end = monotonic()+SEARCH
-        turns = 0
+        turns = attempts = 0
+        anchor = None
+        lost = stopped = False
         passers, asked = [], None       # 路人站在哪；正对着谁、从什么时候起
         reached = False                 # 到过标记旁边以后只找人，走远一点去找也不再回头
 
@@ -285,19 +295,47 @@ class HerdRun(GatherRun):
             if self.walkable(frame):
                 return ground(frame, monotonic())
 
+        def relock():
+            # wait 要求连续两帧返回值相同。比较地面位置的偏差，不能要求浮点坐标和朝向完全相等。
+            previous = None
+
+            def stable(frame):
+                nonlocal previous
+                here = position(frame)
+                last = previous
+                previous = here[:2] if here and dist(here[:2], centre) <= RANGE else None
+                return previous is not None and (last is None or dist(last, previous) <= street.DRIFT)
+
+            return self.wait(stable, 2)
+
         def halt():
-            nonlocal stopped
+            nonlocal stopped, lost
             frame = self.frame()
-            at = position(frame)
-            stopped = not at or dist(at[:2], centre) >= RANGE-1 or self.declare(frame)
+            here = position(frame)
+            lost = not here
+            stopped = lost or dist(here[:2], centre) >= RANGE-1 or self.declare(frame) or monotonic() >= end
             return stopped
+
+        def advance(seconds, chasing):
+            nonlocal anchor, attempts, stopped
+            # 围着标记找人时本来就会原地转圈。只数朝着标记或人物走却没走开的次数。
+            if chasing:
+                if anchor is None or dist(anchor, at[:2]) > street.DRIFT:
+                    anchor, attempts = at[:2], 0
+                if attempts >= street.TRIES:
+                    return False
+                attempts += 1
+            stopped = False
+            self.forward(seconds, halt)
+            return True
 
         while monotonic() < end:
             frame = self.fresh()
             at = position(frame)
-            if not at:
+            if lost or not at or self.gate.resumed:
                 # 怪先扑上来时，画面一闪认不出站在哪，战斗图标还没出来
-                if self.wait(position, 2):
+                if relock():
+                    lost = False
                     continue
                 return MISSED
             if dist(at[:2], centre) > RANGE:
@@ -311,12 +349,14 @@ class HerdRun(GatherRun):
                 reached = True
             elif mark and mark.metres is not None and mark.metres <= RANGE+5 and 220 < mark.y < 774:
                 # 标记就在这群怪站的地方。先走到跟前，路上的行人不理。米数对不上的是别处的标记。
-                if abs(mark.bearing) > 8 and turns < 3:
+                if abs(mark.bearing) > 8:
+                    if turns >= 3:
+                        return MISSED
                     self.turn(mark.bearing)
                     turns += 1
                     continue
-                stopped = False
-                self.forward(min(.8, (mark.metres-2)/7), halt)
+                if not advance(min(.8, (mark.metres-2)/7), True):
+                    return MISSED
                 turns = 0
                 continue
             found = []
@@ -328,7 +368,9 @@ class HerdRun(GatherRun):
             # 要打的一群站在一起，路人多半是一个人走。先去有同伴的那几个，再看近的
             far, bearing, spot = min(found, default=(0, 0, None), key=lambda one: (
                 all(other is one or dist(other[2], one[2]) > TOGETHER for other in found), one[0]))
-            if spot and abs(bearing) > 10 and turns < 3:
+            if spot and abs(bearing) > 10:
+                if turns >= 3:
+                    return MISSED
                 self.turn(bearing)
                 turns += 1
                 continue
@@ -344,8 +386,8 @@ class HerdRun(GatherRun):
             if dist((at[0]+dx, at[1]+dy), centre) >= RANGE-1:
                 self.turn(-45)
                 continue
-            stopped = False
-            self.forward(min(.8, max(.28, (far-CLOSE)/7)), halt)
+            if not advance(min(.8, max(.28, (far-CLOSE)/7)), bool(spot)):
+                return MISSED
             if not spot and not stopped and monotonic() < end:
                 self.turn(-45)
         return EMPTY
@@ -395,6 +437,30 @@ class HerdRun(GatherRun):
         self.task.info_set(COUNT, self.summary())
         return FIGHT
 
+    def check_walkers(self):
+        """先保留已核实的掉落，换点前连续核对两帧。"""
+        if self.task.config.get(STOP_EXHAUSTED) is not True:
+            return
+        if self.only is not None:
+            if all(road in self.over or road == self.road for road in self.only):
+                return
+        elif self.areas >= self.task.config[LIMIT]:
+            return
+
+        def read_pair(frame):
+            if self.world(frame) and not fight_icon.visible(frame):
+                return herd_vision.exhausted_pair(frame)
+
+        self.say('换点前核对一、二号位')
+        try:
+            pair = self.wait(read_pair, 1.6)
+        except street.Ambushed:
+            raise RoundOver('换点前又遇敌，未能核对队员，已停下') from None
+        if pair is None:
+            raise RoundOver('没看清一、二号位的状态，已停下')
+        if all(pair):
+            raise RoundOver('一、二号位都已力竭，已停下')
+
     def visit_area(self):
         result = self.approach_area()
         return self.fought() if result == FIGHT else result
@@ -435,16 +501,27 @@ class HerdRun(GatherRun):
     def run(self):
         task = self.task
         task.info_set('当前模块', self.NAME)
-        wanted, limit = task.config[MATERIAL].strip(), task.config[LIMIT]
+        if self.only is None:
+            wanted, limit = task.config[MATERIAL].strip(), task.config[LIMIT]
+        else:
+            available = self.routes.every()
+            if not self.only or any(road not in available for road in self.only):
+                raise ValueError('所选路线已变化，请刷新后重新选择')
+            wanted, limit = self.only[0]['怪物'], len(self.only)
         if not wanted or type(limit) is not int or limit < 1:
             raise RuntimeError('请填培养目标里的怪物名，打几处就停要填正整数')
-        self.recording = task.config.get(RECORD) is True
+        self.recording = self.only is None and (self.record_once or task.config.get(RECORD) is True)
         if not self.recording and not self.routes.known(wanted if wanted != herd_goal.AUTO else None):
             raise RuntimeError('还没有去聚集区的路，先打开「录一条去聚集区的路」自己走一遍')
         people.load()
         skipped, failures = set(), 0
         self.wary = not self.recording      # 刚说找不到、正要去下一处时，怪也会扑上来
-        while self.areas < limit and failures < SKIP_LIMIT:
+        # 途中遇袭也计入战果，但只有选中的路线走完才算完成选路。
+        while (self.only is not None or self.areas < limit) and failures < SKIP_LIMIT:
+            if self.only is not None:
+                wanted = next((r['怪物'] for r in self.only if r not in self.over and r['怪物'] not in skipped), None)
+                if not wanted:
+                    break
             self.road = None
             try:
                 result = self.visit(wanted, skipped)
@@ -454,6 +531,10 @@ class HerdRun(GatherRun):
                 except RuntimeError as error:
                     result = self.recover_visit(error, self.road and self.road['怪物'])
             if result is None:
+                if self.only is not None:
+                    message = f'先在游戏里把这种怪加进培养目标（{wanted}）'
+                    self.say(message)
+                    return message
                 if self.recording and self.routes.reset_skips(skipped):
                     return '能录的聚集区都已录过或跳过，已清空跳过名单，再运行可重录跳过的地方'
                 if not (self.areas or failures or skipped or self.over or self.unknown):
@@ -465,6 +546,8 @@ class HerdRun(GatherRun):
                 continue
             if self.recording:
                 return result
+            if result in (FIGHT, UNSURE):
+                self.check_walkers()
             if result != FIGHT:
                 failures += 1
                 task.log_info(f'去{self.road["怪物"] if self.road else ""}聚集区，{result}，换下一处')

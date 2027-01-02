@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 from src.daily_flow.reconnect import monotonic
 
-from src.daily_flow.journal import file_for_return
+from src.daily_flow.journal import allow_return
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.modules import estate_assist_ui as ui
 from src.daily_flow.modules.gift import same
@@ -40,6 +40,7 @@ class EstateAssistRun(PageSession):
         self.keep_page, self.start_page = keep_page, start_page     # 和城市地产挨着做时，在地产页交接
         self.stayed = False                         # 做完留在了地产页
         self.actions = self.verified = 0            # 留了记录的点击；其中看到结果的
+        self.leave_error = ""
         self.part = None                            # 正在做领取还是派遣
         self.claimed, self.idle = '', ''            # 领取的结果；没派人的原因
         self.sent, self.left = [], []               # 派好的地产；没认出来、没有动的
@@ -94,7 +95,7 @@ class EstateAssistRun(PageSession):
         self.native.send_reward_esc(self.guard)
 
     def submit(self, action, page, effect, point, ready, receipt):
-        """会提交的点击都走这里：用新画面再核对一遍 ready，留下待核验记录，只点一次，receipt 看到结果才销掉记录。
+        """会提交的点击都走这里：用新画面再核对一遍 ready，留下操作回执，只点一次，receipt 看到结果才销掉记录。
 
         没看到、中途被打断都留着记录，由玩家核对。总调度看到它就不会重进这一步，同一笔不会再点第二次。"""
         def observe():
@@ -157,18 +158,39 @@ class EstateAssistRun(PageSession):
 
     def leave(self, *stops):
         """一页页退回大世界，途中到了 stops 里的页面就停下。返回停在哪一页。认不出现在的画面就不按键。"""
-        here = self.wait(self.place, 15, '没有认出现在的画面，没有继续返回')
-        while here not in (HOME, *stops):
-            close = (lambda still: self.click('close', ui.CLOSE, still)) if here == ui.REPORT else self.back
-            here = self.act(close, self.at(here),
-                            lambda frame: page if (page := self.place(frame)) != here else None, '没有退回大世界')
-        return here
+        # 新旧页共用同一串连续帧。分开等会把切页后的画面丢在旧页检查里。
+        here = self.wait(self.place, 15)
+        if not here:
+            self.leave_error = '没有认出现在的画面，没有继续返回'
+            raise UnstableEvidence(self.leave_error)
+        last = here
+        attempts = {}
+        for _ in range(10):  # 一次返回最多 10 次输入（含关闭报告），同一页最多 5 次
+            if not here or here in (HOME, *stops) or attempts.get(here, 0) >= 5:
+                break
+            attempts[here] = attempts.get(here, 0) + 1
+            if here == ui.REPORT:
+                self.click('close', ui.CLOSE, self.at(here))
+            else:
+                self.back()
+            retry_at = monotonic() + RETRY
+
+            def changed_or_ready(frame):
+                page = self.place(frame)
+                return page if page != here or monotonic() >= retry_at else None
+
+            here = self.wait(changed_or_ready, 12)
+            last = here or last
+        if here in (HOME, *stops):
+            return here
+        self.leave_error = f'没有退回大世界，最后确认：{last}'
+        raise UnstableEvidence(self.leave_error)
 
     def retreat(self):
         """中途停下后退回大世界，后面的项目才能照常进行。退不回去时返回 False。
 
         本步骤里只要有过接管、急停或操作结果不明，就算现在按键已松开也不再按键；窗口被遮挡的交给总调度等它恢复。"""
-        if INTERRUPTIONS.hard_stop is not None or INTERRUPTIONS.blocked is not None:
+        if self.leave_error or INTERRUPTIONS.hard_stop is not None or INTERRUPTIONS.blocked is not None:
             return False
         try:
             self.leave()
@@ -368,6 +390,8 @@ class EstateAssistModule:
         run = EstateAssistRun(task, native, lease, gateway, keep_page=keep_page, start_page=start_page)
 
         def result(status, home, *why):
+            if run.leave_error.startswith('没有退回大世界') and run.leave_error not in why:
+                why = (*why, run.leave_error)
             for part, text in run.results().items():
                 lines = text, *(why if part == run.part else ())    # 停下的原因写在正在做的那一行
                 task.info_set(part, '；'.join(filter(None, lines)) or '没有走到这一步')
@@ -383,9 +407,9 @@ class EstateAssistModule:
         except RuntimeError as error:
             why = str(error).rstrip('。')
             if gateway.journal.has_pending():
-                if file_for_return(gateway, lease):
+                if allow_return(gateway, lease):
                     return result(ModuleStatus.UNCERTAIN, run.retreat(), why)
-                return result(ModuleStatus.UNCERTAIN, False, why, '领取或派遣结果不明，已保留待核验记录')
+                return result(ModuleStatus.UNCERTAIN, False, why, '领取或派遣结果不明，本轮跳过')
             failed = result(ModuleStatus.PARTIAL if run.verified else ModuleStatus.FAILED, run.retreat(), why)
             failed.navigation_only = not run.actions and isinstance(error, UnstableEvidence)
             return failed

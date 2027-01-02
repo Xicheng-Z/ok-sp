@@ -12,6 +12,8 @@ from src.look.motion import PAGE, POP, SLIDE, Spring, clock, cut
 from src.look.settings import Mark
 from src.look.shell import SMOOTH, restore, watch
 
+ROUTE = 'ok_sp_route_editor'
+
 
 def melting(where):
     """改之前照一张，改完让它淡掉。where(页面) 给出要淡的那几块。"""
@@ -38,10 +40,6 @@ def unfolding(parts, inside=lambda owner: owner):
 
             def refresh():
                 original(owner, *args, **kwargs)
-                if parts is records:
-                    for row in owner.records.rows:
-                        row.show()
-
             # 只添行时原来的内容都还在，省去整屏重画。
             removing = parts is not rows or any(
                 not row.isHidden() and not owner._ConfigContentMixin__is_config_visible(key, set())
@@ -137,16 +135,6 @@ def update(card, place):
     notes = [] if card.notes_edit.isHidden() else [(card.notes_edit.text(), *place(card.notes_edit))]
     edge = top + line.bottom() + 1
     return [('头', top, top), (said, top + line.top(), edge), ('说明', edge, edge), *notes, ('末行', end, end)]
-
-
-# ---- 待核验 ----
-
-def records(page, place):
-    top, edge = place(page.state)
-    end = place(page.records)[1] if page.records.isVisible() else edge
-    lines = [((row.title_label.text(), row.description_label.text()), *place(row)) for row in page.records.rows]
-    said = page.state.tone, page.summary.text(), page.hint.text(), page.open_button.isHidden()
-    return [('头', top, top), (said, top, edge), ('记录', edge, edge), *lines, ('末行', end, end)]
 
 
 # ---- 打轴 ----
@@ -297,12 +285,43 @@ def workshop(page):
     wrap(page, 'rebuild', results, page.sort.picked)
 
 
+def route(page):
+    """路线编辑从「路线」点进来：大标题和别的页一样，右上角能退回去。"""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QHBoxLayout
+    from ok.ui.qt.kit.theme import set_style_property
+    from src.look.controls import Pill
+    title, column = page.title_label, page.title_label.parentWidget().layout()
+    margins, row, back = column.contentsMargins(), QHBoxLayout(), Pill('go', '路线', 'back')
+    page.way_back = back
+    back.clicked.connect(lambda: page.window().dock.pick('路线'))
+    at = column.indexOf(title)
+    column.removeWidget(title)
+    row.addWidget(title, 1, Qt.AlignVCenter)
+    row.addWidget(back, 0, Qt.AlignVCenter)
+    column.insertLayout(at, row)
+    column.setContentsMargins(28, 20, 28, 28)
+    set_style_property(title, 'role', 'display')
+
+    def undo():
+        set_style_property(title, 'role', 'title')
+        del page.way_back
+        row.removeWidget(back)
+        back.hide()
+        back.deleteLater()
+        column.setContentsMargins(margins)
+
+    restore(page, undo)
+
+
 def built(lazy):
     page = lazy._page
     if type(page).__name__ == 'Workshop' and page.gallery and 'rebuild' not in vars(page):
         workshop(page)
     elif lazy.objectName() == 'ok_sp_axis' and 'refresh' not in vars(page):
         axis(page)
+    elif lazy.objectName() == ROUTE and 'way_back' not in vars(page):
+        route(page)
 
 
 def added(win):
@@ -322,7 +341,6 @@ def patches():
     from src import axis_share, workshop_page
     from src.look import axis_preview
     from src.look.workshop import Gallery
-    from src.overview import PendingPage
     view, viewer = lambda page: [page.view], lambda page: [page.view.parentWidget()]
     change = [
         (axis_share, 'preview', lambda original: axis_preview.share),
@@ -333,7 +351,7 @@ def patches():
         (LogPage, 'scroll_to_tail', to_tail), (LogPage, '_sync_tail_button', tail),
         (DiagnosisPage, '_show_selection', melting(viewer)), (DiagnosisPage, '_on_image_loaded', melting(view)),
         (PluginTab, 'refresh', melting(lambda page: [page.plugins.parentWidget().parentWidget()])),
-        (PendingPage, 'refresh', unfolding(records, lambda page: page.state))]
+    ]
     change += [(UpdateCard, name, unfolding(update)) for name in
                ('check_for_updates', '_apply_versions', '_selection_changed', '_apply_update_result')]
     return change, [(DiagnosisPage, '__init__', shots), (MainWindow, 'add_page', added), (LazyPage, 'page', built)]

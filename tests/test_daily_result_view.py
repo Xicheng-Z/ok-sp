@@ -54,7 +54,7 @@ class ResultRowsTests(unittest.TestCase):
         self.assertEqual(roam.calls, 0)
         rows = result_rows(report)
         self.assertEqual(rows, [
-            (RESULT_COUNTS, '已完成 1 · 已跳过 1 · 未开始 1 · 待核验 0 · 未完成 0'),
+            (RESULT_COUNTS, '已完成 1 · 已跳过 1 · 未开始 1 · 未确认 0 · 未完成 0'),
             (RESULT_PREFIX + '邮件', '已完成'),
             (RESULT_PREFIX + '历练 · 实战锻炼', '已跳过（未授权）：请选择分类和副本，并允许消耗精力领奖'),
             (RESULT_PREFIX + '城中漫游/足迹', '未开始：超过总超时，未执行。'),
@@ -72,10 +72,10 @@ class ResultRowsTests(unittest.TestCase):
             ModuleResult('detective', ModuleStatus.NOT_IMPLEMENTED, '侦探行令', note='尚未完成实机自动闭环'),
         ]
         rows = dict(result_rows(report))
-        self.assertEqual(rows[RESULT_COUNTS], '已完成 0 · 已跳过 1 · 未开始 0 · 待核验 2 · 未完成 2')
+        self.assertEqual(rows[RESULT_COUNTS], '已完成 0 · 已跳过 1 · 未开始 0 · 未确认 2 · 未完成 2')
         self.assertEqual(rows[RESULT_PREFIX + '城市地产'], '失败：未确认返回主界面。')
-        self.assertEqual(rows[RESULT_PREFIX + '活动签到'], '待核验（结果不明）：领取结果不明，未重试')
-        self.assertEqual(rows[RESULT_PREFIX + '邮件'], '待核验（结果未确认）：未给出原因')
+        self.assertEqual(rows[RESULT_PREFIX + '活动签到'], '活动签到没看清结果，本轮跳过。')
+        self.assertEqual(rows[RESULT_PREFIX + '邮件'], '结果未确认：未给出原因')
         self.assertEqual(rows[RESULT_PREFIX + '城中漫游/足迹'], '未完成（部分完成）：已核验 1/3 场')
         self.assertEqual(rows[RESULT_PREFIX + '侦探行令'], '已跳过（缺少适配）：尚未完成实机自动闭环')
 
@@ -86,7 +86,7 @@ class ResultRowsTests(unittest.TestCase):
                            ModuleResult('mail', ModuleStatus.COMPLETED, '邮件')]
         self.assertEqual([m.module_id for m in final_modules(report.modules)], ['mail', 'roam'])
         rows = result_rows(report)
-        self.assertEqual(rows[0][1], '已完成 2 · 已跳过 0 · 未开始 0 · 待核验 0 · 未完成 0')
+        self.assertEqual(rows[0][1], '已完成 2 · 已跳过 0 · 未开始 0 · 未确认 0 · 未完成 0')
         self.assertEqual(rows[1], (RESULT_PREFIX + '邮件', '已完成'))
         self.assertEqual(len(report.to_observation().items), 2)
 
@@ -104,7 +104,7 @@ class SanitizeTests(unittest.TestCase):
         uid = '1234567890'
         cases = {
             f'RuntimeError: 识别到 某玩家 UID {uid}；附件 金币': '运行异常（RuntimeError）',
-            f'未确认返回；待核文件=C:\\Users\\someone\\ok-sp\\daily.json（非日志）': None,
+            '未确认返回；回执=C:\\Users\\someone\\ok-sp\\daily.json（非日志）': None,
             f'签到格 {uid} 不一致': '签到格 〈数字已隐藏〉 不一致',
         }
         for note, expected in cases.items():
@@ -130,50 +130,9 @@ class SanitizeTests(unittest.TestCase):
             self.assertNotIn(secret, shown)
         self.assertEqual(observation.items[0].value, 'failed')  # 总览窗口仍按状态值着色。
         self.assertEqual(observation.items[0].evidence, '运行异常（ValueError）')
-        self.assertIn('已完成 0 · 已跳过 0 · 未开始 0 · 待核验 0 · 未完成 1', observation.note)
+        self.assertIn('已完成 0 · 已跳过 0 · 未开始 0 · 未确认 0 · 未完成 1', observation.note)
         # 保存的报告沿用原格式，不改写原始说明。
         self.assertIn('亲爱的玩家', report.as_dict()['modules'][0]['note'])
-
-
-class PreviousPendingTests(unittest.TestCase):
-    MESSAGE = ('存在未核验的日常操作记录，禁止新的自动输入；请先人工核对（操作=mail:mail_all；预期=领取全部邮件；'
-               '状态=已提交待核验；时间=2026-12-20T09:15:42+08:00；'
-               '待核文件=C:\\Users\\someone\\ok-sp\\configs\\daily-pending.json（非日志，清空日志无效））。')
-
-    def blocked(self, message=MESSAGE):
-        # 与编排器开始前被拦下时的报告形状一致。
-        report = DailyReport.create()
-        report.modules += [ModuleResult(m, ModuleStatus.UNCERTAIN, t, note=message)
-                           for m, t in (('estate', '城市地产'), ('mail', '邮件'), ('roam', '城中漫游/足迹'))]
-        report.pending = True
-        report.notes.append(message)
-        return report.finish('uncertain')
-
-    def test_build_time_skip_does_not_hide_the_previous_record(self):
-        report = self.blocked()
-        insert_skipped(report, ModuleResult('training', ModuleStatus.NOT_AUTHORIZED, '历练 · 实战锻炼',
-                                            note='请选择分类和副本'), 35, ORDERS)
-        rows = result_rows(report)
-        self.assertEqual(rows[1], ('上轮操作待核验', '存在未核验的操作记录，请人工核对：操作 mail:mail_all · '
-                                              '时间 2026-12-20T09:15:42+08:00 · 记录文件 daily-pending.json'))
-        self.assertEqual(rows[0][1], '已完成 0 · 已跳过 1 · 未开始 3 · 待核验 0 · 未完成 0；上轮操作待核验 1')
-        self.assertNotIn('someone', format_results(report) + report.to_observation().note)
-
-    def test_legacy_and_unreadable_records_show_only_file_names(self):
-        legacy = '存在旧的 estate-pending.txt，禁止新的自动输入；请先人工核对并归档。'
-        self.assertEqual(dict(result_rows(self.blocked(legacy)))['上轮操作待核验'],
-                         '存在旧的地产待核验记录，请人工核对并归档 · 记录文件 estate-pending.txt')
-        broken = ('存在未核验的日常操作记录，禁止新的自动输入；请先人工核对'
-                  '（记录文件 /home/someone/ok-sp/configs/daily-pending.json 无法读取或已损坏）。')
-        self.assertEqual(dict(result_rows(self.blocked(broken)))['上轮操作待核验'],
-                         '存在未核验的操作记录，请人工核对：记录文件 daily-pending.json · 记录无法读取，原样保留')
-
-    def test_a_module_that_acted_is_never_treated_as_blocked(self):
-        report = self.blocked()
-        report.modules[0].actions = report.action_count = 1
-        rows = dict(result_rows(report))
-        self.assertNotIn('上轮操作待核验', rows)
-        self.assertTrue(rows[RESULT_PREFIX + '城市地产'].startswith('待核验（结果不明）：'))
 
 
 def load_task():
@@ -254,7 +213,7 @@ class DailyTaskDisplayTests(unittest.TestCase):
         self.task.run()
         self.assertNotIn('training', self.seen[0])  # 未授权历练仍不进入调度。
         self.assertEqual(self.rows(), [
-            (RESULT_COUNTS, '已完成 2 · 已跳过 1 · 未开始 1 · 待核验 0 · 未完成 0'),
+            (RESULT_COUNTS, '已完成 2 · 已跳过 1 · 未开始 1 · 未确认 0 · 未完成 0'),
             (RESULT_PREFIX + '城市地产', '已完成'),
             (RESULT_PREFIX + '邮件', '已完成'),
             (RESULT_PREFIX + '历练 · 实战锻炼', '已跳过（未授权）：请选择分类和副本，并允许消耗精力领奖'),
@@ -288,65 +247,31 @@ class DailyTaskDisplayTests(unittest.TestCase):
         self.assertNotIn(RESULT_PREFIX + '侦探行令', keys)
         self.assertNotIn(RESULT_PREFIX + '历练 · 实战锻炼', keys)  # 已授权时不再显示构建期跳过。
 
-    def test_only_a_finished_recheck_with_nothing_left_skips_the_window(self):
-        self.task.config.update({'保存执行报告': False, '自动历练': False})
-        for status, pending, rechecked, shown in (('completed', False, True, 0), ('completed', False, False, 1),
-                                                 ('uncertain', True, True, 1), ('partial', False, True, 1)):
-            self.emit.reset_mock()
-            report = DailyReport.create().finish(status)
-            report.rechecked, report.pending = rechecked, pending
-            report.modules.append(ModuleResult('mail', ModuleStatus.SKIPPED_NO_WORK, '邮件', returned_home=True))
-            with patch.object(self.module.DailyOrchestrator, 'run', return_value=report), patch(
-                'src.daily_shutdown.capture_daily_game', return_value={'pid': 7}
-            ), patch('src.daily_shutdown.shutdown_bound_game') as shutdown:
-                self.task.run()
-                self.assertEqual(shutdown.call_count, int(status == 'completed' and not pending))
-            self.assertEqual(self.emit.call_count, shown)
-            self.assertIn('任务结果', self.task.info)
+    def test_single_card_keeps_daily_checkpoint_and_game_open(self):
+        from src.daily_flow.daily_plans import Plans
+        task = self.task
+        task.config['保存执行报告'] = False
+        resume = task.checkpoint_store.path
+        resume.write_bytes(b'previous daily')
+        plans = Plans(task, resume.with_name('daily_plans.json'))
+        restore = plans.borrow_selection('邮件')
 
-    def test_unclear_free_claim_stays_on_result_page_unless_the_round_stops(self):
-        self.task.config.update({'保存执行报告': False, '自动历练': False})
-        for stopped, status, shown in ((False, ModuleStatus.COMPLETED, 0), (True, ModuleStatus.PENDING, 1),
-                                       (False, ModuleStatus.FAILED, 1)):
-            self.emit.reset_mock()
-            report = DailyReport.create().finish('uncertain')
-            report.pending = report.waiting_review = True
-            report.round_stopped = stopped
-            report.modules.extend([ModuleResult('mail', ModuleStatus.SKIPPED_PENDING, '邮件', note='上次邮件待核验'),
-                                   ModuleResult('other', status, '后续项', returned_home=True)])
-            with patch.object(self.module.DailyOrchestrator, 'run', return_value=report), patch(
-                'src.daily_shutdown.capture_daily_game', return_value={'pid': 7}
-            ), patch('src.daily_shutdown.shutdown_bound_game') as shutdown:
-                self.task.run()
-                shutdown.assert_not_called()
-            self.assertEqual(self.emit.call_count, shown)
-            self.assertIn('下次运行时自动核对', self.task.info[RESULT_PREFIX + '邮件'])
+        def mail():
+            report = DailyReport.create()
+            report.modules.append(ModuleResult('mail', ModuleStatus.COMPLETED, '邮件', returned_home=True))
+            task._checkpoint_progress(report, 'acquired')
+            self.assertTrue(task.checkpoint_journal.daily_active)
+            return report.finish('completed')
 
-    def test_last_track_claim_also_waits_for_next_run(self):
-        report = DailyReport.create().finish('completed')
-        again = DailyReport.create().finish('uncertain')
-        again.modules.append(ModuleResult('detective', ModuleStatus.UNCERTAIN, '侦探行令'))
-        again.locked([SimpleNamespace(file_name='daily-pending-detective.json', title='侦探行令记录')])
-        again.review_later()
-        with patch.object(self.module.DailyOrchestrator, 'run', return_value=again):
-            self.task.claim_again({'侦探行令': True}, report)
-        self.assertTrue(report.waiting_review)
-        self.assertEqual(report.locks, again.locks)
-        self.assertIn('下次运行时自动核对', report.to_observation().headline)
-
-    def test_failed_save_still_shows_recheck_result(self):
-        self.task.config.update({'保存执行报告': True, '自动历练': False})
-        report = DailyReport.create().finish('completed')
-        report.rechecked = True
-        report.modules.append(ModuleResult('mail', ModuleStatus.COMPLETED, '邮件', returned_home=True))
-        with patch.object(self.module.DailyOrchestrator, 'run', return_value=report), patch(
-            'src.daily_shutdown.capture_daily_game', return_value={'pid': 7}
-        ), patch('src.daily_shutdown.shutdown_bound_game') as shutdown, patch.object(
-            DailyReport, 'save', side_effect=OSError()
-        ):
-            self.task.run()
-            shutdown.assert_not_called()
-        self.emit.assert_called_once()
+        with patch.object(self.module.DailyOrchestrator, 'run', side_effect=mail), patch(
+            'src.daily_shutdown.capture_daily_game', return_value=None
+        ) as capture:
+            task.run()
+            restore()
+            self.assertEqual(resume.read_bytes(), b'previous daily')
+            capture.assert_not_called()
+            task.run()
+            capture.assert_called_once()
 
     def test_rows_and_window_remain_when_saving_fails(self):
         for error in (OSError('disk full'), ValueError('bad json')):
@@ -370,34 +295,6 @@ class OverviewOffscreenTests(unittest.TestCase):
         folder = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(patch('src.daily_flow.daily_resume.DEFAULT_CHECKPOINT_PATH',
                                 folder / 'daily-resume.json'))
-
-    def test_one_previous_claim_blocks_six_modules_without_repeating_it(self):
-        import os
-        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-        from PySide6.QtWidgets import QApplication
-        from src.overview import Overview, PENDING_ENTRY
-        app = QApplication.instance() or QApplication([])
-        message = PreviousPendingTests.MESSAGE.replace('mail:mail_all', 'training:training_reward')
-        report = DailyReport.create()
-        report.pending = True
-        report.notes.extend([message, '报告保存失败：OSError'])
-        names = ['城市地产', '活动签到', '邮件', '历练 · 资金筹集', '城中漫游/足迹', '侦探行令']
-        report.modules = [ModuleResult(str(i), ModuleStatus.UNCERTAIN, name, note=message)
-                          for i, name in enumerate(names)]
-        report.finish('uncertain')
-        original = report.as_dict()
-        view = Overview()
-        self.addCleanup(view.deleteLater)
-        view.show_observation(report.to_observation())
-        app.processEvents()
-        text = view.toPlainText()
-        for part in ('上轮操作待核验', '历练领奖', 'daily-pending.json', '09:15:42', '未开始（6 项）',
-                     '报告保存失败', PENDING_ENTRY, *names):
-            self.assertEqual(text.count(part), 1, part)
-        for part in ('someone', '待核账', 'training:training_reward', '领取全部邮件'):
-            self.assertNotIn(part, text)
-        self.assertEqual(report.as_dict(), original)
-        self.assertEqual(format_results(report).count('daily-pending.json'), 1)
 
     def test_overview_window_lists_each_item_without_raw_text(self):
         import os

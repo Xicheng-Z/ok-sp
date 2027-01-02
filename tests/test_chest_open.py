@@ -3,6 +3,7 @@
 网关、待核验记录、租约、取帧检查和持键都是真实实现；只替换画面识别结果和键盘。
 画面内容全部是假设的输入，不代表游戏里的样子。
 """
+from tests.test_pending_records import snapshot, next_round
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -90,7 +91,7 @@ class Driver:
         self.scene, self.boxes = scene, []
 
     def send(self, action, boxes):
-        self.scene.record_at_send = json.loads(self.scene.journal.path.read_text(encoding='utf8'))
+        self.scene.record_at_send = snapshot(self.scene.journal)
         self.boxes.append(tuple(boxes))
         self.scene.sent = True
         with patch.object(key_runtime, 'sleep', new=lambda seconds: None):
@@ -235,7 +236,7 @@ class BeforePressTests(Scene):
                                        at=(421, 401))
                     self.assertEqual((result.pressed, result.opened, self.done), (pressed, False, set()))
                     self.assertEqual(result.pending, pressed)
-                    self.journal.path.unlink(missing_ok=True)
+                    next_round(self.journal)
             if pressed:  # 对照：证据齐全时照常成功
                 self.assertFalse(self.play([ready], [scene(O, reward=co.RECEIVED, dx=4)], at=(421, 401)).pending)
 
@@ -284,7 +285,7 @@ class BeforePressTests(Scene):
         result = self.play([READY, panned(120)],
                            [panned(120, U, O, U, reward=co.RECEIVED, reward_owner=1, still=False)])
         self.assertEqual((result.pressed, result.opened, result.pending), (True, False, True))
-        self.journal.path.unlink()
+        next_round(self.journal)
         self.keyboard.events.clear()
         self.assert_untouched(self.play([view(O, U, U), panned(120, U, U, U)]))
 
@@ -366,8 +367,8 @@ class ResultTests(Scene):
         record, = list_pending_records(self.root)
         self.assertEqual(record.kind, 'exploration')
         self.assertEqual(record.operation, 'exploration:open-box-2')
-        self.assertTrue(record.archivable)
-        self.assertIn('结果不明', record.status)
+        self.assertTrue(record.token)
+        self.assertTrue(record.uncertain)
 
     def test_nothing_weaker_than_the_same_target_opened_counts(self):
         gone = View(co.WORLD, tuple(Chest((x, 400, 100, 80), U) for x in (300, 540)), None, co.NONE, None)
@@ -380,7 +381,7 @@ class ResultTests(Scene):
             with self.subTest(name):
                 self.assert_kept(self.play([READY], [seen]), opened=False, reward=co.UNKNOWN)
                 self.keyboard.events.clear()
-                self.journal.path.unlink()
+                next_round(self.journal)
 
     def test_opened_and_reward_are_reported_separately(self):
         for name, seen, opened, reward in (
@@ -390,7 +391,7 @@ class ResultTests(Scene):
             with self.subTest(name):
                 self.assert_kept(self.play([READY], [seen]), opened=opened, reward=reward)
                 self.keyboard.events.clear()
-                self.journal.path.unlink()
+                next_round(self.journal)
 
     def test_pan_onto_an_open_neighbour_after_the_press_is_not_success(self):
         for pixels in (*PANS, 120):
@@ -420,7 +421,7 @@ class ResultTests(Scene):
 
     def assert_kept_and_reset(self):
         self.keyboard.events.clear()
-        self.journal.path.unlink()
+        next_round(self.journal)
 
     def test_received_is_not_downgraded_by_a_later_display(self):
         got, shown = after(U, X, U, reward=co.RECEIVED), after(U, X, U, reward=co.SHOWN)
@@ -455,7 +456,7 @@ class ResultTests(Scene):
                 '只出现一帧': [after(), after(), after(U, R, U), after(**got), after(**got)]}.items():
             with self.subTest(name):
                 self.keyboard = Keyboard()
-                self.journal.path.unlink(missing_ok=True)
+                next_round(self.journal)
                 result = self.play([READY], frames)
                 self.assert_released()
                 self.assertEqual((result.opened, result.pending), (False, True))
@@ -471,12 +472,12 @@ class ResultTests(Scene):
 
     def test_unknown_result_blocks_every_later_target(self):
         self.play([READY], [after(U, X, U)])
-        kept = self.journal.path.read_bytes()
+        kept = self.journal.current
         for target, at in (('box-2', MIDDLE), ('box-3', (590, 440))):
             with self.assertRaises(PendingOperationError):
                 self.play([view(owner=2)], target_id=target, at=at)
         self.assert_released()
-        self.assertEqual(self.journal.path.read_bytes(), kept)
+        self.assertEqual(self.journal.current, kept)
 
     def test_pending_chest_locks_only_exploration(self):
         self.play([READY], [after(U, X, U)])
@@ -486,7 +487,7 @@ class ResultTests(Scene):
         with self.assertRaises(PendingOperationError):
             self.root.for_module('exploration').assert_clear()
         # 反过来，其他项目待核验也不挡开箱。
-        self.journal.path.unlink()
+        next_round(self.journal)
         self.root.for_module('mail').begin(ActionPlan('mail', 'mail-1', 'reward_mail', 'mail_all', '邮件已领取', mutating=True))
         self.assertFalse(self.play([READY], [after(reward=co.RECEIVED)]).pending)
 
@@ -510,7 +511,7 @@ class VanishTests(Scene):
 
     def result(self, *frames, before=READY, **kwargs):
         self.keyboard = Keyboard()
-        self.journal.path.unlink(missing_ok=True)
+        next_round(self.journal)
         self.reads_after = 0
         result = self.play([before], frames, **kwargs)
         self.assert_released()
@@ -537,7 +538,7 @@ class VanishTests(Scene):
     def test_opened_and_received_stay_separate(self):
         self.assertEqual(self.result(gone(reward=co.SHOWN)), (True, co.SHOWN, True))
         self.assertEqual(self.result(gone()), (False, co.UNKNOWN, True))
-        self.assertIn('没有奖励证据', self.journal.path.read_text(encoding='utf8'))
+        self.assertIn('没有奖励证据', self.journal.current.uncertain)
 
     def test_look_alikes_are_not_an_opening(self):
         got = dict(reward=co.RECEIVED)
@@ -624,7 +625,7 @@ class VanishTests(Scene):
                                '旁边变了': gone((U, O)), '旁边少了一个': gone((U,), (300,))}.items():
                 with self.subTest(name):
                     self.assertEqual(self.result(*start, *[layer()] * 2, last), (True, co.RECEIVED, True))
-                    self.assertIn('没有回到', self.journal.path.read_text(encoding='utf8'))
+                    self.assertIn('没有回到', self.journal.current.uncertain)
             self.assertEqual(self.result(*start, *[layer()] * 2, gone(empty=())), (True, co.RECEIVED, False))
 
     def test_vanished_before_the_press_is_never_pressed(self):
@@ -692,7 +693,7 @@ class VanishTests(Scene):
     def test_unconfirmed_target_is_not_marked_done(self):
         for seen in (gone(), gone(reward=co.SHOWN), after()):
             self.result(seen)  # result 核对 done 仍为空
-        self.journal.path.unlink()
+        next_round(self.journal)
         self.play([view(U, O, U)])
         self.assertEqual(self.done, set())
 
@@ -707,7 +708,7 @@ class InterruptionTests(Scene):
             with self.subTest(name):
                 self.fault = None
                 self.keyboard = Keyboard()
-                self.journal.path.unlink(missing_ok=True)
+                next_round(self.journal)
                 yield fault, kind
 
     def test_before_the_press_nothing_is_sent_or_recorded(self):
@@ -725,7 +726,7 @@ class InterruptionTests(Scene):
                 self.play([READY], [after(reward=co.RECEIVED)])
             self.assert_released()
             self.assertEqual(self.reads_after, 0)
-            self.assertIn('发送异常', json.loads(self.journal.path.read_text(encoding='utf8'))['uncertain'])
+            self.assertIn('发送异常', snapshot(self.journal)['uncertain'])
 
     def test_while_verifying_the_record_is_kept_and_evidence_not_used(self):
         for fault, kind in self.each():
@@ -733,7 +734,7 @@ class InterruptionTests(Scene):
                 self.play([READY], [after(reward=co.RECEIVED)],
                           on_read=lambda s: setattr(s, 'fault', fault if s.sent else None))
             self.assert_released()
-            self.assertIn('核验中断', json.loads(self.journal.path.read_text(encoding='utf8'))['uncertain'])
+            self.assertIn('核验中断', snapshot(self.journal)['uncertain'])
 
     def test_stop_before_the_first_frame_reads_nothing(self):
         self.fault = Stopped
@@ -752,12 +753,12 @@ class InterruptionTests(Scene):
                 self.lease.release()
                 self.lease = self.leases.acquire()
                 self.addCleanup(self.lease.release)
-                self.journal.path.unlink(missing_ok=True)
+                next_round(self.journal)
                 with self.assertRaises((RuntimeError, Stopped)):
                     self.play([READY], [after(reward=co.RECEIVED)], on_read=lambda s: s.sent and end(s))
                 self.assert_released()
                 self.assertEqual(self.reads_after, 1)
-                self.assertIn('核验中断', json.loads(self.journal.path.read_text(encoding='utf8'))['uncertain'])
+                self.assertIn('核验中断', snapshot(self.journal)['uncertain'])
 
     def test_run_ending_while_the_deciding_frame_is_recognised_keeps_the_record(self):
         # 第二张证据帧还在识别时任务停止、租约失效或超时：这张证据不能用来清除记录。
@@ -771,12 +772,12 @@ class InterruptionTests(Scene):
                 self.lease.release()
                 self.lease = self.leases.acquire()
                 self.addCleanup(self.lease.release)
-                self.journal.path.unlink(missing_ok=True)
+                next_round(self.journal)
                 with self.assertRaises((RuntimeError, Stopped)):
                     self.play([READY], [after(reward=co.RECEIVED)], on_read=lambda s: s.reads_after == 2 and end(s))
                 self.assert_released()
                 self.assertEqual(self.reads_after, 2)
-                self.assertIn('核验中断', json.loads(self.journal.path.read_text(encoding='utf8'))['uncertain'])
+                self.assertIn('核验中断', snapshot(self.journal)['uncertain'])
 
     def test_lost_lease_or_expired_run_stops_before_the_press(self):
         self.lease.release()
@@ -795,9 +796,12 @@ class NotWiredTests(unittest.TestCase):
         files = [ROOT / 'main.py', *(ROOT / 'src').rglob('*.py')]
         return {path.name for path in files if word in path.read_text(encoding='utf8')} - {word + '.py'}
 
-    def test_nothing_in_the_app_refers_to_the_module(self):
+    def test_only_exploration_uses_open_and_progress(self):
         self.assertIn('pc_cycle.py', self.mentions('roam_paging'))  # 对照：同样的查找能发现已接入的模块
-        self.assertEqual(self.mentions('chest_open'), {'chest_view.py'})
+        self.assertEqual(self.mentions('chest_open'), {
+            'chest_view.py', 'chest_progress.py', 'chest_station.py', 'explore_run.py', 'chest_visual.py',
+        })
+        self.assertEqual(self.mentions('chest_progress'), {'explore_run.py'})
 
 
 if __name__ == '__main__':

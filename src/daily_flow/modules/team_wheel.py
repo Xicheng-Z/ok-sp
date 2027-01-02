@@ -13,7 +13,7 @@ SEEN, GONE = .75, .60   # 实测 4K、2K、1K 和战斗录像：有角标 0.88 �
 DISC = (209, 894, 27)   # 中间圆盘
 GOLD_RED = 120          # 金色圆盘红通道均值下限，避免暗色暖光/棕色背景误判为攒满
 SURE = .85              # 头像认人：实测是本人 0.88～0.97，长得最像的别人 0.74
-_FILE = Path(__file__).resolve().parents[3]/'assets/templates/sp_auto_wheel_tags_1920x1080_0_0.png'
+_FILE = Path(__file__).resolve().parents[3]/'assets/templates/sheets/wheel_tags.png'
 
 
 def _frame1080(frame):

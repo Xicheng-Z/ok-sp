@@ -10,6 +10,8 @@ import threading
 import time
 from collections import deque
 
+from src.overlay_window import place_overlay
+
 SWITCH = '日志小窗'
 MAX_LINES = 7
 ASK = '请移动一下鼠标'  # 等玩家动手的提示：标黄，玩家动之前不收起
@@ -79,6 +81,9 @@ def translate(source, text, level=logging.INFO):
         return None  # 「结果 · X」已经显示过同一条
     if level >= logging.ERROR:
         if text == 'cant find a usable windows capture':  # 先开助手、后开游戏时，框架每次都这样报
+            from src.wgc_compat import TOO_OLD_LABEL, too_old_reason
+            if reason := too_old_reason():
+                return BAD, f'{TOO_OLD_LABEL}：{reason}'
             return INFO, '还没截到游戏画面。没开游戏时都会这样，开好后自动连上'
         first = re.sub(r' exception stopped.*', ' 出错，已停止', text.splitlines()[0]) if text else ''
         return BAD, first if _CHINESE.search(first) else '出错：' + first
@@ -90,7 +95,7 @@ def translate(source, text, level=logging.INFO):
 
 def _split_info(text):
     """「结果 · 城市地产 已完成：…」这类键名自带空格，按已知前缀拆，其余按第一个空格拆。"""
-    match = re.match(r'(结果 · .+?) ((?:已完成|已跳过|未开始|未完成|待核验|部分完成|失败).*)', text, re.S)
+    match = re.match(r'(结果 · .+?) ((?:已完成|已跳过|未开始|未完成|未确认|部分完成|失败).*)', text, re.S)
     if match:
         return match[1], ' ', match[2].split('\n')[0]
     name = next((k for k in _PRESSED if text.startswith(k+' ')), None)
@@ -106,7 +111,7 @@ def _grade(text):
     if re.match(r'已完成|已跳过|全部完成|看到战斗，接手|战斗结束|剧情结束|已识别目标完成|简化模式已开启|已是简化模式|已切换并复核'
                 r'|[^｜]+ · 本轮结束｜(?:已核验|已结束)：', text):
         return GOOD
-    if re.search(r'失败|待核验|不明|出错', text):
+    if re.search(r'失败|未确认|不明|出错', text):
         return BAD
     return WARN if re.search(r'未完成|未开始|停止', text) else INFO
 
@@ -156,9 +161,9 @@ def reset(title=''):
 
 
 def _task_name(class_name):
-    from ok import og
-    tasks = getattr(getattr(og, 'executor', None), 'onetime_tasks', None) or ()
-    return next((t.name for t in tasks if type(t).__name__ == class_name), class_name)
+    from src.overlay_keys import find_onetime
+    task = find_onetime(class_name)
+    return task.name if task is not None else class_name
 
 
 class _Feed(logging.Handler):
@@ -220,22 +225,8 @@ def _build_widget(hwnd_of_game, enabled, keys):
                         self.hide()
                     self.rect_now = None
                     return
-                if not self.isVisible():
-                    self.show()
-                hwnd = int(self.winId())
-                if win32gui.IsIconic(hwnd) or not win32gui.IsWindowVisible(hwnd):
-                    # 「显示桌面」或截图工具会把小窗一起最小化或藏起来，Qt 不知情，之后只剩一条空底不再画字。
-                    # 收起再按正常状态重新显示，让 Qt 重建画面。
-                    self.hide()
-                    win32gui.ShowWindow(hwnd, win32con.SW_SHOWNOACTIVATE)
-                    self.setWindowState(Qt.WindowState.WindowNoState)
-                    self.show()
-                    self.rect_now = self.painted = None
-                if place != self.rect_now or win32gui.GetWindowRect(hwnd) != place:
-                    x, y, r, b = place
-                    win32gui.SetWindowPos(hwnd, win32con.HWND_TOPMOST, x, y, r-x, b-y,
-                                          win32con.SWP_NOACTIVATE | win32con.SWP_NOOWNERZORDER)
-                    self.rect_now = place
+                if place_overlay(self, place):
+                    self.painted = None
                 mark = self.notice or (_state['version'], int(time.time()), self._hint(), self._quiet(),
                                        keys.opening())  # 每秒刷新一次计时
                 if mark != self.painted:

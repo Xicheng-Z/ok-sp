@@ -104,6 +104,23 @@ class PageTests(SettingsCase):
         self.assertFalse(self.folds())
         self.assertFalse(self.form().config_widget_by_key['第0组第0项'].isHidden())
 
+    def test_log_page_only_offers_export_and_diagnosis(self):
+        from ok.ui.qt.kit import Button
+        from ok.ui.qt.shell.log_page import LogPage
+        from src.look import shell
+        log = self.show(LogPage(Path(self.enterContext(TemporaryDirectory())) / '日志'))
+        if not vars(log).get('dressed'):
+            shell.logs(log)
+        seen = lambda: [b.text() for b in log.findChildren(Button) if not b.isHidden() and b is not log.tail_button]
+        extra = log.level_combo, log.filter_edit, log.pause_button, log.clear_button, log.status_label
+        self.assertEqual(seen(), [log.export_button.text(), '诊断'])
+        self.assertTrue(all(w.isHidden() for w in extra))
+        log.append_lines(['一行'])
+        self.assertFalse(log.view.document().isEmpty())     # 藏起来的筛选不会把日志也筛没
+        self.rollback()
+        self.assertFalse(any(w.isHidden() for w in extra))
+        self.assertNotIn('诊断', seen())
+
     def test_log_can_still_be_used_while_fading(self):
         from ok.ui.qt.shell.log_page import LogPage
         from PySide6.QtCore import Qt
@@ -147,7 +164,7 @@ class PageTests(SettingsCase):
         label = QLabel('第一项', right)
         label.setGeometry(right.rect().adjusted(0, 132, 0, 0))
         label.show()
-        desk = SimpleNamespace(right=right, sky=lambda *_: None, slide=Desk.slide, bands=lambda: [QRectF(label.rect())])
+        desk = SimpleNamespace(right=right, tabs=label, sky=lambda *_: None, slide=Desk.slide, bands=lambda: [QRectF(label.rect())])
         stage = desk.stage = Stage(desk)
 
         def change(text):
@@ -171,19 +188,105 @@ class PageTests(SettingsCase):
         self.assertTrue(stage.isHidden())
         self.assertFalse(self.clock.later or self.clock.moving)
 
+    def test_weekly_panel_edits_native_counts_without_a_second_mode_switch(self):
+        from PySide6.QtWidgets import QWidget
+        from src.daily_flow import consumption_plan as cp
+        from src import daily_extended_ui as extended
+        from src.look.desk import Cards, Sheet, Tile, daily_items
+        from src.look.weekly import Allocation
+        from src.tasks.DailyUnifiedTask import DailyUnifiedTask
+
+        task = DailyUnifiedTask(executor=SimpleNamespace(scene=None), app=None)
+        task.load_config()
+        a, b = cp.WEEK_COUNT_KEYS.values()
+        task.config.update({extended.AUTO_WEEKLY: True, cp.WEEK_MODE_KEY: cp.MODE_COUNT, a: 2, b: 1})
+        record = next(row for _, rows in daily_items(task) for row in rows if row[0] == extended.AUTO_WEEKLY)
+        desk = SimpleNamespace(window=lambda: self.win, reset=QWidget(self.win), edited=lambda _: None,
+                               host_sky=lambda _: None, soften=lambda *_: None, sky=lambda *_: None,
+                               thrown=lambda: (), throw=lambda *_: None)
+        cards = self.show(Cards(desk, task, record[5], [], self.win))
+        body = cards.body
+        panel = body.findChild(Allocation)
+        self.assertEqual(panel.cost, '最多 180 精力')
+        self.assertIn('120 精力', panel.fields[0].name)
+        untouched = {k: v for k, v in task.config.items() if k not in (a, b, cp.WEEK_MODE_KEY)}
+        panel.fields[1].control.turn(1)
+        self.step(1)
+        self.assertEqual((task.config[a], task.config[b]), (1, 2))
+        panel.fields[0].control.turn(-1)
+        self.step(1)
+        self.assertIn('跳过', panel.fields[0].name)
+        self.assertEqual(panel.cost, '最多 120 精力')
+        self.assertEqual(extended.weekly_summary(task), '计划 2 次 · 最多 120 精力')
+        sheet = desk.sheet = Sheet(desk, body, Tile(body, *record[:6]), 0)
+        self.addCleanup(sheet.close_now)
+        self.step(1)
+        quick = sheet.findChild(Allocation)
+        self.assertEqual(quick.counts, (0, 2))
+        quick.fields[0].control.turn(3)
+        self.step(1)
+        self.assertEqual(quick.counts, (3, 0))
+        self.assertEqual((task.config[a], task.config[b]), (3, 0))
+        self.assertNotIn(cp.WEEK_MODE_KEY, [f.key for f in sheet.fields])
+        self.assertNotIn(cp.WEEK_MODE_KEY, [f.key for f in body.fields])
+        task.config[cp.WEEK_MODE_KEY] = cp.MODE_NONE
+        quick.refresh()
+        self.step(1)
+        self.assertIn(quick, sheet.fields)
+        self.assertEqual((task.config[a], task.config[b]), (3, 0))
+        self.assertEqual(quick.cost, '')
+        self.assertIs(task.config[cp.ALLOW], False)
+        self.assertEqual(untouched, {k: v for k, v in task.config.items() if k not in (a, b, cp.WEEK_MODE_KEY)})
+
+    def test_standalone_weekly_panel_never_presents_invalid_counts_as_spendable(self):
+        from PySide6.QtWidgets import QWidget
+        from src.daily_flow import consumption_plan as cp
+        from src.look.desk import Cards, common
+        from src.look.weekly import Allocation
+        from src.tasks.WeeklyReviewTask import WeeklyReviewTask
+
+        task = WeeklyReviewTask(executor=SimpleNamespace(scene=None), app=None)
+        task.load_config()
+        a, b = cp.WEEK_COUNT_KEYS.values()
+        task.config.update({cp.WEEK_MODE_KEY: cp.MODE_ALL, a: 0, b: 0})
+        desk = SimpleNamespace(window=lambda: self.win, reset=QWidget(self.win), edited=lambda _: None,
+                               host_sky=lambda _: None, soften=lambda *_: None, sky=lambda *_: None,
+                               thrown=lambda: (), throw=lambda *_: None)
+        cards = self.show(Cards(desk, task, common(task), [], self.win))
+        panel = cards.body.findChild(Allocation)
+        self.assertIn('跳过', panel.note)
+        self.assertEqual(panel.cost, '最多 0 精力')
+        task.config.update({a: 2, b: 2})
+        panel.refresh()
+        self.assertTrue(panel.problem)
+        self.assertEqual(panel.cost, '')
+        self.assertEqual((task.config[a], task.config[b]), (2, 2))
+        task.config.update({a: 1, b: 0, cp.WEEK_MODE_KEY: cp.MODE_COUNT,
+                            cp.WEEK_COUNT_PLAN_KEY: 'broken'})
+        panel.refresh()
+        self.assertTrue(panel.problem)
+        self.assertEqual(panel.cost, '')
+        self.assertNotIn(panel.key, task.config)
+
     def test_cards_and_sheet_keep_the_control_and_reverse(self):
         from PySide6.QtWidgets import QWidget
+        from src.look.board import Tile
         from src.look.desk import Cards, Sheet
         task = SimpleNamespace(config={'展开': False, '次数': 1, '下一项': True}, config_description={},
                                config_type={'展开': {'sub_configs': {True: ['次数']}}})
         task.default_config = dict(task.config)
         keys = ['展开', '下一项']
         desk = SimpleNamespace(window=lambda: self.win, reset=QWidget(self.win), edited=lambda _: None,
-                               host_sky=lambda _: None, soften=lambda *_: None)
-        cards = self.show(Cards(desk, task, keys, [('选项', 'gear', keys, '')], self.win))
+                               host_sky=lambda _: None, soften=lambda *_: None, sky=lambda *_: None,
+                               thrown=lambda: (), throw=lambda *_: None)
+        cards = self.show(Cards(desk, task, keys, [], self.win))
         for body in (cards.body, None):
             if body is None:
-                body = desk.sheet = Sheet(desk, cards.body, cards.body.tiles[0], 0)
+                tile = Tile(cards.body, '选项', '选项', 'gear', '', keys, keys)
+                tile.w = 236
+                tile.x.jump(30)
+                tile.y.jump(200)
+                body = desk.sheet = Sheet(desk, cards.body, tile, 0)
                 self.addCleanup(body.close_now)
                 self.step(1)
             first, last = body.fields
@@ -354,26 +457,6 @@ class PageTests(SettingsCase):
         page.search.clear()
         self.assertEqual(sum(widget.isVisible() for _, widget in page.rows), 10)
         self.assertFalse(self.fading())
-
-    def test_pending_rows_are_ready_and_the_title_stays_in_place(self):
-        from src import overview
-        self.enterContext(patch.object(overview, '_status', return_value=([], '')))
-        self.enterContext(patch.object(overview, '_pages', []))
-        self.enterContext(patch.object(overview, '_seen', set()))
-        page = self.show(overview.PendingPage())
-        self.clock.settle()  # 首次显示也会刷新，等空页排好、过渡结束再加记录。
-        self.assertFalse(self.folds())
-        records = [SimpleNamespace(title=f'记录{i}', scope='说明', status='待核验', operation='操作', created_at='',
-                                   archivable=True, file_name=str(i), digest='') for i in range(5)]
-        page.refresh(records)
-        self.step(.06)
-        fold, = self.folds()
-        self.assertGreater(fold.y(), 0)
-        self.assertEqual(fold.runs[-1][1], page.records.y() + page.records.height())
-        self.assertTrue(all(row.isVisible() for row in page.records.rows))
-        self.assertGreater(fold.runs[-1][1], fold.runs[-1][0])
-        page.refresh([])
-        self.assertEqual(fold.s.to, 0)
 
     def test_about_opens_only_below_the_heading(self):
         from ok.ui.qt.about.UpdateCard import UpdateCard

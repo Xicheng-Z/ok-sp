@@ -56,6 +56,9 @@ class FeatureSetScaleTests(TestCase):
     def tearDown(self):
         res._LAST_SOURCE[0] = res.BASE
 
+    def test_reload_all_bundled_crops(self):
+        self.assertTrue(self.fs.process_data())
+
     def test_native_size_keeps_exact_match_only(self):
         as_source((1920, 1080))
         self.assertIsNone(unique_hit(self.frame, self.fs, self.spec))

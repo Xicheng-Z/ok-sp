@@ -1,5 +1,6 @@
 """自动悬赏：读画面的规则，以及用一个小状态机代替游戏走完整流程。不启动游戏，不发真实输入。"""
 from contextlib import ExitStack
+from itertools import cycle
 from math import radians, tan
 from types import SimpleNamespace as NS
 import unittest
@@ -447,7 +448,7 @@ class Game:
         assert picture() is self
         self.rated += 1
 
-    def walk(self, native, see, guard, *, arrived, jump):
+    def walk(self, native, see, guard, walker, arrived, *, jump):
         guard()
         assert self.rated == 1, '每次走之前核对一次转角'
         self.rated = 0
@@ -516,9 +517,9 @@ class FlowTests(unittest.TestCase):
     def play(self, game, start=lambda run: run.run(), **config):
         def sleep(seconds):
             game.now += seconds
-        self.info = {}
-        task = NS(config=config, sleep=sleep, info_set=self.info.__setitem__, check_exit_policy=lambda: None,
-                  executor=NS(feature_set=None))
+        self.info, self.logs = {}, []
+        task = NS(config=config, sleep=sleep, info_set=self.info.__setitem__, log_info=self.logs.append,
+                  check_exit_policy=lambda: None, executor=NS(feature_set=None))
         native = NS(click_client=game.click, activity_keys=game.keys, send_reward_esc=game.esc, view_turn=game.nudge,
                     option_scroll=lambda guard: game.log.append('scroll'),
                     hotel_turn_step=lambda step, guard: None, _check_binding=game.f10)
@@ -1206,6 +1207,186 @@ class FlowTests(unittest.TestCase):
             self.play(game)
         self.assertEqual(game.log, [])
 
+    def test_same_leads_tolerates_small_hough_jitter_and_rejects_mismatch(self):
+        first = [((600, 740), False), ((1320, 740), True)]
+        self.assertTrue(bounty._same_leads(first, [((608, 732), False), ((1315, 744), True)]))
+        self.assertTrue(bounty._same_leads(first, [((1323, 739), True), ((596, 743), False)]))
+        self.assertFalse(bounty._same_leads(first, [((609, 740), False), ((1320, 740), True)]))
+        self.assertFalse(bounty._same_leads(first, [((600, 740), True), ((1320, 740), True)]))
+        self.assertFalse(bounty._same_leads(first, [((600, 740), False)]))
+        self.assertFalse(bounty._same_leads(first, [((600, 740), True), ((1320, 740), False)]))
+
+    def test_same_leads_matches_each_detection_once_even_with_overlapping_candidates(self):
+        # 603 可配 602 或 610，但 600 只能配 602。先拿最近的会漏掉可行配对。
+        first = [((603, 740), False), ((600, 740), False)]
+        second = [((602, 740), False), ((610, 740), False)]
+        for order in (first, first[::-1]):
+            self.assertTrue(bounty._same_leads(order, second))
+            self.assertTrue(bounty._same_leads(second, order))
+        repeated = [((600, 740), False)] * 2
+        self.assertTrue(bounty._same_leads(repeated, first))
+        self.assertFalse(bounty._same_leads(repeated, second))
+        self.assertFalse(bounty._same_leads(second, repeated))
+        self.assertFalse(bounty._same_leads(repeated, [((600, 740), False), ((600, 740), True)]))
+
+    def test_same_leads_does_not_wrap_unsigned_coordinates_or_truncate_fractions(self):
+        first = [((np.uint16(600), np.uint16(740)), False)]
+        second = [((np.uint16(603), np.uint16(738)), False)]
+        self.assertTrue(bounty._same_leads(first, second))
+        self.assertFalse(bounty._same_leads(first, [((608.5, 740), False)]))
+
+    def test_wait_keeps_strict_default_and_requires_two_consecutive_nonempty_reads(self):
+        def check_wait(run):
+            first, second = [((600, 740), False)], [((603, 738), False)]
+            read = Mock(side_effect=[first, second])
+            self.assertIsNone(run.wait(read, 0))
+            compare = Mock(wraps=bounty._same_leads)
+            read = Mock(side_effect=[first, [], first, second])
+            self.assertIs(run.wait(read, 1, same=compare), second)
+            compare.assert_called_once_with(second, first)
+
+        self.play(Game(), check_wait)
+
+    def test_wait_never_pairs_leads_across_focus_loss_loading_or_reconnect(self):
+        def check_wait(run):
+            before, after, latest = [[((x, 740), False)] for x in (600, 602, 605)]
+            frames = iter([before, *gap, after, latest])
+
+            def frame():
+                value = next(frames)
+                if isinstance(value, Exception):
+                    raise value
+                run.gate.resumed = reason == 'reconnect' and value is after
+                return value
+
+            run.frame = frame
+            compare = Mock(wraps=bounty._same_leads)
+            with patch.object(page_run, 'loading_percent', lambda f, t: '50%' if f == 'loading' else None):
+                self.assertIs(run.wait(lambda f: f, 0, same=compare), latest)
+            compare.assert_called_once_with(latest, after)
+
+        for reason, gap in [('focus', [WindowTemporarilyBlocked('失焦')]), ('loading', ['loading']), ('reconnect', [])]:
+            with self.subTest(reason=reason):
+                self.play(Game(), check_wait)
+
+    def test_choose_accepts_leads_with_small_frame_jitter(self):
+        game = Game(held=case('玩耍杰克', 'fight'))
+        game.page = 'case'
+        readers = game.readers()
+        read = Mock(side_effect=cycle([game.spots(), [((603, 787), False)]]))
+        game.readers = lambda: dict(readers, leads=read)
+        game.on_portrait = Mock(wraps=game.on_portrait)
+        panel = self.play(game, bounty.BountyRun.choose)
+        self.assertEqual(panel, ui.Panel('前置0', True, True))
+        self.assertEqual(read.call_count, 2)
+        game.on_portrait.assert_called_with((603, 787))
+        self.assertEqual(self.logs, [])
+        self.assertLess(game.now, 4)
+
+    def test_choose_logs_diagnostic_when_target_locked_and_no_trackable_leads(self):
+        # 1) 完全未检出前置头像
+        game = Game(held=case('玩耍杰克', 'fight'))
+        game.page = 'case'
+        readers = game.readers()
+        game.readers = lambda: dict(readers, leads=lambda f, t: [])
+        with self.assertRaisesRegex(RuntimeError, '悬赏目标还没解锁，也没有能追踪的前置目标') as caught:
+            self.play(game, bounty.BountyRun.choose)
+        self.assertEqual(known_cause(str(caught.exception)).kind, Kind.UNRECOGNIZED)
+        self.assertTrue(any(
+            '悬赏缉录选目标诊断：目标已揭晓=True，大头像可追踪=False，稳定前置=0（未完成=0，不可追踪=0），瞬时最高前置=0' in line
+            for line in self.logs
+        ))
+
+        # 2) 前置头像每帧剧烈漂移无法连续稳定
+        game = Game(held=case('玩耍杰克', 'fight'))
+        game.page = 'case'
+        readers = game.readers()
+        drift = Mock(side_effect=cycle([game.spots(), [((650, 789), False)]]))
+        game.readers = lambda: dict(readers, leads=drift)
+        with self.assertRaisesRegex(RuntimeError, '悬赏目标还没解锁，也没有能追踪的前置目标'):
+            self.play(game, bounty.BountyRun.choose)
+        self.assertTrue(any(
+            '稳定前置=0（未完成=0，不可追踪=0），瞬时最高前置=1' in line
+            for line in self.logs
+        ))
+
+        # 3) 前置头像稳定检出，但点开后不可追踪
+        game = Game(held=case('玩耍杰克', 'fight'))
+        game.page = 'case'
+        readers = game.readers()
+        game.readers = lambda: dict(
+            readers,
+            panel=lambda f, t: ui.Panel('玩耍杰克' if game.panel == 'big' else '前置0', False, False)
+            if game.page == 'panel' else None,
+        )
+        with self.assertRaisesRegex(RuntimeError, '悬赏目标还没解锁，也没有能追踪的前置目标'):
+            self.play(game, bounty.BountyRun.choose)
+        self.assertTrue(any(
+            '稳定前置=1（未完成=1，不可追踪=1），瞬时最高前置=1' in line
+            for line in self.logs
+        ))
+
+    def test_choose_peak_includes_reads_before_focus_loss_and_skips_loading(self):
+        game = Game(held=case('玩耍杰克', 'fight', 'fight'))
+        game.page = 'case'
+        readers = game.readers()
+        focus_loss, loading = iter([True]), iter(['50%'])
+
+        def read_leads(frame, task):
+            if read.call_count == 1:
+                game.away = lambda: next(focus_loss, False)
+                return game.spots()
+            return []
+
+        def progress(frame, task):
+            return next(loading, None) if read.call_count == 1 else None
+
+        read = Mock(side_effect=read_leads)
+        game.readers = lambda: dict(readers, leads=read)
+        with patch.object(page_run, 'loading_percent', progress):
+            with self.assertRaisesRegex(RuntimeError, '悬赏目标还没解锁，也没有能追踪的前置目标'):
+                self.play(game, bounty.BountyRun.choose)
+        self.assertIn('窗口遮挡复核', self.info)
+        self.assertIn('加载进度', self.info)
+        self.assertEqual(len(self.logs), 1)
+        self.assertIn('稳定前置=0（未完成=0，不可追踪=0），瞬时最高前置=2', self.logs[0])
+        self.assertEqual(game.log, ['bounty_portrait', 'bounty_back'])
+
+    def test_choose_unknown_target_counts_only_unfinished_locked_leads(self):
+        game = Game(held=case('玩耍杰克', 'fight', 'fight', 'talk', secret=True))
+        game.page = 'case'
+        game.held.leads[0].complete = True
+        readers = game.readers()
+        game.readers = lambda: dict(
+            readers, panel=lambda f, t: ui.Panel('前置', False, False) if game.page == 'panel' else None,
+        )
+        with self.assertRaisesRegex(RuntimeError, '悬赏目标还没解锁，也没有能追踪的前置目标'):
+            self.play(game, bounty.BountyRun.choose)
+        self.assertEqual(game.log, ['bounty_portrait', 'bounty_back'] * 2)
+        self.assertEqual(self.logs, [
+            '悬赏缉录选目标诊断：目标已揭晓=未确认，大头像可追踪=未检查，'
+            '稳定前置=3（未完成=2，不可追踪=2），瞬时最高前置=3'
+        ])
+
+    def test_choose_after_reveal_starts_a_new_peak_and_does_not_reveal_twice(self):
+        game = Game(held=case('玩耍杰克', 'talk', 'talk', secret=True))
+        game.page = 'case'
+        for lead in game.held.leads:
+            lead.complete = True
+        readers = game.readers()
+        names = iter(['玩耍杰克', '玩耍杰克'])  # 揭晓回执已稳定，下一轮名字又读不到。
+        game.readers = lambda: dict(
+            readers, target=lambda f, t: None if game.held.secret else next(names, None),
+            leads=lambda f, t: game.spots() if game.held.secret else [((600, 740), True)],
+        )
+        with self.assertRaisesRegex(RuntimeError, '悬赏目标还没解锁，也没有能追踪的前置目标'):
+            self.play(game, bounty.BountyRun.choose)
+        self.assertEqual(game.log, ['bounty_portrait'])
+        self.assertEqual(self.logs, [
+            '悬赏缉录选目标诊断：目标已揭晓=True，大头像可追踪=未检查，'
+            '稳定前置=1（未完成=0，不可追踪=0），瞬时最高前置=1'
+        ])
+
 
 @unittest.skipIf(bounty is None, '需要 NumPy 与 OpenCV')
 class SettingsAndResultTests(unittest.TestCase):
@@ -1234,6 +1415,176 @@ class ExitPolicyTests(unittest.TestCase):
             task.check_exit_policy = Mock(side_effect=RuntimeError('改了完成后退出'))
             with self.assertRaisesRegex(RuntimeError, '完成后退出'):
                 run.guard()
+
+
+@unittest.skipIf(bounty is None, '需要 NumPy 与 OpenCV')
+class JumpRecoveryTests(unittest.TestCase):
+    def _make_run(self, *, recover):
+        clock = [0.]
+        held = [None]
+        events = []
+        frame_index = [0]
+        glitch_seen = [False]
+        window = NS(hwnd=5)
+
+        def sleep(seconds):
+            self.assertIsNone(held[0], '按住 W 时不能等待恢复')
+            events.append(('sleep', round(clock[0], 2)))
+            clock[0] += seconds
+
+        def activity_keys(keys, seconds, guard, release_when=None):
+            guard()
+            if keys == ('space',):
+                events.append(('space', round(clock[0], 2)))
+                return
+            self.assertEqual(keys, ('w',))
+            held[0] = 'w'
+            events.append(('w_down', round(clock[0], 2)))
+            end = clock[0] + seconds
+            try:
+                while clock[0] < end:
+                    guard()
+                    clock[0] += .4
+                    if release_when and release_when():
+                        break
+            finally:
+                held[0] = None
+                events.append(('w_up', round(clock[0], 2)))
+
+        native = NS(
+            check=lambda: None,
+            size=(1920, 1080),
+            hwnd_window=window,
+            target=5,
+            activity_keys=activity_keys,
+            hotel_turn_step=lambda step, guard: guard(),
+            hotel_steer=lambda step, guard: guard(),
+            view_turn=lambda units, guard: events.append(('turn', units)),
+        )
+        executor = NS(method=NS(hwnd_window=window), _last_frame_time=0.)
+
+        def next_frame():
+            frame_index[0] += 1
+            executor._last_frame_time = float(frame_index[0])
+            t = clock[0]
+            # 1.6 秒时按住 W 原地停滞满 1.2 秒，Walker 在该帧决定试跳；本帧制造单帧（或持续）不可走。
+            if t >= 1.6 and not glitch_seen[0]:
+                glitch_seen[0] = True
+                return NS(shape=(1080, 1920, 3), world=False, watch=None, metres=20, still=True, arrived=False)
+            if glitch_seen[0] and not recover:
+                return NS(shape=(1080, 1920, 3), world=False, watch=None, metres=20, still=True, arrived=False)
+            if glitch_seen[0] and recover:
+                return NS(shape=(1080, 1920, 3), world=True, watch=None, metres=3, still=False, arrived=True)
+            return NS(shape=(1080, 1920, 3), world=True, watch=None, metres=20, still=True, arrived=False)
+
+        task = NS(
+            executor=executor,
+            info_set=lambda *_: None,
+            log_info=lambda *_: None,
+            sleep=sleep,
+            next_frame=next_frame,
+            in_world=lambda frame, *_: frame.world,
+        )
+        run = bounty.BountyRun(task, native, NS(assert_valid=lambda: None), NS(), bounty.settings({}))
+        return run, clock, held, events
+
+    def test_bounty_walkable_requires_world_and_not_watching(self):
+        run, _, _, _ = self._make_run(recover=True)
+        with patch.object(bounty.street_vision, 'watching', lambda frame: frame.watch):
+            self.assertTrue(run.walkable(NS(world=True, watch=None)))
+            self.assertFalse(run.walkable(NS(world=False, watch=None)))
+            self.assertFalse(run.walkable(NS(world=True, watch='aim')))
+
+    def test_jumps_are_not_refilled_when_the_walk_restarts(self):
+        """同一障碍前每隔一次试跳漏认一次大世界：重来多少次，真正按下的空格最多两次。"""
+        from src.daily_flow.modules import marker_walk
+
+        run, clock, held, events = self._make_run(recover=True)
+        asked = [0]
+
+        def jump(frame, angle):
+            asked[0] += 1
+            if asked[0] % 2 == 0:
+                raise bounty._UnwalkableJump(bounty.UNWALKABLE)
+            events.append(('space', round(clock[0], 2)))
+
+        count = [0]
+
+        def see():
+            count[0] += 1
+            clock[0] += .1
+            return marker_walk.Sight(clock[0], count[0], 0., 20, True)
+
+        run.wait_walkable = lambda seconds: None
+        with patch.object(bounty, 'monotonic', lambda: clock[0]):
+            end = run.walk_retry(lambda remaining, walker: marker_walk.walk_to(
+                run.native, see, lambda: None, walker(marker_walk.Limits(total=remaining)), jump=jump), 60.)
+        self.assertEqual(end.action, marker_walk.STOP)
+        self.assertGreater(asked[0], 2)
+        self.assertEqual([kind for kind, _ in events].count('space'), 2)
+        self.assertIsNone(held[0])
+
+    def test_jump_count_clears_after_leaving_the_obstacle(self):
+        from src.daily_flow.modules.marker_walk import Sight, Walker
+
+        old, fresh = Walker(), Walker()
+        old.jumps, old.jump_at = 2, 20
+        fresh.resume(old)
+        fresh.decide(Sight(0., 1, 0., 20), False)
+        self.assertEqual(fresh.jumps, 2)
+        fresh.decide(Sight(2., 2, 0., 14), False)
+        self.assertEqual((fresh.jumps, fresh.jump_at), (0, None))
+
+    def test_approach_jump_unwalkable_releases_w_waits_and_replans_without_jumping(self):
+        from src.daily_flow.modules import marker_walk
+
+        class FakeEyes:
+            def __init__(self, capture, task, kind):
+                self.capture, self.count = capture, 0
+
+            def __call__(self):
+                frame = self.capture()
+                self.count += 1
+                return marker_walk.Sight(clock[0], self.count, 0., frame.metres, frame.still, picture=frame)
+
+        # 1) 试跳前单帧不可走：先松 W、原地等恢复，恢复后重新判断直接到达，不按空格
+        run, clock, held, events = self._make_run(recover=True)
+        panel = ui.Panel('狼来了', True, True)
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(page_run, 'check_key_runtime'))
+            stack.enter_context(patch.object(page_run, 'loading_percent', lambda *_: None))
+            stack.enter_context(patch.object(page_run, 'monotonic', lambda: clock[0]))
+            stack.enter_context(patch.object(bounty, 'monotonic', lambda: clock[0]))
+            stack.enter_context(patch.object(bounty.turn_rate, 'ready', lambda *_: True))
+            stack.enter_context(patch.object(bounty, 'Eyes', FakeEyes))
+            stack.enter_context(patch.object(bounty.street_vision, 'watching', lambda frame: frame.watch))
+            stack.enter_context(patch.object(ui, 'challenge', lambda frame, task: frame.arrived))
+            stack.enter_context(patch.object(ui, 'remaining', lambda frame, task: None))
+            end = run.approach(panel)
+        self.assertEqual(end.action, ARRIVED)
+        self.assertIsNone(held[0])
+        self.assertNotIn('space', [kind for kind, _ in events])
+        w_up = next(i for i, (kind, _) in enumerate(events) if kind == 'w_up')
+        first_sleep = next(i for i, (kind, _) in enumerate(events) if kind == 'sleep')
+        self.assertLess(w_up, first_sleep)
+
+        # 2) 试跳前持续不可走：松 W 后等满 2 秒超时才停，且不按空格
+        run, clock, held, events = self._make_run(recover=False)
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(page_run, 'check_key_runtime'))
+            stack.enter_context(patch.object(page_run, 'loading_percent', lambda *_: None))
+            stack.enter_context(patch.object(page_run, 'monotonic', lambda: clock[0]))
+            stack.enter_context(patch.object(bounty, 'monotonic', lambda: clock[0]))
+            stack.enter_context(patch.object(bounty.turn_rate, 'ready', lambda *_: True))
+            stack.enter_context(patch.object(bounty, 'Eyes', FakeEyes))
+            stack.enter_context(patch.object(bounty.street_vision, 'watching', lambda frame: frame.watch))
+            stack.enter_context(patch.object(ui, 'challenge', lambda frame, task: False))
+            stack.enter_context(patch.object(ui, 'remaining', lambda frame, task: None))
+            with self.assertRaisesRegex(RuntimeError, '没有确认能自由走动的大世界画面，已停下'):
+                run.approach(panel)
+        self.assertIsNone(held[0])
+        self.assertNotIn('space', [kind for kind, _ in events])
+        self.assertGreaterEqual(clock[0], 3.2)
 
 
 if __name__ == '__main__':

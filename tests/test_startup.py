@@ -234,7 +234,7 @@ class FirstPaintTests(unittest.TestCase):
         self.addCleanup(window.close)
         self.enterContext(patch.object(og, 'my_app', preview))
         for name in ('src.update_notice.install', 'src.windows.install_game_start', 'src.windows.install_auto_connect',
-                     'src.log_overlay.install', 'src.axis_overlay.install', 'src.preview.PendingWatch', 'ok.core.events.communicate'):
+                     'src.log_overlay.install', 'src.axis_overlay.install', 'ok.core.events.communicate'):
             self.enterContext(patch(name))
         controller = SimpleNamespace()
         config = build_config('test.exe')

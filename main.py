@@ -11,7 +11,7 @@ def create_app(config, close=None):
     if (not is_package_install() and not Path('.git').exists()
             and not os.getenv('PYAPPIFY_VERSION') and not os.getenv('PYAPPIFY_APP_VERSION')):
         os.environ.setdefault('OK_DISABLE_PYAPPIFY', '1')
-    from src.windows import configure
+    from src.windows import configure, respect_remote_desktop_focus
     from ok import OK, ConfigOption
     from ok.util.GlobalConfig import basic_options, CREATE_DESKTOP_SHORTCUT, CREATE_START_MENU_SHORTCUT
     from ok.ui.qt.common.config import cfg, Language
@@ -27,10 +27,12 @@ def create_app(config, close=None):
     install_template_scale()
     from src.ocr_button import install as install_ocr_button
     install_ocr_button()
+    from src.ocr_threads import install_executor as install_ocr_threads
+    install_ocr_threads()
     from src.log_export import install as install_log_export
     install_log_export()
     config['global_configs'] = [look.option(), ConfigOption(
-        '高级', default={'红藤重新识别次数': 3, '红藤重试次数': 3, '红藤重试间隔（秒）': 2, '日志小窗': False,
+        '高级', default={'日志小窗': False,
                        '分辨率不对时自动改': True, 'F10 快捷开关常驻战斗': False, '失焦自动抢回焦点': False,
                        '后台点击时短暂保护鼠标': False,
                        'WindowPos 鼠标增量跟随': False,
@@ -48,10 +50,8 @@ def create_app(config, close=None):
             '启动助手后自动运行一键日常': '下次普通启动助手时自动启动游戏，按一键日常当前勾选执行一轮。指定其他任务时不生效。',
             '一键日常完成后关闭游戏和助手': '包括手动开始的一键日常。完整完成后退出，停止、超时、其他任务排队或结果待核验时保留现场。开启“游戏关闭后关闭启动器”可一并关闭启动器。',
         },
-        description='日志小窗：任务进度实时显示在游戏左侧，鼠标可穿透，也可按 F8 开关；开着时长按 F10 开始，按 F10 停止。重新识别只读取新画面。补点限于红藤挑战入口和选牌。出牌、弃牌和领奖不重复提交。',
-        config_type={'红藤重试次数': {'min': 1, 'max': 5},
-                     '红藤重新识别次数': {'min': 1, 'max': 5},
-                     '红藤重试间隔（秒）': {'min': 1, 'max': 5}},
+        description='游戏中按 F8 开关日志小窗，按 F10 停止任务。',
+        config_type={},
     )]
     if not Path(cfg.path).exists():
         cfg.set_language(Language.CHINESE_SIMPLIFIED)
@@ -61,12 +61,12 @@ def create_app(config, close=None):
     else:
         from src.startup import create
         app = create(OK, config, close)
-    apply_daily_startup(app, config)
+    respect_remote_desktop_focus(app)
     if config.get('oksp_start_from_ui') and app.should_init_task_manager_headless():
         # 无界面模式不会触发 Preview.on_show_main_window。
         from src.windows import install_game_start
         install_game_start(app.headless_app)
-    elif config.get('oksp_start_from_ui') and not config.get('child_session'):
+    elif config.get('oksp_start_from_ui'):
         from src.daily_timer_start import listen
         listen(app)
     # 尺寸不对时改不改由「分辨率不对时自动改」决定，受支持的尺寸从不改动，框架的这个开关不再起作用，不显示。
@@ -77,20 +77,37 @@ def create_app(config, close=None):
         options['Auto Resize Game Window'] = False
         options[CREATE_DESKTOP_SHORTCUT] = False
         options[CREATE_START_MENU_SHORTCUT] = False
+    restoring_host = False
     if config.get('child_session') and app.task_executor is not None:  # 安装路径不支持时 OK 不建执行器
         from src.child_session_runtime import activate_initial_capture, prepare_child_app, prepare_device_manager
         prepare_child_app(app)
         prepare_device_manager(app.device_manager)
-        activate_initial_capture(app.device_manager)
+        restoring_host = activate_initial_capture(app.device_manager)
+    apply_daily_startup(app, config, restoring_host=restoring_host)
     return app
 
 
-def apply_daily_startup(app, config):
-    if (config.get('oksp_start_from_ui') and not config.get('child_session')
+def apply_daily_startup(app, config, *, restoring_host=False):
+    if not (config.get('oksp_start_from_ui')
             and not app.args.get('task') and not app.args.get('headless')
             and any(name == 'DailyUnifiedTask' for _, name in config.get('onetime_tasks', ()))
             and app.global_config.get_config('高级').get('启动助手后自动运行一键日常') is True):
-        app.args['task'] = 'DailyUnifiedTask'
+        return
+    if config.get('child_session'):
+        from src.config import host_input_ready
+        dm = getattr(app, 'device_manager', None)
+        if dm is None:
+            return
+        if restoring_host and not host_input_ready(dm):
+            # set_capture 异步切换。只为已授权的自动日常等待本次 WGC 恢复。
+            if dm._ok_switch_failed or dm._active_capture() != 'WGC':
+                return
+            if dm.get_preferred_device() is None:
+                dm.refresh()
+            dm._sync_start()
+        if not host_input_ready(dm):
+            return
+    app.args['task'] = 'DailyUnifiedTask'
 
 
 def register_tasks(config, *, combat=False, activities=False):
@@ -189,46 +206,41 @@ def main(close=None):
     argv = sys.argv
     task_args = argv[1:]  # 提权后的进程重新解析原始参数
     # 仅消费本项目的开关；-h/--headless 属于框架参数，保留给后续运行时。
-    child_session = _consume_flag(argv, '--child-session')
+    if '--child-session' in argv:
+        raise RuntimeError('--child-session 已移除，请普通启动后打开子会话页')
     no_child_session = _consume_flag(argv, '--no-child-session')
     tools = _consume_flag(argv, '--tools')
     combat = _consume_flag(argv, '--combat')
     activities = _consume_flag(argv, '--activities')
-    if child_session and no_child_session:
-        raise RuntimeError('--child-session 与 --no-child-session 不能同时使用')
-    if child_session:
-        if tools or os.getenv('OK_SP_GAME_EXE', '').strip():
-            raise RuntimeError('--child-session 不能与只读诊断入口同时使用')
-        if '-h' in argv or '--headless' in argv:
-            raise RuntimeError('--child-session 需要图形界面来显示 Child Session 页并启动子会话 agent')
     if tools:
         config = choose(tools=True)
     elif os.getenv('OK_SP_GAME_EXE', '').strip():
         config = config_from_env()
     else:
         task = resolve_task_args(argv, combat=combat, activities=activities)
-        if task and not timed and not child_session and sys.platform == 'win32':
+        if task and not timed and sys.platform == 'win32':
             ensure_task_admin(task_args)
-        if child_session:
+        if (sys.platform == 'win32' and not task and not timed and not no_child_session
+                and '-h' not in argv and '--headless' not in argv):
             from src.windows import connect_child_session
             config = connect_child_session()
         else:
             config = game_config()
         if config:
             register_tasks(config, combat=combat, activities=activities)
-            if not child_session:
-                # 专项入口保留原有编号，普通桌面的第一项只启动并登录。
-                tasks = config['onetime_tasks']
-                launcher, = registry.entries(registry.LAUNCH)
-                tasks.insert(len(tasks) if combat or activities else 0, list(launcher))
+            # 专项入口保留原有编号，普通桌面的第一项只启动并登录。
+            tasks = config['onetime_tasks']
+            launcher, = registry.entries(registry.LAUNCH)
+            tasks.insert(len(tasks) if combat or activities else 0, list(launcher))
     if config:
         if timed:
             config['oksp_timer_trigger'] = trigger
         app = create_app(config, close)
         if timed:
             problem = daily_timer_start.closed_reason(app)
-            daily_timer_start.record(problem)
             if problem:
+                daily_timer_start.record(problem)
+            if problem or not daily_timer_start.request_start(app, cold=True):
                 app.quit()
                 return
         app.start()

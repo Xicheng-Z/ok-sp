@@ -259,6 +259,39 @@ class GenericDialogueAndOptionIntegrationTests(unittest.TestCase):
         ]
         self.assertIsNone(special.phone_dialogue(self.frame, self.task, (3, 12)))
 
+    def test_chef_follow_up_requires_the_existing_room_and_dialogue_evidence(self):
+        for who, words, step in (
+            ('某位侦探', ('我需要充足的能量', '食肉者狂欢'), '答复'),
+            ('地狱厨神', ('双份的肉汁',), '备餐'),
+            ('希尔伯特旅馆', ('香气扑鼻的烤肉',), '用餐'),
+        ):
+            with self.subTest(step=step):
+                self.labels[special.EVENT_DIALOGUE_SPEAKER] = (who,)
+                self.labels[special.EVENT_DIALOGUE_LINE] = words
+                self.assertEqual(special.phone_dialogue(self.frame, self.task, (3, 12), begun=True),
+                                 ('电话对白·' + step, special.EVENT_DIALOGUE_ADVANCE))
+                self.assertIsNone(special.phone_dialogue(self.frame, self.task, (4, 12), begun=True))
+
+    def test_unreadable_chef_dialogue_explains_which_check_failed_without_ocr_text(self):
+        self.labels[special.EVENT_DIALOGUE_SPEAKER] = ('某位侦探',)
+        self.labels[special.EVENT_DIALOGUE_LINE] = ('我需要充足的能量', '食肉者狂欢')
+        for area, words, reason in (
+            ((36, 88, 213, 185), (), '未读清电话事件房号'),
+            ((36, 88, 213, 185), ('进度', '4/12'), '电话事件房号不符'),
+            (special.EVENT_DIALOGUE_LINE, (), '未读清说话人或台词'),
+            (special.EVENT_DIALOGUE_SPEAKER, (), '未读清说话人或台词'),
+            (special.MODAL_TITLE, ('购买确认',), '弹窗标题区有其他文字'),
+            (special.ROOM_TITLE, ('商店',), '画面中有商店标题'),
+            (special.EVENT_DIALOGUE_LINE, ('消耗60精力',), '对白未通过安全检查'),
+        ):
+            with self.subTest(area=area, words=words), patch.dict(self.labels, {area: words}):
+                self.assertIsNone(special.phone_dialogue(self.frame, self.task, (3, 12), begun=True))
+                message = special.chef_notice(self.frame, self.task, (3, 12), '食肉者狂欢')
+                self.assertIn(reason, message)
+                self.assertNotIn('某位侦探', message)
+                self.assertNotIn('我需要充足的能量', message)
+                self.assertNotIn('60精力', message)
+
     def test_hell_chef_keeps_compatibility_and_records_strategy(self):
         self.labels.update({
             special.EVENT_DIALOGUE_SPEAKER: ('地狱厨神',),

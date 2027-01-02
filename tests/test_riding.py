@@ -25,6 +25,9 @@ class Features:
     def feature_exists(self, name):
         return name in self.feature_dict
 
+    def get_feature_by_name(self, frame, name):
+        return self.feature_dict.get(name)
+
     def find_feature(self, frame, name, *, threshold, x, y, to_x, to_y, limit=2, **_):
         key = self.feature_dict[name].mat
         h, w = key.shape[:2]

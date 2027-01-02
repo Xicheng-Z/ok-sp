@@ -560,6 +560,8 @@ def choose(
             if deadline_ms is not None and (time.perf_counter() - t_start) * 1000.0 >= deadline_ms:
                 deadline_hit = True
                 break
+            # Share proposals across actions on this deck only.
+            scorer.proposal_cache.clear()
             deck = rng.sample(pool_list, draw_len)
             for ai in active:
                 w, p_rem, d_rem, tot_g, f_sc, clicks = _rollout(

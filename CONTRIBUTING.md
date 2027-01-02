@@ -13,7 +13,7 @@
 
 修 Bug 或加功能前，先查 [ok-script](https://github.com/ok-oldking/ok-script) 在[当前锁定版本](requirements.txt)提供的接口和 ok-sp 已有的公共组件。需要进一步适配时，可参考 [ok-nte](https://github.com/BnanZ0/ok-nte) 的启动器、场景切换和目标跟踪实现。
 
-- 先核对框架版本、窗口模式和输入条件。沿用现有的窗口核验、停止和领奖保护，保留已支持的分辨率。
+- 先核对框架版本、窗口模式和输入条件。依照[操作风险分级](AGENTS.md#按风险恢复)区分可恢复暂停与必须停止的情况，保留窗口核验、领奖保护和已支持的分辨率。
 - 用《白银之城》的截图或录像校准识别区域、阈值和操作时机。PR 写清离线结果与待实测项，游戏内操作效果以实机验证为准。
 - 移植代码前核对许可和署名要求，保留应有的声明。PR 附上游提交或文件链接，简述改动。模型、模板和其他素材单独核对授权，参见[第三方声明](THIRD_PARTY.md)。
 
@@ -58,6 +58,9 @@
 
 ## 提交 PR
 
+- 首次运行涉及测试图片的回归前，在仓库根目录执行 `python -I tools/test_images.py restore`，从本地 Git 历史还原。浅克隆缺少对象时可加 `--fetch`，仅按清单中固定的提交取回并核对 SHA-256。详见[测试图片与发布隔离](docs/release-check.md#测试图片与发布隔离)。
+
+- 遵守[代码编写规范](docs/coding-standards.md)。开发环境按需安装 `python -m pip install --only-binary=:all: --require-hashes -r tools/requirements-ruff.txt`，暂存后运行 `python -I tools/ruff_changed.py --staged`。CI 只检查本次新增或修改的 Python 行，不必重排旧文件。
 - 从最新 `main` 建分支，一个 PR 只做一件事，遵守任务卡的文件边界。各玩法任务默认包含本页「游戏识别模板」所列的必要模板、清单和校验更新，无需为这些配套文件另开卡。
 - 按 [PR 模板](.github/pull_request_template.md) 写清关联卡号（`Closes #N`，部分完成写 `Part of #N`）、改动、实际验证、证据等级和未测范围。
 - 运行 `py -3.12 -m unittest discover -s tests -v`，在 PR 里写结果；跑不了的写明原因。
@@ -77,6 +80,6 @@
 
 1. 在 PR 中说明来源、用途和实际验证情况。同一批素材可以合并说明。若有对照结果，可附上漏检、误触或新控件识别的例子。未验证的场景请标明。
 2. 仅保留识别所需的最小范围。检查账号、头像、聊天、UID、通知和图片元数据，确保没有个人信息。第三方项目、未授权来源和分发权限不明的素材不在本次授权内。
-3. 按现有 `sp_auto_名称_1920x1080_x_y.png` 规则放入 `assets/templates/`。此目录默认忽略 PNG，请用 `git add -f -- assets/templates/具体文件名.png` 添加文件，也可以一次指定多个相关文件。
+3. 按现有 `sp_auto_名称_1920x1080_x_y.png` 规则放入 `assets/templates/`。多张图拼成的图集放入 `assets/templates/sheets/`，由玩法自行切分，清单中写 `sheets/名称.png`。此目录默认忽略 PNG，请用 `git add -f -- assets/templates/具体文件名.png` 添加文件，也可以一次指定多个相关文件。
 4. 将文件的 SHA-256 和文件名按现有格式写入 `assets/templates.sha256`，同步更新 `tools/verify_release.py` 中的清单摘要。模板数量由清单确定，无需另改数量或测试预期。保留完整性校验，按需要更新模块引用。
 5. 运行 `py -3.12 -m unittest tests.test_distribution -v` 和对应玩法回归，在 PR 说明本次涉及的模板及验证范围。

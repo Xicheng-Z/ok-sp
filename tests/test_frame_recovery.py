@@ -73,16 +73,20 @@ class RecoveryTests(unittest.TestCase):
             self.assertTrue(self.gate.resumed)
         self.assertEqual(self.lines, ['画面停了一下，已恢复，约 0.1 秒'] * 2)
 
-    def test_missing_forever_and_late_success(self):
-        for last in (None, Picture()):
-            with self.subTest(last=last):
-                self.taken.clear()
-                self.feed((None, None, 0), (None, None, 1), (last, 4, 1.01))
-                with self.assertRaisesRegex(RuntimeError, '未取得画面，停止输入。'):
-                    self.read()
-                self.assertEqual(len(self.taken), 3)
-                self.assertIs(self.taken[-1], last)
-                self.assertFalse(self.lines)
+    def test_missing_forever_stops_after_two_seconds(self):
+        self.feed((None, None, 0), (None, None, 1), (None, None, 1.01))
+        with self.assertRaisesRegex(RuntimeError, '未取得画面，停止输入。'):
+            self.read()
+        self.assertEqual(len(self.taken), 3)
+        self.assertFalse(self.lines)
+
+    def test_slow_retry_that_brings_a_fresh_frame_is_accepted(self):
+        """等了 2 秒以上才回来的新帧照收：不能把刚恢复的画面丢在 break 里。"""
+        picture = Picture()
+        self.feed((None, None, 6), (picture, 1, 16.4))
+        self.assertIs(self.read(), picture)
+        self.assertTrue(self.gate.resumed)
+        self.assertEqual(self.lines, ['画面停了一下，已恢复，约 16.4 秒'])
 
     def test_six_second_timeout_gets_one_bounded_read_without_prompt_clicks(self):
         timeouts = []
@@ -315,20 +319,6 @@ class RecoveryTests(unittest.TestCase):
         self.feed(*[(Picture(), stamp, .1) for stamp in (20, 20, 21, 22)])
         watch = Watch(waiting=('菜单', '打开'))
         self.assertTrue(watch.execute(self.task, None, None, None, look))
-        self.assertEqual(len(self.taken), 4)
-
-    def test_gift_counts_do_not_span_a_gap(self):
-        from src.daily_flow.modules import gift
-        run = gift.GiftRun(self.task, self.native, None, NS(journal=None), None)
-        run.guard = run.open_companions = lambda: None
-        run.pick = lambda _, name: name
-        page = NS(today=1, left=3)
-        run.visit = lambda _: page
-        self.executor.next_frame = lambda time_out: self.capture()
-        self.feed(*[(Picture(), stamp, .1) for stamp in (10, 10, 11, 12)])
-        with (patch.object(gift.ui, 'gift_page', return_value=page),
-              patch.object(gift, 'uid', return_value=1), patch.object(gift, 'account_mark', return_value='本人')):
-            self.assertEqual(run.previous_counts('同伴', '本人'), (1, 3))
         self.assertEqual(len(self.taken), 4)
 
     def test_missing_capture_checks_guard_between_short_reads(self):

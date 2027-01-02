@@ -14,7 +14,7 @@ from unittest.mock import patch
 import numpy as np
 
 from src import tasks
-from src.daily_flow import activities
+from src.daily_flow import activities, failure as messages
 from src.daily_flow.actions import ActionGateway, WindowLeaseManager
 from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.journal import ActionJournal, NoPendingJournal, PendingOperationError
@@ -101,6 +101,7 @@ class CoffeeRunTests(unittest.TestCase):
         self.enterContext(patch.object(self.module, 'acquire_window_lease', WindowLeaseManager().acquire))
         self.now = 0.
         self.enterContext(patch.object(activities, 'monotonic', lambda: self.now))
+        self.enterContext(patch.object(coffee_reward, 'monotonic', lambda: self.now))
         self.enterContext(patch.object(activities, 'unique_hit', lambda *a: None))
         self.clicks, self.on_click, self.check = [], None, lambda: None
 
@@ -137,7 +138,8 @@ class CoffeeRunTests(unittest.TestCase):
         task = self.module.CoffeeTask()
         task.player, task.templates = Player, ()
         native = Native()
-        executor = NS(method=NS(hwnd_window=window), feature_set=NS(check_size=lambda f: True), _last_frame_time=0,
+        features = NS(check_size=lambda frame: True, get_feature_by_name=lambda frame, name: None)
+        executor = NS(method=NS(hwnd_window=window), feature_set=features, _last_frame_time=0,
                       check_enabled=lambda **k: None, exit_event=Event(), interaction=NS(foreground_input=lambda: native))
         task.executor = executor
 
@@ -246,9 +248,9 @@ class CoffeeRunTests(unittest.TestCase):
 
     def test_conflict_before_a_click_never_claims_it_was_clicked(self):
         changed = {**self.BEANS, 'label': '牛奶'}
-        line = self.go(self.task([self.BEANS, self.BEANS, changed]), RuntimeError)
+        line = self.go(self.task([self.BEANS, self.BEANS, changed] * 6))
         self.assertEqual(self.clicks, [])
-        self.assertIn('· 启动阶段｜识别冲突：咖啡订单或选中状态变化，未点击', line)
+        self.assertIn('· 启动阶段｜识别冲突：发送前复核未通过，没有再点击（发送前复核 5 次）', line)
         self.assertNotIn('冰块', line + self.shown[0].detail)
 
     def test_one_unreadable_look_before_a_click_only_looks_again(self):
@@ -262,7 +264,7 @@ class CoffeeRunTests(unittest.TestCase):
                 self.assertIn('· 「冰块」之后｜页面未识别：', line)
 
     def test_looks_that_stay_unreadable_stop_without_a_click(self):
-        line = self.go(self.task([self.BEANS, self.BEANS, {'page': 'unknown'}] * 4))
+        line = self.go(self.task([self.BEANS, self.BEANS, {'page': 'unknown'}] * 6))
         self.assertEqual(self.clicks, [])
         self.assertIn('识别冲突：发送前复核未通过，没有再点击', line)
 
@@ -288,12 +290,13 @@ class CoffeeRunTests(unittest.TestCase):
         self.assertFalse(self.journal.coffee_reward().has_pending())
 
     def test_submitted_but_not_seen_arriving(self):
-        line = self.go(self.task(self.paid_states(), {'领取次数': 1}, [self.READY]), RuntimeError)
+        line = self.go(self.task(self.paid_states(), {'领取次数': 1}, [self.READY]))
         self.assertEqual(self.clicks, ['coffee_claim'])
-        self.assertIn('· 结算领奖｜已提交待核验：领奖已点击，未核验到账画面', line)
-        self.assertIn('「待核验记录」', line)
+        self.assertIn('结算领奖，有 1 次领奖没看清结果', line)
+        self.assertNotIn('已核验', line)
+        self.assertIn('领奖已点击，未核验到账画面', self.shown[-1].detail)
         self.assertTrue(self.journal.coffee_reward().has_pending())
-        self.assertEqual([view.prompted for view in self.shown], [True])  # 详情交给 #143 的提示，不另弹窗
+        self.assertTrue(self.shown[-1].pending)
 
     def test_claim_interrupted_before_the_click_is_unclear_not_submitted(self):
         def on_click(key):
@@ -301,20 +304,11 @@ class CoffeeRunTests(unittest.TestCase):
         self.on_click = on_click
         line = self.go(self.task(self.paid_states(), {'领取次数': 1}, [self.READY]), RuntimeError)
         self.assertEqual(self.clicks, [])
-        self.assertIn('｜提交结果不明：领奖过程中断，无法确认是否已点击', line)
+        self.assertIn('结算领奖没看清结果，本轮跳过', line)
         self.assertNotIn('已提交', line)
-        self.assertIn('先在游戏内核对，再到主界面左侧「待核验记录」处理这一笔，核对前不要重复领取', line)
+        self.assertTrue(self.shown[-1].pending)
 
-    def test_record_kept_by_a_failed_journal_write_is_still_reported(self):
-        def on_click(key):
-            self.enterContext(patch.object(ActionJournal, 'mark_uncertain', side_effect=OSError('C:\\Users\\someone')))
-            raise RuntimeError('坐标不一致')
-        self.on_click = on_click
-        line = self.go(self.task(self.paid_states(), {'领取次数': 1}, [self.READY]), OSError)
-        self.assertIn('｜提交结果不明：', line)
-        self.assertNotIn('someone', line)
-
-    NO_RECORD = '没有留下待核验记录，重复领取不受保护；先在游戏内核对空闲行程和道具，确认前不要再启动'
+    NO_RECORD = '没有留下操作回执，重复领取不受保护；先在游戏内核对空闲行程和道具，确认前不要再启动'
 
     def claim(self, hook):
         """真实 claim_once：hook 在领奖点击送出时改动记录文件。"""
@@ -324,78 +318,18 @@ class CoffeeRunTests(unittest.TestCase):
             if key == 'coffee_claim':
                 hook(path)
         self.on_click = on_click
-        task = self.task(self.paid_states(), {'领取次数': 1}, [self.READY] * 3 + [self.PAID])
+        task = self.task(self.paid_states(), {'领取次数': 1}, [self.READY] * 4 + [self.PAID])
         with self.assertRaises(Exception) as caught:
             task.run()
         self.error = caught.exception
         self.assertEqual(self.clicks, ['coffee_claim'])
         return task.info['结果']
 
-    def test_a_clicked_claim_is_never_not_submitted_when_its_record_vanishes(self):
-        line = self.claim(Path.unlink)
-        self.assertIsInstance(self.error, PendingOperationError)
-        self.assertIn('· 结算领奖｜提交结果不明：', line)
-        self.assertNotIn('未提交', line)
-        self.assertIn(self.NO_RECORD, line)
-        self.assertEqual(len(self.shown), 1)
-        self.assertIsNone(self.shown[0].record)
-
-    def test_a_clicked_claim_is_doubtful_whatever_the_final_error_is(self):
-        def broken(path):
-            path.unlink()
-            self.enterContext(patch.object(ActionJournal, 'mark_uncertain', side_effect=OSError('disk')))
-        line = self.claim(broken)
-        self.assertIsInstance(self.error, OSError)
-        self.assertIn('· 结算领奖｜提交结果不明：', line)
-        self.assertIn(self.NO_RECORD, line)
-
-    def test_the_original_error_is_found_behind_a_later_record_error(self):
-        def on_click(key):
-            self.journal.coffee_reward().path.unlink()
-            raise blocked('点击位置被遮挡，未点击。')
-        self.on_click = on_click
-        line = self.go(self.task(self.paid_states(), {'领取次数': 1}, [self.READY]), PendingOperationError)
-        self.assertIn('｜提交结果不明：', line)
-        self.assertIn('首次原因：窗口失焦：点击位置被遮挡，未点击', self.shown[0].detail)
-
-    def test_a_replaced_record_does_not_read_as_not_submitted(self):
-        def swap(path):
-            data = json.loads(path.read_text(encoding='utf8'))
-            path.write_text(json.dumps({**data, 'token': 'coffee:coffee_reward:1'}), encoding='utf8')
-        line = self.claim(swap)
-        self.assertIn('｜提交结果不明：', line)
-        shown = self.shown[0]
-        self.assertNotIn('未提交', shown.headline + shown.detail)
-        self.assertIn('首次原因：运行停止：待核验记录在领奖期间被改动或无法读取', shown.detail)
-
     def test_a_new_record_alone_is_enough_for_doubt(self):
         for outcome in ('未确认活动画面，停止操作', RuntimeError('坐标不一致')):
             result = failure().coffee_result(outcome, {}, kept=True)
             self.assertIs(result.kind, failure().Kind.UNCLEAR)
-            self.assertEqual(result.record, 'daily-pending-coffee.json')
-
-    def test_a_corrupted_record_names_the_record_as_first_cause(self):
-        line = self.claim(lambda path: path.write_text('{', encoding='utf8'))
-        self.assertIn('｜提交结果不明：', line)
-        self.assertIn('首次原因：运行停止：待核验记录在领奖期间被改动或无法读取', self.shown[0].detail)
-        self.assertEqual(self.shown[0].record, 'daily-pending-coffee.json')
-
-    def test_a_record_that_was_not_there_at_the_start_is_doubtful(self):
-        message = '存在未核验的日常操作记录，禁止新的自动输入；请先人工核对（待核文件=configs/daily-pending.json（非日志））。'
-        result = failure().coffee_result(PendingOperationError(message), {})
-        self.assertIs(result.kind, failure().Kind.UNCLEAR)
-        result = failure().coffee_result(PendingOperationError(message), {}, start={'daily-pending.json'})
-        self.assertIs(result.kind, failure().Kind.NOT_SUBMITTED)
-        result = failure().coffee_result(PendingOperationError('待核验记录无法读取，保留原记录并停止输入。'), {},
-                                         start={'daily-pending.json'})
-        self.assertIs(result.kind, failure().Kind.UNCLEAR)
-
-    def test_an_old_coffee_record_in_the_shared_file_counts_as_there_at_the_start(self):
-        record = self.journal.coffee_reward()
-        record.begin(ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim', '行程', mutating=True))
-        record.path.rename(self.journal.path)
-        line = self.go(self.task([], {'领取次数': 1}), PendingOperationError)
-        self.assertIn('｜未提交：已有操作尚未核验', line)
+            self.assertEqual(result.record, 'coffee')
 
     def test_first_cause_of_an_interrupted_claim_is_in_the_details(self):
         def on_click(key):
@@ -409,42 +343,12 @@ class CoffeeRunTests(unittest.TestCase):
         self.assertIn('首次原因：窗口失焦：点击位置被遮挡，未点击', self.shown[0].detail)
 
     def test_verified_and_free_finish_need_no_window(self):
-        line = self.go(self.task(self.paid_states(), {'领取次数': 1}, [self.READY] * 3 + [self.PAID]))
+        line = self.go(self.task(self.paid_states(), {'领取次数': 1}, [self.READY] * 4 + [self.PAID]))
         self.assertIn('· 本轮结束｜已核验：领奖到账画面已核验，共消耗 20 点空闲行程（已核验 1/1 次）｜建议：无需操作', line)
         self.now = 0.
         line = self.go(self.task(self.paid_states()))
         self.assertIn('｜已结束：到达结算页，未领奖｜建议：想接着打下一关，打开「通关后进入下一关」，从营业列表启动', line)
         self.assertEqual(self.shown, [])
-
-    def test_coffee_start_names_its_own_reward_before_global_and_broken_files(self):
-        coffee = self.journal.coffee_reward()
-        coffee.begin(ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim', '行程'))
-        self.journal.begin(ActionPlan('mail', 'mail_all', 'MAIL', 'mail_all', '领邮件'))
-        self.journal.vine_shop().path.write_text('{', encoding='utf8')
-        for count, expected in ((1, coffee.path), (0, self.journal.path)):
-            line = self.go(self.task([], {'领取次数': count}), PendingOperationError)
-            self.assertIn('未提交', line)
-            self.assertIn(expected.name, str(self.error))
-            self.assertEqual(self.shown[-1].record, expected.name)
-            self.assertTrue(self.shown[-1].prompted)
-        self.assertEqual(self.clicks, [])
-
-    def test_migrated_trip_record_still_counts_as_an_existing_block(self):
-        vine = self.journal.for_module('vine')
-        vine.begin(ActionPlan('vine', 'vine_reward', 'result', 'vine_claim', '核对行程'))
-        vine.path.rename(self.journal.path)
-        line = self.go(self.task([], {'领取次数': 1}), PendingOperationError)
-        self.assertIn('未提交', line)
-        self.assertEqual(self.shown[-1].record, vine.path.name)
-
-    def test_existing_record_blocks_and_points_to_the_manager(self):
-        self.journal.coffee_reward().begin(ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim', '行程',
-                                                      mutating=True))
-        line = self.go(self.task([], {'领取次数': 1}), PendingOperationError)
-        self.assertIn('daily-pending-coffee.json', str(self.error))  # #143 靠原文定位，不改写
-        self.assertIn('· 启动阶段｜未提交：已有操作尚未核验', line)
-        self.assertIn('「待核验记录」', line)
-        self.assertNotIn(str(self.dir), line)
 
     def test_unknown_error_stays_unknown(self):
         def check():
@@ -505,6 +409,71 @@ def outcome(status, note, title='邮件', **fields):
     return ModuleResult('mail', status, title, EvidenceLevel.LIVE_VERIFIED, note=note, returned_home=True, **fields)
 
 
+class MaybePaidTests(unittest.TestCase):
+    """#1015：付费领取没看清结果时，提醒重新启动前先核对，不锁定也不写文件。"""
+    NOTICE = '这笔可能已经扣了'
+
+    def failure(self, task, step='', kind=messages.Kind.UNCLEAR, **fields):
+        return messages.Failure(task, step, kind, '无法确认刚才的操作是否已发出', **{'pending': True, **fields})
+
+    def test_paid_claims_warn_before_a_restart(self):
+        for task, step in (('自动历练', '领奖'), ('一键日常', '历练 · 按培养目标 · 燃烧实验'), ('一键日常', '重案回顾'),
+                           ('希尔伯特旅馆', '旅馆宝箱'), ('咖啡工坊', '结算领奖'), ('红藤秘弈', '结算领奖'), ('一键日常', '自动刷狼人')):
+            for kind in (messages.Kind.UNCLEAR, messages.Kind.SUBMITTED, messages.Kind.TAKEOVER, messages.Kind.FOCUS,
+                         messages.Kind.TIMEOUT):
+                with self.subTest(task=task, step=step, kind=kind):
+                    found = self.failure(task, step, kind)
+                    self.assertEqual(found.headline().count(self.NOTICE), 1)
+                    self.assertIn('重新启动会从头计数', found.headline())
+                    self.assertIn('核对余额和奖励', found.headline())
+                    self.assertEqual(found.report().count(self.NOTICE), 1)
+
+    def test_free_unsent_or_settled_items_do_not_warn(self):
+        for found in (self.failure('一键日常', '邮件'), self.failure('一键日常', '城市地产'),
+                      self.failure('一键日常', '自动历练', messages.Kind.NOT_SUBMITTED),
+                      self.failure('一键日常', '自动历练', messages.Kind.NOT_RUN),
+                      self.failure('自动历练', '领奖', messages.Kind.STOPPED, pending=False),
+                      self.failure('自动历练', '本轮结束', messages.Kind.VERIFIED, pending=False),
+                      self.failure('红藤秘弈', '局内商店')):
+            with self.subTest(step=found.step, kind=found.kind):
+                self.assertNotIn(self.NOTICE, found.headline() + found.report())
+
+    def test_each_item_is_judged_on_its_own_when_merged(self):
+        """首项没执行、没点击，或只是局内商店时，不能把另一笔已提交的付费一起盖住；反过来也不能误加。"""
+        paid = self.failure('一键日常', '自动历练', messages.Kind.SUBMITTED)
+        free = self.failure('一键日常', '邮件')
+        unsent = self.failure('一键日常', '重案回顾', messages.Kind.NOT_SUBMITTED)
+        broken = messages.Failure('一键日常', '自动历练', messages.Kind.STOPPED, '没有入场')
+        idle = messages.Failure('一键日常', '咖啡速清', messages.Kind.NOT_RUN, '未执行')
+        shop = self.failure('红藤秘弈', '局内商店')
+        for top, claims, warns in ((idle, [paid], True), (unsent, [paid], True), (shop, [paid], True), (free, [paid], True),
+                                   (paid, [free], True), (paid, [shop], True), (broken, [free], False),
+                                   (idle, [free], False), (shop, [free], False), (unsent, [free], False)):
+            with self.subTest(top=(top.step, top.kind), claims=[item.step for item in claims]):
+                found = messages.with_claims(top, claims, False)
+                self.assertEqual(found.headline().count(self.NOTICE), int(warns))
+                self.assertEqual(found.report().count(self.NOTICE), int(warns))
+                again = messages.with_claims(found, [free], False)     # 再合并一次也不丢
+                self.assertEqual(again.headline().count(self.NOTICE), int(warns))
+
+    def test_gift_warns_only_when_the_purchase_is_unclear(self):
+        from src.daily_flow.report import module_failure
+        for note, warns in (('每日送礼购买没看清结果，本轮跳过。', True), ('每日送礼没看清结果，本轮跳过。', False)):
+            with self.subTest(note):
+                gift = ModuleResult('gift', ModuleStatus.UNCERTAIN, '每日送礼', EvidenceLevel.LIVE_VERIFIED, note=note)
+                report = DailyReport.create()
+                report.modules = [gift]
+                found = module_failure(report, gift)
+                self.assertEqual(found.headline().count(self.NOTICE), int(warns))
+                mail = messages.with_claims(self.failure('一键日常', '邮件'), [found], False)
+                self.assertEqual(mail.headline().count(self.NOTICE), int(warns))
+
+    def test_paid_item_named_next_to_another_failure_still_warns(self):
+        top = messages.Failure('一键日常', '邮件', messages.Kind.UNRECOGNIZED, '没有读清')
+        found = messages.with_claims(top, [self.failure('一键日常', '自动历练')], False)
+        self.assertEqual(found.headline().count(self.NOTICE), 1)
+
+
 class DailyTests(unittest.TestCase):
     """真实编排器跑模拟失败序列。"""
 
@@ -532,7 +501,7 @@ class DailyTests(unittest.TestCase):
     def test_focus_lost_until_the_resume_limit(self):
         view = self.view(self.run_daily(*[self.popup] * 3))
         self.assertTrue(view.headline.startswith('一键日常 · 邮件｜窗口失焦：'), view.headline)
-        self.assertIn('窗口恢复后继续 2/2 次', view.headline)
+        self.assertIn('窗口恢复后连续重进 2/2 次', view.headline)
         self.assertEqual(view.note.count('被打断（'), 1)  # 两次打断合并成一条
         self.assertIn('首次原因：所选窗口不在前台', view.note)
 
@@ -540,7 +509,7 @@ class DailyTests(unittest.TestCase):
         def covered(gateway):
             return blocked('目标被遮挡，停止点击。')
         view = self.view(self.run_daily(self.popup, covered, ModuleStatus.COMPLETED))
-        self.assertIn('「邮件」被打断（首次原因：所选窗口不在前台，已停止输入；之后：目标被遮挡，停止点击），窗口恢复后继续 2/2 次。',
+        self.assertIn('「邮件」被打断（首次原因：所选窗口不在前台，已停止输入；之后：目标被遮挡，停止点击），窗口恢复后连续重进 2/2 次。',
                       view.note)
         self.assertIn('首次原因：窗口失焦：所选窗口不在前台，已停止输入；之后：目标被遮挡，停止点击', view.detail)
 
@@ -553,7 +522,7 @@ class DailyTests(unittest.TestCase):
         view = self.view(self.run_daily(self.popup, ModuleStatus.COMPLETED))
         self.assertIn('｜已核验：', view.headline)
         self.assertIn('首次原因：窗口失焦：所选窗口不在前台', view.detail)
-        self.assertIn('次数：窗口恢复后继续 1/2 次', view.detail)
+        self.assertIn('次数：窗口恢复后连续重进 1/2 次', view.detail)
 
     def test_takeover(self):
         view = self.view(self.run_daily(lambda g: hard_stop('按下 F10，停止本次前台操作')))
@@ -566,6 +535,92 @@ class DailyTests(unittest.TestCase):
         self.assertIn('松开', view.headline)
         self.assertIn('按一下再松开', view.detail)
 
+    def test_recognition_hard_stop_is_distinct_from_f10_and_player_takeover_and_still_halts(self):
+        """识别失败硬停不再误报为手动接管；与 F10、玩家接管各不相同，但同样停止后续日常与追加任务。"""
+        from src.daily_flow import daily_order, extras
+        from src.daily_flow.stop_outcome import Run
+
+        recog_msg = '对中复核未确认领奖场景，未前进或按 F'
+        f10_msg = '按下 F10，停止本次前台操作'
+        player_msg = '领奖接近中检测到玩家手动方向键，已停止整轮'
+
+        # 1. stop_cause 与独立任务 Run.stop 分类：识别失败 != 手动接管；F10 和玩家操作仍为手动接管但原因不同。
+        recog = failure().stop_cause(recog_msg)
+        f10 = failure().stop_cause(f10_msg)
+        player = failure().stop_cause(player_msg)
+        self.assertIs(recog.kind, failure().Kind.STOPPED)
+        self.assertNotIn('手动接管', recog.kind.value)
+        self.assertIn('无法确认领奖场景', recog.reason)
+        self.assertIn('手动核对', recog.action)
+        self.assertIs(f10.kind, failure().Kind.TAKEOVER)
+        self.assertIs(player.kind, failure().Kind.TAKEOVER)
+        self.assertNotEqual(f10.reason, player.reason)
+
+        INTERRUPTIONS.clear()
+        hard_stop(recog_msg)
+        self.assertEqual(Run(begun=True).stop, recog)
+
+        # 2. 一键日常编排器：三者展示各不相同，但全部触发整轮停手，后续模块和追加任务均不执行。
+        headlines = {}
+        for label, msg in (('recog', recog_msg), ('f10', f10_msg), ('player', player_msg)):
+            with self.subTest(case=label):
+                INTERRUPTIONS.clear()
+                ran_extras = []
+                report = self.run_daily(lambda g, m=msg: hard_stop(m))
+                view = self.view(report)
+                headlines[label] = view.headline
+                self.assertTrue(report.round_stopped)
+                self.assertEqual(report.modules[-1].status, ModuleStatus.PENDING)
+                self.assertTrue(extras.stopped(report))
+
+                # 即使改为非 TAKEOVER 分类，extras.run 依然因 round_stopped / hard_stop 停下后续追加任务。
+                extra_task = type('HotelTask', (), {
+                    'outcome': None, 'within': None,
+                    'run': staticmethod(lambda: ran_extras.append('hotel')),
+                })()
+                daily = NS(executor=NS(onetime_tasks=[extra_task]), manual_daily=True, info={},
+                           running=True, config={'希尔伯特旅馆': True}, check_runtime=lambda: None)
+                daily.info_set = daily.info.__setitem__
+                daily_order.follow(daily, report, [NS(module_id='mail')])
+                with patch.object(extras, 'go_home', side_effect=AssertionError('已停手不得回大世界')):
+                    self.assertFalse(extras.run(daily, report, ['希尔伯特旅馆']))
+                self.assertEqual(ran_extras, [])
+
+        self.assertIn('｜运行停止：无法确认领奖场景，已停止移动和交互｜建议：请手动核对领奖点和本场奖励', headlines['recog'])
+        self.assertNotIn('手动接管', headlines['recog'])
+        self.assertIn('｜手动接管：按下 F10，停止本次前台操作｜', headlines['f10'])
+        self.assertIn('｜手动接管：领奖接近中检测到玩家手动方向键，已停止整轮｜', headlines['player'])
+        self.assertEqual(len(set(headlines.values())), 3)
+
+        # 3. 追加任务自身触发识别失败 hard_stop（分类为 STOPPED）时，仍阻断后续追加任务；普通非硬停失败照常继续。
+        for hard, expect_second in ((True, False), (False, True)):
+            with self.subTest(extra_hard_stop=hard):
+                INTERRUPTIONS.clear()
+                ran = []
+                report = DailyReport.create().finish('completed')
+                report.modules.append(ModuleResult('mail', ModuleStatus.COMPLETED, '邮件', EvidenceLevel.LIVE_VERIFIED))
+
+                def run_first():
+                    ran.append('hotel')
+                    if hard:
+                        INTERRUPTIONS.hard_stop = recog_msg
+                    first_task.outcome = failure().Failure('希尔伯特旅馆', '步骤', failure().Kind.STOPPED, recog.reason)
+                    raise RuntimeError(recog_msg)
+
+                def run_second():
+                    ran.append('vine')
+                    second_task.outcome = failure().Failure('红藤秘弈', '步骤', failure().Kind.FINISHED, '完成')
+
+                first_task = type('HotelTask', (), {'run': staticmethod(run_first), 'outcome': None, 'within': None})()
+                second_task = type('VineTask', (), {'run': staticmethod(run_second), 'outcome': None, 'within': None})()
+                daily = NS(executor=NS(onetime_tasks=[first_task, second_task]), manual_daily=True, info={},
+                           running=True, config={'希尔伯特旅馆': True, '红藤秘弈': True}, check_runtime=lambda: None)
+                daily.info_set = daily.info.__setitem__
+                daily_order.follow(daily, report, [NS(module_id='mail')])
+                with patch.object(extras, 'go_home'):
+                    extras.run(daily, report, ['希尔伯特旅馆', '红藤秘弈'])
+                self.assertEqual(ran, ['hotel', 'vine'] if expect_second else ['hotel'])
+
     def test_recognition_states(self):
         cases = [('未取得连续一致的页面证据，本项已停止', '页面未识别'), ('提交前复读与已确认页面不一致 3 次，未发送，本项已停止', '识别冲突'),
                  ('总超时，本项已停止', '等待超时'),
@@ -575,6 +630,16 @@ class DailyTests(unittest.TestCase):
             with self.subTest(note):
                 self.assertIn(f'｜{kind}：', self.view(self.run_daily(outcome(ModuleStatus.FAILED, note))).headline)
         self.assertIn('邮件（领取）', self.view(self.run_daily(outcome(ModuleStatus.FAILED, cases[-1][0]))).headline)
+
+    def test_wrong_start_page_says_nothing_was_done_and_how_to_go_on(self):
+        for gap, words in (('起始页未知，右下角写着「开始战斗」，像是战前编队页', '可能停在战前编队页'), ('起始页未知', '没有认出大世界或主菜单')):
+            with self.subTest(gap):
+                note = f'未确认稳定主界面或主菜单的城中动向入口（{gap}；读取 8 帧，只读复核 3 轮），未发送输入。'
+                view = self.view(self.run_daily(outcome(ModuleStatus.FAILED, note)))
+                self.assertIn(words, view.headline)
+                self.assertIn('没有做任何操作', view.headline)
+                self.assertIn('大世界', view.headline)
+                self.assertIn('直接重新启动', view.headline)
 
     def test_program_errors_are_named_by_type_only(self):
         view = self.view(self.run_daily(KeyError('夜航星')))
@@ -589,54 +654,27 @@ class DailyTests(unittest.TestCase):
         self.assertIn('｜运行停止：某种新的说明', view.headline)
 
     def test_uncertain_claims_only_say_submitted_with_evidence(self):
-        def text(note, **fields):
-            return self.view(self.run_daily(outcome(ModuleStatus.UNCERTAIN, note, **fields))).headline
-        self.assertIn('｜已提交待核验：', text('领取后复核阶段停止：x；已发出领取，结果未核验，保留待核验记录，领取结果不明，未重试'))
-        self.assertIn('｜已提交待核验：', text('漫游领取后复核 44 帧未确认到账（x），领取结果不明，未重试'))
-        # 历练在点击之前就把回执记为已提交，动作数不能当作已发出的证据。
-        for line in (text('历练领取结果不明，未重试', actions=1), text('未取得连续一致的页面证据，领取结果不明，未重试')):
-            self.assertIn('｜提交结果不明：', line)
-            self.assertNotIn('已提交', line)
-        line = text('领取阶段停止：x；未发送领取，保留待核验记录，领取结果不明，未重试')
-        self.assertIn('｜未提交：领取没有发出', line)
-        self.assertIn('「待核验记录」', line)
+        for note, status in (('已发出领取，结果未核验', '已提交未确认'), ('没收到画面', '提交结果不明')):
+            view = self.view(self.run_daily(outcome(ModuleStatus.UNCERTAIN, note)))
+            self.assertIn('没看清结果，本轮跳过', view.headline)
+            self.assertIn(status, view.detail)
 
     def journal(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         return ActionJournal(Path(folder.name) / 'daily-pending.json', Path(folder.name) / 'estate-pending.txt')
 
-    def test_record_from_an_earlier_round_links_to_that_record(self):
-        journal = self.journal()
-        journal.begin(ActionPlan('mail', 'mail_all', 'MAIL', 'mail_all', '领取', mutating=True))
-        view = self.view(self.run_daily(journal=journal))
-        self.assertIn('一键日常 · 开始前｜未提交：上轮操作尚未核验', view.headline)
-        self.assertEqual(view.record, 'daily-pending.json')
-        self.assertNotIn(str(journal.path.parent), repr(view))
-
-    def test_record_left_mid_round_takes_priority_over_an_earlier_failure(self):
-        journal = self.journal()
-
-        def leave(gateway):
-            journal.begin(ActionPlan('mail', 'mail_all', 'MAIL', 'mail_all', '领取', mutating=True))
-            return outcome(ModuleStatus.FAILED, '未确认返回主界面。')
-        view = self.view(self.run_daily(leave, journal=journal))
-        self.assertIn('一键日常 · 邮件｜提交结果不明：这一项之后出现待核验记录，无法确认操作是否已发出', view.headline)
-        self.assertEqual(view.record, 'daily-pending.json')
-        self.assertIn('首次原因：页面未识别：未确认返回主界面', view.detail)
-        self.assertIn('未提交：已有操作尚未核验，本项没有执行', dict(view.hints)['城中漫游/足迹'])
-
     def test_not_submitted_needs_proof_that_the_item_did_not_run(self):
-        for note in ('操作模式检查后有待核验记录', '上次领取结果未核实，已阻止重复操作。请先人工核账，见 README。',
-                     '待核验记录无法读取，保留原记录并停止输入。',
-                     '存在未核验的日常操作记录，禁止新的自动输入（待核文件=configs/daily-pending.json）'):
+        for note in ('操作模式检查后存在未确认操作', '上次领取结果未核实，已阻止重复操作。请先人工核账，见 README。',
+                     '操作回执无法读取，保留原记录并停止输入。',
+                     '存在未核验的日常操作记录，禁止新的自动输入（回执=configs/daily-pending.json）'):
             for status in (ModuleStatus.UNCERTAIN, ModuleStatus.FAILED):
                 with self.subTest(note, status=status):
                     line = self.view(self.run_daily(outcome(status, note))).headline
-                    self.assertIn('｜提交结果不明：', line)
+                    self.assertNotIn('已到账', line)
                     self.assertNotIn('｜未提交', line)
-        line = self.view(self.run_daily(PendingOperationError('待核验记录与本次回执不匹配，保留原记录。'))).headline
-        self.assertIn('｜提交结果不明：', line)
+        line = self.view(self.run_daily(PendingOperationError('回执与当前操作不匹配。'))).headline
+        self.assertIn('没看清结果', line)
 
     def test_an_unverified_claim_comes_before_an_earlier_failure(self):
         task = NS()
@@ -645,7 +683,7 @@ class DailyTests(unittest.TestCase):
                                                           note='未取得连续一致的页面证据，领取结果不明，未重试'))]
         report = DailyOrchestrator(task, steps, ActionGateway(task, NoPendingJournal()),
                                    config={'自动执行授权': True}, lease_manager=WindowLeaseManager()).run()
-        self.assertIn('一键日常 · 城中漫游/足迹｜提交结果不明：', self.view(report).headline)
+        self.assertIn('城中漫游/足迹没看清结果', self.view(report).headline)
 
     def test_training_receipt_without_a_verified_match_is_doubtful(self):
         from src.daily_flow.modules.daily_training import TrainingResult
@@ -653,13 +691,13 @@ class DailyTests(unittest.TestCase):
                                 '未确认历练下一步，停止操作', submitted_receipts=frozenset({1}),
                                 verified_receipts=frozenset())
         line = self.view(self.run_daily(result)).headline
-        self.assertIn('｜提交结果不明：', line)
-        self.assertIn('没有留下待核验记录', line)
+        self.assertIn('没看清结果，本轮跳过', line)
+        self.assertNotIn('已到账', line)
 
     def test_a_cause_with_its_own_count_keeps_the_resume_count(self):
         note = '提交前复读与已确认页面不一致 3 次，未发送，本项已停止'
         line = self.view(self.run_daily(self.popup, outcome(ModuleStatus.FAILED, note))).headline
-        self.assertIn('（提交前复读 3 次；窗口恢复后继续 1/2 次）', line)
+        self.assertIn('（提交前复读 3 次；窗口恢复后连续重进 1/2 次）', line)
 
     def test_note_differing_only_by_a_full_stop_is_not_repeated(self):
         detail = self.view(self.run_daily(outcome(ModuleStatus.FAILED, '某种新的说明。'))).detail
@@ -732,10 +770,13 @@ class HaltPriorityTests(unittest.TestCase):
     def check(self, report, step, kind, halted=None):
         """首行、停在、界面提示和保存的报告指向同一项。"""
         view = report.to_observation()
-        self.assertTrue(view.headline.startswith(f'一键日常 · {step}｜{kind}：'), view.headline)
+        if view.pending:
+            self.assertIn('没看清结果，本轮跳过', view.headline)
+        else:
+            self.assertTrue(view.headline.startswith(f'一键日常 · {step}｜{kind}：'), view.headline)
         self.assertIn(f'\n停在：{step}\n', view.detail)
         self.assertIn(f'\n状态：{kind}\n', view.detail)
-        self.assertEqual(view.headline.partition('｜建议：')[2], view.detail.partition('\n建议：')[2].partition('\n')[0])
+        self.assertIn('建议：', view.detail)
         with tempfile.TemporaryDirectory() as folder:
             saved = json.loads(report.save(folder).read_text(encoding='utf8'))
         if halted:
@@ -752,11 +793,7 @@ class HaltPriorityTests(unittest.TestCase):
     def test_doubtful_claim_then_a_later_halt_names_both(self):
         report = self.run_round(training=[self.doubtful()], mail=[self.not_returned()], roam=[])
         view = self.check(report, '邮件', '页面未识别', '停止后续自动模块')
-        self.assertIn('｜另需先核对：「历练」提交结果不明｜', view.headline)
-        advice = view.headline.partition('｜建议：')[2]
-        self.assertTrue(advice.startswith('先核对「历练」：没有留下待核验记录'), advice)
-        self.assertLess(advice.index('历练'), advice.index('手动回到大世界主界面'))
-        self.assertIn('\n另需先核对：「历练」提交结果不明\n', view.detail)
+        self.assertIn('另有未确认：「历练」提交结果不明', view.detail)
         self.assertIn('【历练】', view.detail)
         self.assertTrue(view.pending)
 
@@ -764,8 +801,8 @@ class HaltPriorityTests(unittest.TestCase):
         halt = self.result('mail', ModuleStatus.UNCERTAIN, '未取得连续一致的页面证据，领取结果不明，未重试', home=False)
         view = self.check(self.run_round(training=[self.doubtful()], mail=[halt], roam=[]), '邮件', '提交结果不明',
                           '结果不明，停止后续自动输入')
-        self.assertIn('｜另需先核对：「历练」提交结果不明｜', view.headline)
-        self.assertNotIn('没有留下待核验记录', view.headline)  # 整轮有记录，不说没有
+        self.assertIn('另有未确认：「历练」提交结果不明', view.detail)
+        self.assertNotIn('没有留下操作回执', view.headline)  # 整轮有记录，不说没有
 
     def test_halt_in_the_first_module(self):
         report = self.run_round(estate=[self.not_returned('estate')], mail=[], roam=[])
@@ -782,16 +819,15 @@ class HaltPriorityTests(unittest.TestCase):
         self.assertNotIn('另需先核对', view.headline)
 
     def test_two_doubtful_claims_are_both_named(self):
-        broken = self.result('mail', ModuleStatus.FAILED, '待核验记录无法读取，保留原记录并停止输入。')
+        broken = self.result('mail', ModuleStatus.FAILED, '操作回执无法读取，保留原记录并停止输入。')
         view = self.check(self.run_round(training=[self.doubtful()], mail=[broken]), '历练', '提交结果不明')
-        self.assertIn('｜另需先核对：「邮件」提交结果不明｜', view.headline)
-        self.assertIn('｜建议：先核对「邮件」、「历练」：没有留下待核验记录', view.headline)
+        self.assertIn('邮件', view.detail)
 
     def test_every_doubtful_claim_before_a_halt_keeps_its_advice(self):
-        broken = self.result('mail', ModuleStatus.FAILED, '待核验记录无法读取，保留原记录并停止输入。')
+        broken = self.result('mail', ModuleStatus.FAILED, '操作回执无法读取，保留原记录并停止输入。')
         view = self.check(self.run_round(training=[self.doubtful()], mail=[broken], roam=[self.not_returned('roam')]),
                           '城中漫游/足迹', '页面未识别')
-        self.assertIn('｜建议：先核对「历练」、「邮件」：没有留下待核验记录', view.headline)
+        self.assertIn('历练', view.detail)
 
     def test_total_timeout_names_the_item_it_stopped_before(self):
         now = [0.]
@@ -802,6 +838,41 @@ class HaltPriorityTests(unittest.TestCase):
         report = self.run_round(timeout=600, clock=lambda: now[0], estate=[slow], mail=[], roam=[])
         view = self.check(report, '邮件', '等待超时', '超过总超时，未开始')
         self.assertIn('本项未开始', view.headline)
+
+    def test_total_timeout_note_with_stopped_pending_does_not_raise(self):
+        """前序附加项触发总超时后，下一项记为 PENDING（前序步骤停止，未执行）且备注含总超时整句。"""
+        from src.daily_flow.report import report_failure
+        report = DailyReport.create()
+        report.modules.extend([
+            ModuleResult('extra_coffee', ModuleStatus.COMPLETED, '咖啡工坊', EvidenceLevel.LIVE_VERIFIED,
+                         returned_home=True),
+            ModuleResult('roam', ModuleStatus.PENDING, '城中漫游/足迹', EvidenceLevel.LIVE_VERIFIED,
+                         note='前序步骤停止，未执行。'),
+        ])
+        report.notes.append('超过总超时，未开始「城中漫游/足迹」。')
+        report.finish('timed_out')
+        top = report_failure(report)
+        self.assertEqual((top.step, top.kind, top.reason), ('城中漫游/足迹', failure().Kind.TIMEOUT, '整轮达到总超时，本项未开始'))
+        view = self.check(report, '城中漫游/足迹', '等待超时', '超过总超时，未开始')
+        self.assertIn('在高级设置调大', view.headline)
+
+    def test_unclear_halt_note_without_interruption_does_not_raise(self):
+        """备注含「结果不明，停止后续自动输入」但最终结果自身未失败或未执行时，不因 stop 为 None 崩溃。"""
+        from src.daily_flow.report import report_failure
+        for status, note, expected in (
+                (ModuleStatus.COMPLETED, '', '结果不明（本项已核验）'),
+                (ModuleStatus.PENDING, '前序步骤停止，未执行。', '结果不明（未开始）')):
+            with self.subTest(status=status):
+                report = DailyReport.create()
+                report.pending = True
+                report.modules.append(ModuleResult('mail', status, '邮件', EvidenceLevel.LIVE_VERIFIED,
+                                                   note=note, returned_home=status is ModuleStatus.COMPLETED))
+                report.notes.append('邮件 结果不明，停止后续自动输入。')
+                report.finish('uncertain')
+                top = report_failure(report)
+                self.assertEqual((top.step, top.kind, top.reason), ('邮件', failure().Kind.UNCLEAR, expected))
+                self.assertTrue(top.pending)
+                self.check(report, '邮件', '提交结果不明', '结果不明，停止后续自动输入')
 
     def test_f10_after_an_earlier_partial(self):
         report = self.run_round(estate=[self.partial()], mail=[lambda g: hard_stop('按下 F10，停止本次前台操作')], roam=[])
@@ -826,8 +897,8 @@ class HaltPriorityTests(unittest.TestCase):
             return blocked('所选窗口不在前台，已停止输入。')
         report = self.run_round(estate=[popup, self.partial()], mail=[self.not_returned()], roam=[])
         view = self.check(report, '邮件', '页面未识别', '停止后续自动模块')
-        self.assertNotIn('窗口恢复后继续', view.headline)  # 那是城市地产的次数
-        self.assertIn('窗口恢复后继续 1/2 次', view.detail)
+        self.assertNotIn('窗口恢复后连续重进', view.headline)  # 那是城市地产的次数
+        self.assertIn('窗口恢复后连续重进 1/2 次', view.detail)
         report = self.run_round(estate=[self.partial()], mail=[popup], roam=[], ready=False)
         self.check(report, '邮件', '窗口失焦', '停止后续自动输入')
 
@@ -844,7 +915,7 @@ class HaltPriorityTests(unittest.TestCase):
             view.pending_journal = ActionJournal(Path(folder) / 'daily-pending.json', Path(folder) / 'estate-pending.txt')
             view.show_observation(result)
             self.assertIn(result.headline, view.toPlainText())
-            self.assertIn('现在没有待核验记录', view.toPlainText())
+            self.assertIn('没看清结果', view.toPlainText())
             view.copy_detail()
             self.assertEqual(QApplication.clipboard().text(), f'{result.headline}\n\n{result.detail}')
             self.assertIn('停在：邮件', QApplication.clipboard().text())
@@ -904,7 +975,7 @@ SITES = [
     ('activities.py', '旧版其他营业模式的领奖设置未迁移；请先把领取次数设为 0', None, 'NOT_SUBMITTED'),
     ('activities.py', '领取次数已变更，停止本轮', None, 'STOPPED'),
     ('activities.py', '缺少活动识别模板，请完整解压或修复安装后重启助手。', None, 'STOPPED'),
-    ('activities.py', '咖啡结算或结束提示已变化，停止点击', None, 'CONFLICT'),
+    ('activities.py', '结算或结束提示已变化', '「不领奖并返回列表」结算或结束提示已变化（发送前复核 5 次未通过），未点击，停止操作', 'CONFLICT'),
     ('activities.py', '需要受支持的16:9尺寸，窗口重连后请重启任务。',
      '活动截图 1600×900，客户区 (1, 2)。需要受支持的16:9尺寸，窗口重连后请重启任务。', 'STOPPED'),
     ('modules/activity_nav.py', '后未确认下一步，已停止导航', '城中动向后未确认下一步，已停止导航', 'TIMEOUT'),
@@ -1045,8 +1116,8 @@ class ClassificationTests(unittest.TestCase):
             self.assertEqual(failure().redact(text), text)
 
     def test_a_record_name_does_not_shield_its_folder(self):
-        self.assertNotIn('someone', failure().redact('待核文件=C:\\Users\\someone\\configs\\daily-pending.json'))
-        self.assertNotIn('someone', failure().redact('待核文件=/home/someone/configs/daily-pending.json'))
+        self.assertNotIn('someone', failure().redact('回执=C:\\Users\\someone\\configs\\daily-pending.json'))
+        self.assertNotIn('someone', failure().redact('回执=/home/someone/configs/daily-pending.json'))
 
 
 @unittest.skipUnless(importlib.util.find_spec('PySide6'), '离屏界面测试需要 PySide6（Windows 运行环境自带）')
@@ -1056,7 +1127,8 @@ class WindowTests(unittest.TestCase):
         from PySide6.QtWidgets import QApplication
         from src import overview
         self.app, self.overview = QApplication.instance() or QApplication([]), overview
-        overview.theme.stylesheet()  # 框架用到时才导入样式表；有的用例会把 ok 换成空壳，要先导入
+        from ok.ui.qt.kit import theme
+        theme.stylesheet()  # 框架用到时才导入样式表；有的用例会把 ok 换成空壳，要先导入
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.journal = ActionJournal(Path(folder.name) / 'daily-pending.json', Path(folder.name) / 'estate-pending.txt')
@@ -1137,67 +1209,6 @@ class WindowTests(unittest.TestCase):
                     self.assertFalse(cursor.isNull())
                     self.assertLess(view.cursorRect(cursor).bottom(), view.viewport().height())
 
-    @unittest.skipUnless(importlib.util.find_spec('ok'), '需要 ok-script 才能导入 src.preview')
-    def test_a_kept_claim_offers_first_cause_and_details_in_the_one_prompt(self):
-        """真实路径：CoffeeTask.run → ready 信号 + OK 的报错通知 → Preview → #143 的提示。"""
-        run = CoffeeRunTests('test_claim_interrupted_before_the_click_is_unclear_not_submitted')
-        self.addCleanup(run.doCleanups)
-        run.setUp()
-
-        def on_click(key):
-            raise blocked('点击位置被遮挡，未点击。')
-        run.on_click = on_click
-        run.go(run.task(run.paid_states(), {'领取次数': 1}, [run.READY]), RuntimeError)
-        shown = self.preview()
-        prompts = []
-        real = self.overview.show_blocked_prompt
-
-        def prompt(message, **kwargs):
-            prompts.append(real(message, run.journal, None, **kwargs))
-            return prompts[-1]
-        with patch.object(self.preview_module, 'show_blocked_prompt', prompt):
-            for view in run.shown:
-                shown.ready.emit(None, view)
-            shown._on_notification(str(run.error), '咖啡工坊', True)
-            self.app.processEvents()
-        self.assertEqual(len(prompts), 1)
-        self.assertIsNone(shown.dialog)  # 只有一个窗口
-        box = prompts[0]
-        self.addCleanup(box.close)
-        self.assertIn('首次原因：窗口失焦：点击位置被遮挡，未点击', box.outcome.text())
-        self.assertFalse(box.full.isVisible())
-        box.expand_button.click()
-        self.assertTrue(box.full.isVisible())
-        self.assertIn('状态：提交结果不明', box.full.toPlainText())
-        box.copy_button.click()
-        from PySide6.QtWidgets import QApplication
-        self.assertIn('首次原因：窗口失焦', QApplication.clipboard().text())
-
-    @unittest.skipUnless(importlib.util.find_spec('ok'), '需要 ok-script 才能导入 src.preview')
-    def test_a_vanished_record_still_gets_a_window(self):
-        run = CoffeeRunTests('test_a_clicked_claim_is_never_not_submitted_when_its_record_vanishes')
-        self.addCleanup(run.doCleanups)
-        run.setUp()
-        run.claim(Path.unlink)
-        shown = self.preview()
-        real = self.overview.show_blocked_prompt
-        with patch.object(self.preview_module, 'show_blocked_prompt',
-                          lambda message, **kwargs: real(message, run.journal, None, **kwargs)):
-            for view in run.shown:
-                shown.ready.emit(None, view)
-            shown._on_notification(str(run.error), '咖啡工坊', True)
-            self.app.processEvents()
-        self.assertIsNotNone(shown.dialog)
-        self.assertIn('没有留下待核验记录', shown.dialog.findChild(self.overview.Overview).toPlainText())
-        shown.dialog.close()
-
-    def test_a_daily_record_that_is_gone_says_so(self):
-        report = DailyReport.create()
-        report.pending = True
-        report.modules.append(outcome(ModuleStatus.UNCERTAIN, '历练领取结果不明，未重试'))
-        text = self.show(report.finish('uncertain').to_observation()).toPlainText()
-        self.assertIn('现在没有待核验记录', text)
-
     def preview(self):
         from PySide6.QtWidgets import QWidget
         stub = ModuleType('ok.ui.qt.debug.diagnosis_page')
@@ -1211,47 +1222,6 @@ class WindowTests(unittest.TestCase):
         shown.window = QWidget()
         self.addCleanup(shown.window.deleteLater)
         return shown
-
-    def test_daily_links_only_to_the_records_in_the_report(self):
-        from src.daily_flow.journal import list_pending_records
-        self.journal.for_module('mail').begin(ActionPlan('mail', 'mail-1', 'reward_mail', 'mail_all', '领邮件'))
-        self.journal.for_module('gift').begin(ActionPlan('gift', 'gift_give', 'gift', 'gift_submit', '送礼'))
-        report = DailyReport.create()
-        report.locked(list_pending_records(self.journal))
-        result = report.finish('uncertain').to_observation()
-        self.journal.coffee_reward().path.write_text('{', encoding='utf8')
-        view = self.show(result)
-        self.assertIsNone(result.record)
-        for name in ('daily-pending-mail.json', 'daily-pending-gift.json'):
-            self.assertIn(self.overview.PENDING_LINK + '#' + name, view.toHtml())
-        self.assertNotIn('daily-pending-coffee.json', view.toHtml())
-
-    def test_global_notice_cannot_be_redirected_by_an_old_error_in_the_record(self):
-        self.journal.begin(ActionPlan('mail', 'mail_all', 'MAIL', 'mail_all',
-                                     '咖啡工坊，旧的 estate-pending.txt，待核文件=daily-pending-coffee.json'))
-        self.journal.for_module('coffee').path.write_text('{', encoding='utf8')
-        task = NS(config={'自动执行授权': True})
-        report = DailyOrchestrator(task, [], ActionGateway(task, self.journal)).run()
-        result = report.to_observation()
-        self.assertEqual(result.record, self.journal.path.name)
-        self.assertIn('记录文件 daily-pending.json', result.items[0].evidence)
-        self.assertNotIn('咖啡工坊', result.items[0].evidence)
-        html = self.show(result).toHtml()
-        self.assertIn(self.overview.PENDING_LINK + '#daily-pending.json', html)
-        self.assertNotIn(self.overview.PENDING_LINK + '#daily-pending-coffee.json', html)
-
-    def test_result_view_links_to_the_record_it_names(self):
-        self.journal.coffee_reward().begin(ActionPlan('coffee', 'coffee_reward', 'result', 'coffee_claim', '行程',
-                                                      mutating=True))
-        module = failure()
-        error = RuntimeError(module.COFFEE_KEPT)
-        error.__cause__ = RuntimeError(module.COFFEE_WAITED)
-        view = self.show(self.coffee(error, kept=True))
-        self.assertIn(self.overview.PENDING_LINK + '#daily-pending-coffee.json', view.toHtml())
-        opened = []
-        view.open_pending_manager = lambda *a: opened.append(a)
-        self.click(view, 'coffee:coffee_reward')
-        self.assertEqual(opened, [(None, None, 'daily-pending-coffee.json')])
 
     @unittest.skipUnless(importlib.util.find_spec('ok'), '需要 ok-script 才能导入 src.preview')
     def test_result_window_reuses_the_preview_dialog_without_taking_focus(self):
@@ -1275,7 +1245,7 @@ class WindowTests(unittest.TestCase):
         shown.dialog.close()
 
     def test_no_record_no_link(self):
-        self.assertNotIn(self.overview.PENDING_LINK, self.show(self.coffee()).toHtml())
+        self.assertNotIn("ok-sp:pending-records", self.show(self.coffee()).toHtml())
 
 
 if __name__ == '__main__':

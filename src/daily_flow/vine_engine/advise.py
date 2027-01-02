@@ -3,9 +3,16 @@
 """Hand scoring in knower slot order. No persistent state."""
 from itertools import combinations
 from collections import Counter
-from .score import parse, classify, BASE, RANKS
+from .score import parse, classify as classify, classify_counted, BASE, RANKS
 
-def val(c): return 11 if c[0] == 'A' else min(10, RANKS.index(c[0]) + 2)
+_POINTS = {r: 11 if r == 'A' else min(10, i+2) for i, r in enumerate(RANKS)}
+
+
+def val(c):
+    try:
+        return _POINTS[c[0]]
+    except KeyError:
+        return min(10, RANKS.index(c[0]) + 2)
 
 suit_bonus={'金月之冠':'M','霜雪之冠':'S','血蔷之冠':'R','长风之冠':'F'}
 
@@ -32,22 +39,18 @@ def scoring_slots(choice):
 def evaluate(cards, st, joy=(), discards=4):
     offline = st.get('enhanced') or st.get('offline_eval', False)
     ks = [k['id'] for k in st['knowers']]
-    if 'alliance' in ks:  # 同盟: 月牙=蔷薇, 雪花=羽毛 for suit checks
-        name = classify([c[0] + {'R': 'M', 'F': 'S'}.get(c[1], c[1]) for c in cards])
-    else:
-        name = classify(cards)
     names = [k.get('name') for k in st['knowers']]
-    if '跳跃' in names and name in ('三方', '双发', '成对', '散证', '同族') and len(cards) == 5:
-        v = sorted(RANKS.index(c[0]) for c in cards)  # 跳跃: straight may skip one rank between cards
-        v_low = sorted(-1 if c[0] == 'A' else RANKS.index(c[0]) for c in cards)
-        if len(set(v)) == 5 and any(all(1 <= b - a <= 2 for a, b in zip(seq, seq[1:])) for seq in (v, v_low)):
-            name = '族中秘闻' if name == '同族' else '连环'
+    name, cnt = classify_counted(cards, 'alliance' in ks, '跳跃' in names)
     blue, red = st['levels'].get(name, BASE[name])
-    cnt = Counter(c[0] for c in cards)
     if 'radiate' in ks: used = list(cards)  # 辐射: every played card scores
     elif name == '散证': used = [max(cards, key=lambda c: RANKS.index(c[0]))]
     elif name in ('四家族', '三方', '双发', '成对'): used = [c for c in cards if cnt[c[0]] > 1]
     else: used = list(cards)
+    if not names and type(joy) is tuple and not joy:
+        for card in used:
+            blue += val(card)
+        return dict(牌型=name, 计分牌=used, 传闻=blue, 可信度=round(red, 2),
+                    分数=int(blue * red) if offline else round(blue * red))
     pair=name in ('成对','双发','三方','三二互证','四家族')
     two_pair=name in ('双发','三二互证')
     three=name in ('三方','三二互证','四家族')

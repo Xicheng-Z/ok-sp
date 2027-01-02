@@ -30,7 +30,7 @@ class TrainingRunTest(unittest.TestCase):
     def test_gate_holds_w_until_first_prompt_and_rechecks_before_f(self):
         gate = tr.Scene('gate_walk')
         prompt = tr.Scene('open_prompt')
-        views = iter([gate]*9 + [prompt]*4)
+        views = iter([gate]*9 + [prompt]*5)
         actions = []
         def press(keys, duration, guard, release_when=None):
             if keys == ('f',):
@@ -47,6 +47,78 @@ class TrainingRunTest(unittest.TestCase):
             tr.execute(self.task, SimpleNamespace(activity_keys=press), Mock(), self.journal,
                        lambda reward: next(views), lambda: None)
         self.assertEqual(actions, ['down', 'up', 'f'])
+
+    def test_steps_back_when_the_prompt_was_passed(self):
+        """12-30 实机：「开启历练」走过去只露面约 0.7 秒，松手时已经过头。往回退到又看见为止，再按 F。"""
+        gate, prompt, gone = tr.Scene('gate_walk'), tr.Scene('open_prompt'), tr.Scene('world')
+        half = tr.Scene(detail=tr.HALF_PROMPT[0])
+        for seen in ([gate, prompt], [gate, gate], [gate, half]):
+            back = [gone, gate, prompt]
+            with self.subTest(seen=[v.page for v in seen]):
+                now, keys, flags = [0.], [], []
+                self.task.sleep = lambda n: now.__setitem__(0, now[0]+n)
+                views = iter([gate]*3 + seen + back + [prompt]*4)
+
+                def sample(reward=False, *, walking=False):
+                    flags.append(walking)
+                    return next(views)
+
+                def press(buttons, duration, guard, release_when=None):
+                    keys.append(buttons[0])
+                    if buttons == ('f',):
+                        raise StopIteration('开启历练')
+                    looks = [release_when() for _ in seen] if buttons == ('w',) else [release_when() for _ in back[1:]]
+                    self.assertEqual(looks[-1], buttons == ('s',) or seen[-1] is not gate)
+                    now[0] += duration
+                with patch.object(tr, 'monotonic', lambda: now[0]), self.assertRaisesRegex(StopIteration, '开启历练'):
+                    tr.execute(self.task, SimpleNamespace(activity_keys=press), Mock(), self.journal, sample, lambda: None)
+                self.assertEqual(keys, ['w', 's', 'f'])
+                # 只有按着键的时候才不认字；起步前、停下后和按 F 之前都照旧认全
+                self.assertEqual(flags[:3+len(seen)+3], [False]*3 + [True]*len(seen) + [False] + [True]*2)
+                self.assertFalse(any(flags[3+len(seen)+3:]))
+
+    def test_never_steps_back_on_another_screen(self):
+        """提示没了，但画面已经是加载、战斗、菜单或认不出的：一下都不动，也不按 F。动到一半变了，马上松手。"""
+        gate, prompt, world = tr.Scene('gate_walk'), tr.Scene('open_prompt'), tr.Scene('world')
+        others = [tr.Scene('loading', detail='37%'), tr.Scene('battle'), tr.Scene('menu'), tr.Scene('list', (872, 458), 240),
+                  tr.Scene('difficulty', (210, 388), 240, 4), tr.Scene()]
+        for halfway, expected in ((None, ['w']), (world, ['w', 's']), (gate, ['w', 'w'])):
+            for other in others:
+                with self.subTest(other=other.page, halfway=halfway.page if halfway else None):
+                    now, keys, looks = [0.], [], []
+                    self.task.sleep = lambda n: now.__setitem__(0, now[0]+n)
+                    views = iter([gate]*3 + [prompt] + ([halfway] if halfway else []))
+
+                    def sample(reward=False, *, walking=False):
+                        now[0] += .1
+                        return next(views, other)
+
+                    def press(buttons, duration, guard, release_when=None):
+                        keys.append(buttons[0])
+                        looks.append(release_when())
+                        self.assertTrue(looks[-1])      # 第一眼就该松手
+                    with patch.object(tr, 'monotonic', lambda: now[0]), self.assertRaises(RuntimeError):
+                        tr.execute(self.task, SimpleNamespace(activity_keys=press), Mock(), self.journal, sample, lambda: None)
+                    self.assertEqual(keys, expected)
+
+    def test_never_steps_back_from_the_chest_on_another_screen(self):
+        for other in ('loading', 'battle', 'unknown', 'world'):
+            with self.subTest(other=other):
+                self.moves.clear()
+                self.other = tr.Scene(other)
+                with self.assertRaises(RuntimeError):
+                    self.play(self.first, 'elsewhere')
+                self.assertEqual(self.moves[-1], 'w')
+                self.assertFalse(self.journal.has_pending())
+
+    def test_steps_back_to_the_chest_when_the_prompt_was_passed(self):
+        """12-30 实机：走到宝箱旁看到「领取」就松手，人又滑了一点，提示没了，整场停下没领。"""
+        receipt = tr.TrainingReceipt()
+        self.play(self.first, 'passed', receipt=receipt)
+        at = self.moves.index('s')
+        self.assertEqual(self.moves[at-1:at+2], ['w', 's', 'f'])
+        self.assertEqual(self.moves.count('s'), 1)
+        self.assertTrue(receipt.verified)
 
     def test_gear_walk_only_after_direct_travel_and_landing(self):
         from src.daily_flow.modules import training_queue
@@ -81,7 +153,7 @@ class TrainingRunTest(unittest.TestCase):
                     self.assertEqual(actions, ['training_travel'] + (['w'] if frames else []) + ['f'])
 
     def test_gear_never_presses_f_without_confirmed_prompt(self):
-        for state, expected in ((tr.Scene(), []), (tr.Scene('gate_walk'), ['w'])):
+        for state, expected in ((tr.Scene(), []), (tr.Scene('gate_walk'), ['w'] + ['w'] * tr.GATE_FORWARD_STEPS)):
             now, keys = [0.], []
             self.task.sleep = lambda n: now.__setitem__(0, now[0]+n)
             def press(buttons, duration, guard, release_when=None):
@@ -95,6 +167,461 @@ class TrainingRunTest(unittest.TestCase):
                 tr.execute(self.task, native, Mock(), self.journal, sample, lambda: None, target='滚石的炮火')
             self.assertEqual(keys, expected)
             self.assertFalse(self.journal.has_pending())
+
+    def test_gate_short_step_backoff_stops_on_prompt_at_step_1_3_6(self):
+        gate, prompt, world = tr.Scene('gate_walk'), tr.Scene('open_prompt'), tr.Scene('world')
+        for hit_step in (1, 3, 6):
+            with self.subTest(hit_step=hit_step):
+                now, presses, logs = [0.], [], []
+                screenshot = Mock()
+                task = SimpleNamespace(
+                    config={tr.ALLOW: True, tr.RATE: tr.DOUBLE},
+                    info_set=lambda k, v: logs.append((k, v)),
+                    sleep=lambda n: now.__setitem__(0, now[0] + n),
+                    screenshot=screenshot,
+                )
+                step_count = [0]
+                # 起步 3 帧 gate_walk，按 W 期间 1 帧 gate_walk + 1 帧 prompt 触发松手，之后滑过头看到 world。
+                opening = iter([gate] * 3 + [gate, prompt, world])
+
+                def sample(reward=False, *, walking=False):
+                    first = next(opening, None)
+                    if first is not None:
+                        return first
+                    if walking:
+                        return gate
+                    return prompt if step_count[0] >= hit_step else world
+
+                def press(buttons, duration, guard, release_when=None):
+                    guard()
+                    presses.append((buttons, duration))
+                    if buttons == ('f',):
+                        raise StopIteration('开启历练')
+                    if buttons == ('w',):
+                        self.assertFalse(release_when())
+                        self.assertTrue(release_when())
+                    elif buttons == ('s',):
+                        self.assertAlmostEqual(duration, tr.GATE_BACK_SECONDS)
+                        self.assertFalse(release_when())
+                        step_count[0] += 1
+                    now[0] += duration
+
+                with patch.object(tr, 'monotonic', lambda: now[0]), \
+                        self.assertRaisesRegex(StopIteration, '开启历练'):
+                    tr.execute(task, SimpleNamespace(activity_keys=press), Mock(), self.journal, sample, lambda: None)
+
+                s_presses = [d for b, d in presses if b == ('s',)]
+                self.assertEqual(len(s_presses), hit_step)
+                self.assertTrue(all(d == tr.GATE_BACK_SECONDS for d in s_presses))
+                self.assertEqual(presses[-1][0], ('f',))
+                screenshot.assert_not_called()
+                nav_logs = [v for k, v in logs if k == '历练导航']
+                for step in range(1, hit_step + 1):
+                    self.assertTrue(any(f'{step}/{tr.GATE_BACK_STEPS}' in line and 'world' in line for line in nav_logs))
+                self.assertTrue(any(f'{hit_step}/{tr.GATE_BACK_STEPS}' in line and 'open_prompt' in line for line in nav_logs))
+
+    def test_gate_short_step_backoff_fails_after_6_steps_and_saves_screenshot(self):
+        gate, prompt, world = tr.Scene('gate_walk'), tr.Scene('open_prompt'), tr.Scene('world')
+        now, presses, logs = [0.], [], []
+        fake_frame = object()
+        screenshot = Mock()
+        task = SimpleNamespace(
+            config={tr.ALLOW: True, tr.RATE: tr.DOUBLE},
+            info_set=lambda k, v: logs.append((k, v)),
+            sleep=lambda n: now.__setitem__(0, now[0] + n),
+            screenshot=screenshot,
+            executor=SimpleNamespace(_frame=fake_frame),
+        )
+        opening = iter([gate] * 3 + [gate, prompt])
+
+        def sample(reward=False, *, walking=False):
+            first = next(opening, None)
+            if first is not None:
+                return first
+            return gate if walking else world
+
+        def press(buttons, duration, guard, release_when=None):
+            guard()
+            presses.append((buttons, duration))
+            if buttons == ('w',):
+                self.assertFalse(release_when())
+                self.assertTrue(release_when())
+            elif buttons == ('s',):
+                self.assertFalse(release_when())
+            now[0] += duration
+
+        with patch.object(tr, 'monotonic', lambda: now[0]), \
+                self.assertRaisesRegex(RuntimeError, '没看到开启历练'):
+            tr.execute(task, SimpleNamespace(activity_keys=press), Mock(), self.journal, sample, lambda: None)
+
+        s_presses = [d for b, d in presses if b == ('s',)]
+        self.assertEqual(s_presses, [tr.GATE_BACK_SECONDS] * tr.GATE_BACK_STEPS)
+        self.assertNotIn(('f',), [b for b, _ in presses])
+        screenshot.assert_called_once()
+        shot_name = screenshot.call_args.kwargs.get('name') or screenshot.call_args.args[0]
+        self.assertIn('历练入口', shot_name)
+        self.assertIs(screenshot.call_args.kwargs.get('frame'), fake_frame)
+        nav_logs = [v for k, v in logs if k == '历练导航']
+        for step in range(1, tr.GATE_BACK_STEPS + 1):
+            self.assertTrue(any(f'{step}/{tr.GATE_BACK_STEPS}' in line and 'world' in line for line in nav_logs))
+
+    def test_gate_short_step_backoff_releases_immediately_on_loading_or_battle(self):
+        gate, prompt, world = tr.Scene('gate_walk'), tr.Scene('open_prompt'), tr.Scene('world')
+        for still_scene, step_key, cap in ((world, 's', tr.GATE_BACK_STEPS), (gate, 'w', tr.GATE_FORWARD_STEPS)):
+            for sudden in (tr.Scene('loading', detail='45%'), tr.Scene('battle')):
+                with self.subTest(still=still_scene.page, page=sudden.page):
+                    now, presses, released, logs = [0.], [], [], []
+                    task = SimpleNamespace(
+                        config={tr.ALLOW: True, tr.RATE: tr.DOUBLE},
+                        info_set=lambda k, v: logs.append((k, v)),
+                        sleep=lambda n: now.__setitem__(0, now[0] + n),
+                    )
+                    opening = iter([gate] * 3 + [gate, prompt, still_scene])
+                    step_num = [0]
+
+                    def sample(reward=False, *, walking=False):
+                        now[0] += .1
+                        first = next(opening, None)
+                        if first is not None:
+                            return first
+                        if step_num[0] >= 2:
+                            return sudden
+                        return gate if walking else still_scene
+
+                    def press(buttons, duration, guard, release_when=None):
+                        guard()
+                        presses.append((buttons, duration))
+                        if len(presses) == 1:
+                            self.assertFalse(release_when())
+                            self.assertTrue(release_when())
+                        else:
+                            self.assertEqual(buttons, (step_key,))
+                            step_num[0] += 1
+                            hit = release_when()
+                            released.append((step_num[0], hit))
+                            if step_num[0] == 2:
+                                self.assertTrue(hit)
+                                return
+                        now[0] += duration
+
+                    with patch.object(tr, 'monotonic', lambda: now[0]), self.assertRaises(RuntimeError):
+                        tr.execute(task, SimpleNamespace(activity_keys=press), Mock(), self.journal, sample, lambda: None)
+
+                    step_presses = [b for b, _ in presses[1:]]
+                    self.assertEqual(step_presses, [(step_key,)] * 2)
+                    self.assertEqual(released, [(1, False), (2, True)])
+                    self.assertTrue(any(f'2/{cap}' in v and sudden.page in v for k, v in logs if k == '历练导航'))
+
+    def test_gate_short_step_backoff_stops_immediately_on_f10_without_screenshot(self):
+        from src.daily_flow.window_retry import INTERRUPTIONS, hard_stop
+        self.addCleanup(INTERRUPTIONS.clear)
+        gate, prompt, world = tr.Scene('gate_walk'), tr.Scene('open_prompt'), tr.Scene('world')
+        for still_scene, step_key in ((world, 's'), (gate, 'w')):
+            with self.subTest(still=still_scene.page):
+                now, presses = [0.], []
+                screenshot = Mock()
+                task = SimpleNamespace(
+                    config={tr.ALLOW: True, tr.RATE: tr.DOUBLE},
+                    info_set=Mock(),
+                    sleep=lambda n: now.__setitem__(0, now[0] + n),
+                    screenshot=screenshot,
+                )
+                opening = iter([gate] * 3 + [gate, prompt])
+                f10_triggered = [False]
+
+                def guard():
+                    if f10_triggered[0]:
+                        raise hard_stop('按下 F10，停止本次前台操作')
+
+                def sample(reward=False, *, walking=False):
+                    first = next(opening, None)
+                    if first is not None:
+                        return first
+                    return gate if walking else still_scene
+
+                def press(buttons, duration, check, release_when=None):
+                    check()
+                    presses.append(buttons)
+                    if len(presses) == 1:
+                        self.assertFalse(release_when())
+                        self.assertTrue(release_when())
+                    else:
+                        f10_triggered[0] = True
+                        check()
+                    now[0] += duration
+
+                with patch.object(tr, 'monotonic', lambda: now[0]), \
+                        self.assertRaisesRegex(RuntimeError, '按下 F10'):
+                    tr.execute(task, SimpleNamespace(activity_keys=press), Mock(), self.journal, sample, guard)
+
+                self.assertEqual(presses, [('w',), (step_key,)])
+                screenshot.assert_not_called()
+
+    def test_gate_far_stop_steps_forward_until_open_prompt(self):
+        """远处停下后仍认得出沙漏（gate_walk），应短步继续向前直到出现开启提示，不回退。"""
+        gate, prompt = tr.Scene('gate_walk'), tr.Scene('open_prompt')
+        for trigger, hit_step in (('arrived', 1), ('arrived', 3), ('timeout', 4)):
+            with self.subTest(trigger=trigger, hit_step=hit_step):
+                now, presses, logs = [0.], [], []
+                screenshot = Mock()
+                task = SimpleNamespace(
+                    config={tr.ALLOW: True, tr.RATE: tr.DOUBLE},
+                    info_set=lambda k, v: logs.append((k, v)),
+                    sleep=lambda n: now.__setitem__(0, now[0] + n),
+                    screenshot=screenshot,
+                )
+                opening = iter([gate] * 3 + ([gate, prompt] if trigger == 'arrived' else [gate, gate]))
+                short_w = [0]
+
+                def sample(reward=False, *, walking=False):
+                    first = next(opening, None)
+                    if first is not None:
+                        return first
+                    if walking:
+                        return gate
+                    return prompt if short_w[0] >= hit_step else gate
+
+                def press(buttons, duration, guard, release_when=None):
+                    guard()
+                    presses.append((buttons, duration))
+                    if buttons == ('f',):
+                        raise StopIteration('开启历练')
+                    if len(presses) == 1:
+                        self.assertEqual(buttons, ('w',))
+                        self.assertFalse(release_when())
+                        self.assertEqual(release_when(), trigger == 'arrived')
+                    else:
+                        self.assertFalse(release_when())
+                        if buttons == ('w',):
+                            short_w[0] += 1
+                    now[0] += duration
+
+                with patch.object(tr, 'monotonic', lambda: now[0]), \
+                        self.assertRaisesRegex(StopIteration, '开启历练'):
+                    tr.execute(task, SimpleNamespace(activity_keys=press), Mock(), self.journal, sample, lambda: None)
+
+                after_initial = presses[1:-1]
+                self.assertEqual([b for b, _ in after_initial], [('w',)] * hit_step)
+                self.assertTrue(all(0 < d <= .5 for _, d in after_initial))
+                self.assertEqual(presses[-1][0], ('f',))
+                screenshot.assert_not_called()
+
+    def test_gate_overshoot_backs_up_and_steps_forward_if_gate_reappears(self):
+        """真走过头（world）时先短步退回；若退一步已重新看到沙漏（gate_walk），改为短步向前到开启提示。"""
+        gate, prompt, world = tr.Scene('gate_walk'), tr.Scene('open_prompt'), tr.Scene('world')
+        now, presses = [0.], []
+        screenshot = Mock()
+        task = SimpleNamespace(
+            config={tr.ALLOW: True, tr.RATE: tr.DOUBLE},
+            info_set=Mock(),
+            sleep=lambda n: now.__setitem__(0, now[0] + n),
+            screenshot=screenshot,
+        )
+        # 复现 04:43 实机顺序：停稳后首帧 world → 退 1 步变为 gate_walk → 前进 2 步出现 open_prompt。
+        opening = iter([gate] * 3 + [gate, prompt])
+        post_settle = iter([world, gate, gate, prompt])
+
+        def sample(reward=False, *, walking=False):
+            first = next(opening, None)
+            if first is not None:
+                return first
+            if walking:
+                return gate
+            return next(post_settle, prompt)
+
+        def press(buttons, duration, guard, release_when=None):
+            guard()
+            presses.append((buttons, duration))
+            if buttons == ('f',):
+                raise StopIteration('开启历练')
+            if len(presses) == 1:
+                self.assertFalse(release_when())
+                self.assertTrue(release_when())
+            else:
+                self.assertFalse(release_when())
+            now[0] += duration
+
+        with patch.object(tr, 'monotonic', lambda: now[0]), \
+                self.assertRaisesRegex(StopIteration, '开启历练'):
+            tr.execute(task, SimpleNamespace(activity_keys=press), Mock(), self.journal, sample, lambda: None)
+
+        self.assertEqual([b[0] for b, _ in presses], ['w', 's', 'w', 'w', 'f'])
+        screenshot.assert_not_called()
+
+    def test_prompt_seen_only_while_moving_is_pressed_at_once(self):
+        """复现 08:09 实机：提示只在走动中出现，停稳就滑过去了。看到就按 F，没打开接着挪，最多按两次。"""
+        gate, prompt, world = tr.Scene('gate_walk'), tr.Scene('open_prompt'), tr.Scene('world')
+        for opens_at in (1, 2, None):
+            with self.subTest(opens_at=opens_at):
+                now, presses = [0.], []
+                task = SimpleNamespace(config={tr.ALLOW: True, tr.RATE: tr.DOUBLE}, info_set=Mock(), screenshot=Mock(),
+                                       sleep=lambda n: now.__setitem__(0, now[0] + n))
+                opening = iter([gate] * 3 + [gate, prompt])
+                detail = tr.Scene('enter', (1671, 992), 240, 3)
+
+                def sample(reward=False, *, walking=False):
+                    first = next(opening, None)
+                    if first is not None:
+                        return first
+                    pressed = [b[0] for b, _ in presses].count('f')
+                    if opens_at and pressed >= opens_at:
+                        return detail
+                    if walking:
+                        return prompt
+                    return gate if presses[-1][0][0] == 's' or len(presses) % 2 else world
+
+                def press(buttons, duration, guard, release_when=None):
+                    guard()
+                    presses.append((buttons, duration))
+                    if len(presses) == 1:
+                        self.assertFalse(release_when())
+                    if release_when is not None:
+                        self.assertTrue(release_when())
+                    now[0] += duration
+
+                native = SimpleNamespace(activity_keys=press, click_client=Mock(side_effect=StopIteration('进入历练')))
+                with patch.object(tr, 'monotonic', lambda: now[0]), \
+                        self.assertRaises(StopIteration if opens_at else RuntimeError):
+                    tr.execute(task, native, Mock(), self.journal, sample, lambda: None)
+                taps = [b[0] for b, _ in presses].count('f')
+                self.assertEqual(taps, opens_at or tr.GATE_TAPS)
+                self.assertEqual(native.click_client.call_count, 1 if opens_at else 0)
+
+    def test_prompt_lost_while_sliding_keeps_adjusting(self):
+        """复现 07:52 实机：退一步后提示只出现一张，人又滑出范围。接着短步往前，提示站稳才按 F。"""
+        gate, prompt, world = tr.Scene('gate_walk'), tr.Scene('open_prompt'), tr.Scene('world')
+        now, presses = [0.], []
+        task = SimpleNamespace(config={tr.ALLOW: True, tr.RATE: tr.DOUBLE}, info_set=Mock(), screenshot=Mock(),
+                               sleep=lambda n: now.__setitem__(0, now[0] + n))
+        opening = iter([gate] * 3 + [gate, prompt])
+        # 每次按键后停稳看到的画面；提示闪过以后一直是沙漏，直到再往前一步。
+        after = {0: [world], 1: [gate], 2: [gate], 3: [world], 4: [prompt, gate, gate, gate, gate, gate, gate], 5: [prompt] * 9}
+        reads = {}
+
+        def sample(reward=False, *, walking=False):
+            first = next(opening, None)
+            if first is not None:
+                return first
+            if walking:
+                return gate
+            step = len(presses) - 1
+            reads[step] = reads.get(step, -1) + 1
+            return after[step][min(reads[step], len(after[step]) - 1)]
+
+        def press(buttons, duration, guard, release_when=None):
+            guard()
+            presses.append((buttons, duration))
+            if buttons == ('f',):
+                raise StopIteration('开启历练')
+            if len(presses) == 1:
+                self.assertFalse(release_when())
+                self.assertTrue(release_when())
+            else:
+                self.assertFalse(release_when())
+            now[0] += duration
+
+        with patch.object(tr, 'monotonic', lambda: now[0]), self.assertRaisesRegex(StopIteration, '开启历练'):
+            tr.execute(task, SimpleNamespace(activity_keys=press), Mock(), self.journal, sample, lambda: None)
+        self.assertEqual([b[0] for b, _ in presses], ['w', 's', 'w', 'w', 's', 'w', 'f'])
+        task.screenshot.assert_not_called()
+
+    def test_gate_oscillation_stops_at_reversal_cap_and_saves_screenshot(self):
+        """停稳后 gate_walk 与 world 来回反复，达到换向次数上限立即停手，不按 F 并存图。"""
+        gate, prompt, world = tr.Scene('gate_walk'), tr.Scene('open_prompt'), tr.Scene('world')
+        now, presses, logs = [0.], [], []
+        fake_frame = object()
+        screenshot = Mock()
+        task = SimpleNamespace(
+            config={tr.ALLOW: True, tr.RATE: tr.DOUBLE},
+            info_set=lambda k, v: logs.append((k, v)),
+            sleep=lambda n: now.__setitem__(0, now[0] + n),
+            screenshot=screenshot,
+            executor=SimpleNamespace(_frame=fake_frame),
+        )
+        opening = iter([gate] * 3 + [gate, prompt])
+        # 每次停稳复核都在 gate_walk 与 world 间交替，换向到上限就停手，步子一次比一次短
+        cycle = [gate, world]
+        still_reads = [0]
+
+        def sample(reward=False, *, walking=False):
+            first = next(opening, None)
+            if first is not None:
+                return first
+            if walking:
+                return gate
+            view = cycle[still_reads[0] % 2]
+            still_reads[0] += 1
+            return view
+
+        def press(buttons, duration, guard, release_when=None):
+            guard()
+            presses.append((buttons, duration))
+            if len(presses) == 1:
+                self.assertFalse(release_when())
+                self.assertTrue(release_when())
+            else:
+                self.assertFalse(release_when())
+            now[0] += duration
+
+        with patch.object(tr, 'monotonic', lambda: now[0]), \
+                self.assertRaisesRegex(RuntimeError, '没看到开启历练'):
+            tr.execute(task, SimpleNamespace(activity_keys=press), Mock(), self.journal, sample, lambda: None)
+
+        adjust = [b[0] for b, _ in presses[1:]]
+        self.assertEqual(adjust, ['w', 's', 'w', 's', 'w'])
+        lengths = [seconds for _, seconds in presses[1:]]
+        self.assertEqual(lengths[:3], [tr.GATE_FORWARD_SECONDS, tr.GATE_BACK_SECONDS/2, tr.GATE_FORWARD_SECONDS/4])
+        self.assertTrue(all(seconds >= tr.GATE_STEP_MIN for seconds in lengths))
+        self.assertNotIn(('f',), [b for b, _ in presses])
+        screenshot.assert_called_once()
+        shot_name = screenshot.call_args.kwargs.get('name') or screenshot.call_args.args[0]
+        self.assertIn('历练入口', shot_name)
+        self.assertIs(screenshot.call_args.kwargs.get('frame'), fake_frame)
+        self.assertTrue(any('反复' in v for k, v in logs if k == '历练导航'))
+
+    def test_gate_adjust_stops_at_time_limit_and_saves_screenshot(self):
+        """停稳后微调超过总时限时提前停止，不按 F 并存图。"""
+        gate, prompt = tr.Scene('gate_walk'), tr.Scene('open_prompt')
+        now, presses, logs = [0.], [], []
+        fake_frame = object()
+        screenshot = Mock()
+        task = SimpleNamespace(
+            config={tr.ALLOW: True, tr.RATE: tr.DOUBLE},
+            info_set=lambda k, v: logs.append((k, v)),
+            sleep=lambda n: now.__setitem__(0, now[0] + n),
+            screenshot=screenshot,
+            executor=SimpleNamespace(_frame=fake_frame),
+        )
+        opening = iter([gate] * 3 + [gate, prompt])
+
+        def sample(reward=False, *, walking=False):
+            first = next(opening, None)
+            if first is not None:
+                return first
+            if not walking:
+                now[0] += 8.0  # 模拟慢帧，2 步后即达到总时限
+            return gate
+
+        def press(buttons, duration, guard, release_when=None):
+            guard()
+            presses.append((buttons, duration))
+            if len(presses) == 1:
+                self.assertFalse(release_when())
+                self.assertTrue(release_when())
+            else:
+                self.assertFalse(release_when())
+            now[0] += duration
+
+        with patch.object(tr, 'monotonic', lambda: now[0]), \
+                self.assertRaisesRegex(RuntimeError, '没看到开启历练'):
+            tr.execute(task, SimpleNamespace(activity_keys=press), Mock(), self.journal, sample, lambda: None)
+
+        adjust = [b[0] for b, _ in presses[1:]]
+        self.assertEqual(adjust, ['w', 'w'])
+        self.assertNotIn(('f',), [b for b, _ in presses])
+        screenshot.assert_called_once()
+        self.assertIs(screenshot.call_args.kwargs.get('frame'), fake_frame)
+        self.assertTrue(any('上限' in v for k, v in logs if k == '历练导航'))
 
     def test_energy_cap_must_match_the_entry_at_claim_time(self):
         with self.assertRaisesRegex(tr.TrainingSkip, '精力上限'):
@@ -146,8 +673,8 @@ class TrainingRunTest(unittest.TestCase):
 
     def play(self, start, outcome=None, *, initial='single', energy=240, policy=None, receipt=None,
              direct_only=True, guard=lambda: None, measure_turn=None, result_sample=None,
-             auto_rate=False, prepare=None, charge_limits=None):
-        state = [start]
+             auto_rate=False, prepare=None, charge_limits=None, payout_sample=None):
+        state, passed = [start], {}
         regen = {'regen': 1, 'regen_big': 3, 'drop': -1}.get(outcome, 0)
         def one():
             return tr.Scene('single',(1132,762),180 if outcome == 'changed' else energy+regen,alternate=(1314,611))
@@ -189,6 +716,10 @@ class TrainingRunTest(unittest.TestCase):
         def keys(buttons, seconds, guard, release_when=None):
             guard()
             self.moves.append(buttons[0])
+            if outcome == 'passed' and buttons == ('s',):
+                passed['back'] = True
+                self.assertTrue(release_when())
+                return
             if outcome == 'cross' and buttons[0] == 'd':
                 state[0] = tr.Scene('reward_walk', reward_marker=(810, 330))
                 return
@@ -287,6 +818,12 @@ class TrainingRunTest(unittest.TestCase):
                 if self.clock() < shown:
                     return tr.Scene('world')
             page = state[0].page
+            if outcome in ('passed', 'elsewhere') and page == 'reward_prompt' and not passed.get('back'):
+                passed['shown'] = passed.get('shown', 0)+1
+                if passed['shown'] > 2:     # 松手后又滑了一点，提示没了
+                    return tr.Scene('reward_world') if outcome == 'passed' else self.other
+            if page in ('single', 'double') and payout_sample:
+                return payout_sample(page)
             if outcome == 'cap_change' and page == 'single':
                 return tr.replace(state[0], energy_cap=240)
             seen[page] = seen.get(page, 0)+1
@@ -861,6 +1398,47 @@ class TrainingRunTest(unittest.TestCase):
         self.assertTrue(self.journal.has_pending())
         self.assertNotIn('training_result', self.moves)
 
+    def test_centered_double_badge_detected_by_template_ocr_and_rejected_on_single(self):
+        import numpy as np
+        tmpl = np.full((40, 56, 3), (40, 110, 220), dtype=np.uint8)
+        tmpl[10:24, 10:22] = (240, 240, 240)
+        tmpl[10:24, 30:42] = (240, 240, 240)
+        tmpl[28:, :] = (50, 200, 230)  # 底部金边装饰不参与匹配
+        def lookup(frame, name):
+            self.assertEqual(frame.shape[:2], (1080, 1920))
+            return SimpleNamespace(mat=tmpl) if name == 'sp_auto_training_double' else None
+        features = SimpleNamespace(get_feature_by_name=lookup)
+
+        # 1) 居中纯橙色模板命中（x=890..933，落在旧 ROI 575..687 之外）
+        frame_tmpl = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        frame_tmpl[470:491, 890:933] = tmpl[7:28, 5:48]
+        def hit_result(name, x, y, r, b, threshold):
+            if name in ('training_done', 'training_got', 'training_exit'):
+                return (708, 988) if name == 'training_exit' else (960, 242)
+            return None
+        centered = tr.recognize(frame_tmpl, self.task, hit_result, features=features)
+        self.assertEqual(centered, tr.Scene('result', (708, 988), double_badge=True))
+
+        # 2) 模板缺失时，居中橙色连通域 OCR 识别出「双倍」
+        frame_ocr = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        frame_ocr[480:504, 900:950] = (40, 110, 220)
+        ocr_task = SimpleNamespace(ocr=lambda **kw: [SimpleNamespace(name='双倍')])
+        no_feat = SimpleNamespace(get_feature_by_name=lambda frame, name: None)
+        self.assertTrue(tr.recognize(frame_ocr, ocr_task, hit_result, features=no_feat).double_badge)
+
+        # 3) 无橙色角标的灰/金边物品不会误报为双倍
+        frame_plain = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        frame_plain[480:510, 900:950] = (120, 210, 230)
+        plain_task = SimpleNamespace(ocr=lambda **kw: [SimpleNamespace(name='物品')])
+        self.assertFalse(tr.recognize(frame_plain, plain_task, hit_result, features=features).double_badge)
+
+        # 4) 单倍提交后出现居中双倍角标，仍必须拦截
+        self.task.config[tr.RATE] = tr.SINGLE
+        with self.assertRaisesRegex(RuntimeError, '双倍标记'):
+            self.play(self.first, result_sample=lambda view: centered)
+        self.assertTrue(self.journal.has_pending())
+        self.assertNotIn('training_result', self.moves)
+
     def test_settlement_720_needs_three_local_words_and_uses_exit_position(self):
         import numpy as np
         from src import resolution
@@ -905,7 +1483,7 @@ class TrainingRunTest(unittest.TestCase):
         self.assertEqual(self.moves[-2:], ['training_confirm', 'training_result'])
         self.assertTrue(receipt.verified and receipt.exited)
 
-    def test_settlement_guard_stops_before_click_with_record_intact(self):
+    def test_settlement_guard_stops_before_click_and_withdraws_record(self):
         receipt = tr.TrainingReceipt()
 
         def guard():
@@ -914,7 +1492,7 @@ class TrainingRunTest(unittest.TestCase):
 
         with self.assertRaisesRegex(RuntimeError, 'guard stopped after recording intent'):
             self.play(self.first, initial='double', receipt=receipt, guard=guard)
-        self.assertTrue(self.journal.has_pending())
+        self.assertFalse(self.journal.has_pending())
         self.assertFalse(receipt.submitted or receipt.verified or receipt.exited)
         self.assertNotIn('training_confirm', self.moves)
 
@@ -964,6 +1542,60 @@ class TrainingRunTest(unittest.TestCase):
         self.assertEqual(inspect('x30获取奖励').page, 'unknown')
         frame[472:617, 1309:1320] = 0
         self.assertEqual(inspect('x30获取奖励').page, 'unknown')
+
+    def test_payout_text_template_misses_keep_price_and_selection_guards(self):
+        import numpy as np
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        frame[746:780, 1028:1070] = 220
+        self.task.ocr = Mock()
+        self.first = tr.replace(self.first, energy_cap=240)
+        texts = {(1040,711): '领取奖励', (513,337): '可消耗精力领取对应奖励，请确认是否领取',
+                 (689,451): '消耗', (689,585): '消耗',
+                 (761,451): 'x30获取奖励', (763,585): 'x60获取2倍奖励'}
+
+        def read(task, image, box):
+            x, y, r, b = box
+            return [SimpleNamespace(text=texts[x,y], x=(x+r)/3840, y=(y+b)/2160)]
+
+        def payout(page):
+            selected = 477 if page == 'single' else 611
+            frame[472:617, 1309:1320] = 0
+            frame[selected-5:selected+6, 1309:1320] = 200
+
+            def hit(name, x, y, r, b, threshold):
+                radio = 'selected' if (y+b)//2 == selected else 'clear1'
+                if name in ('training_payout', 'training_'+radio):
+                    return (x+r)//2, (y+b)//2
+
+            return tr.recognize(frame, self.task, hit, in_run=True)
+
+        with patch.object(tr, '_read', side_effect=read), patch.object(tr, '_balance', return_value=(240,240)) as balance:
+            receipt = tr.TrainingReceipt()
+            self.play(self.first, receipt=receipt, payout_sample=payout)
+            self.assertTrue(receipt.verified and receipt.exited)
+            self.assertEqual(self.moves.count('training_single'), 1)
+            self.assertEqual(self.moves.count('training_confirm'), 1)
+            self.assertFalse(self.journal.has_pending())
+            for key, wrong in (((1040,711), '放弃奖励'), ((513,337), '是否领取'),
+                               ((689,451), '返还'), ((761,451), 'x300获取奖励')):
+                with self.subTest(key=key), patch.dict(texts, {key: wrong}):
+                    self.assertEqual(payout('single').page, 'unknown')
+            with patch.dict(texts, {(763,585): 'x90获取2倍奖励'}):
+                self.assertIsNone(payout('single').alternate)
+                self.assertIn('双倍', payout('double').detail)
+                self.moves.clear()
+                with self.assertRaisesRegex(RuntimeError, '未确认双倍消耗60精力'):
+                    self.play(self.first, payout_sample=payout)
+                self.assertTrue({'training_single', 'training_double', 'training_confirm'}.isdisjoint(self.moves))
+                self.assertFalse(self.journal.has_pending())
+            balance.return_value = (None, None)
+            self.moves.clear()
+            clock = [0.]
+            self.task.sleep = lambda dt: clock.__setitem__(0, clock[0]+dt)
+            with patch.object(tr, 'monotonic', side_effect=lambda: clock[0]), self.assertRaisesRegex(RuntimeError, '右上角精力'):
+                self.play(self.first, payout_sample=payout)
+            self.assertNotIn('training_single', self.moves)
+            self.assertNotIn('training_confirm', self.moves)
 
     def test_double_requires_positive_badge(self):
         clock = [0.]

@@ -11,16 +11,11 @@
   面板时也读取消耗数字和右上角精力，不把“已知 x60”当成未知余额的替代。确认前
   按 #435 共享精力预算先查授权与预留、写入 ActionJournal 并绑定同一 token；
   只读取顶栏精力作为本轮判据，不虚构余额。点击后先确认面板消失，再识别
-  「历练成功／获得」结算页，点结算页「确认」并等待回到大世界，读回精力确认
-  本笔正好扣 60（两次读数间自然恢复只容许增加 0–2 点；不精确时按已核验固定
-  费用入共享账）；只有走完这条路径并核验扣费成功后才清除待核记录、返回
-  COMPLETED 并允许后续模块继续；任何一步没有证据都保留待核（含共享预算占用）
-  并停止，不重试。
-  实机与离线边界（2026-12-24 复核旧现场 v0.0.33-custom 日志）：实机只走到
-  「面板消失、结果页读到『历练成功获得…』」并记待核；从结算页「确认」起的
-  落点判定、必要时 Esc、回大世界与清除待核仅有 Fake/离线测试，无实机成功记录。
-  屋顶圆形缺口的兜底对准也从未实机走到按 F；领奖成功以结算页文字、回到大世界
-  并重新读到精力扣减为凭；本周可收取次数仍不在此分支重新读取。
+  「历练成功／获得」结算页，点结算页「确认」并在难度详情页读回精力确认
+  本笔符合 60 的费用（两次读数间只容许恢复 0–2 点；不精确时按已核验固定
+  费用入共享账）。若直接回到大世界，最多打开一次同关详情复读。到账与退页分开，
+  已经核实扣费后退页失败只记为未返回，不重开战斗、不重复领奖。
+  详情页剩余次数仅作记录，不据此推算本次次数变化。
 - 阶段支持「最高已解锁」以及一阶至六阶；选择具体阶段时在详情页点左栏阶段行，
   再用右上标题 OCR 复核。自动一键装配开启、账本异常都在发送任何输入之前停止。
 """
@@ -31,6 +26,7 @@ import os
 import re
 from src.daily_flow.reconnect import monotonic, recoveries, release_on_reconnect
 
+from src import combat_preferences as prefs
 from src.daily_flow import battle_mode
 from src.daily_flow import reward_budget, turn_rate
 from src.daily_flow.actions import check_task_runtime
@@ -57,7 +53,7 @@ from src.daily_flow.modules.weekly_review_vision import (
     PANEL_TITLE_REGION,
     PROMPT_REGION,
     VICTORY_REGION,
-    WORLD_ENERGY_REGION,
+    DETAIL_ENERGY_REGION as DETAIL_ENERGY_REGION,
     claim_visual_state as _claim_visual_state,
     compact_text as _compact_text,
     eternal_glow_point as _eternal_glow_point,
@@ -145,7 +141,7 @@ CLAIM_PROMPT_STOPS = 3  # 看到「领取奖励」提示后松键去按，最多
 CLAIM_DEADLINE_SECONDS = 150  # 战斗控制器有自己的超时；战后领奖和回大世界单独计时，不挤占导航的 120 秒
 CLAIM_CLOSE_FRAMES = 12
 CLAIM_RESULT_FRAMES = 30
-CLAIM_RETURN_WORLD_FRAMES = 60
+CLAIM_DETAIL_ENERGY_FRAMES = 60
 CLAIM_RETURN_SECONDS = 30.  # 结算页点「确认」后等下一页出来，读盘的时间另算
 CLAIM_ESC_WAIT = 2.5        # 按 Esc 后这么久还停在同一页，才当作没按上
 CLAIM_ESC_TRIES = 6         # 一路退回大世界最多按几次 Esc
@@ -165,6 +161,8 @@ EXIT_POINTS = {PAUSED: (189, 984), LEAVING: (1130, 640), FULL: (788, 640)}  # �
 CANCEL_POINT = (788, 640)   # 进场前的提示上的「取消」
 WAIT_FRAMES = 40
 START_FRAMES = 30
+RECHECK_FRAMES = 20          # 点之前那一眼对不上时，最多再看几张
+RECHECK_SECONDS = 2.5        # 领奖面板还没显示全，或点之前对不上时，最多再看这么久
 DEADLINE_SECONDS = 120
 _MISSING = object()
 
@@ -214,10 +212,11 @@ class WeeklyPlayer(combat.Player):
         features = task.executor.feature_set
         if not features.check_size(frame) or not all(features.feature_exists('sp_auto_'+k) for k in combat.NEEDS):
             raise RuntimeError('缺少本地限时战斗模板')
-        if task.config.get(combat.SINGLE) is True and not all(
+        config = prefs.effective(task)
+        if config.get(combat.SINGLE) is True and not all(
                 features.feature_exists('sp_auto_combat_'+k) for k in combat.SINGLE_MARKS):
             raise RuntimeError('单目标战斗模板不完整')
-        super().__init__(combat.prompt_regions(features, task.config))
+        super().__init__(combat.prompt_regions(features, config))
         self.objective = WeeklyBossObjective(task)
 
     def extra(self, name, frame, task, find):
@@ -226,8 +225,7 @@ class WeeklyPlayer(combat.Player):
         return super().extra(name, frame, task, find)
 
     def options(self, task):
-        # 独立入口没有普攻开关。一键日常里明确关掉的仍然不按。
-        return {combat.ATTACK: True, **task.config}
+        return {combat.ATTACK: True, **super().options(task)}
 
 
 def _cards_ready(task, frame):
@@ -279,6 +277,27 @@ def _wait_for(task, sample, accept, *, limit=WAIT_FRAMES, sleep=.1):
     return None
 
 
+def _still(task, sample, wanted):
+    """点之前的最后一眼。对不上时还没点，接着看，连着两张都对上才算；一直对不上返回 False。
+
+    取一张画面用了太久，看到的已经旧了，不算对上。"""
+    def matched():
+        began, before = monotonic(), recoveries()
+        return sample() == wanted and before == recoveries() and monotonic()-began < RECHECK_SECONDS
+
+    if matched():
+        return True
+    until, same = monotonic()+RECHECK_SECONDS, 0
+    for _ in range(RECHECK_FRAMES):
+        task.sleep(.1)
+        if monotonic() >= until:
+            break
+        same = same+1 if matched() else 0
+        if same == 2:
+            return monotonic() < until
+    return False
+
+
 def _victory_visible(task, frame):
     return _vision.victory_visible(task, frame, read=_read, visual_state=_claim_visual_state)
 
@@ -304,8 +323,8 @@ def _recovery_target(frame):
     return _vision.recovery_target(frame, glow=_current_glow, roof=_roof_point)
 
 
-def _claim_world_energy(task, frame):
-    return _vision.claim_world_energy(task, frame, read=_read)
+def _claim_detail_energy(task, frame):
+    return _vision.claim_detail_energy(task, frame, read=_read)
 
 
 def _claim_panel(task, frame):
@@ -410,14 +429,8 @@ class WeeklyReviewModule:
                capture_inflight, outcome, actions, claim_allowed=None, loader=None):
         """战后领奖状态机：只在 OCR 证据齐全时前进，任何缺口都停在原地。
 
-        actions 沿用开战时的 1。旧现场 v0.0.33-custom 实机 23:24 只走到：点击
-        「领取奖励」确认后，面板消失，出现「历练成功／获得」结算页；当时没有结算页
-        「确认」这一步，流程记为待核验。从结算页「确认」到回到大世界、清除待核并
-        记为已核验，目前只有 Fake/离线测试，尚无实机执行记录。
-        只有这个闭环完整成立，才清除本次 pending 并把本次领奖记为已核验；任何
-        一步缺失证据都保留 pending、返回 UNCERTAIN 且不再输入。成功路径在回大世界后
-        重读右上角精力并核验本笔 60 精力扣减（共享预算开启时同步入账）；仍不写周本
-        账本，因为还没有重新读到「本周可收取奖励次数」。
+        actions 沿用开战时的 1。确认结算后，在同关详情页的连续两帧核对精力和剩余次数。
+        先核验扣费并入账，之后仅跟踪是否退回大世界。
         """
         loader = loader or Loading(task, monotonic)
         won = False
@@ -490,7 +503,7 @@ class WeeklyReviewModule:
             if dynamic:
                 return stop(ModuleStatus.NOT_AUTHORIZED,
                             f'已确认战后「历练完成」，但领奖前复核当前入口授权/本轮周本计划未通过：'
-                            f'{denied or "授权已撤销"}；未走向光球、未按 F、未领奖、未写待核记录、'
+                            f'{denied or "授权已撤销"}；未走向光球、未按 F、未领奖、'
                             '未扣费，已停止本次周本。')
             return stop(ModuleStatus.UNCONFIRMED,
                         f'已确认战后「历练完成」，但{denied}；'
@@ -928,18 +941,37 @@ class WeeklyReviewModule:
         if notice_darkened:
             # 实机 05:52：暗屏后仍在淡入；停手后再等画面稳定。
             task.sleep(.35)
-        released_frame = capture()
-        try:
-            found = _claim_panel(task, released_frame)
-        except RuntimeError:
-            found = None
-        panel = found if isinstance(found, ClaimPanel) else None
-        exhausted_notice = False
-        if panel is None:
+        def read_panel():
+            """认这一张：领奖面板、次数已满的提示（True），或都不是（None）。断线前后的画面不算。"""
+            before, frame = recoveries(), capture()
             try:
-                exhausted_notice = _claim_exhausted_notice(task, released_frame)
+                found = _claim_panel(task, frame)
             except RuntimeError:
-                exhausted_notice = False
+                found = None
+            if not isinstance(found, ClaimPanel):
+                try:
+                    found = True if _claim_exhausted_notice(task, frame) else None
+                except RuntimeError:
+                    found = None
+            return found if before == recoveries() else None
+
+        # 面板可能还在淡入，费用和精力晚一点才读得出。没点任何按钮，多看几张再下结论。
+        panel, exhausted_notice, previous = None, False, _MISSING
+        until = monotonic() + RECHECK_SECONDS
+        for look in range(RECHECK_FRAMES):
+            if look:
+                if monotonic() >= until:
+                    break
+                task.sleep(.1)
+            found = read_panel()
+            if isinstance(found, ClaimPanel):
+                panel = found
+                if found.energy is not None and (found.cost == CLAIM_COST or found.cost is not None and found == previous):
+                    break
+            elif found is True and found is previous and panel is None:
+                exhausted_notice = True
+                break
+            previous = found
         if exhausted_notice:
             return stop(ModuleStatus.UNCONFIRMED,
                         f'已确认「历练完成」，连续按住 Shift+W {walked:.1f} 秒并连点 F {f_taps} 次；'
@@ -967,7 +999,7 @@ class WeeklyReviewModule:
                         '未点击确认，需人工核对。')
         if panel.energy is None:
             return stop(ModuleStatus.UNCONFIRMED,
-                        '领奖面板已确认，但右上角当前精力没读清；未写待核记录、未点击确认，需人工核对。')
+                        '领奖面板已确认，但右上角当前精力没读清；未点击确认，本轮跳过。')
         if panel.energy < CLAIM_COST:
             return stop(ModuleStatus.UNCONFIRMED,
                         f'领奖面板显示当前精力 {panel.energy}，不足以消耗 {CLAIM_COST}；'
@@ -982,10 +1014,10 @@ class WeeklyReviewModule:
                 return stop(ModuleStatus.UNCONFIRMED,
                             f'领奖面板已确认（当前精力 {panel.energy}、消耗 {panel.cost}），'
                             f'但共享精力预算不允许本次领奖：{blocked}；'
-                            '未写待核记录、未点击确认，需人工核对。')
+                            '未点击确认，本轮跳过。')
 
         # ---- 8.6 点击确认前再读一帧；读数变化就停 ----
-        if _claim_panel(task, capture()) != panel:
+        if not _still(task, read_panel, panel):
             return stop(ModuleStatus.UNCONFIRMED,
                         '点击「领取奖励」确认前复核面板不一致（精力或消耗读数变化）；'
                         '未点击确认，需人工核对。')
@@ -1001,7 +1033,7 @@ class WeeklyReviewModule:
                 shared_changed = '共享精力预算归属已变化'
             if not same_shared:
                 return stop(ModuleStatus.UNCONFIRMED,
-                            f'领奖面板已确认，但{shared_changed}；未写待核记录、未点击确认，需人工核对。')
+                            f'领奖面板已确认，但{shared_changed}；未点击确认，本轮跳过。')
         # ---- 8.7 提交前最后复核：战斗/光球阶段若改了次数、模式或关闭入口，绝不确认 ----
         allowed, denied, dynamic = self._authorize_claim(task, claim_allowed)
         if not allowed:
@@ -1009,13 +1041,13 @@ class WeeklyReviewModule:
                 return stop(ModuleStatus.NOT_AUTHORIZED,
                             f'领奖面板已确认（当前精力 {panel.energy}、消耗 {panel.cost}），'
                             f'但提交前复核当前入口授权/本轮周本计划未通过：'
-                            f'{denied or "授权已撤销"}；未写待核记录、未点击确认、未扣费，'
+                            f'{denied or "授权已撤销"}；未点击确认，未扣费，'
                             '已停止本次周本。')
             return stop(ModuleStatus.UNCONFIRMED,
-                        f'领奖面板已确认，但{denied}；未写待核记录、未点击确认，需人工核对。')
+                        f'领奖面板已确认，但{denied}；未点击确认，本轮跳过。')
         plan_text = (f'重案回顾「{dungeon}」领奖确认：面板当前精力 {panel.energy}/{panel.cap}、'
                      f'消耗 {panel.cost} 精力领取 x1 奖励；点击后须确认面板消失、出现'
-                     f'「历练成功／获得」结算页并回到大世界，重新读到精力减少 {CLAIM_COST} '
+                     f'「历练成功／获得」结算页并重新读到精力减少 {CLAIM_COST} '
                      f'后才核验扣费')
         # ActionPlan 字段顺序为 (module, action, expected_page, target_key)：页面是
         # 当前周本难度，目标是领奖确认按钮。待核记录只在这三者都匹配时归入周本分项。
@@ -1032,10 +1064,10 @@ class WeeklyReviewModule:
                 if withdrawn:
                     return stop(ModuleStatus.UNCONFIRMED,
                                 '领奖面板已确认，但共享精力预算在核对后额度不足或不可用；'
-                                '已撤销未发出的待核记录，未点击确认，需人工核对。')
+                                '未点击确认，本轮跳过。')
                 return stop(ModuleStatus.UNCERTAIN,
-                            '领奖面板已确认，但共享精力预算未能建立，且未发出的待核记录无法撤销；'
-                            '未点击确认，需人工保留记录并核对。')
+                            '没能确认剩余的共享精力额度，'
+                            '未点击确认，本轮不再领奖。')
         try:
             guard_inflight()
             native.click_client('weekly_claim_confirm', CLAIM_POINT, guard_inflight)
@@ -1052,7 +1084,7 @@ class WeeklyReviewModule:
                 token, '周本领奖确认点击后面板仍未消失；不重试，请核对精力是否扣减与本周可收取奖励次数')
             return stop(ModuleStatus.UNCERTAIN,
                         '已点击领奖「领取奖励」确认，但多轮观察面板仍未消失；不重试、未发送其他输入，'
-                        '已保留待核验记录，需人工核对。')
+                        '本轮跳过。')
         settled = _wait_for(
             task,
             lambda: _claim_result_visible(task, capture_inflight()),
@@ -1065,9 +1097,10 @@ class WeeklyReviewModule:
                        '「确认」按钮；不重试，请人工核对')
             return stop(ModuleStatus.UNCERTAIN,
                         '已点击领奖「领取奖励」确认且面板已消失，但未确认领奖成功结算页；'
-                        '不重试、未发送其他输入，已保留待核验记录，需人工核对。')
+                        '不重试、未发送其他输入，本轮跳过。')
 
-        # ---- 8.9 结算页「确认」→ 确认回到大世界 → 清 pending → COMPLETED ----
+        # ---- 8.9 结算页「确认」→ 详情页核对精力 → 确认回到大世界 → 清 pending ----
+        check_epoch = recoveries()
         try:
             guard_inflight()
             native.click_client('weekly_claim_result_confirm',
@@ -1086,50 +1119,79 @@ class WeeklyReviewModule:
             return stop(ModuleStatus.UNCERTAIN,
                         '已点击领奖成功页「确认」，但未确认回到大世界或进入周本难度选择界面；'
                         '不重试、未发送其他输入，'
-                        '已保留待核验记录，需人工核对。')
-        if landing != WORLD:
-            try:
-                returned = back_to_world(landing)
-            except Exception:
-                gateway.journal.mark_uncertain(
-                    token, '已回到周本难度选择界面，但按 Esc 返回大世界的结果未明；不重试，请人工核对')
-                raise
-            if not returned:
-                gateway.journal.mark_uncertain(
-                    token, '已点击领奖成功页「确认」并在周本难度选择界面按 Esc，但未确认回到大世界；'
-                           '不重试，请人工核对')
-                return stop(ModuleStatus.UNCERTAIN,
-                            '已点击领奖成功页「确认」并在周本难度选择界面按 Esc，但未确认回到大世界；'
-                            '已保留待核验记录，需人工核对。')
-        # ---- 8.10 回到大世界后重读右上角精力，核验本笔实际扣费 ----
-        # 只有「领奖前读数 - 标价 60」与回到大世界后的读数吻合才算出账成功；
-        # 两次读数间允许自然恢复 0–2 点（与历练一致），恢复大于 0 或读数缺失时
-        # 不能拿估算的精确余额入账，缺失/异常一律保留待核并停止，不重试。
+                        '本轮跳过。')
+        # 大世界没有精力栏。最多重开一次待办事项，只走到同一个副本的详情页。
+        if landing == WORLD:
+            from src.daily_flow.mode_prompt import dialog_buttons
+
+            def review_page(task, frame):
+                if recoveries() != check_epoch or dialog_buttons(frame):
+                    return UNKNOWN
+                return _classify(task, frame)[0]
+
+            def still(page):
+                """每次输入前核对页面。单张没认出来时还没按，接着看；认成别的页面、断线或记录变了立即停。"""
+                until, needed = monotonic() + RECHECK_SECONDS, 1
+                for look in range(RECHECK_FRAMES):
+                    guard_inflight()
+                    now = review_page(task, capture_inflight())
+                    if (INTERRUPTIONS.hard_stop or INTERRUPTIONS.blocked or recoveries() != check_epoch
+                            or gateway.journal.current is None or gateway.journal.current.token != token
+                            or now not in (page, UNKNOWN) or look and monotonic() >= until):
+                        break
+                    needed = needed - 1 if now == page else 2
+                    if not needed:
+                        guard_inflight()
+                        return
+                    task.sleep(.1)
+                raise RuntimeError('复查精力时周本页面变化，未继续操作')
+
+            still(WORLD)
+            native.send_key('f2', down_time=.06)
+            landing = page_after(lambda p: p in (TODO, CARDS), 5, read=review_page)
+            if landing == TODO:
+                native.click_client('weekly_category', CATEGORY_POINT, lambda: still(TODO))
+                landing = page_after(lambda p: p == CARDS, 5, read=review_page)
+            if landing == CARDS:
+                native.click_client('weekly_card', CARD_POINTS[dungeon], lambda: still(CARDS))
+                landing = page_after(lambda p: p == DETAIL, 5, read=review_page)
+            if landing != DETAIL:
+                note = '重案回顾没看清结果，本轮跳过。重新打开后未确认周本详情页。'
+                gateway.journal.mark_uncertain(token, note)
+                return self._result(ModuleStatus.UNCERTAIN, note, home=False, actions=actions)
+
+        task.info_set('周本结算', f'{dungeon} · 已确认成功页 · 返回 {landing}')
         expected_after = panel.energy - panel.cost
-        last_energy = [None]
+        last_energy = None
 
-        def read_world_energy():
-            value = _claim_world_energy(task, capture_inflight())
-            last_energy[0] = value
-            return value.amount if value and value.cap == panel.cap else None
+        def read_detail_energy():
+            nonlocal last_energy
+            frame = capture_inflight()
+            page, view = _classify(task, frame)
+            if recoveries() != check_epoch or page != DETAIL or view.title != dungeon:
+                return None
+            value = _claim_detail_energy(task, frame)
+            if value is not None:
+                last_energy = value
+                if value.cap == panel.cap:
+                    return value.amount, view.remaining, view.limit
+            return None
 
-        def energy_verified(value):
-            return (isinstance(value, int)
-                    and 0 <= value - expected_after <= CLAIM_ENERGY_REGEN_MAX)
+        def energy_verified(sample):
+            return (sample is not None and recoveries() == check_epoch
+                    and 0 <= sample[0] - expected_after <= CLAIM_ENERGY_REGEN_MAX)
 
-        post_energy = _wait_for(task, read_world_energy, energy_verified,
-                                limit=CLAIM_RETURN_WORLD_FRAMES)
-        if post_energy is None:
-            last = last_energy[0]
-            observed = f'最后读到精力 {last}' if last else '未能从右上角读到精力数字'
-            gateway.journal.mark_uncertain(
-                token, f'已点击领奖并确认回到大世界，但未核验精力扣减（领奖前 {panel.energy}、'
-                       f'消耗 {panel.cost}，{observed}）；不重试，请人工核对精力是否已扣减')
-            return stop(ModuleStatus.UNCERTAIN,
-                        f'已确认回到大世界，但未读到符合本次消耗 {panel.cost} 的精力扣减'
-                        f'（领奖前 {panel.energy}，{observed}）；不重试、未发送其他输入，'
-                        '已保留待核验记录，需人工核对精力与奖励到账。')
-
+        sample = _wait_for(task, read_detail_energy, energy_verified, limit=CLAIM_DETAIL_ENERGY_FRAMES)
+        if sample is None:
+            observed = f'最后读到精力 {last_energy}' if last_energy else '未能从右上角读到精力数字'
+            where = '周本详情页'
+            note = (f'{where}，但未读到符合本次消耗 {panel.cost} 的精力扣减'
+                    f'（领奖前 {panel.energy}，{observed}）；不重试、未发送其他输入，'
+                    '本轮不再消耗精力。')
+            gateway.journal.mark_uncertain(token, note)
+            return self._result(ModuleStatus.UNCERTAIN, note, home=False, actions=actions)
+        post_energy, remaining, limit = sample
+        task.info_set('周本余额', f'{dungeon} · 领奖前 {panel.energy} · 详情页 {post_energy} · 剩余 {remaining}/{limit}')
         if shared is not None:
             try:
                 same_shared = reward_budget.shared_resource(task, 'energy') is shared
@@ -1140,11 +1202,11 @@ class WeeklyReviewModule:
                 shared_changed = '共享精力预算归属已变化'
             if not same_shared:
                 gateway.journal.mark_uncertain(
-                    token, f'已点击领奖并确认回到大世界、读到精力变化，但{shared_changed}；'
-                           '不重试，请人工核对共享精力预算与奖励到账')
+                    token, f'周本领奖后已在详情页读到精力变化，但{shared_changed}；'
+                           '本轮不重复领奖')
                 return stop(ModuleStatus.UNCERTAIN,
-                            f'已点击领奖并回到大世界，但{shared_changed}；'
-                            '不重试、未发送其他输入，已保留待核验记录，需人工核对。')
+                            f'已在详情页读到精力变化，但{shared_changed}；'
+                            '不重试、未发送其他输入，本轮跳过。')
             if post_energy == expected_after:
                 charged = shared.confirm(token, balance=post_energy, verified=True)
             else:
@@ -1153,16 +1215,27 @@ class WeeklyReviewModule:
                 charged = shared.confirm_charge(token, panel.cost, verified=True)
             if not charged:
                 gateway.journal.mark_uncertain(
-                    token, f'已点击领奖并确认回到大世界，精力由 {panel.energy} 变为 {post_energy}，'
-                           '但共享精力预算扣费未能核验；不重试，请人工核对共享预算与奖励到账')
+                    token, f'周本详情页精力由 {panel.energy} 变为 {post_energy}，'
+                           '但共享精力预算扣费未能核验；本轮不重复领奖')
                 return stop(ModuleStatus.UNCERTAIN,
-                            '已点击领奖并确认回到大世界且读到精力变化，但共享精力预算扣费未能核验；'
-                            '不重试、未发送其他输入，已保留待核验记录，需人工核对。')
+                            '已在详情页读到精力变化，但共享精力预算扣费未能核验；'
+                            '不重试、未发送其他输入，本轮跳过。')
 
-        evidence = ('面板消失后识别到「历练成功／获得」并点击「确认」，回到周本难度界面后按 Esc，'
-                    f'已确认回到大世界且右上角精力由 {panel.energy} 变为 {post_energy}'
-                    f'（核对消耗 {panel.cost}）')
+        evidence = (f'已识别「历练成功／获得」，{dungeon}详情页连续两帧核对精力由 {panel.energy} '
+                    f'变为 {post_energy}（核对消耗 {panel.cost}）')
         gateway.journal.confirm(token, evidence)
+        # 已到账的操作不能因退页异常再变成未确认，尤其不能在失焦恢复后重进战斗。
+        try:
+            returned = back_to_world(landing)
+        except Exception as error:
+            if type(error).__name__ in ('TaskDisabledException', 'FinishedException'):
+                raise
+            logging.getLogger(__name__).warning('周本到账后退页中断（%s）', type(error).__name__)
+            returned = False
+        if not returned:
+            return self._result(ModuleStatus.NOT_RETURNED, '周本奖励已核验，没能退回大世界。',
+                                home=False, actions=actions, verified=actions)
+        task.info_set('周本返回', f'{dungeon} · 已确认回到大世界')
         shared_note = ''
         if shared is not None:
             shared_note = (f'；共享精力预算已核验本笔扣费 {panel.cost}'
@@ -1170,7 +1243,7 @@ class WeeklyReviewModule:
         return self._result(
             ModuleStatus.COMPLETED,
             f'已领取周本奖励并确认返回大世界（面板点击前精力 {panel.energy}、'
-            f'消耗 {panel.cost}，回到大世界后读到精力 {post_energy}{shared_note}；'
+            f'消耗 {panel.cost}，周本详情页读到精力 {post_energy}{shared_note}；'
             f'已识别「历练成功／获得」并点击「确认」，回到周本难度界面后按 Esc 返回大世界）。',
             home=True, actions=actions, verified=actions)
 
@@ -1268,7 +1341,12 @@ class WeeklyReviewModule:
                 for _ in range(30):
                     state, _view = classify(capture())
                     if state == WORLD:
-                        return True
+                        # 单独一张大世界可能是切页时认错，连着两张才算回来了。
+                        if previous == WORLD and not gate.resumed:
+                            return True
+                        previous = WORLD
+                        task.sleep(.1)
+                        continue
                     if (not gate.resumed and state == previous and state in ESC_NEXT
                             and (allowed is None or state in allowed)):
                         guard()
@@ -1281,6 +1359,13 @@ class WeeklyReviewModule:
                                          (allowed is None or state in allowed)) else _MISSING
                     task.sleep(.1)
                 return False
+
+            def give_up(note):
+                """还没开战：能退回大世界就只放弃周本，让后面的项目接着做；退不回去照旧停下。"""
+                if not escape_to_world():
+                    return self._result(ModuleStatus.FAILED, note, home=False)
+                self.halt_on_failure = False
+                return self._result(ModuleStatus.FAILED, note.rstrip('。') + '；已退回大世界，没有消耗精力和次数。', home=True)
 
             # ---- 1. 确认起点：只接受大世界；主菜单允许一次 Esc 回大世界 ----
             state = wait_state(lambda value: value in (WORLD, MENU_PAGE), limit=START_FRAMES)
@@ -1313,7 +1398,7 @@ class WeeklyReviewModule:
                 if prep_error is not None:
                     if gateway.journal.has_pending():
                         return self._result(ModuleStatus.UNCERTAIN,
-                                            f'简化模式准备后有待核验记录：{prep_error}', home=False)
+                                            f'简化模式准备后存在未确认操作：{prep_error}', home=False)
                     return self._result(ModuleStatus.FAILED,
                                         f'简化模式准备失败：{prep_error}', home=False)
                 prepared = True
@@ -1350,17 +1435,13 @@ class WeeklyReviewModule:
             task.sleep(.2)
             state = wait_state(lambda value: value in (TODO, CARDS))
             if state is None:
-                return self._result(ModuleStatus.FAILED,
-                                    '按 F2 后未确认待办事项中的「重案回顾」入口，已停止（未继续点击）。',
-                                    home=False)
+                return give_up('按 F2 后未确认待办事项中的「重案回顾」入口，已停止（未继续点击）。')
             if state == TODO:
                 guard()
                 native.click_client('weekly_category', CATEGORY_POINT, guard)
                 state = wait_state(lambda value: value == CARDS)
                 if state is None:
-                    return self._result(ModuleStatus.FAILED,
-                                        '点击「重案回顾」后未确认两张副本卡片，已停止（未继续点击）。',
-                                        home=False)
+                    return give_up('点击「重案回顾」后未确认两张副本卡片，已停止（未继续点击）。')
 
             # ---- 4. 点所选副本卡片 → 连续两帧确认详情页次数 ----
             guard()
@@ -1368,13 +1449,11 @@ class WeeklyReviewModule:
             view = _wait_for(task, lambda: read_weekly_view(task, capture()),
                              lambda value: isinstance(value, WeeklyView), limit=WAIT_FRAMES)
             if view is None:
-                return self._result(ModuleStatus.FAILED,
-                                    f'点击副本卡片「{dungeon}」后未确认周本详情页（OCR 未读到完整标题与次数），'
-                                    '已停止（未点击进入）。', home=False)
+                return give_up(f'点击副本卡片「{dungeon}」后未确认周本详情页（OCR 未读到完整标题与次数），'
+                               '已停止（未点击进入）。')
             if view.title != dungeon:
-                return self._result(ModuleStatus.FAILED,
-                                    f'周本详情页标题为「{view.title}」，与所选副本「{dungeon}」不符；'
-                                    '未点击进入，已停止。', home=False)
+                return give_up(f'周本详情页标题为「{view.title}」，与所选副本「{dungeon}」不符；'
+                               '未点击进入，已停止。')
             observed_at = datetime.now().astimezone()
 
             # ---- 5. 次数为 0：记账并回大世界后退避 ----
@@ -1409,22 +1488,19 @@ class WeeklyReviewModule:
                     hit = _wait_for(task, lambda: _selected_stage(task, capture()),
                                     lambda value: value == stage, limit=WAIT_FRAMES)
                 if hit != stage:
-                    return self._result(ModuleStatus.FAILED,
-                                        f'点击周本阶段「{stage}」后未确认右上标题切换到该阶段，'
-                                        '未点击进入，已停止。', home=False)
-                frame = capture()
-                if _selected_stage(task, frame) != stage:
-                    return self._result(ModuleStatus.FAILED,
-                                        f'进入历练前复核周本阶段「{stage}」失败，未点击进入，已停止。',
-                                        home=False)
+                    return give_up(f'点击周本阶段「{stage}」后未确认右上标题切换到该阶段，未点击进入，已停止。')
+                if not _still(task, lambda: _selected_stage(task, capture()), stage):
+                    return give_up(f'进入历练前复核周本阶段「{stage}」失败，未点击进入，已停止。')
 
             # ---- 6. 进入前复核详情，再「进入历练」→ 确认搭档编队页 ----
-            frame = capture()
-            again = read_weekly_view(task, frame)
-            if '进入历练' not in _joined(task, frame, DETAIL_ENTER) or again != view:
-                return self._result(ModuleStatus.FAILED,
-                                    '进入历练前复核失败（按钮文字或次数读数变化），未点击进入，已停止。',
-                                    home=False)
+            def enterable():
+                frame = capture()
+                again = read_weekly_view(task, frame)
+                return ('进入历练' in _joined(task, frame, DETAIL_ENTER) and again == view
+                        and (stage == STAGE or _selected_stage(task, frame) == stage))
+
+            if not _still(task, enterable, True):
+                return give_up('进入历练前复核失败（按钮文字或次数读数变化），未点击进入，已停止。')
             guard()
             native.click_client('weekly_enter', ENTER_POINT, guard)
             entered = _wait_for(task, lambda: _entry_page(task, capture()), lambda value: value != UNKNOWN, limit=WAIT_FRAMES)
@@ -1436,13 +1512,17 @@ class WeeklyReviewModule:
                                     f'{UNREWARDED[entered]}，没有进去打，' + ('已回到大世界。' if home else '未确认回到大世界。'),
                                     home=home)
             if entered != READY:
-                return self._result(ModuleStatus.FAILED,
-                                    '点击「进入历练」后未确认「搭档」编队页，已停止（未继续点击）。',
-                                    home=False)
+                return give_up('点击「进入历练」后未确认「搭档」编队页，已停止（未继续点击）。')
 
             # ---- 7. 保持当前编队，确认「开始战斗」后开战 ----
-            frame = capture()
-            if not _formation_ready(task, frame):
+            frame = None
+
+            def formation():
+                nonlocal frame
+                frame = capture()
+                return bool(_formation_ready(task, frame))
+
+            if not _still(task, formation, True):
                 return self._result(ModuleStatus.FAILED,
                                     '开始战斗前复核「搭档」编队页失败，未点击开始战斗，已停止。',
                                     home=False)
@@ -1474,7 +1554,7 @@ class WeeklyReviewModule:
                 reason = f'{type(error).__name__}: {error}'
             if gateway.journal.has_pending():
                 return self._result(ModuleStatus.UNCERTAIN,
-                                    f'周本操作留有待核记录：{reason}', home=False, actions=actions)
+                                    f'周本领奖没看清结果，本轮跳过（{reason}）。', home=False, actions=actions)
             if actions:
                 return self._result(ModuleStatus.UNCERTAIN,
                                     f'已点击「开始战斗」：{reason}；结果不明，未再发送输入，需人工核对。',

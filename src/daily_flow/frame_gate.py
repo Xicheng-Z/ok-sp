@@ -89,12 +89,11 @@ def fresh_frame(gate, task, native, guard, *, capture=None, release=None):
             current = retry(time_out=timeout) if retry else capture()
             check()
             elapsed = monotonic() - refused
-            if elapsed >= 2:
-                break
+            # 先收画面再判停：等待超过 2 秒后回来的新帧仍然有效，不能白白丢掉。
             try:
                 frame = gate.accept(current, task.executor, client_size=size, retry=(previous, after))
             except _FrameGap:
-                if once:
+                if once or elapsed >= 2:
                     break
                 previous = current
                 seen = getattr(task.executor, '_last_frame_time', None)
@@ -109,7 +108,7 @@ def fresh_frame(gate, task, native, guard, *, capture=None, release=None):
             now = monotonic()
             if hasattr(task, 'log_info') and now - getattr(task, '_frame_log_at', -10.) >= 10:
                 task._frame_log_at = now
-                task.log_info(f'画面停了一下，已恢复，约 {elapsed:.1f} 秒')
+                task.log_info(f'画面停了一下，已恢复，约 {now - refused:.1f} 秒')
             return current, frame
         raise RuntimeError(reason)
 

@@ -118,7 +118,7 @@ class ExtraTests(unittest.TestCase):
         extras.run(self.daily(**{HOTEL: ending(Kind.SUBMITTED, pending=True)}), self.report, [HOTEL])
         self.assertTrue(self.report.pending)
         self.assertEqual(self.report.overall_status, 'uncertain')
-        self.assertTrue(self.rows()[HOTEL].startswith('待核验'))
+        self.assertTrue('没看清结果，本轮跳过' in self.rows()[HOTEL])
 
     def test_stops_when_the_world_is_not_reached(self):
         self.away = 2
@@ -176,11 +176,12 @@ class ExtraTests(unittest.TestCase):
         from tests.test_pending_records import vine_record
         journal = self.journal_in_folder()
         shop = journal.vine_shop()
-        shop.path.write_text(json.dumps(vine_record(), ensure_ascii=False), encoding='utf8')
+        from src.daily_flow.contracts import ActionPlan
+        shop.begin(ActionPlan('vine', 'shop_upgrade', 'shop', 'vine_upgrade', '升级', mutating=True))
 
         def new_game(task):
             journal.assert_clear()
-            self.assertTrue(shop.archive_vine_shop_after_new_game(shop.vine_shop_record_id()))
+            self.assertTrue(shop.new_vine_game(shop.vine_shop_record()))
             task.outcome = ending(Kind.FINISHED)
 
         daily = self.daily(**{VINE: new_game})
@@ -188,7 +189,7 @@ class ExtraTests(unittest.TestCase):
         self.assertTrue(extras.run(daily, self.report, [VINE]))
         self.assertEqual(self.log, ['回大世界', VINE, '回大世界'])
         self.assertEqual((self.report.overall_status, self.report.pending, self.report.notes), ('completed', False, []))
-        self.assertFalse(shop.path.exists())
+        self.assertFalse(shop.has_pending())
 
     def start(self, daily, *modules):
         daily.checkpoint_journal = self.journal
@@ -204,7 +205,7 @@ class ExtraTests(unittest.TestCase):
         from tests.test_daily_flow import FakeModule
         estate = self.journal_in_folder().for_module('estate')
         estate.begin_estate('当前可领取')
-        raw = estate.path.read_bytes()
+        raw = estate.current
         daily = self.daily()
         locked, mail = FakeModule('estate', '城市地产'), FakeModule('mail', '邮件')
         self.start(daily, locked, mail)
@@ -216,11 +217,11 @@ class ExtraTests(unittest.TestCase):
         self.assertEqual((self.report.pending, self.report.overall_status), (True, 'uncertain'))
         view = self.report.to_observation()
         self.assertTrue(view.pending)
-        self.assertEqual(view.locked_files, (estate.path.name,))
+        self.assertEqual(view.locked_files, (estate.kind,))
         self.assertIn('城市地产', view.headline)
-        self.assertIn('分项待核记录 1 笔', view.note)
-        self.assertIn('结果待核验', self.report.summary())
-        self.assertEqual(estate.path.read_bytes(), raw)
+        self.assertIn('没看清结果，本轮跳过', view.note)
+        self.assertIn('部分项目未确认', self.report.summary())
+        self.assertEqual(estate.current, raw)
 
     @unittest.skipUnless(HAS_OK, '需要 OK 和 numpy')
     def test_real_tasks_decide_whether_to_claim_beside_a_coffee_record(self):
@@ -230,9 +231,10 @@ class ExtraTests(unittest.TestCase):
         from tests.test_pending_records import coffee_record
 
         coffee = self.journal_in_folder().coffee_reward()
-        coffee.path.write_text(json.dumps(coffee_record()), encoding='utf8')
+        from src.daily_flow.contracts import ActionPlan
+        coffee.begin(ActionPlan('coffee','coffee_reward','result','coffee_claim','领奖',mutating=True))
         keys = [STREET, HOTEL, VINE, IDLE]
-        for count, chests, expected in ((0, False, keys[:3]), (1, True, []), (0, True, [STREET, VINE]),
+        for count, chests, expected in ((0, False, keys[:3]), (1, True, [HOTEL]), (0, True, keys[:3]),
                                         (1, False, [HOTEL]), (-1, '否', keys[:3])):
             with self.subTest(count=count, chests=chests):
                 self.log.clear()
@@ -258,7 +260,8 @@ class ExtraTests(unittest.TestCase):
     def test_coffee_blocks_idle_and_paid_hunt_but_not_free_hunt(self):
         from tests.test_pending_records import coffee_record
         coffee = self.journal_in_folder().coffee_reward()
-        coffee.path.write_text(json.dumps(coffee_record()), encoding='utf8')
+        from src.daily_flow.contracts import ActionPlan
+        coffee.begin(ActionPlan('coffee','coffee_reward','result','coffee_claim','领奖',mutating=True))
         for claims in (0, 1):
             with self.subTest(claims=claims):
                 self.log.clear()
@@ -267,9 +270,9 @@ class ExtraTests(unittest.TestCase):
                 self.start(daily)
                 self.assertEqual(extras.run(daily, self.report, [IDLE, STREET]), claims == 0)
                 self.assertEqual(self.log, [] if claims else ['回大世界', STREET, '回大世界'])
-                self.assertEqual(self.rows()[IDLE], '没开始：咖啡工坊领奖有一笔没核清')
+                self.assertIn('已跳过', self.rows()[IDLE])
                 self.assertIs(known_cause(self.report.modules[0].note).kind, Kind.NOT_RUN)
-                self.assertEqual(self.report.modules[0].status, ModuleStatus.PENDING)
+                self.assertEqual(self.report.modules[0].status, ModuleStatus.SKIPPED_PENDING)
                 if claims:
                     self.assertIn('咖啡工坊', self.rows()[STREET])
                 self.assertTrue(coffee.has_pending())
@@ -277,7 +280,8 @@ class ExtraTests(unittest.TestCase):
     def test_free_vine_can_run_after_paid_coffee_was_held(self):
         from tests.test_pending_records import coffee_record
         coffee = self.journal_in_folder().coffee_reward()
-        coffee.path.write_text(json.dumps(coffee_record()), encoding='utf8')
+        from src.daily_flow.contracts import ActionPlan
+        coffee.begin(ActionPlan('coffee','coffee_reward','result','coffee_claim','领奖',mutating=True))
         daily = self.daily()
         self.tasks[COFFEE].will_claim = True
         self.tasks[VINE].will_claim = False
@@ -286,14 +290,15 @@ class ExtraTests(unittest.TestCase):
         self.assertEqual(self.log, ['回大世界', VINE, '回大世界'])
         self.assertNotIn('没有启用任何模块，未执行。', self.report.notes)
         self.assertNotIn('initial_locks', self.report.saved_dict())
-        self.assertNotIn(self.journal.scoped_records()['coffee'].digest, str(self.report.saved_dict()))
+        self.assertNotIn(self.journal.scoped_records()['coffee'].token, str(self.report.saved_dict()))
 
     def test_two_locks_skip_own_task_and_shared_energy_without_moving_for_them(self):
         from tests.test_daily_scopes import DOUBLE
         from tests.test_pending_records import coffee_record
         journal = self.journal_in_folder()
         journal.for_module('training').begin(DOUBLE)
-        journal.coffee_reward().path.write_text(json.dumps(coffee_record()), encoding='utf8')
+        from src.daily_flow.contracts import ActionPlan
+        journal.coffee_reward().begin(ActionPlan('coffee','coffee_reward','result','coffee_claim','领奖',mutating=True))
         before = journal.orchestration_locks()
         daily = self.daily()
         self.tasks[COFFEE].will_claim = True
@@ -313,19 +318,16 @@ class ExtraTests(unittest.TestCase):
         self.assertIn('咖啡工坊领奖', self.rows()[COFFEE])
         self.assertEqual(journal.orchestration_locks(), before)
 
-    def test_old_lock_does_not_hide_a_new_uncertain_claim_or_a_damaged_record(self):
+    def test_a_new_uncertain_claim_is_kept_beside_an_earlier_operation(self):
         from tests.test_daily_scopes import Doubt, MAIL
         journal = self.journal_in_folder()
         journal.for_module('estate').begin_estate('当前可领取')
         daily = self.daily()
         self.start(daily, Doubt(MAIL, '邮件'))
-        self.assertFalse(extras.run(daily, self.report, [HOTEL]))
-        self.assertEqual(self.log, [])
-        journal.for_module('mail').path.write_bytes(b'{')
-        self.start(daily)
-        self.assertFalse(extras.run(daily, self.report, [HOTEL]))
-        self.assertEqual(self.log, [])
-        self.assertEqual(journal.for_module('mail').path.read_bytes(), b'{')
+        self.assertTrue(journal.for_module('mail').has_pending())
+        self.assertTrue(journal.for_module('estate').has_pending())
+        self.assertTrue(self.report.pending)
+        self.assertNotEqual(self.report.overall_status, 'completed')
 
     def test_changed_record_between_extras_stops_before_return(self):
         journal = self.journal_in_folder().for_module('estate')
@@ -373,18 +375,18 @@ class ExtraTests(unittest.TestCase):
         self.assertEqual({key: daily_order.progress(daily)[key][:2] for key in ('邮件', HOTEL, VINE)},
                          {'邮件': ('done', '已完成'), HOTEL: ('done', '原因'), VINE: ('done', '原因')})
 
-    def test_order_keeps_them_behind_the_daily_items(self):
+    def test_partial_order_preserves_positions_among_daily_items(self):
         with patch.object(daily_order, 'shown', True):
             config = {}
-            daily_order.save(config, [HOTEL, '侦探行令', VINE, '邮件'])
+            selected = [HOTEL, '侦探行令', VINE, '邮件']
+            daily_order.save(config, selected)
             line = daily_order.arranged(config)
-            self.assertEqual(sorted(line[:len(daily_order.DAILY)]), sorted(daily_order.DAILY))
-            self.assertLess(line.index('侦探行令'), line.index('邮件'))
-            self.assertEqual([key for key in line if key in (VINE, HOTEL)], [HOTEL, VINE])
-            self.assertEqual(sorted(line[len(daily_order.DAILY):]), sorted(extras.TASKS))
+            self.assertCountEqual(line, daily_order.DEFAULT)
+            self.assertEqual([key for key in line if key in selected], selected)
             config.update({HOTEL: True, VINE: True, COFFEE: False, IDLE: '是'})
             self.assertEqual(extras.chosen(config), [HOTEL, VINE])
-        self.assertEqual(extras.chosen(config), [VINE, HOTEL])      # 原版界面按默认先后
+        with patch.object(daily_order, 'shown', False):
+            self.assertEqual(extras.chosen(config), [VINE, HOTEL])      # 原版界面按默认先后
 
     def test_every_one_has_an_id_and_a_task(self):
         self.assertEqual(list(extras.TASKS), list(daily_order.EXTRAS.values()))
@@ -505,7 +507,7 @@ class HomeTests(unittest.TestCase):
                 self.assertEqual(journal.orchestration_locks(), before)
                 if old:
                     message = '停在还没领的结算页，先处理这一笔'
-                    self.assertIn(message, report.to_observation().headline)
+                    self.assertIn(message, report.to_observation().detail)
                     note = report.modules[min(after, 1)].note
                     self.assertIn(message, note)
                     self.assertIs(known_cause(note).kind, Kind.STOPPED)
@@ -734,7 +736,7 @@ class ClaimAgainTests(unittest.TestCase):
                 self.assertIn('80 → 120', task.info['结果 · 足迹补满'])
 
     def test_topup_only_explains_itself_while_a_claim_is_unverified(self):
-        """地产待核验、其他项目照做以后：不补，写明还差多少（#548）。"""
+        """地产未确认、其他项目照做以后：不补，写明还差多少（#548）。"""
         from src.tasks import DailyUnifiedTask as module
         from src.daily_flow.modules import roam_list
         from tests.test_roam_topup import W
@@ -756,10 +758,10 @@ class ClaimAgainTests(unittest.TestCase):
             journal.for_module.return_value.has_pending.return_value = False
             with patch.object(module, 'DailyOrchestrator', orchestrator), patch.object(module.og, 'my_app', MagicMock(), create=True), \
                  patch.object(module, 'ActionJournal', return_value=journal), patch.object(task, 'check_runtime'), \
-                 patch.object(extras, 'run_one', side_effect=AssertionError('待核验时不该补')), patch.object(extras, 'go_home'), \
+                 patch.object(extras, 'run_one', side_effect=AssertionError('未确认时不该补')), patch.object(extras, 'go_home'), \
                  patch.object(roam_list, 'scan', return_value=(W,)):
                 task.run()
-            self.assertEqual(task.info.get('结果 · 足迹补满'), None if stopped else '还差 20，有结果待核验，没有补')
+            self.assertEqual(task.info.get('结果 · 足迹补满'), None if stopped else '还差 20，有结果未确认，没有补')
 
     def test_long_extra_and_hotel_have_their_own_time_limits(self):
         from src.tasks import DailyUnifiedTask as module
@@ -958,7 +960,7 @@ class ClaimAgainTests(unittest.TestCase):
         second = self.later(ModuleStatus.UNCERTAIN, ModuleStatus.SKIPPED_NO_WORK).finish('uncertain')
         second.pending = True
         _, report, info = self.play(second)
-        self.assertTrue(info['结果 · 城中漫游/足迹'].startswith('待核验'), info)
+        self.assertTrue('本轮跳过' in info['结果 · 城中漫游/足迹'], info)
         self.assertEqual((report.overall_status, report.pending), ('uncertain', True))
 
     def test_only_what_the_user_switched_on(self):

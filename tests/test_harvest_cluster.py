@@ -56,6 +56,21 @@ class ClusterPlannerTests(TestCase):
         groups = hc.cluster_points([point(1, 0, 0, 0), point(2, 100, 0, 2000)], 12, 6)
         self.assertEqual(len(groups), 2)
 
+    def test_equal_distances_keep_original_order_and_reject_stale_pairs(self):
+        a, b, c = point(1, 200, 0), point(2, 100, 0), point(3, 0, 0)
+        self.assertEqual(hc.cluster_points([c, b, a], 1), [[a, b], [c]])
+        self.assertEqual(hc.cluster_points([c, b, a], 1.5), [[a, b, c]])
+
+    def test_new_mean_height_can_make_an_old_neighbor_eligible(self):
+        a, b, c = point(1, 0, 0, 0), point(2, 100, 0, 600), point(3, 300, 0, 900)
+        self.assertEqual(hc.cluster_points([c, a, b], 2.5, 6), [[a, b, c]])
+
+    def test_merge_rechecks_height_and_honors_stop(self):
+        pts = [point(1, 0, 0, 0), point(2, 100, 0, 600), point(3, 300, 0, 1200)]
+        self.assertEqual(hc.cluster_points(pts, 3, 6), [pts[:2], pts[2:]])
+        with self.assertRaisesRegex(RuntimeError, 'stopped'):
+            hc.cluster_points(pts, check=Mock(side_effect=[None, RuntimeError('stopped')]))
+
     def test_walk_limit_trims_cluster(self):
         points = [point(1, 100, 0), point(2, 300, 0), point(3, 500, 0)]
         ports = [(port('T1', 0, 0), (0.0, 0.0))]

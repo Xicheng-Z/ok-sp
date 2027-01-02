@@ -1,7 +1,8 @@
 """#145、#298 七个战斗入口跑同一组画面。合成测试，不连接客户端，不跑进场导航。
 
 用各任务的默认设置和实际调用参数跑 run_combat。模拟取帧、视觉证据、时钟和输入设备。
-换版本对照时，把本文件和 combat_baseline.json 放到对方的 tests 目录，在仓库根目录运行
+换版本对照时，只把同一份 combat_baseline.json 放到各自的 tests 目录。保留各版本配套的测试文件和
+默认配置读取逻辑（旧版本没有 combat_preferences），分别在仓库根目录运行
 python -m unittest tests.test_combat_entries.BaselineTests
 只有确认要换基线时才运行 python -m tests.test_combat_entries --write-baseline
 """
@@ -90,11 +91,16 @@ def call_options(path, task, person):
 
 @cache
 def defaults(name):
+    from src import combat_preferences as prefs
     from tests.test_task_settings import make
     if name == 'CombatAssist':
         from src.tasks.AssistTask import CombatAssist
-        return CombatAssist(executor=SimpleNamespace(scene=None), app=None).default_config
-    return make(name).default_config
+        task = CombatAssist(executor=SimpleNamespace(scene=None), app=None)
+    else:
+        task = make(name)
+    task.config = dict(task.default_config)
+    task.shared_preferences = prefs.DEFAULTS.copy()
+    return prefs.effective(task)
 
 
 def settings(entry, **switches):
@@ -313,16 +319,18 @@ def play(entry, sequence, *, config=None, ocr_cost=.02, missing=(), local=(), at
     person = SimpleNamespace(acting=lambda: happened('manual'), take_click=lambda: False)
     options = combat_options or call_options(ENTRIES[entry][1], task, person)
     hold = combat.AttackHold(timer_factory=sim.timer)
-    # 画面没有圆盘、亮起的技能或简化模式标志，省去逐帧搜索。只在贴了交叉剑的画面上跑图标匹配。
-    visible = combat.fight_icon.visible
+    # 画面没有圆盘、红圈 F、亮起的技能或简化模式标志，省去逐帧搜索。只在贴了交叉剑的画面上跑图标匹配。
+    locate = combat.fight_icon._locate
     with (patch.dict('sys.modules', system), combat_clock(lambda: sim.now, lambda s: sim.advance(sim.now+s)),
           patch.object(combat, 'AttackHold', new=lambda: hold),
           patch.object(combat, 'frame_hit', new=frame_hit),
           patch.object(combat.qte, 'find', new=lambda frame: None),
+          patch.object(combat.finisher, 'find', new=lambda frame: None),
           patch.object(combat, 'any_ultimate', new=lambda *_: (False, True)),
           patch.object(combat, 'any_skill', new=lambda *_: (False, True)),
           patch.object(combat.fight_icon, 'simple_mode', new=lambda frame: False),
-          patch.object(combat.fight_icon, 'visible', new=lambda frame: scene[0] in ('X', 'Y', 'Z') and visible(frame))):
+          patch.object(combat.fight_icon, '_locate',
+                       new=lambda frame: locate(frame) if scene[0] in ('X', 'Y', 'Z') else None)):
         try:
             result = combat.run_combat(task, native, SimpleNamespace(assert_valid=lambda: None),
                                        SimpleNamespace(assert_clear=lambda: None), **options)
@@ -509,22 +517,22 @@ class BaselineTests(unittest.TestCase):
                 state.update(ultimate_ready=True, skill_ready=True, ultimate_dim=False, skill_dim=False)
             return state
 
-        # 演出前按过 Q，恢复后仍亮，不能重按。只开启各入口已有的手动技能。
+        # 演出前按过 Q，恢复后仍亮，不能重按。直接使用各入口的默认设置。
         for entry in ENTRIES:
             with self.subTest(entry=entry), patch.object(combat.Player, 'step', new=ready):
                 config = settings(entry)
-                for key in ('大招 Q', '技能 E'):
-                    if key in config:
-                        config[key] = True
                 sim, result, shown = play(entry, frames('4A 5I 4R 14A 5P 6A 5D 6A C W'), config=config)
                 self.assertNotIsInstance(result, Exception)
-                manual = entry != '一键日常历练'
-                first = [(.04, 'q'), (.56, 'e'), (.76, 'left')] if manual else [(.04, 'left'), (.56, 'left')]
                 self.assertEqual([(t, key) for t, kind, key in sim.events if kind == 'down'],
-                                 first + [(1.12, 'right'), (1.36, 'left'), (1.56, 'shift'), (1.8, 'left')])
+                                 [(.04, 'q'), (.56, 'e'), (.76, 'left'),
+                                  (1.12, 'right'), (1.36, 'left'), (1.56, 'shift'), (1.8, 'left')])
                 self.assertFalse(sim.down)
                 self.assertEqual(shown.history.count(('战斗识别', '计时仍在，已松键等候战斗提示恢复')),
                                  int(entry in ('独立历练', '一键日常历练')))
+
+    def test_daily_fights_use_ready_skills_without_toggling_lock(self):
+        config = settings('一键日常历练')
+        self.assertEqual([config[key] for key in (combat.LOCK_ONCE, '大招 Q', '技能 E')], [False, True, True])
 
     def test_training_recorder_and_hotel_handoff(self):
         from src.daily_flow.modules import training_combat_nav as nav

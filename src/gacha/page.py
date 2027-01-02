@@ -2,9 +2,9 @@
 import threading
 import time
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QPixmap, QRegion
-from PySide6.QtWidgets import QBoxLayout, QFrame, QGridLayout, QHBoxLayout, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QIcon, QPixmap, QRegion
+from PySide6.QtWidgets import QBoxLayout, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QScrollArea, QVBoxLayout, QWidget
 
 from ok.ui.qt.kit import Button, ComboBox, Label, TabStrip, confirm, show_toast
 from ok.ui.qt.kit.dialogs import Dialog
@@ -12,15 +12,16 @@ from ok.ui.qt.kit.theme import theme
 from src.gacha import PROBLEMS, TITLE, GachaError
 from src.gacha.board import GAP, Empty, Hero, Pools, Records, Steps
 from src.gacha.importer import Result, run
+from src.gacha.mobile_dialog import MobileDialog, start_export
 from src.gacha.paint import Floor, Painted, begin, block, fresh, paint
 from src.gacha.poster import Share
-from src.gacha.records import Store
+from src.gacha.records import Store, fragments
 from src.gacha.stats import POOLS, short, summarize
 from src.look.controls import Menu, Pill, Segments, Select
 from src.look.icons import icon
 from src.look.motion import OUT, PAGE, Spring, animations, clock, cut
 
-SIDE, EDGE = 264, 30  # 左边卡池列表的宽度，页边
+SIDE, EDGE = 264, 26  # 左边卡池列表的宽度，页边
 CRYSTALS = 160  # 一抽的水晶
 
 
@@ -112,6 +113,29 @@ def picture(widget, area):
     return image
 
 
+class AccountDialog(Dialog):
+    def __init__(self, page):
+        super().__init__(page, '添加或切换账号', '输入已有 UID 可直接切换。新账号暂时没有记录，导入时按游戏当前登录的 UID 保存。',
+                         ok_text='添加或切换', cancel_text='取消')
+        self.store = page.store
+        self.entry = QLineEdit()
+        self.entry.setPlaceholderText('游戏 UID（1 到 24 位数字）')
+        self.entry.setAccessibleName('游戏 UID')
+        self.feedback = Label('', 'secondary', word_wrap=True)
+        self.body.addWidget(self.entry)
+        self.body.addWidget(self.feedback)
+
+    def validate(self):
+        try:
+            self.uid = self.store.ensure_account(self.entry.text())
+        except GachaError as error:
+            self.feedback.setText('无法创建账号，请检查磁盘空间和文件夹权限。' if error.kind == 'disk'
+                                  else '。'.join(error.problem))
+            self.entry.setFocus()
+            return False
+        return True
+
+
 class GachaPage(QWidget):
     progress = Signal(object, int, int)  # 卡池、第几页、已读几条
     finished = Signal(object)
@@ -121,6 +145,7 @@ class GachaPage(QWidget):
         self.setObjectName('ok_sp_gacha')
         self.store, self._import = store or Store(), importer
         self.uid, self._stop = '', None  # _stop 有值就是正在导入
+        self.mobile_dialog = self._mobile_shell = self._exporting = None
         self.new = fresh()  # 装上新界面时用新控件，没有就用框架原来的
         self._build()
         self.progress.connect(self._show_progress)
@@ -167,37 +192,58 @@ class GachaPage(QWidget):
         if self.new:
             self.account = Select([])
             self.account.picked.connect(lambda index: self._switch_account(self.account.options[index]))
+            self.add_account = Pill('glass', '添加账号', 'plus')
+            self.remove = Pill('glass', '删除记录')
             self.share, self.more, self.menu = Pill('glass', '保存图片'), Pill('round', symbol='dots'), None
             self.more.setToolTip('更多')
             self.more.clicked.connect(self._more)
-            self.tools = self.account, self.share, self.more, self.button
-            self.content.halos = self.share, self.more, self.button
+            self.mobile = Pill('glass', '手机查看', 'mobile_view')
+            self.tools = self.account, self.add_account, self.remove, self.share, self.mobile, self.more, self.button
+            self.content.halos = self.tools[1:]
         else:
             self.account = ComboBox()
             self.account.setMinimumWidth(150)
             self.account.currentTextChanged.connect(self._switch_account)
-            self.folder, self.remove = Button('', 'folder', 'subtle'), Button('', 'trash', 'subtle')
+            self.add_account = Button('添加账号', 'plus')
+            self.folder, self.remove = Button('', 'folder', 'subtle'), Button('删除记录', 'trash', 'subtle')
             self.folder.setToolTip('打开存放记录的文件夹')
             self.folder.clicked.connect(self._open_folder)
-            self.remove.setToolTip('删除这个账号的记录')
-            self.remove.clicked.connect(self._remove)
             self.share = Button('保存图片', 'image')
-            self.tools = self.account, self.folder, self.remove, self.share, self.button
+            phone = icon('mobile_view', theme.color('text').name(), 18, self.devicePixelRatioF())
+            self.mobile = Button('手机查看', QIcon(phone))
+            self.tools = self.account, self.add_account, self.remove, self.folder, self.share, self.mobile, self.button
+        self.account.setAccessibleName('切换抽卡账号')
+        self.add_account.clicked.connect(self._add_account)
+        self.remove.setToolTip('删除当前 UID 在本机的抽卡记录')
+        self.remove.clicked.connect(self._remove)
+        self.mobile.setToolTip('用微信小程序看保底、查出金、生成分享长图，也可备份到云端')
+        self.mobile.pressed.connect(self._prepare_export)
+        self.mobile.clicked.connect(self._mobile)
+        theme.changed.connect(self._discard_shell)
         self.share.setToolTip('把总览和限定池的五星存成一张图')
         self.share.clicked.connect(self._share)
         words = QVBoxLayout()
         words.setSpacing(2)
         words.addWidget(Label(TITLE, 'display' if self.new else 'title'))
         words.addWidget(self.when)
-        row = QHBoxLayout()
-        row.setSpacing(10)
-        row.addLayout(words, 1)
-        for widget in self.tools:
-            row.addWidget(widget, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.head_line = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.head_line.setSpacing(10)
+        self.head_line.addLayout(words, 1)
+        self.tool_line = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.tool_line.setSpacing(10)
+        split = self.tools.index(self.share)
+        for group in (self.tools[:split], self.tools[split:]):
+            row = QHBoxLayout()
+            row.setSpacing(10)
+            row.addStretch()
+            for widget in group:
+                row.addWidget(widget, 0, Qt.AlignmentFlag.AlignVCenter)
+            self.tool_line.addLayout(row)
+        self.head_line.addLayout(self.tool_line)
         self.steps = Steps()
         header = QVBoxLayout()
         header.setSpacing(8)
-        header.addLayout(row)
+        header.addLayout(self.head_line)
         header.addWidget(self.steps)
         return header
 
@@ -256,6 +302,7 @@ class GachaPage(QWidget):
         self.hero.fit(width)
         if not self.new:
             self.share.setText('保存图片' if width >= 680 else '')  # 再窄就只留图标
+        self._fit_header()
         beside = width >= 760
         self.body_line.setDirection(across if beside else down)
         self.pools.set_columns(1 if beside else 3)
@@ -265,6 +312,13 @@ class GachaPage(QWidget):
         self.side.setMaximumHeight(16777215 if beside else high)
         self.pools.setFixedWidth(self.side.width())
         self._follow()
+
+    def _fit_header(self):
+        width = self.width() - 2*EDGE - self.scroll.verticalScrollBar().sizeHint().width()
+        tools = sum(max(w.minimumWidth(), w.sizeHint().width()) + 10 for w in self.tools if not w.isHidden())
+        across, down = QBoxLayout.Direction.LeftToRight, QBoxLayout.Direction.TopToBottom
+        self.head_line.setDirection(across if width >= tools + 215 else down)
+        self.tool_line.setDirection(across if width >= tools else down)
 
     def _follow(self, *_):
         """往下看记录时，左边的卡池列表留在眼前。"""
@@ -289,6 +343,8 @@ class GachaPage(QWidget):
         if self.new and old:
             self.cover.play(old, QRect(QPoint(), old.deviceIndependentSize().toSize()))
         self._enter()
+        if self.new:
+            QTimer.singleShot(950, self, self._warm_mobile)
 
     def _enter(self):
         for first, part in enumerate((self.empty, self.hero, self.pools, self.records)):
@@ -313,7 +369,11 @@ class GachaPage(QWidget):
     def reload(self, uid=''):
         """从本机重新读。uid 是想看的账号，没有就留在当前账号，再没有就看最近导入的。"""
         accounts = self.store.accounts()
+        previous = self.uid
         self.uid = next((one for one in (uid, self.uid) if one in accounts), accounts[0] if accounts else '')
+        if self.uid != previous:
+            self.pools.pick('')
+        self.account.setToolTip(f'UID {self.uid} · 切换账号' if self.uid else '')
         if self.new:
             self.account.set_options(accounts, accounts.index(self.uid) if accounts else -1)
         else:
@@ -325,31 +385,36 @@ class GachaPage(QWidget):
         self._swap(self._show, self.empty, self.hero, self.pools, self.records)
 
     def _show(self):
+        self._exporting = None
         try:
             pulls, saved = self.store.load(self.uid) if self.uid else ([], 0)
             partial = self.store.partial(self.uid) if self.uid else {}
+            # 删除会连同未计入统计的暂存段一起删掉。
+            self._record_count = len(pulls) + sum(len(p['pulls']) for part in partial.values() for p in fragments(part))
         except GachaError as error:
             pulls, saved, partial = [], 0, {}
+            self._record_count = None
             self._tell(error.problem)
         self.saved = saved
         self.summary = summary = summarize(pulls, partial)
         some = bool(self.uid)
         for widget in (*self.tools, self.hero, self.body):
-            widget.setVisible(some)
-        if self.new and len(self.account.options) < 2:
-            self.account.hide()  # 只有一个账号时不用选，写在标题下面
+            widget.setVisible(some or widget in (self.mobile, self.add_account))
         self.empty.setVisible(not some)
         self.hero.fill(summary)
         self.pools.fill(summary)
         self.records.fill(summary)
         self._idle()
+        self._fit_header()
+        if self.mobile_dialog:
+            self.mobile_dialog.refresh()
 
     def _idle(self):
         """不在导入时的文字和按钮。"""
-        words = [f'上次导入 {moment(self.saved)}'] if self.saved else []
-        if self.new and self.uid and self.account.isHidden():
-            words.append(f'UID {self.uid}')
-        self.when.setText(' · '.join(words))
+        when = f'上次导入 {moment(self.saved)}' if self.saved else ''
+        if self.uid and not self.saved and self._record_count == 0:
+            when = '请在游戏中登录此账号后导入'
+        self.when.setText(when)
         self.empty_title.setText('我的抽卡记录')
         self.empty_text.setText('打开游戏，点一下就能导入。记录只存在这台电脑上')
         self._set_buttons('一键导入', 'download', 'primary')
@@ -414,6 +479,32 @@ class GachaPage(QWidget):
         dialog.open()
         dialog.cancel_button.setFocus()
 
+    def _warm_mobile(self):
+        """进场结束后只搭空面板，未点按钮时不读取或导出任何记录。"""
+        if self.isVisible() and not clock.moving and not self.mobile_dialog and not self._mobile_shell:
+            self._mobile_shell = MobileDialog(self)
+
+    def _discard_shell(self):
+        if self._mobile_shell:
+            self._mobile_shell.deleteLater()
+            self._mobile_shell = None
+
+    def _prepare_export(self):
+        self._exporting = start_export(self) if not self.mobile_dialog else None
+
+    def _mobile(self):
+        if self.mobile_dialog is None:
+            dialog = self.mobile_dialog = self._mobile_shell or MobileDialog(self)
+            self._mobile_shell = None
+            dialog.refresh(self._exporting)
+            self._exporting = None
+            for closed in (dialog.accepted, dialog.rejected):
+                closed.connect(self._mobile_closed)
+            self._open(dialog)
+
+    def _mobile_closed(self):
+        self.mobile_dialog = None
+
     def _more(self):
         """不常用的两样收在这里。"""
         if self.menu is not None and self.menu.opened:
@@ -430,22 +521,33 @@ class GachaPage(QWidget):
     def _open_folder(self):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.store.folder.resolve())))
 
+    def _add_account(self):
+        dialog = AccountDialog(self)
+        dialog.accepted.connect(lambda: self._switch_account(dialog.uid))
+        self._open(dialog)
+        dialog.entry.setFocus()
+
     def _switch_account(self, uid):
-        self.uid = uid
         self.notice.hide()
-        self._swap(self._show, self.hero, self.pools, self.records)
+        self.reload(uid)
 
     def _remove(self):
-        if confirm(self, '删除这个账号的抽卡记录？',
-                   f'UID {self.uid} 的 {self.summary.total} 条记录会从这台电脑上删掉。游戏里只能查到最近半年，更早的找不回来。',
-                   '删除', danger=True):
-            self.notice.hide()
-            try:
-                self.store.delete(self.uid)
-            except GachaError as error:
-                self._tell(error.problem)
-                return
-            self.reload()
+        uid = self.uid
+        if not uid or self._stop:
+            return
+        count = f'{self._record_count} 条记录' if self._record_count is not None else '记录文件（无法读取条数）'
+        message = f'UID {uid} 的 {count}会从这台电脑上删掉。游戏里只能查到最近半年，更早的找不回来。'
+        if not confirm(self, '删除当前账号的抽卡记录？', message, '删除', danger=True):
+            return
+        if self._stop or self.uid != uid:
+            return
+        self.notice.hide()
+        try:
+            self.store.delete(uid)
+        except GachaError as error:
+            self._tell(error.problem)
+            return
+        self.reload()
 
     # 导入 ----------------------------------------------------------------
     def _press(self):
@@ -463,8 +565,10 @@ class GachaPage(QWidget):
 
     def _lock(self, on):
         """导入时不能换账号、不能删记录。"""
-        for widget in (self.account, self.more if self.new else self.remove):
+        for widget in (self.account, self.add_account, self.remove, self.mobile):
             widget.setEnabled(not on)
+        if self.new:
+            self.more.setEnabled(not on)
 
     def _work(self, stop):
         result = Result(problem=PROBLEMS['start'])

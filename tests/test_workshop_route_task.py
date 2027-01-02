@@ -56,6 +56,17 @@ class WorkshopRouteTests(TestCase):
         task.info_set, task.log_info = Mock(), Mock()
         return task
 
+    def test_forget_refreshes_route_instructions_even_when_empty(self):
+        self.task._select([self.ka, self.kb], ui.downloaded())
+        with patch('ok.core.events.communicate.task') as events:
+            self.task.forget({self.ka})
+            self.assertNotIn('甲入口', self.task.instructions)
+            self.assertIn('乙入口', self.task.config_description[ui.PICK])
+            self.task.forget({self.kb})
+            self.assertEqual(self.task.config_description[ui.PICK], '尚未选择路线')
+            self.assertEqual(self.task.instructions, ui.HELP)
+            self.assertEqual(events.emit.call_count, 2)
+
     def test_independent_settings_and_explicit_activation_never_start_or_change_gather(self):
         prior = self.root / 'GatherTask.json'
         prior.write_text(json.dumps({gather.MODE: gather.PATROL, gather.JSON_ROUTES: [self.kb]}), 'utf8')
@@ -63,7 +74,12 @@ class WorkshopRouteTests(TestCase):
         library.select('材料乙', self.kb)
         self.assertEqual(self.task.name, '跑图')
         self.assertEqual(task_registry.definition(self.task).kind, task_registry.MANUAL)
-        self.assertIs(self.task.config[minimap_lock.ALLOW], False)
+        self.assertNotIn(minimap_lock.ALLOW, self.task.config)
+        self.assertFalse(minimap_lock.authorized(self.task))
+        self.task.map_permissions[minimap_lock.ALLOW] = [task_registry.MAP_TASKS['GatherTask']]
+        self.assertFalse(minimap_lock.authorized(self.task))
+        self.task.map_permissions[minimap_lock.ALLOW] = [task_registry.MAP_TASKS['WorkshopRouteTask']]
+        self.assertTrue(minimap_lock.authorized(self.load()))
         self.assertNotIn(gather.MODE, self.task.config)
         self.assertFalse(self.task.selected_route_keys())
         self.task.choose_community_route('材料甲', self.ka)

@@ -231,7 +231,7 @@ def build_page(store=None, parent=None):
             self.share_button.clicked.connect(lambda: axis_share.share(self, self.axis))
             title.addWidget(self.share_button)
             top.addLayout(title)
-            top.addWidget(Label('录一遍或点格子编轴。到「实时辅助」打开打轴，选自己打或程序打。', 'secondary', word_wrap=True))
+            top.addWidget(Label('录一遍或点格子编轴。选好轴后，到辅助里打开打轴。', 'secondary', word_wrap=True))
             self.help_text = Label('拖动格子换位置，点两格之间连起来，紧跟上一步按。问号表示没亮就跳过，黄点是备注。\n'
                                    '普攻次数选「自动」沿用游戏模式，填数字就按次数连点。时间可写两位小数，加减每次 0.05 秒。\n'
                                    '防御后默认从头打这一串普攻。填「第几下起算数」，点够了就接着打。\n'

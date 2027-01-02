@@ -244,6 +244,7 @@ class Street:
         self.pinned = False                 # 地图拖不动
         self.fights = self.rounds = 1
         self.beaten = False
+        self.slow = .6                      # 按 F 后过多久才弹出领奖窗口
         self.price, self.odd, self.silent, self.unpaid = 20, False, False, False    # 领奖要花多少；窗口和预想不一样；没显示到账；没扣
         self.told = -9.                     # 什么时候显示的到账，两秒就没了
         self.near_already = False           # 人比思维图钉离巡逻点近，游戏会再问一次
@@ -546,7 +547,8 @@ class Street:
         if found in self.things:
             self.gold.remove(found)
         elif found:
-            self.due = self.now+.6, 'odd' if self.odd else 'offer'
+            self.due = self.now+self.slow, 'odd' if self.odd else 'offer'
+            self.page = 'odd' if self.slow > 1 else self.page   # 等窗口时大世界的界面先收起来
 
     def hold(self, controller, buttons, seconds, guard, release_when=None):
         assert self.page in ('world', 'stance')
@@ -1248,6 +1250,133 @@ class FlowTests(Records):
                 run.jump(NS(page='world', watch=None), 25)
             self.assertNotIn('space', street.log)
 
+    def test_ahead_jump_unwalkable_frame_releases_w_waits_and_recovers_or_times_out(self):
+        # 1) 试跳前单帧不可走：先松 W 等恢复，恢复后障碍已消失则直接继续走，不按空格
+        street = Street()
+        blocked = [True]
+        orig_go = street.go
+        street.go = lambda far: None if blocked[0] else orig_go(far)
+        glitch = [False]
+        with stage(street) as native:
+            run = self.hunter(street, native)
+            orig_world = run.world
+
+            def world(frame):
+                if street.now >= 1. and not glitch[0]:
+                    glitch[0] = True
+                    blocked[0] = False
+                    return False
+                return orig_world(frame)
+
+            run.world = world
+            self.assertFalse(run.ahead(3.))
+        self.assertTrue(glitch[0])
+        self.assertIsNone(street.held)
+        self.assertNotIn('space', street.log)
+
+        # 2) 试跳前一直不可走：先松 W，等满 2 秒才停，不按空格
+        street = Street()
+        street.go = lambda _: None
+        with stage(street) as native:
+            run = self.hunter(street, native)
+            orig_world = run.world
+            run.world = lambda frame: False if street.now >= 1. else orig_world(frame)
+            with self.assertRaisesRegex(RuntimeError, '没有确认能自由走动的大世界画面，已停下'):
+                run.ahead(3.)
+        self.assertIsNone(street.held)
+        self.assertNotIn('space', street.log)
+        self.assertGreaterEqual(street.now, 3.)
+
+    def test_follow_jump_unwalkable_frame_releases_w_waits_and_replans_without_jumping(self):
+        # 1) 追尖角试跳前单帧不可走：先松 W 等待恢复，恢复后重新判断直接到达，不按空格
+        street = Street(wolf(SPOTS[0]))
+        street.x, street.y = SPOTS[0].x, SPOTS[0].y + 10.
+        street.people[0].x, street.people[0].y = SPOTS[0].x, SPOTS[0].y
+        street.people[0].pace = (0., 0.)
+        street.go = lambda _: None
+        glitch = [False]
+        with stage(street) as native:
+            run = self.hunter(street, native)
+            run.check_turn = lambda: None
+            orig_world = run.world
+
+            def world(frame):
+                if street.now >= 1.2 and not glitch[0]:
+                    glitch[0] = True
+                    return False
+                return orig_world(frame)
+
+            run.world = world
+            end = run.follow(RED, lambda frame, ring: glitch[0] and orig_world(frame))
+        self.assertEqual(end.action, hunt.ARRIVED)
+        self.assertTrue(glitch[0])
+        self.assertIsNone(street.held)
+        self.assertNotIn('space', street.log)
+
+        # 2) 追尖角试跳前持续不可走：松 W 后等满 2 秒才停，不按空格
+        street = Street(wolf(SPOTS[0]))
+        street.x, street.y = SPOTS[0].x, SPOTS[0].y + 10.
+        street.people[0].x, street.people[0].y = SPOTS[0].x, SPOTS[0].y
+        street.people[0].pace = (0., 0.)
+        street.go = lambda _: None
+        with stage(street) as native:
+            run = self.hunter(street, native)
+            run.check_turn = lambda: None
+            orig_world = run.world
+            run.world = lambda frame: False if street.now >= 1.2 else orig_world(frame)
+            with self.assertRaisesRegex(RuntimeError, '没有确认能自由走动的大世界画面，已停下'):
+                run.follow(RED, lambda frame, ring: False)
+        self.assertIsNone(street.held)
+        self.assertNotIn('space', street.log)
+        self.assertGreaterEqual(street.now, 3.2)
+
+    def test_walk_for_after_reconnect_recovers_from_single_bad_frame_and_stops_on_timeout(self):
+        from src.daily_flow import reconnect
+
+        # 1) 重连恢复后首帧漏认，紧接着恢复大世界并走完剩余时间
+        street = Street()
+        interrupted, bad_left = [False], [1]
+        with stage(street) as native:
+            run = self.hunter(street, native)
+            orig_walkable = run.walkable
+
+            def halt():
+                if not interrupted[0]:
+                    interrupted[0] = True
+                    reconnect.after_release(lambda: None)
+                return False
+
+            def walkable(frame):
+                if interrupted[0] and bad_left[0] > 0:
+                    bad_left[0] -= 1
+                    return False
+                return orig_walkable(frame)
+
+            run.walkable = walkable
+            resumed = []
+            self.assertFalse(run.walk_for('w', 1., halt, lambda frame: resumed.append(frame) or True))
+        self.assertEqual((bad_left[0], len(resumed)), (0, 1))
+        self.assertIsNone(street.held)
+        self.assertNotIn('space', street.log)
+
+        # 2) 重连恢复后一直不是大世界，等满 2 秒超时才停
+        street = Street()
+        interrupted = [False]
+        with stage(street) as native:
+            run = self.hunter(street, native)
+
+            def halt():
+                if not interrupted[0]:
+                    interrupted[0] = True
+                    reconnect.after_release(lambda: None)
+                return False
+
+            run.walkable = lambda frame: False
+            with self.assertRaisesRegex(RuntimeError, '没有确认能自由走动的大世界画面，已停下'):
+                run.walk_for('w', 1., halt, lambda frame: True)
+        self.assertIsNone(street.held)
+        self.assertGreaterEqual(street.now, 2.)
+
     def test_terrace_without_metres_jumps_twice_then_routes_around(self):
         # 16:47:32 起。图标在外圈，镜头在动，位置没变。定位中间漏读几张。
         places = [(3.910, -4.661, 111.5), (3.883, -4.661, 112.), (3.911, -4.655, 111.5),
@@ -1599,6 +1728,19 @@ class FlowTests(Records):
                                  end('选的巡逻点走完一圈了', 0, 0, 0, chosen=1, skipped=f'。{spot}在地图上点不开'))
                 self.assertEqual(street.log.count('spot'), 1)
 
+    def test_covered_city_entry_is_not_retried_at_an_old_point(self):
+        street = Street(page='menu')
+        street.shaken = {'street_next'}
+        task = NS(sleep=street.sleep, info_set=lambda *_: None, executor=NS(feature_set=None),
+                  main_page=lambda frame, *_: pc_ui.read_pc(frame).page)
+        with stage(street) as native:
+            run = hunt.HuntRun(task, native, NS(), self.journal, hunt.settings({}), person=street)
+            with patch.object(street_ui, 'onward', lambda *_: (400, 600) if street.shaken else (520, 600)):
+                with self.assertRaisesRegex(RuntimeError, '没有打开高危人员地图'):
+                    run.onward(MENU)
+        self.assertFalse(street.shaken)
+        self.assertEqual(street.log, [])
+
     def test_a_window_covered_for_a_moment_on_the_map(self):
         """点图标时被挡住：等一会儿，认出地图再点。拖的时候被打断：不知道拖到了哪里，不点，放弃这个点。"""
         for name, walked in ('spot', 1), ('drag', 0):
@@ -1749,6 +1891,14 @@ class FlowTests(Records):
         self.assertEqual(street.visited, [])
         self.assertEqual(self.play(Street(wolf(SPOTS[0])), **{hunt.LIMIT: 1}), end('已抓到设定的个数', 1, 1, 1))
 
+    def test_a_window_that_opens_late_is_still_claimed_without_another_press(self):
+        for slow in (7., 11.):
+            street = Street(wolf(SPOTS[0]))
+            street.slow = slow
+            with self.subTest(slow):
+                self.assertEqual(self.play(street, **{hunt.CLAIMS: 1}), end('已领到设定的次数', 1, 1, 1, 1))
+                self.assertEqual((street.log.count('f'), street.log.count('claim'), street.trips), (1, 1, 242))
+
     def test_a_window_that_looks_different_is_left_alone(self):
         street = Street(wolf(SPOTS[0]))
         street.odd = True
@@ -1778,15 +1928,17 @@ class FlowTests(Records):
                 self.assertFalse(self.journal.has_pending())
 
     def test_a_claim_without_a_receipt_keeps_its_record_and_is_not_repeated(self):
-        street = Street(wolf(SPOTS[0]))
+        street = Street(wolf(SPOTS[0]), wolf(SPOTS[1]), wolf(SPOTS[2]))
         street.silent = street.unpaid = True
-        with self.assertRaisesRegex(RuntimeError, '自动刷狼人领奖结果不明，保留待核验记录，不重试'):
-            self.play(street, **{hunt.CLAIMS: 1})
+        result = self.play(street, **{hunt.CLAIMS: 1, hunt.LIMIT: 2})
+        self.assertIn('已抓到设定的个数', result)
+        self.assertIn('抓到 2 个，领奖 0 次，有 1 次领奖没看清结果', result)
+        self.assertEqual(street.page, 'world')
         self.assertEqual(street.log.count('claim'), 1)
         self.assertIn('自动刷狼人领奖', self.journal.for_module('street').pending_message())
         self.assertTrue(self.journal.coffee_reward().has_pending())
         self.assertFalse(self.journal.has_pending())
-        with self.assertRaisesRegex(RuntimeError, 'daily-pending-street'):
+        with self.assertRaisesRegex(RuntimeError, '自动刷狼人领奖没看清结果，本轮跳过'):
             self.play(street, **{hunt.CLAIMS: 1})
         self.assertEqual(street.log.count('claim'), 1)
 
@@ -1805,8 +1957,10 @@ class FlowTests(Records):
                         Street.on_claim(street, point)
                         street.cap = 300
                     street.on_claim = claim
-                    with self.assertRaisesRegex(RuntimeError, '结果不明'):
-                        self.play(street, **{hunt.CLAIMS: 1})
+                    result = self.play(street, **{hunt.CLAIMS: 1})
+                    self.assertIn('领奖 0 次，有 1 次领奖没看清结果', result)
+                    self.assertEqual((street.trips, street.log.count('claim')), (97, 1))
+                    self.assertIn('上限不符', self.journal.for_module('street').current.uncertain)
                     self.assertTrue(self.journal.for_module('street').has_pending())
                 else:
                     self.play(street, **{hunt.CLAIMS: 1})
@@ -1838,14 +1992,14 @@ class TaskTests(Records):
     def start(self, street, child=False, **config):
         from src.tasks import CombatTask, StreetHuntTask as entry
         with stage(street) as native:
-            native.hwnd_window, native.is_child_session = NS(visible_monitors=[]), child
+            native.hwnd_window, native.is_child_session, native.target = NS(visible_monitors=[]), child, 7
             executor = NS(scene=None, feature_set=None, interaction=NS(foreground_input=lambda: native))
             task = entry.StreetHuntTask(executor=executor, app=None)
             task.config = {**task.default_config, **config}
             task.sleep = street.sleep
             self.checked = []
             with (patch.object(CombatTask, 'ActionJournal', lambda: self.journal),
-                  patch.object(entry, 'PlayerInput', lambda: nullcontext(street)),
+                  patch.object(entry, 'PlayerInput', return_value=nullcontext(street)) as listener,
                   patch.object(entry.minimap_lock.battle_mode, 'available', lambda: True),
                   patch.object(entry.minimap_lock, 'rotating', lambda frame: False),
                   patch.object(entry.minimap_lock.battle_mode, 'ensure_simple',
@@ -1854,6 +2008,10 @@ class TaskTests(Records):
                     task.run()
                 except RuntimeError as error:
                     self.assertTrue(child, error)
+                if child:
+                    listener.assert_not_called()
+                else:
+                    listener.assert_called_once_with(foreground_target=native.target)
         return task.info
 
     def test_from_the_start_button_to_the_result(self):

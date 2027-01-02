@@ -131,8 +131,8 @@ class DailyCheckpointTests(unittest.TestCase):
         self.assertEqual(by_id['training'].action, 'recheck_partial')
         self.assertNotIn('training', plan.runnable_module_ids)
 
-    def test_crash_after_claim_before_verify_keeps_pending_lock_even_in_new_round(self):
-        """点击领取后、核验前崩溃：保留实时待核验锁，续跑与新一轮均不得重发或自动清锁。"""
+    def test_crash_after_claim_before_verify_keeps_resume_lock_until_actual_restart(self):
+        """点击领取后、核验前崩溃：保留实时未确认锁，续跑仍锁定，预览新一轮不会写盘。"""
         journal = ActionJournal(self.tmp / 'daily-pending.json', self.tmp / 'estate-pending.txt')
         training_journal = journal.for_module('training')
         training_journal.begin(ActionPlan('training', 'training_reward', 'single', 'training_confirm', '领奖到账', mutating=True))
@@ -161,7 +161,7 @@ class DailyCheckpointTests(unittest.TestCase):
         self.assertNotIn('training', resume_plan.runnable_module_ids)
         self.assertTrue(training_journal.has_pending())  # 绝不清锁或自动归档
 
-        # 即使选「开始新一轮」也不能绕开历史待核验锁
+        # 新一轮允许开跑，预览不动原件
         new_plan = decide_resume(
             cp,
             mode='new_round',
@@ -172,8 +172,8 @@ class DailyCheckpointTests(unittest.TestCase):
             journal=journal,
             current_budget=BudgetSnapshot.disabled(),
         )
-        self.assertIn('training', new_plan.blocked_pending_modules)
-        self.assertNotIn('training', new_plan.runnable_module_ids)
+        self.assertNotIn('training', new_plan.blocked_pending_modules)
+        self.assertIn('training', new_plan.runnable_module_ids + new_plan.blocked_budget_modules)
         self.assertTrue(training_journal.has_pending())
 
     def test_unconfirmed_budget_blocks_spending_while_allowing_free_tasks(self):
@@ -273,8 +273,8 @@ class DailyCheckpointTests(unittest.TestCase):
             current_config_digest=digest,
             current_order=full_order,
         )
-        self.assertFalse(pv_missing.can_resume)
-        self.assertEqual(pv_missing.reason_code, 'pending_unverified')
+        self.assertTrue(pv_missing.can_resume)
+        self.assertEqual(pv_missing.reason_code, 'ok')
 
         for mode in ('resume', 'new_round'):
             plan_no_src = decide_resume(
@@ -286,8 +286,8 @@ class DailyCheckpointTests(unittest.TestCase):
                 current_order=full_order,
                 current_budget=BudgetSnapshot.disabled(),
             )
-            self.assertFalse(plan_no_src.allowed, mode)
-            self.assertEqual(plan_no_src.reason_code, 'pending_unverified', mode)
+            self.assertTrue(plan_no_src.allowed, mode)
+            self.assertEqual(plan_no_src.reason_code, 'ok', mode)
 
         # 2. new_round 传入 current_budget=None（或 enabled=True 且 confirmed=False）：全部 6 个消费项（含狼人、周本）均被阻断
         all_spending = {'training', 'weekly', 'extra_coffee', 'extra_vine', 'extra_idle', 'extra_street'}

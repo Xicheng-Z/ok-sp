@@ -695,6 +695,7 @@ class AutoSwitchFromWorldTests(_Flow):
         super().setUp()
         self.settings[vine_roles.AUTO_ROLE_OPTION] = True
         self.executor.feature_set.feature_dict = {}
+        self.executor.feature_set.get_feature_by_name = lambda frame, name: None
         self.executor.check_enabled = Mock()
         self.native.send_reward_esc = lambda guard: self.click('esc', None, guard)
         self.native.activity_keys = lambda names, seconds, guard: self.click(names[0], None, guard)

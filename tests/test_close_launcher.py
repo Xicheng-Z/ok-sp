@@ -396,6 +396,12 @@ class CloseLauncherTest(unittest.TestCase):
             quit_sig.emit()
             self.assertEqual(kill_calls, [])
 
+            # 游戏更新后自动重启要用启动器，这次退出不关；重启结束后恢复原来的行为
+            app.start_controller = SimpleNamespace(_oksp_update_restart=True)
+            notification.emit('Game Exited', None, True, True, None, None, None)
+            self.assertFalse(waiting_started.wait(timeout=.3))
+            app.start_controller._oksp_update_restart = False
+
             # Game Exited 后再启动新游戏：须立刻取消旧关闭动作
             notification.emit('Game Exited', None, True, True, None, None, None)
             self.assertTrue(waiting_started.wait(timeout=2.0))

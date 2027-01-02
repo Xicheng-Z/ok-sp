@@ -70,6 +70,38 @@ class NameTests(unittest.TestCase):
         for name in ('雾凝', '海棠', '林边', '白蔷花', '新的武器之谜', '心跳', '', '灰姑娘二世'):
             self.assertEqual(closest(name), name)
 
+    def test_noise_prefix_and_single_edit_are_recovered(self):
+        for seen, expected in (
+                ('心跳率', '心跳率之谜'), ('心跳率之', '心跳率之谜'), ('石中流火', '石中流火之谜'),
+                ('心率之谜', '心跳率之谜'), ('心跳率谜', '心跳率之谜'), ('石中火之谜', '石中流火之谜'),
+                ('心跳率之谜一', '心跳率之谜'), ('心跳1率之谜', '心跳率之谜'),
+                ('心跳率之谜»', '心跳率之谜'), ('·心跳率之谜>', '心跳率之谜'),
+                ('心跳率·之谜', '心跳率之谜'), ('心跳率　之谜', '心跳率之谜'), ('红蔷薇 »', '红蔷薇')):
+            with self.subTest(seen=seen):
+                self.assertEqual(closest(seen), expected)
+
+    def test_star_filter_strict_mode_and_ambiguity_guards(self):
+        # 跨星级绝不误配，同星级正常还原
+        self.assertEqual(closest('心跳率', star=3), '心跳率之谜')
+        self.assertEqual(closest('心跳率', star=4), '心跳率之谜')
+        self.assertEqual(closest('心跳率', star=5), '心跳率')
+        self.assertEqual(closest('铅弹之', star=3), '铅弹之谜')
+        self.assertEqual(closest('铅弹之', star=5), '铅弹之')
+        self.assertEqual(closest('石中流火', star=5), '石中流火之谜')
+        self.assertEqual(closest('石中流火', star=3), '石中流火')
+        # strict=True（用于 UP 已擦格）禁止截断与插删，仅保留杂符清洗与等长 1 字替换
+        self.assertEqual(closest('石中流火之', star=5, strict=True), '石中流火之')
+        self.assertEqual(closest('心跳率', star=3, strict=True), '心跳率')
+        self.assertEqual(closest('红薔薇', star=5, strict=True), '红蔷薇')
+        self.assertEqual(closest('红蔷薇»', star=5, strict=True), '红蔷薇')
+        # 新出名字不被二字名或二字词干吞掉，未知名字中的分隔符保留
+        for unknown in ('心跳', '雾宁儿', '海基斯', '蓝舌头', '弹之谜', '凯撒·兰'):
+            with self.subTest(unknown=unknown):
+                self.assertEqual(closest(unknown), unknown)
+        # 存在多个前缀或编辑距离 1 候选时绝不误猜
+        with patch.dict('src.gacha.names.STARS', {'心跳率甲之谜': 0, '心跳率乙之谜': 0}):
+            self.assertEqual(closest('心跳率', star=3), '心跳率')
+
 
 class ReadingTests(unittest.TestCase):
     """一页一页拼起来：对不上的一页都不收。"""
@@ -182,6 +214,24 @@ class PageTests(unittest.TestCase):
         self.arrows = {ui.BACK: True, ui.NEXT: False}
         self.task = NS(ocr=self.ocr)
 
+    def test_shown_counts_only_dark_rgb_and_checks_uncertain_names(self):
+        frame = np.full((1080, 1920, 4), 217, np.uint8)
+        frame[:, :, 3] = 255
+        for line in range(ui.LINES):
+            stamp = ui._cell(frame, line, ui.TIME)
+            stamp[:2, :200] = 149
+        with patch.object(ui, '_ink', side_effect=AssertionError('时间已确认')):
+            self.assertEqual(ui._shown(frame), ui.LINES)
+        ui._cell(frame, 4, ui.TIME)[0, 0, 2] = 150
+        self.assertEqual(ui._shown(frame), 4)
+        ui._cell(frame, 4, ui.NAME)[0, 0, 0] = 198
+        self.assertEqual(ui._shown(frame), 4)
+        ui._cell(frame, 4, ui.NAME)[0, 0, 0] = 197
+        self.assertIsNone(ui._shown(frame))
+        ui._cell(frame, 4, ui.TIME)[0, 0, 2] = 149
+        ui._cell(frame, 1, ui.TIME)[:] = 255
+        self.assertIsNone(ui._shown(frame))
+
     def picture(self):
         frame = np.full((1080, 1920, 3), 217, np.uint8)
         for line, (name, color, up) in enumerate(self.lines):
@@ -235,6 +285,35 @@ class PageTests(unittest.TestCase):
     def test_a_page_with_all_three_colours(self):
         rows = (Row('红蔷薇', self.times[0], 5, True), Row('蓝舌', self.times[1], 4, False), Row('铅弹之谜', self.times[2], 3, False))
         self.assertEqual(self.page(), ui.Page(2, 2, '限时剧目', rows))
+
+    def test_split_purple_strokes_are_checked_as_one_glyph(self):
+        self.second = '小聪明之谜'
+        self.lines[0] = (self.second, self.PURPLE, False)
+        frame = self.picture()
+        name = ui._cell(frame, 0, ui.NAME)
+        name[:] = 217
+        # 压缩后其余字的紫色也变淡，只有部分笔画像素仍有明显色差。
+        for x in range(20, 100, 20):
+            name[6:24, x:x+17] = (184, 155, 161)
+            name[6:24, x:x+2] = (190, 146, 158)
+        # 「小」的右点单看色差不到 40，高度也不足一个字。左点可能与竖钩相连，也可能分开。
+        for split_left in (False, True):
+            with self.subTest(split_left=split_left):
+                name[:, :20] = 217
+                name[8:26, 8:10] = (190, 136, 150)
+                name[25, 6 if split_left else 4:10] = (190, 136, 150)
+                name[13:22, :5] = (190, 136, 150)
+                name[13:18, 14:16] = name[18:22, 16:18] = (174, 152, 155)
+                page = ui.page(frame, self.task)
+                self.assertEqual(page and page.rows[0], Row('小聪明之谜', self.times[0], 4, False))
+
+        for color in (self.BLACK, self.GOLD):
+            with self.subTest(mixed_stroke=color):
+                name[13:22, 14:19] = color
+                self.assertIsNone(ui.page(frame, self.task))
+        name[:, 14:19] = 217
+        name[:9, 14:19] = self.PURPLE
+        self.assertIsNone(ui.page(frame, self.task))
 
     def test_a_name_that_is_not_listed_must_read_the_same_twice(self):
         self.lines[0] = ('新来的人', self.GOLD, False)
@@ -360,6 +439,313 @@ class PageTests(unittest.TestCase):
             for left, right, top, bottom in ((ui.PULL_AREA[0]-60, 1920, 940, 1080), (1100, 1920, 0, 110)):  # 破幕一次、十次；右上角的货币
                 self.assertFalse(left <= x <= right and top <= y <= bottom)
 
+    def test_stage_accepts_single_pull_button_split_boxes_and_rejects_other_pages(self):
+        frame = np.zeros((1080, 1920, 4), np.uint8)
+        task = NS(executor=NS(feature_set=None))
+        icon = (392, 988)
+        good_cases = (
+            ([('破幕', (140, 66))], [('破幕10次', (1680, 990))]),                                           # 只有十连的新手首演池
+            ([('破幕', (140, 66))], [('破幕1次', (1350, 990))]),
+            ([('·破幕', (140, 66))], [('破幕１０次', (1680, 990))]),                                       # 边饰噪点与全角数字
+            ([('•破幕·', (140, 66))], [('10次', (1700, 985)), ('破幕', (1650, 980))]),                     # 拆框乱序
+            ([('幕', (155, 66)), ('破', (120, 66))], [('破幕', (1300, 980)), ('破幕', (1650, 980)),
+                                                      ('1次', (1350, 985)), ('10次', (1700, 985))]),
+        )
+        for title_boxes, pull_boxes in good_cases:
+            with self.subTest(good=(title_boxes, pull_boxes)):
+                def read(_f, _t, area, tb=title_boxes, pb=pull_boxes):
+                    return tb if area == ui.STAGE_AREA else pb
+                with patch.object(ui, 'read', read), patch.object(ui, 'unique_hit', return_value=icon):
+                    self.assertEqual(ui.stage(frame, task), icon)
+
+        bad_cases = (
+            ([('破幕记录', (140, 66))], [('破幕10次', (1680, 990))]),
+            ([('破幕详情', (140, 66))], [('破幕10次', (1680, 990))]),
+            ([('破幕商店', (140, 66))], [('破幕10次', (1680, 990))]),
+            ([('破幕规则', (140, 66))], [('破幕1次', (1350, 990))]),
+            ([('破幕1次', (140, 66))], [('破幕10次', (1680, 990))]),
+            ([('活动破幕', (140, 66))], [('破幕10次', (1680, 990))]),
+            ([('「破幕」', (140, 66))], [('破幕10次', (1680, 990))]),
+            ([('破幕', (140, 66))], [('破幕100次', (1680, 990))]),
+            ([('破幕', (140, 66))], [('确认破幕', (1680, 990))]),
+            ([('破幕', (140, 66))], []),
+        )
+        for title_boxes, pull_boxes in bad_cases:
+            with self.subTest(bad=(title_boxes, pull_boxes)):
+                def read(_f, _t, area, tb=title_boxes, pb=pull_boxes):
+                    return tb if area == ui.STAGE_AREA else pb
+                with patch.object(ui, 'read', read), patch.object(ui, 'unique_hit', return_value=icon):
+                    self.assertIsNone(ui.stage(frame, task))
+        with patch.object(ui, 'read', lambda _f, _t, area: [('破幕', (140, 66))] if area == ui.STAGE_AREA else [('破幕10次', (1680, 990))]), \
+             patch.object(ui, 'unique_hit', return_value=None):
+            self.assertIsNone(ui.stage(frame, task))
+
+    def test_options_merges_split_rows_guards_extrapolation_and_chosen_sorts_boxes(self):
+        # 老号 4 池拆框合并且忽略同列杂字与表内文字，lacks 仍能认出缺「首演剧目」
+        veteran = [('剧目', (610, 443)), ('限时', (566, 441)), ('限时独白', (588, 496)), ('噪音', (730, 498)),
+                   ('固定剧目', (588, 549)), ('独白', (610, 602)), ('固定', (566, 602)), ('铅弹之谜', (720, 666))]
+        with patch.object(ui, 'read', return_value=veteran):
+            self.assertEqual(ui.options(None, None),
+                             {'限时剧目': (588, 442), '限时独白': (588, 496),
+                              '固定剧目': (588, 549), '固定独白': (588, 602)})
+            self.assertTrue(ui.lacks(None, None, '首演剧目'))
+        # 异常行距（反向、跨行、越界）禁止凭空推算「固定独白」
+        for bad in (
+                [('首演剧目', (588, 598)), ('固定剧目', (588, 546))],
+                [('首演剧目', (588, 442)), ('固定剧目', (588, 598))],
+                [('首演剧目', (588, 590)), ('固定剧目', (588, 642))]):
+            with self.subTest(bad=bad), patch.object(ui, 'read', return_value=bad):
+                self.assertNotIn('固定独白', ui.options(None, None))
+        # chosen 拆框乱序按 x 合并
+        with patch.object(ui, 'read', return_value=[('剧目', (660, 380)), ('限时', (590, 380))]):
+            self.assertEqual(ui.chosen(None, None), '限时剧目')
+
+    def test_name_handles_internal_gaps_dots_up_markers_and_bgra(self):
+        def make_cell(segments, channels=3):
+            cell = np.full((30, 272, channels), 217, np.uint8)
+            for x0, x1, y0, y1, color in segments:
+                cell[y0:y1, x0:x1, :3] = color
+            return cell
+
+        self.assertIsNone(ui._name(make_cell([])))
+        # 3 星黑字、4 星紫字带 1 处或 2 处内部空隙（> GAP）：不得拒认、不得裁剪、up=False
+        for color, expected_star in ((self.BLACK, 3), (self.PURPLE, 4)):
+            cell = make_cell([(40, 57, 6, 24, color), (67, 71, 13, 17, color), (81, 98, 6, 24, color)])
+            got = ui._name(cell)
+            self.assertIsNotNone(got)
+            stripped, star, up = got
+            self.assertEqual((star, up), (expected_star, False))
+            self.assertTrue(np.array_equal(stripped, cell))
+        # 5 星非 UP 带间隔点「凯撒·兰」（点号与前字隔 9px 或仅隔 3px 均不得误抹成 UP）
+        for dot_x0 in (86, 80):
+            with self.subTest(dot_x0=dot_x0):
+                dot_non_up = make_cell([(40, 57, 6, 24, self.GOLD), (60, 77, 6, 24, self.GOLD),
+                                        (dot_x0, dot_x0+4, 13, 17, self.GOLD), (dot_x0+13, dot_x0+29, 6, 24, self.GOLD)])
+                stripped, star, up = ui._name(dot_non_up)
+                self.assertEqual((star, up), (5, False))
+                self.assertTrue(np.array_equal(stripped, dot_non_up))
+        # 5 星 UP 带内部点号「凯撒·兰 + UP」：只抹掉最右 UP 标记，保留「凯撒·兰」
+        dot_up = make_cell([(40, 57, 6, 24, self.GOLD), (60, 77, 6, 24, self.GOLD),
+                            (86, 90, 13, 17, self.GOLD), (99, 115, 6, 24, self.GOLD),
+                            (125, 140, 8, 22, self.GOLD)], channels=4)
+        before = dot_up.copy()
+        stripped, star, up = ui._name(dot_up)
+        self.assertEqual((star, up, stripped.shape[2]), (5, True, 3))
+        self.assertTrue(np.array_equal(dot_up, before))     # 不改调用方原帧
+        self.assertTrue((ui._ink(stripped[:, 123:]) < 5).all())
+        self.assertGreater(ui._ink(stripped[:, 99:115]).max(), 40)
+        # 4 星紫字 + 金色 UP 标记：即使 UP 标记前存在 1-2px 紫色孤立噪点，仍准确识别 star=4, up=True 且抹掉 UP 标记
+        for noise in (0, 1, 2):
+            with self.subTest(purple_noise=noise):
+                segs = [(40, 57, 6, 24, self.PURPLE), (60, 77, 6, 24, self.PURPLE), (87, 102, 8, 22, self.GOLD)]
+                if noise:
+                    segs.append((79, 79+noise, 14, 14+noise, self.PURPLE))
+                purple_up = make_cell(segs)
+                stripped, star, up = ui._name(purple_up)
+                self.assertEqual((star, up), (4, True))
+                self.assertTrue((ui._ink(stripped[:, 85:]) < 5).all())
+        # 5 星非 UP 带点号宽尾段（>=20px，如「凯撒·福尔摩斯」）保留不裁剪；无点号的宽尾段与异常宽 UP 歧义一律拒认
+        dot_wide_tail = make_cell([(40, 57, 6, 24, self.GOLD), (67, 71, 13, 17, self.GOLD), (81, 118, 6, 24, self.GOLD)])
+        stripped, star, up = ui._name(dot_wide_tail)
+        self.assertEqual((star, up), (5, False))
+        # 真实 UP 图标右侧有独立噪点（> GAP 或 <= GAP 紧邻）、桥接像素、伪点号或异色/异常宽度尾块：一律拒认，绝不静默落入 up=False
+        for label, bad_segs in (
+                ('5星无点号宽尾段', [(40, 57, 6, 24, self.GOLD), (68, 105, 6, 24, self.GOLD)]),
+                ('5星UP后隔空隙有金色噪点', [(40, 57, 6, 24, self.GOLD), (60, 77, 6, 24, self.GOLD),
+                                        (87, 102, 8, 22, self.GOLD), (112, 114, 14, 16, self.GOLD)]),
+                ('5星UP后隔空隙有黑色噪点', [(40, 57, 6, 24, self.GOLD), (60, 77, 6, 24, self.GOLD),
+                                        (87, 102, 8, 22, self.GOLD), (112, 115, 13, 16, self.BLACK)]),
+                ('5星UP紧邻右2px噪点', [(40, 57, 6, 24, self.GOLD), (60, 77, 6, 24, self.GOLD),
+                                     (87, 102, 8, 22, self.GOLD), (104, 106, 14, 16, self.GOLD)]),
+                ('5星UP紧邻右9x2金色噪点', [(40, 57, 6, 24, self.GOLD), (60, 77, 6, 24, self.GOLD),
+                                        (87, 102, 8, 22, self.GOLD), (104, 113, 14, 16, self.GOLD)]),
+                ('5星UP紧邻右9x2黑色噪点', [(40, 57, 6, 24, self.GOLD), (60, 77, 6, 24, self.GOLD),
+                                        (87, 102, 8, 22, self.GOLD), (104, 113, 14, 16, self.BLACK)]),
+                ('5星UP紧邻右8x9金色噪点', [(40, 57, 6, 24, self.GOLD), (60, 77, 6, 24, self.GOLD),
+                                        (87, 102, 8, 22, self.GOLD), (104, 112, 10, 19, self.GOLD)]),
+                ('5星紧邻双UP(含15px高)', [(40, 57, 6, 24, self.GOLD), (60, 77, 6, 24, self.GOLD),
+                                      (87, 102, 7, 23, self.GOLD), (104, 119, 7, 23, self.GOLD)]),
+                ('5星异常宽UP块(含15px高)', [(40, 57, 6, 24, self.GOLD), (60, 77, 6, 24, self.GOLD),
+                                       (87, 108, 7, 23, self.GOLD)]),
+                ('5星顶部2x5同色桥接块配UP', [(40, 57, 6, 24, self.GOLD), (60, 77, 6, 24, self.GOLD),
+                                       (81, 83, 0, 5, self.GOLD), (87, 102, 8, 22, self.GOLD)]),
+                ('5星单像素桥接UP与右噪点', [(40, 57, 6, 24, self.GOLD), (60, 77, 6, 24, self.GOLD),
+                                       (81, 82, 14, 15, self.GOLD), (87, 102, 8, 22, self.GOLD),
+                                       (104, 106, 14, 16, self.GOLD)]),
+                ('4星单像素桥接UP与右噪点', [(40, 57, 6, 24, self.PURPLE), (60, 77, 6, 24, self.PURPLE),
+                                       (81, 82, 14, 15, self.PURPLE), (87, 102, 8, 22, self.GOLD),
+                                       (104, 106, 14, 16, self.GOLD)]),
+                ('4星UP后紧接紫块掩盖颜色', [(40, 57, 6, 24, self.PURPLE), (60, 77, 6, 24, self.PURPLE),
+                                       (87, 102, 8, 22, self.GOLD), (104, 116, 6, 24, self.PURPLE)]),
+                ('5星顶部黑色伪点号配UP', [(40, 57, 6, 24, self.GOLD), (60, 77, 6, 24, self.GOLD),
+                                      (79, 81, 0, 3, self.BLACK), (87, 102, 8, 22, self.GOLD)]),
+                ('4星UP后隔空隙有金色噪点', [(40, 57, 6, 24, self.PURPLE), (60, 77, 6, 24, self.PURPLE),
+                                        (87, 102, 8, 22, self.GOLD), (112, 114, 14, 16, self.GOLD)]),
+                ('4星UP异常宽金色块', [(40, 57, 6, 24, self.PURPLE), (60, 77, 6, 24, self.PURPLE),
+                                   (87, 110, 8, 22, self.GOLD)]),
+                ('金色11x1横线伪UP', [(40, 57, 6, 24, self.PURPLE), (60, 77, 6, 24, self.PURPLE),
+                                  (87, 99, 14, 15, self.GOLD)]),
+                ('首字前独立噪点', [(30, 31, 14, 15, self.GOLD), (40, 57, 6, 24, self.GOLD)]),
+                ('完整紫字紧邻短噪点', [(40, 57, 6, 24, self.PURPLE), (58, 60, 10, 19, self.PURPLE)]),
+                ('非UP名字末尾独立噪点', [(40, 57, 6, 24, self.GOLD), (60, 77, 6, 24, self.GOLD),
+                                    (87, 90, 14, 17, self.GOLD)]),
+                ('末尾悬挂点号残段', [(40, 57, 6, 24, self.PURPLE), (67, 71, 13, 17, self.PURPLE)])):
+            with self.subTest(reject_tail=label):
+                self.assertIsNone(ui._name(make_cell(bad_segs)))
+        # 端到端整页负例：已知名字（红蔷薇 / 蓝舌）带真实 UP + 末尾独立/紧邻/桥接噪点，page() 必须拒认，绝不落成 up=False
+        for label, known, color, extra in (
+                ('红蔷薇隔空噪点', '红蔷薇', self.GOLD, lambda f, y, r: f.__setitem__((slice(y-1, y+2), slice(r+9, r+12)), self.GOLD)),
+                ('红蔷薇紧邻9x2噪点', '红蔷薇', self.GOLD, lambda f, y, r: f.__setitem__((slice(y-1, y+1), slice(r+2, r+11)), self.GOLD)),
+                ('红蔷薇顶部2x5同色桥接块', '红蔷薇', self.GOLD, lambda f, y, r: f.__setitem__((slice(y-15, y-10), slice(r-21, r-19)), self.GOLD)),
+                ('蓝舌隔空噪点', '蓝舌', self.PURPLE, lambda f, y, r: f.__setitem__((slice(y-1, y+2), slice(r+9, r+12)), self.GOLD)),
+                ('蓝舌桥接加右噪点', '蓝舌', self.PURPLE, lambda f, y, r: (
+                    f.__setitem__((slice(y, y+1), slice(r-20, r-19)), self.PURPLE),
+                    f.__setitem__((slice(y-1, y+1), slice(r+2, r+4)), self.GOLD)))):
+            with self.subTest(known_up_with_trailing_noise=label):
+                self.lines = [(known, color, True)]
+                self.times = self.again = [self.times[0]]
+                self.number, self.arrows = '1/1', {ui.BACK: False, ui.NEXT: False}
+                frame = self.picture()
+                y = round(ui.TOP)
+                right = 760 - 40 + len(known) * 20 + 21
+                extra(frame, y, right)
+                self.assertIsNone(ui.page(frame, self.task))
+                self.assertEqual(ui.doubt(frame, self.task), '第 1 行的名字')
+
+    def _page_with_tail(self, sheet_name, cell_25, raw_25, raw_15=None, *, color=None):
+        """复用 picture()/ocr() 构造带金色尾块的行，区分已擦格与未裁原格的放大复读。"""
+        drawn = sheet_name or '红蔷'
+        self.lines = [(drawn, color or self.GOLD, True)]
+        self.times = self.again = [self.times[0]]
+        self.number, self.arrows = '1/1', {ui.BACK: False, ui.NEXT: False}
+        frame = self.picture()
+        self.lines = [(sheet_name, color or self.GOLD, True)]
+        tail_x0 = 760-40+len(drawn)*20+6-ui.NAME[0]
+
+        def ocr(*, frame, **kwargs):
+            h, w = frame.shape[:2]
+            if w >= 900 or (w, h) in ((180, 37), (400, 90)):
+                return self.ocr(frame=frame, **kwargs)
+            has_tail = ui._ink(frame[:, round(w*tail_x0/272):round(w*(tail_x0+15)/272)]).max() > 40
+            text = (raw_25 if w > 500 else (raw_25 if raw_15 is None else raw_15)) if has_tail else cell_25
+            if not text:
+                return []
+            mid = len(text)//2
+            return [self.word(text[mid:], w*.7, h/2), self.word(text[:mid], w*.3, h/2)] if mid else [self.word(text, w/2, h/2)]
+
+        return ui.page(frame, NS(ocr=ocr))
+
+    def test_row_rejects_ambiguous_truncated_up_name_instead_of_flipping_flag(self):
+        """已擦格出现截断残名且无法与独立 UP 标记区分时一律拒认，绝不凭原格更长名字把真实 UP 改成非 UP。"""
+        # 真实 5 星 UP 末字恰好被擦除区漏读（已擦格两遍都读成残名，原格读出全名/噪声/空串，或末尾悬挂分隔符）：一律拒认，绝不翻成 up=False
+        for label, cut, raw_25 in (
+                ('真实UP红蔷薇双读截断原格全名', '红蔷', '红蔷薇'),
+                ('真实UP红蔷薇双读截断原格带箭头', '红蔷', '红蔷薇»'),
+                ('真实UP红蔷薇双读截断原格带人字噪点', '红蔷', '红蔷薇人'),
+                ('真实UP红蔷薇双读截断原格错字带箭头', '红蔷', '红蔷微»'),
+                ('真实UP红蔷薇双读截断原格读空', '红蔷', ''),
+                ('五星石中流火之谜双读截断', '石中流火之', '石中流火之谜'),
+                ('五星馨西亚二世双读截断', '馨西亚二', '馨西亚二世'),
+                ('五星海基双读截断', '海', '海基'),
+                ('悬挂分隔符残名', '凯撒·', '凯撒·兰'),
+                ('悬挂分隔符近似已知名', '红蔷·', '红蔷·兰'),
+                ('悬挂连字符近似已知名', '红蔷-', '红蔷-兰'),
+                ('悬挂分隔符原格不一致', '凯撒·', '凯撒·三')):
+            with self.subTest(truncated=label):
+                self.assertIsNone(self._page_with_tail(cut, cut, raw_25))
+        # 未知新五星真 UP（未裁原格把双箭头误读成「白夜人」「白夜A」「白夜V」或为空）：保留白夜与 up=True
+        for raw_25 in ('白夜»', '白夜人', '白夜A', '白夜V', ''):
+            with self.subTest(raw=raw_25):
+                got = self._page_with_tail('白夜', '白夜', raw_25)
+                self.assertEqual(got.rows, (Row('白夜', self.times[0], 5, True),))
+        # 真实 5 星/4 星 UP 拼图漏字或错字、放大复读恢复全名或与已擦格证据冲突：一律拒认，绝不改写为 up=False
+        for label, sheet, cell_25, raw_25, color in (
+                ('5星UP红蔷薇拼图漏末字', '红蔷', '红蔷薇', '红蔷薇', self.GOLD),
+                ('5星UP海基拼图错字', '海其', '海基', '海基', self.GOLD),
+                ('5星UP海基双读错字但原格非扩展', '海其', '海其', '海基', self.GOLD),
+                ('5星UP拼图漏空', '', '红蔷薇', '红蔷薇', self.GOLD),
+                ('4星UP蓝舌拼图漏末字', '蓝', '蓝舌', '蓝舌', self.PURPLE),
+                ('4星UP蓝舌已擦格亦漏末字', '蓝', '蓝', '蓝舌', self.PURPLE),
+                ('4星UP蓝舌拼图错字', '蓝古', '蓝舌', '蓝舌', self.PURPLE),
+                ('4星紫字原格读出5星红蔷薇', '红蔷', '红蔷', '红蔷薇', self.PURPLE),
+                ('5星金字原格读出4星蓝舌', '蓝', '蓝', '蓝舌', self.GOLD),
+                ('5星金字原格读出3星武器', '铅弹之', '铅弹之', '铅弹之谜', self.GOLD)):
+            with self.subTest(reject=label):
+                self.assertIsNone(self._page_with_tail(sheet, cell_25, raw_25, color=color))
+
+    def test_non_up_name_recovers_from_truncation_noise_and_clear_enlarged_reread(self):
+        # 仅清理杂符就命中全名，无需放大。
+        for seen in ('心跳率之谜»', '心跳率·之谜'):
+            with self.subTest(direct=seen):
+                self.lines = [(seen, self.BLACK, False)]
+                self.times = self.again = [self.times[0]]
+                self.number, self.arrows, self.second = '1/1', {ui.BACK: False, ui.NEXT: False}, None
+                got = self.page()
+                self.assertEqual(got and got.rows, (Row('心跳率之谜', self.times[0], 3, False),))
+        # 截断、插删或错字，放大后同一格确切读到同星级全名。
+        for seen, second, color, star, expected in (
+                ('心跳率', '心跳率之谜', self.BLACK, 3, '心跳率之谜'),
+                ('心率之谜', '心跳率之谜', self.BLACK, 3, '心跳率之谜'),
+                ('心跳率1之谜', '心跳率之谜', self.BLACK, 3, '心跳率之谜'),
+                ('心跳', '心跳率之谜', self.BLACK, 3, '心跳率之谜'),
+                ('心跳丰之迷', '心跳率之谜', self.PURPLE, 4, '心跳率之谜'),
+                ('心率谜', '心跳率之谜»', self.BLACK, 3, '心跳率之谜'),
+                ('红蔷', '红蔷薇', self.GOLD, 5, '红蔷薇')):
+            with self.subTest(reread=(seen, second)):
+                self.lines = [(seen, color, False)]
+                self.times = self.again = [self.times[0]]
+                self.number, self.arrows, self.second = '1/1', {ui.BACK: False, ui.NEXT: False}, second
+                got = self.page()
+                self.assertEqual(got and got.rows, (Row(expected, self.times[0], star, False),))
+
+    def test_matching_unknown_readings_take_priority_over_name_completion(self):
+        for seen in ('心跳率之谜一', '心跳率', '心率之谜', '心跳率1之谜', '凯撒·兰'):
+            with self.subTest(seen=seen), patch.object(ui, '_read_text', return_value=seen) as reread:
+                cell = object()
+                row = ui._row(self.task, cell, 3, False, seen, self.times[0], self.times[0])
+                self.assertEqual(row, Row(seen, self.times[0], 3, False))
+                reread.assert_called_once_with(cell, self.task, 2.5)
+
+    def test_similar_names_cannot_confirm_each_other_by_shared_characters(self):
+        for seen, second, star in (
+                ('蓝古', '蓝舌', 4), ('海其', '海基', 5), ('蓝舌头', '蓝舌', 4),
+                ('率跳心之谜', '心跳率之谜', 3), ('流火石中之谜', '石中流火之谜', 5),
+                ('心动之谜', '心跳率之谜', 3), ('心跳率', '假真心之谜', 3)):
+            with self.subTest(seen=seen, second=second), patch.object(ui, '_read_text', return_value=second):
+                self.assertEqual(ui._row(self.task, None, star, False, seen, self.times[0], self.times[0]), '名字')
+
+    def test_fuzzy_readings_require_an_exact_enlarged_name(self):
+        for seen, second in (
+                ('心跳率', ''), ('心跳率', '心跳率之'), ('心率之谜', '心跳率之谜一'),
+                ('心跳', '心跳率'), ('心跳率', '心跳率之迷'), ('心跳率', '石中流火之谜')):
+            with self.subTest(seen=seen, second=second), patch.object(ui, '_read_text', return_value=second):
+                self.assertEqual(ui._row(self.task, None, 3, False, seen, self.times[0], self.times[0]), '名字')
+
+    def test_enlarged_reread_rejects_drift_cross_star_and_keeps_unknown_double_check(self):
+        # 整行漂移、仅「之谜」后缀重合、1.5x 读空、以及跨星级命中：一律拒认
+        for label, seen, second, color in (
+                ('整行漂移', '完全不同', '心跳率之谜', self.BLACK),
+                ('仅重合之谜后缀', '之谜', '心跳率之谜', self.BLACK),
+                ('新武器名仅重合之谜后缀', '陌生物之谜', '心跳率之谜', self.BLACK),
+                ('单字对长名证据不足', '红', '红蔷薇', self.GOLD),
+                ('3星黑字读出5星红蔷薇', '红蔷', '红蔷薇', self.BLACK),
+                ('5星金字直接读出3星武器', '铅弹之谜', '铅弹之谜', self.GOLD),
+                ('5星金字2.5x读出3星武器', '心跳', '心跳率之谜', self.GOLD)):
+            with self.subTest(reject=label):
+                self.lines = [(seen, color, False)]
+                self.times = self.again = [self.times[0]]
+                self.number, self.arrows, self.second = '1/1', {ui.BACK: False, ui.NEXT: False}, second
+                self.assertIsNone(self.page())
+                self.assertEqual(ui.doubt(self.picture(), self.task), '第 1 行的名字')
+        # 未收录新名字仍走双读一致核验，不被错配成旧名字
+        self.lines = [('雾宁儿', self.GOLD, False)]
+        self.times = self.again = [self.times[0]]
+        self.number, self.arrows = '1/1', {ui.BACK: False, ui.NEXT: False}
+        self.second = '雾宁儿'
+        self.assertEqual(self.page().rows, (Row('雾宁儿', self.times[0], 5, False),))
+        self.second = '雾宁人'
+        self.assertIsNone(self.page())
+
 
 class Frame(np.ndarray if importer else object):
     """一张假画面，带着游戏当时的样子。"""
@@ -407,7 +793,7 @@ class Game:
             self.place = MENU
         elif self.place == importer.STAGE and point == self.ICON:
             self.place = importer.BOX
-            self.turn_to('2001')
+            self.turn_to(next(pool for pool in ('2001', '3001', '4001', '1001', '1002') if pool not in self.absent))
         elif self.place == importer.BOX and point == ui.FIELD:
             self.open = not self.open   # 再点一次就收起来
         elif self.place == importer.BOX and self.open:
@@ -683,6 +1069,37 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(str(error), '没有打开卡池列表')
         self.assertEqual(self.stored(), self.everything(self.ROWS, *result.read))
         self.assertNotIn('4001', result.read)
+
+    def test_reset_skips_absent_pools_instead_of_dropping_the_current_pool(self):
+        """触发限流复位时若首选切换卡池不在下拉框里，换下一个存在的卡池复位，不能把当前正在读的卡池误当缺池跳过。"""
+        rows = {**self.ROWS, '2001': singles(40, 200), '1001': singles(50, 200)}
+        for absent, present in ((('3001',), ('2001', '1001', '1002', '4001')),
+                                (('2001', '3001', '4001'), ('1001', '1002'))):
+            with self.subTest(absent=absent):
+                self.store.delete(UID)
+                game = Game(rows)
+                game.absent, game.limit = absent, 8
+                result, error = self.run_with(game)
+                self.assertEqual((error, game.place, game.open), (None, HOME, False))
+                self.assertGreater(game.refused, 0)
+                self.assertEqual(set(result.read), set(present))
+                self.assertEqual(self.stored(), self.everything(rows, *present))
+        # 所有其他候选池都抛 _Absent 时，reset 有限遍历后正常返回，不把当前池误判为缺池
+        runner = importer.GachaRun(NS(info_set=lambda *_: None, sleep=lambda *_: None), None, None, None)
+
+        def still_open():
+            return None
+
+        seen = []
+
+        def absent_pick(other):
+            seen.append(other)
+            raise importer._Absent()
+
+        runner.still_open = still_open
+        runner.pick = absent_pick
+        runner.reset('限时剧目', False)
+        self.assertEqual(seen, ['限时独白', '固定剧目', '固定独白', '首演剧目'])
 
     def test_a_page_that_comes_late_is_waited_for(self):
         game = Game(self.ROWS)

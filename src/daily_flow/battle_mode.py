@@ -5,11 +5,14 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from src import combat_preferences as prefs
 from src.daily_flow.reconnect import monotonic, recoveries
 from src.resolution import supported_size
 
+from src.daily_flow.click_policy import to_client
 from src.daily_flow.menu import first_page_mark
 from src.daily_flow.key_runtime import check_key_runtime
+from src.daily_flow.window_retry import MAX_RESUMES, RetryExhausted
 from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.template_match import Feature, unique_hit
 from src.daily_flow.modules import fight_icon
@@ -126,6 +129,10 @@ def _missing(frame, seen, hit):
     return '未认出操作模式选项'
 
 
+class PageNotConfirmed(RuntimeError):
+    """设置页未稳定识别，与窗口中断或用户接管分开处理。"""
+
+
 def wait_page(read, sleep, *pages, after=None):
     start = monotonic()
     end = start + (10 if after and after[0] in ('world', 'menu') else 6)
@@ -142,14 +149,14 @@ def wait_page(read, sleep, *pages, after=None):
         previous = current
         sleep(.10)
     if previous and previous[0].startswith('未认出'):
-        raise RuntimeError(previous[0])
+        raise PageNotConfirmed(previous[0])
     if previous and previous[0] in ('q', 'e', 'settings'):
-        raise RuntimeError('未认出战斗页签')
+        raise PageNotConfirmed('未认出战斗页签')
     if previous and previous[0] == 'scroll':
-        raise RuntimeError('未认出操作模式行')
+        raise PageNotConfirmed('未认出操作模式行')
     if 'settings' in pages:
-        raise RuntimeError('未认出设置页标题')
-    raise RuntimeError('未确认简化模式或返回页面，停止操作。请从大世界或主菜单启动')
+        raise PageNotConfirmed('未认出设置页标题')
+    raise PageNotConfirmed('未确认简化模式或返回页面，停止操作。请从大世界或主菜单启动')
 
 
 class _RestoreSkipped(RuntimeError):
@@ -215,12 +222,51 @@ def switch_mode(read, send, sleep, *, return_world=False, allow_combat=False, fi
     return '已切换并复核简化模式' if changed else '已是简化模式'
 
 
+def _check_button(read, key, point):
+    page, at = read(hover=point is not None) or (None, None)
+    if page != key or point is not None and (at is None or max(abs(a - b) for a, b in zip(at, point)) > MOVED):
+        raise RuntimeError('设置页面或按钮已变化，未继续点击')
+
+
+def click_setting(native, view, read, sleep, *, send_click=None):
+    """设置页单次点击。调用方可传 PageRun.send，窗口恢复后从两张新画面重取同一按钮。"""
+    key, point = view
+
+    def click():
+        native.send_reward_point('settings_' + key, point, lambda: _check_button(read, key, point))
+
+    def reread():
+        view = read()
+        if view and not view[0].startswith('未认出'):
+            return view
+        # 遮挡发生在落位后，空圈可能仍被悬停高亮盖住。须由原驱动核对实际光标、窗口和遮挡，
+        # 且目标仍在原位置，才允许按悬停状态读。移位的目标必须走上面的完整识别。
+        if getattr(native, 'point', None) == to_client(point, native.size) and native.clickable():
+            hovered = read(hover=True)
+            if hovered == (key, point):
+                return hovered
+        return view
+
+    def resume():
+        nonlocal point
+        # 复核第二帧时也可能再次被遮挡，和点击共用 PageRun.send 的等待及重试额度。
+        _, point = wait_page(reread, sleep, key)
+        click()
+
+    if send_click is None:
+        return click()
+    for attempt in range(MAX_RESUMES + 1):
+        if send_click(resume if attempt else click):
+            return
+    raise RetryExhausted('窗口持续遮挡或失焦，未继续输入')
+
+
 class WorldChanged(Exception):
     """还没按 Esc，大世界画面已经变了。"""
 
 
 def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None, check=None, before_close=None,
-                  change_mode=True, restore=False):
+                  change_mode=True, restore=False, send_click=None):
     """from_world 复核首次按 Esc 前的每帧。check 检查接管，进菜单后还会收到新画面。
     before_close 在确认简化模式后接手设置页，负责核对其他设置并返回大世界。"""
     gate = FrameGate()
@@ -255,11 +301,11 @@ def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None
 
         def hit(key,x,y,r,b,threshold):
             nonlocal screen
-            spec = Feature('sp_auto_'+key,(x/1920,y/1080,r/1920,b/1080))
+            spec = Feature.auto(key, x, y, r, b)
             point = unique_hit(screen, features, spec, threshold)
             if not point and not recognize and key in ('settings_empty', 'settings_empty_lower'):
                 # 900p 放大后空圈会错半个像素，和键帽一样放大对齐，仍要认到空圈。
-                ring = features.feature_dict.get(spec.name)
+                ring = features.get_feature_by_name(screen, spec.name)
                 return ring and key_inside(screen, ring.mat, (x+10, y+7, r-10, b-7))
             if point:
                 seen.add(key)
@@ -283,11 +329,10 @@ def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None
             hit, lambda: hud_key(frame, features), lambda: fight_icon.simple_mode(frame),
             tab_key=lambda: hud_key(frame, features, 'hud_tab'), hover=hover, restore=restore)
         if restore and previous is None:
-            from src.daily_flow.modules.pc_ui import read_pc
             from src.daily_flow.modules.reward_types import HOME, MENU
             if (not view or view[0] not in ('menu', 'world')
                     or hit('combat_clock', 870, 140, 999, 214, .74)
-                    or read_pc(frame, task, features, 'roam').page != (HOME if view[0] == 'world' else MENU)):
+                    or task.main_page(frame) != (HOME if view[0] == 'world' else MENU)):
                 raise _RestoreSkipped('未确认大世界或主菜单')
         changed = from_world and previous is None and (view != ('world', None) or not from_world(frame))
         guard(frame if previous else None)
@@ -308,11 +353,6 @@ def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None
         if not change_mode and key in ('classic', 'pick_simple'):
             raise RuntimeError('未确认简化战斗界面，未发送战斗按键。请先开启简化模式')
 
-        def recheck():
-            page, at = read(hover=point is not None) or (None, None)
-            if page != key or point is not None and (at is None or max(abs(a-b) for a, b in zip(at, point)) > MOVED):
-                raise RuntimeError('设置页面或按钮已变化，未继续点击')
-
         if key in ('q', 'e'):
             native.clickable()
             native.send_key(key, down_time=.06)
@@ -321,9 +361,9 @@ def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None
                                 still_list=lambda: read() == ('scroll', None))
         elif key == 'world' or (key == 'menu' and (
                 from_world and previous == 'simple' or restore and previous == 'close_classic')):
-            native.send_reward_esc(recheck)
+            native.send_reward_esc(lambda: _check_button(read, key, point))
         else:
-            native.send_reward_point('settings_'+key, point, recheck)
+            click_setting(native, (key, point), read, task.sleep, send_click=send_click)
         previous = key
         task.info_set('操作模式检查', {'q': '按 Q 换页', 'e': '按 E 换页', 'scroll': '向上滚动'}.get(key, key))
 
@@ -346,22 +386,15 @@ def ensure_simple(task, native, lease, journal, *, combat=False, from_world=None
     return result
 
 
-RESTORE = '任务结束后改回经典模式'
+RESTORE = prefs.RESTORE
 REMINDER = '操作模式还是简化模式，需要时自己改回'
 CLOSE_REMINDER = '已确认经典模式，未确认设置页已关闭，请检查当前页面'
-
-
-def restore_option(task):
-    task.default_config[RESTORE] = False
-    if hasattr(task, 'config_description'):
-        task.config_description[RESTORE] = '仅本轮自动切到简化模式后，在大世界或主菜单改回。'
-    return RESTORE
 
 
 def begin(task):
     # 未启用、等待切换、已实际切换（记录窗口身份）。不沿用执行器的简化模式缓存。
     task._restore_mode = None
-    if not getattr(task, 'within', None) and (getattr(task, 'config', None) or {}).get(RESTORE) is True:
+    if not getattr(task, 'within', None) and prefs.effective(task).get(RESTORE) is True:
         task._restore_mode = False
 
 
@@ -390,7 +423,7 @@ def put_back(task, native=None, lease=None, journal=None):
 
             def check(frame=None):
                 if (player.any_input or not player.working or INTERRUPTIONS.hard_stop
-                        or task.config.get(RESTORE) is not True):
+                        or prefs.effective(task).get(RESTORE) is not True):
                     raise _RestoreSkipped('玩家已接管或已关闭改回')
 
             check_key_runtime(task)

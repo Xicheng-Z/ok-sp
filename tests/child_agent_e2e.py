@@ -334,19 +334,25 @@ class RealAgentTests(unittest.TestCase):
 
     def test_estate_lost_reply_clicks_once_and_keeps_the_record(self):
         session = self.session()
+        from src.daily_flow.journal import ActionJournal
+        journal = ActionJournal()
         driver = session.adapter.estate_input()
+        driver.journal = journal.for_module('estate')
         session.lose['click'] = 1
         with tempfile.TemporaryDirectory() as folder:
             lock = Path(folder) / 'pending.txt'
-            with patch.object(rt, 'LOCK', lock), patch.object(rt, 'button', return_value=(110, 400)):
+            with patch.object(rt, 'button', return_value=(110, 400)):
                 with self.assertRaises(rt.InputUnclear):
                     driver.send(rt.BONUS, ())
-                self.assertEqual((desk.log.count(('press', 'left')), lock.exists(), driver.pending),
+                self.assertEqual((desk.log.count(('press', 'left')), driver.journal.has_pending(), driver.pending),
                                  (1, True, rt.BONUS))
                 with self.assertRaises(RuntimeError):
                     driver.send(rt.BONUS, ())
-                with self.assertRaisesRegex(RuntimeError, '未核实'):
-                    session.adapter.estate_input()
+                rebound = session.adapter.estate_input()
+                rebound.journal = journal.for_module('estate')
+                with self.assertRaises(RuntimeError):
+                    rebound.send(rt.BONUS, ())
+                self.assertFalse(lock.exists())
                 self.assertEqual(desk.log.count(('press', 'left')), 1)
 
     def test_estate_click_works_once(self):
@@ -354,9 +360,9 @@ class RealAgentTests(unittest.TestCase):
         driver = session.adapter.estate_input()
         with tempfile.TemporaryDirectory() as folder:
             lock = Path(folder) / 'pending.txt'
-            with patch.object(rt, 'LOCK', lock), patch.object(rt, 'button', return_value=(110, 400)):
+            with patch.object(rt, 'button', return_value=(110, 400)):
                 self.assertTrue(driver.send(rt.BONUS, ()))
-                self.assertEqual((desk.log, desk.cursor, lock.exists()), (CLICK, (110, 400), True))
+                self.assertEqual((desk.log, desk.cursor, driver.pending), (CLICK, (110, 400), rt.BONUS))
                 driver.confirmed(rt.BONUS)
                 self.assertFalse(lock.exists())
 

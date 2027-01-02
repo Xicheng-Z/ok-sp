@@ -52,7 +52,7 @@ class TurnTests(unittest.TestCase):
             self.enterContext(patch(module + '.animations', return_value=True))
         self.shell, self.seen, self.built = shell, [], []
 
-    def window(self):
+    def window(self, more=()):
         """够换页用的小窗口：真的导航、真的页面切换，三页，最后一页第一次打开才搭。"""
         from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
         from ok.ui.qt.kit import AnimatedStackedWidget, NavigationView
@@ -69,12 +69,14 @@ class TurnTests(unittest.TestCase):
         win.look_paint, win.isActiveWindow = lambda p: None, lambda: True
         win.navigation, win.stack, win._pages = NavigationView(), AnimatedStackedWidget(), {}
         win.navigation.add_section('run', '运行')
-        for title in ('任务', '日志', '设置'):
+        for title in ('任务', '抽卡', '日志', '设置', *more):
             page = LazyPage(lambda: self.built.append(1) or QLabel('设置')) if title == '设置' else QLabel(title)
             page.setObjectName(title)
             win._pages[title] = page
             win.stack.addWidget(page)
             win.navigation.add_item(title, title, nav_icon('file'), 'run')
+        task = win._pages['任务']
+        task.desk = SimpleNamespace(page=task, origin=None, visit=lambda name: None)
         win.setting_tab, win.log_page = win._pages['设置'], win._pages['日志']
         win.app = SimpleNamespace(start_controller=SimpleNamespace(starting=False))
         win.executor = SimpleNamespace(paused=True, current_task=None)
@@ -109,22 +111,22 @@ class TurnTests(unittest.TestCase):
 
     def test_the_highlight_leaves_at_once_and_the_page_follows(self):
         win = self.window()
-        self.click(win.dock, '日志')
-        self.assertEqual(win.dock.top.to, win.dock.spots()['日志'].top())  # 松手时亮块已经出发
+        self.click(win.dock, '抽卡')
+        self.assertEqual(win.dock.top.to, win.dock.spots()['抽卡'].top())  # 松手时亮块已经出发
         self.assertEqual(self.seen, [])  # 费时的换页还没开始
         self.wait(lambda: self.seen)
         self.rest(win)
-        self.assertEqual((win.dock.now, win.navigation.current_key()), ('日志', '日志'))
-        self.assertTrue(win._pages['日志'].isVisible())
+        self.assertEqual((win.dock.now, win.navigation.current_key()), ('抽卡', '抽卡'))
+        self.assertTrue(win._pages['抽卡'].isVisible())
 
     def test_only_the_last_click_on_the_way_counts(self):
         win = self.window()
-        self.click(win.dock, '日志')
+        self.click(win.dock, '抽卡')
         self.click(win.dock, '设置')
         self.wait(lambda: self.seen)
         self.rest(win)
         self.assertEqual([name for name, _ in self.seen], ['设置'])
-        self.click(win.dock, '任务')
+        self.click(win.dock, '日常')
         self.wait(lambda: len(self.seen) > 1)  # 进场到一半又点回去
         self.click(win.dock, '设置')
         self.rest(win)
@@ -140,11 +142,11 @@ class TurnTests(unittest.TestCase):
     def test_without_animations_the_page_is_there_at_once(self):
         win = self.window()
         with patch.object(self.shell, 'animations', return_value=False):
-            self.click(win.dock, '日志')
+            self.click(win.dock, '抽卡')
             self.click(win.dock, '设置')
-        self.assertEqual(self.seen, [('日志', 0), ('设置', 1)])
+        self.assertEqual(self.seen, [('抽卡', 0), ('设置', 1)])
         with patch.object(clock, 'still', True), patch.object(self.shell, 'last') as photo:
-            self.click(win.dock, '任务')
+            self.click(win.dock, '日常')
             photo.assert_not_called()
         self.assertFalse(clock.jobs)
 
@@ -262,7 +264,7 @@ class TurnTests(unittest.TestCase):
         self.click(win.dock, '设置')
         win.stack.removeWidget(win._pages.pop('设置'))
         self.rest(win)
-        self.assertEqual((self.built, self.seen, win.dock.now), ([], [], '任务'))
+        self.assertEqual((self.built, self.seen, win.dock.now), ([], [], '日常'))
         win.dock.go('设置', '设置')
 
     def test_removing_the_entering_page_stops_its_animation(self):
@@ -274,6 +276,108 @@ class TurnTests(unittest.TestCase):
         self.assertIsNone(win.stack.flow)
         self.assertNotIn(flow.job, clock.jobs)
         self.rest(win)
+
+    def settings(self, pending=0):
+        """带着「设置」那几页的窗口，和它左边那一列。"""
+        from src.look.settings import Side
+        win = self.window(('通知', '诊断', '关于'))
+        win.side = Side(win)
+        return win, win.side
+
+    def test_system_settings_have_their_own_page(self):
+        from ok import og
+        from ok.ui.qt.MainWindow import MainWindow
+        from src.look.advanced import Advanced, CATEGORIES, Group, sections
+
+        self.assertNotIn('系统', CATEGORIES)
+        win, side = self.settings()
+        win._pages['任务'].desk.daily_task = object()
+        win._pages['任务'].desk.board = None
+        config = {'日志小窗': False}
+        option = SimpleNamespace(default_config=config.copy(), config_type={}, config_description={})
+        store = SimpleNamespace(config_options={'高级': option}, get_config={'高级': config}.__getitem__)
+        self.enterContext(patch.object(og, 'executor', SimpleNamespace(global_config=store)))
+        groups = list(sections('系统', {}))
+        self.assertEqual([title for title, _, _ in groups], ['启动和结束', '显示和快捷键', '窗口和输入'])
+        system = Advanced(win, system=True)
+        MainWindow.add_page(win, system, 'settings', '系统', 'run')
+        win.dock.sync()
+        self.click(win.dock, '设置')
+        self.rest(win)
+        self.press(side, '系统')
+        self.rest(win)
+        self.assertIs(win.stack.currentWidget(), system)
+        self.assertIsNone(system.tabs)
+        field, = system.scroll.widget().findChild(Group).fields
+        field.control.click()
+        self.rest(win)
+        self.assertTrue(config['日志小窗'])
+        self.press(side, '设置')
+        self.rest(win)
+        self.press(side, '系统')
+        self.rest(win)
+        field, = system.scroll.widget().findChild(Group).fields
+        self.assertTrue(field.control.isChecked())
+
+    def test_the_pages_of_settings_stand_in_one_column(self):
+        from src.look.settings import PAD
+        win, side = self.settings()
+        self.assertTrue(side.isHidden())
+        self.assertEqual(win.stack.contentsMargins().left(), 0)
+        self.click(win.dock, '设置')
+        self.rest(win)
+        self.assertEqual(side.names, ['设置', '通知', '日志', '关于'])
+        self.assertFalse(side.isHidden())
+        page = win._pages['设置']
+        self.assertGreaterEqual(page.mapTo(win.stack, page.rect().topLeft()).x() + PAD, side.box('设置').right() + 20)  # 页面让出这一列
+        for name in side.names:
+            self.assertGreaterEqual(side.box(name).height(), 44)
+        before = side.lit.rect(side.box('设置')).top()
+        self.press(side, '日志')
+        self.assertEqual(side.lit.top.x, before)        # 亮块从原来的地方滑过去，不是一下跳到
+        self.rest(win)
+        self.assertEqual((side.now, win.stack.currentWidget().objectName()), ('日志', '日志'))
+        self.assertEqual(side.lit.rect(side.box('日志')), side.box('日志'))
+        self.assertIn('日志', side.accessibleName())
+        self.click(win.dock, '抽卡')
+        self.rest(win)
+        self.assertTrue(side.isHidden())
+        self.assertEqual(win.stack.contentsMargins().left(), 0)
+
+    def test_the_route_editor_belongs_to_routes_and_not_to_settings(self):
+        win = self.window(('路线编辑', '诊断'))
+        self.assertEqual(win.dock.place('路线编辑'), '路线')
+        self.assertIn('路线编辑', win.dock.pages)
+        from src.look.settings import Side
+        self.assertNotIn('路线编辑', Side.ORDER)
+
+    def test_arrow_keys_walk_down_the_column(self):
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QKeyEvent
+        win, side = self.settings()
+        self.click(win.dock, '设置')
+        self.rest(win)
+        for key, name in ((Qt.Key_Down, '通知'), (Qt.Key_Up, '设置'), (Qt.Key_Up, '关于')):
+            self.app.sendEvent(side, QKeyEvent(QEvent.KeyPress, key, Qt.NoModifier))
+            self.rest(win)
+            self.assertEqual(side.now, name)
+
+    def test_the_column_is_in_place_at_once_without_animations(self):
+        win, side = self.settings()
+        for module in ('src.look.motion', 'src.look.shell'):
+            self.enterContext(patch(module + '.animations', return_value=False))
+        self.click(win.dock, '设置')
+        self.press(side, '关于')
+        self.assertEqual((side.now, side.shade), ('关于', 1))
+        self.assertEqual(side.lit.rect(side.box('关于')), side.box('关于'))
+        self.assertFalse(clock.moving)
+
+    def press(self, side, name):
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QMouseEvent
+        at = side.box(name).center()
+        for kind, down in (QEvent.MouseButtonPress, Qt.LeftButton), (QEvent.MouseButtonRelease, Qt.NoButton):
+            self.app.sendEvent(side, QMouseEvent(kind, at, side.mapToGlobal(at), Qt.LeftButton, down, Qt.NoModifier))
 
     def test_rollback_cancels_preparation_and_turns(self):
         win = self.window()
@@ -296,13 +400,13 @@ class TurnTests(unittest.TestCase):
         from PySide6.QtGui import QPainter, QPixmap
         win = self.window()
         ground = self.shell.Ground(win)
-        ground.wide.to = 0
+        self.assertEqual(len(ground.plates()), 1)       # 只有竖栏垫玻璃，页面底下不再垫一整块
         image = QPixmap(win.size())
         with patch.object(ground, 'compose', wraps=ground.compose) as compose, QPainter(image) as painter:
             ground.draw(painter)
             ground.draw(painter)
             self.assertEqual(compose.call_count, 1)
-            ground.wide.x = .5
+            win.dock.resize(win.dock.width(), win.dock.height() - 40)
             ground.draw(painter)
             self.assertEqual(compose.call_count, 2)
 

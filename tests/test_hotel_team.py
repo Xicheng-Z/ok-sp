@@ -483,8 +483,10 @@ class FlowTests(unittest.TestCase):
             self.assertIsNone(hotel_entry.lineup_point(None, None))
 
     def test_tier_without_a_team_is_set_up_and_registered(self):
+        task = SimpleNamespace(default_config={}, config_type={})
+        roster.configure(task)
         for page in (Page(), Page(late=3), Page(opening=3)):
-            said, clicks = self.run_flow(page, self.AUTO)
+            said, clicks = self.run_flow(page, task.default_config)
             self.assertEqual((said, clicks, page.team()), ('停止', self.STEPS, OWN_TEAM))
             self.assertEqual(self.task._hotel_team.members, ('cinderella', 'tinsley', 'gratia', 'cynthia-ii'))
             self.assertEqual(self.recognizer.learn_wheel_from_frame.call_count, 1)

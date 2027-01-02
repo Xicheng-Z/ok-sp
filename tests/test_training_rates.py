@@ -270,7 +270,7 @@ class TrainingRatesTests(unittest.TestCase):
         self.fault = '角标消失'
         result = self.all_energy()
         self.assertEqual((result.status, result.actions, result.verified_actions), (ModuleStatus.UNCERTAIN, 1, 0))
-        self.assertIn('保留待核记录', result.note)
+        self.assertIn('本轮跳过', result.note)
         shared = self.task.shared_budget
         shared.energy = rb.ResourceBudget.resume(shared.energy.snapshot())
         self.assertTrue(shared.locked)

@@ -11,6 +11,15 @@ class SignInModule(RewardModule):
     module_id, title, config_key, order = 'signin', '活动签到', '活动签到', 20
     mode, page, claim_key = 'signin', SIGN, 'signin_claim'
 
+    @staticmethod
+    def pending_exit_page(frame, task) -> str | None:
+        """城中大事须同时认出整页图标和开幕签到或十四日推演的页头。"""
+        from src.daily_flow.modules.go_home import page_icons, reward_exit_page
+        from src.daily_flow.modules.reward_types import EVENTS
+        if page_icons(frame):
+            return reward_exit_page(frame, task, 'signin', SIGN, EVENTS)
+        return None
+
     def decision(self, before):
         states = before.payload
         if len(states) != 7:
