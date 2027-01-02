@@ -190,6 +190,51 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(self.downs(), [0., .2, .4, .7, 1.1])
         self.assertFalse(self.sender.keys)
 
+    def test_charge_stays_down_when_pictures_are_slow(self):
+        """认一张图超过 0.1 秒时，蓄力也要一直按到时间（4K 常见 0.16～0.28 秒）。"""
+        for simple in (True, False):
+            for gap in (.08, .16, .28):
+                with self.subTest(simple=simple, gap=gap):
+                    self.begin('1 蓄力 6秒, 等待 2秒')
+                    i = 0
+                    while i*gap < 6.3:
+                        self.frame(i*gap, simple=simple)
+                        i += 1
+                    left = [(round(e.at, 2), e.down) for e in self.sender.events if e.key == 'left']
+                    self.assertEqual(left, [(0., True), (6., False)])
+                    self.assertEqual(self.track.step.kind, 'wait')
+
+    def attacked(self, text, every, until):
+        """每隔 every 秒防御一次，返回走到等待那格的时刻。一直没走到时为 None。"""
+        self.begin(text)
+        t, hit = 0., every
+        while t < until:
+            self.frame(t, simple=True)
+            if self.track.step.kind == 'wait':
+                return t
+            if t >= hit:
+                self.sender.reaction(True)
+                self.clock.advance(t+.3)
+                self.sender.reaction(False)
+                t, hit = t+.3, hit+every
+            t += .08
+
+    def test_repeated_defence_does_not_restart_forever(self):
+        for text, every, longest in (('1 蓄力 6秒, 等待 2秒', 5, 17), ('1 蓄力 6秒, 等待 2秒', 3, 11),
+                                     ('1 普攻 2秒, 蓄力 1秒, 普攻 4.5秒, 等待 2秒', 3, 16)):
+            with self.subTest(text=text, every=every):
+                done = self.attacked(text, every, 60)
+                self.assertIsNotNone(done)
+                self.assertLess(done, longest)
+
+    def test_next_round_may_restart_again(self):
+        self.begin('1 普攻 2秒, 等待 0.5秒')
+        for start in (0., 10.):
+            self.track.go(1, 0)
+            self.assertEqual(self.track.restart(0), 1)
+            self.assertIsNone(self.track.restart(0))
+            self.track.go(2, 0)
+
     def test_reminder_counts_released_taps_and_ignores_a_planned_shift(self):
         for counts, n in (('', 1), (' 第3下起算数', 2)):
             follow = Follow(axis.parse(TEAM+STRING.format(counts)))

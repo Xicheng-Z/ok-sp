@@ -287,8 +287,8 @@ class Play:
                 elif kind != 'wait':
                     key = 'e' if kind == 'hold_skill' else 'left'
                     add(at, key, True)
-                    # 简化模式的连续普攻仍只续到下次看画面，最多按 0.1 秒。
-                    add(min(at+TAP, end) if simple and key == 'left' else end, key)
+                    # 简化模式的连续普攻只续到下次看画面，最多按 0.1 秒。蓄力中途松手就白蓄了，要按到时间。
+                    add(min(at+TAP, end) if simple and kind == 'attack' else end, key)
                 at = end
             else:
                 if current:

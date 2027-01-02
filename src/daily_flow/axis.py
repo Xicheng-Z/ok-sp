@@ -22,6 +22,7 @@ EMPTY = '空'  # 队伍里还没选人的位置，留着占位，后面的人不
 SWITCH_APART = .4  # 游戏里两次切人至少隔这么久，按早了没反应（实测隔 0.35 秒 4 次都不认，0.4 秒 4 次都认）
 COMBO = ('attack', 'charge', 'hold')  # 相邻的这些格子算一串普攻
 DEFENCE = ('rmb', 'shift')
+REDO = 2  # 同一串普攻被防御打断，最多重来这么多次。敌人出手比这一串还密时，不能一直停在这里
 
 
 @dataclass(frozen=True)
@@ -375,6 +376,7 @@ class Track:
     def __init__(self, axis):
         self.axis, self.n = axis, 0
         self.before = 0  # 这一串前面几格已经打完的普攻次数
+        self.redone = 0  # 这一串因为防御重来过几次
 
     step = property(lambda self: self.axis.at(self.n))
 
@@ -387,7 +389,20 @@ class Track:
         step = self.axis.at(n)
         return step is not None and step.kind in COMBO
 
+    def _string(self):
+        """现在这一串普攻从第几格到第几格。"""
+        first = last = self.n
+        while first and self._combo(first-1):
+            first -= 1
+        while self._combo(last+1):
+            last += 1
+        return first, last
+
     def go(self, to, hits):
+        if self._combo(self.n):
+            first, last = self._string()
+            if not first <= to <= last:
+                self.redone = 0
         if to == self.n+1 and self._combo(self.n) and self._combo(to):
             self.before += hits
         elif to != self.n:  # 同一格重新蓄力，保留前面打完的次数
@@ -395,21 +410,21 @@ class Track:
         self.n = to
 
     def restart(self, hits):
-        """防御后从哪格重打。返回 None 时接着原进度打。"""
+        """防御后从哪格重打。返回 None 时接着原进度打。
+
+        整串只从头重来一次。再被打断时，普攻接着打，蓄力再试一次，还是蓄不满就去下一格。"""
         if not self._combo(self.n):
             return
-        first = last = self.n
-        while first and self._combo(first-1):
-            first -= 1
-        while self._combo(last+1):
-            last += 1
+        first, last = self._string()
         if self.n == last and self.step.taps and hits >= self.step.taps:
             return
         counts = max(self.axis.at(i).counts for i in range(first, last+1))
-        if not counts or self.before+hits < counts:
+        if (not counts or self.before+hits < counts) and not self.redone:
+            self.redone = 1
             return first
         if self.step.kind == 'charge':
-            return self.n
+            self.redone += 1
+            return self.n if self.redone <= REDO else self.n+1
 
 
 class Store:
