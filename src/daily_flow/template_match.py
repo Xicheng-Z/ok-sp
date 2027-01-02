@@ -1,5 +1,28 @@
 """可独立调用的 OK FeatureSet 单目标匹配。"""
+from collections import OrderedDict
 from dataclasses import dataclass
+from threading import Lock
+
+_RESIZED_CACHE_LIMIT = 64
+_resized_cache: OrderedDict = OrderedDict()
+_resized_lock = Lock()
+
+
+def _resized_template(template, scale):
+    key = (id(template), template.shape, template.dtype, scale)
+    with _resized_lock:
+        cached = _resized_cache.get(key)
+        if cached is not None and cached[0] is template:
+            _resized_cache.move_to_end(key)
+            return cached[1]
+    import cv2
+    resized = cv2.resize(template, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    resized.setflags(write=False)
+    with _resized_lock:
+        _resized_cache[key] = (template, resized)
+        if len(_resized_cache) > _RESIZED_CACHE_LIMIT:
+            _resized_cache.popitem(last=False)
+    return resized
 
 
 @dataclass(frozen=True)
@@ -34,7 +57,7 @@ def unique_hit(frame, features, spec, threshold=.92, *, gray=False, scale=1.0, b
     template = feature.mat
     options = {'use_gray_scale': True} if gray else {}
     if scale != 1.0:
-        template = cv2.resize(template, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        template = _resized_template(template, scale)
         options['template'] = template
     if below:
         below = round(below*scale)

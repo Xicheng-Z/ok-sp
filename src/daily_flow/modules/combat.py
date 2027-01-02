@@ -26,6 +26,8 @@ MODE_SWITCH_FRAMES = 3  # 限时/无计时目标类型须连续这么多帧一�
 STEADY_RATIO = 1.5
 DONE_MARKS = ('objective_done', 'objective_done_1', 'objective_done_2',
               'objective_done_3', 'objective_done_4', 'objective_done_5')
+OPTIONAL_PAGES = (('settlement', '已识别结算'), ('error', '已识别异常页'),
+                  ('cinematic', '已识别技能演出'))
 
 
 _FAR_Y, _FAR_X = np.ogrid[-68:69, -68:69]
@@ -188,6 +190,7 @@ def frame_hit(frame, features):
         return float(found[0].confidence) if found else 0.
     hit.scaled = True
     hit.score = score
+    hit.features = features
     return hit
 
 
@@ -276,6 +279,23 @@ class Player:
         self.single = False  # 本场曾在目标行清楚时读到 0/1
         self.begun = False  # 本场曾同时看到倒计时和目标行的交叉剑
         self.prompted = None  # 上一眼完整确认且只有一种中央提示时的 (时间, 结果)
+        self._optional_features = None
+        self._optional_pages = None
+
+    def _optional_pages_for(self, frame, hit):
+        features = getattr(hit, 'features', None)
+        if features is None or not callable(getattr(features, 'feature_exists', None)):
+            return OPTIONAL_PAGES
+        cached = getattr(self, '_optional_pages', None)
+        if cached is None or getattr(self, '_optional_features', None) is not features:
+            if not callable(getattr(features, 'check_size', None)) or not features.check_size(frame):
+                return ()
+            self._optional_features = features
+            cached = tuple(
+                item for item in OPTIONAL_PAGES if features.feature_exists('sp_auto_combat_' + item[0])
+            )
+            self._optional_pages = cached
+        return cached
 
     def options(self, task):
         """这个玩法实际生效的开关。"""
@@ -415,8 +435,7 @@ class Player:
             return hit('combat_'+name, x, y, r, b, threshold=threshold)
 
         # Optional local proof; this bundle does not invent these assets.
-        for key, label in (('settlement', '已识别结算'), ('error', '已识别异常页'),
-                           ('cinematic', '已识别技能演出')):
+        for key, label in self._optional_pages_for(frame, hit):
             if find(key, 700, 120, 1220, 600, .95):
                 return dict(base, page=key, label=label)
 

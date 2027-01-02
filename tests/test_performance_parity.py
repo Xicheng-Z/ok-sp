@@ -68,3 +68,142 @@ class PerformanceParityTests(unittest.TestCase):
             with self.subTest(hand=hand, effects=effects):
                 result = evaluate(hand.split(), dict(knowers=effects, levels={}, enhanced=True))
                 self.assertEqual(result['牌型'], expected)
+
+    def test_combat_optional_pages_filtered_once_per_feature_set(self):
+        from types import SimpleNamespace
+        from src.daily_flow.modules import combat
+
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        task = SimpleNamespace(config={})
+        exists_calls = []
+        lookup_calls = []
+
+        class FakeFeatures:
+            def __init__(self, present=()):
+                self.present = set(present)
+
+            def check_size(self, mat):
+                return True
+
+            def feature_exists(self, name):
+                exists_calls.append(name)
+                return name in self.present
+
+            def get_feature_by_name(self, mat, name):
+                lookup_calls.append(name)
+                if name in self.present:
+                    tpl = np.zeros((20, 20, 3), dtype=np.uint8)
+                    tpl[:10] = 255
+                    return SimpleNamespace(mat=tpl)
+                return None
+
+            def find_feature(self, mat, name, **kwargs):
+                if name in self.present:
+                    box = SimpleNamespace(x=900, y=300, width=20, height=20, center=lambda: (910, 310))
+                    return [box]
+                return []
+
+        features = FakeFeatures()
+        player = combat.Player()
+        for _ in range(3):
+            state = player.step(frame, task, combat.frame_hit(frame, features))
+            self.assertEqual(state['page'], 'unknown')
+        optional_names = [f'sp_auto_combat_{k}' for k, _ in combat.OPTIONAL_PAGES]
+        self.assertEqual(exists_calls, optional_names)
+        self.assertFalse(any(name in optional_names for name in lookup_calls))
+
+        # reset_recognition clears the cached filter so updated feature sets are re-checked once.
+        exists_calls.clear()
+        lookup_calls.clear()
+        features.present.add('sp_auto_combat_cinematic')
+        player.reset_recognition()
+        state = player.step(frame, task, combat.frame_hit(frame, features))
+        self.assertEqual((state['page'], state['label']), ('cinematic', '已识别技能演出'))
+        self.assertEqual(exists_calls, optional_names)
+        self.assertEqual([n for n in lookup_calls if n in optional_names], ['sp_auto_combat_cinematic'])
+
+    def test_unique_hit_caches_resized_templates_with_pixel_parity(self):
+        from types import SimpleNamespace
+        from src.daily_flow import template_match as tm
+        from src.daily_flow.modules import combat
+
+        rng = np.random.default_rng(42)
+        mat1 = rng.integers(0, 256, (26, 20, 3), dtype=np.uint8)
+        mat2 = rng.integers(0, 256, (28, 22, 3), dtype=np.uint8)
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        received = []
+        current_mat = [mat1]
+
+        class FakeFeatures:
+            def check_size(self, mat):
+                return True
+
+            def get_feature_by_name(self, mat, name):
+                return SimpleNamespace(mat=current_mat[0])
+
+            def find_feature(self, mat, name, **kwargs):
+                received.append((kwargs.get('template'), name))
+                return []
+
+        spec = tm.Feature.auto('combat_parry_icon', 947, 689, 973, 721)
+        scales = tuple(s for s in combat.PROMPT_SCALES if s != 1.0)
+        tm._resized_cache.clear()
+        self.addCleanup(tm._resized_cache.clear)
+        real_resize = cv2.resize
+        with patch.object(cv2, 'resize', wraps=real_resize) as spy:
+            for _ in range(2):
+                for s in scales:
+                    self.assertIsNone(tm.unique_hit(frame, FakeFeatures(), spec, .90, scale=s))
+            self.assertEqual(spy.call_count, len(scales))
+            for idx, s in enumerate(scales):
+                expected = real_resize(mat1, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+                first_tpl = received[idx][0]
+                second_tpl = received[idx + len(scales)][0]
+                self.assertIs(first_tpl, second_tpl)
+                self.assertFalse(first_tpl.flags.writeable)
+                np.testing.assert_array_equal(first_tpl, expected)
+
+            # Replacing template mat (e.g. resolution switch) misses cache and matches exact resize.
+            current_mat[0] = mat2
+            received.clear()
+            self.assertIsNone(tm.unique_hit(frame, FakeFeatures(), spec, .90, scale=.85))
+            self.assertEqual(spy.call_count, len(scales) + 1)
+            expected2 = real_resize(mat2, None, fx=.85, fy=.85, interpolation=cv2.INTER_AREA)
+            np.testing.assert_array_equal(received[0][0], expected2)
+
+    def test_vine_template_image_caches_verified_template_and_preserves_checks(self):
+        from src.daily_flow.modules import vine_recog as recog, vine_shop_goods as goods
+
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        recog.template_image.cache_clear()
+        self.addCleanup(recog.template_image.cache_clear)
+
+        real_read_bytes = Path.read_bytes
+        real_read_text = Path.read_text
+        byte_reads = []
+        text_reads = []
+
+        def tracked_bytes(self):
+            byte_reads.append(self.name)
+            return real_read_bytes(self)
+
+        def tracked_text(self, *args, **kwargs):
+            text_reads.append(self.name)
+            return real_read_text(self, *args, **kwargs)
+
+        with patch.object(goods, 'source_size', return_value=(1280, 720)), \
+             patch.object(Path, 'read_bytes', tracked_bytes), \
+             patch.object(Path, 'read_text', tracked_text):
+            for x, y in goods.SLOTS:
+                self.assertIsNone(goods.buy_button(frame, lambda *a, **k: None, x, y))
+        self.assertEqual(byte_reads, ['sp_auto_vine_shop_buy_1920x1080_865_460.png'])
+        self.assertEqual(text_reads, ['templates.sha256'])
+
+        cached = recog.template_image('shop_buy', (865, 460), (30, 57, 3))
+        self.assertIsNotNone(cached)
+        self.assertFalse(cached.flags.writeable)
+
+        # Security check is never bypassed when manifest verification fails.
+        recog.template_image.cache_clear()
+        with patch.object(Path, 'read_text', return_value=''):
+            self.assertIsNone(recog.template_image('shop_buy', (865, 460), (30, 57, 3)))
