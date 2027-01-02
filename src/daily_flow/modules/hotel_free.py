@@ -231,7 +231,7 @@ def collect(task, native, journal, read, guard, *, weekly_only=False):
                 ready = rewards(frame, kind)[0]
                 return ready[0] if ready else None
 
-        if not entry(read()):
+        if wait(entry) is None:  # 实机碰到过大厅连着两张都认出来，紧接着一张没认准，多看几张再放弃
             return '入口没认准，未领取'
         click(name, ENTRIES[kind], entry)
         last = None
@@ -289,11 +289,11 @@ def collect(task, native, journal, read, guard, *, weekly_only=False):
                 continue
             result = claim(kind, record)
             notes.append(name + result)
-            frame = read()
+            frame = wait(lambda f: can_close(f, task, kind) or at_lobby(f))
+            if frame is None:
+                return '，'.join(notes + ['没认出返回按钮，已停手'])
             if can_close(frame, task, kind):
                 click('关闭' + name, CORNER, lambda f: can_close(f, task, kind))
-            elif not at_lobby(frame):
-                return '，'.join(notes + ['没认出返回按钮，已停手'])
             frame = wait_lobby()
             if frame is None:
                 return '，'.join(notes)

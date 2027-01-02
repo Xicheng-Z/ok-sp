@@ -255,6 +255,42 @@ class LobbyTests(unittest.TestCase):
                                         free.gift_ui.BLANK, free.CORNER])
         self.assertFalse(list_pending_records(self.journal))
 
+    def collect_with_unread_level(self, times):
+        """大厅和红点都认得出来，只有等级文字有几张读不到。"""
+        self.here, self.dots = 'level', {POINTS}
+        unread = iter([''] * times)
+
+        def text(frame, task, box):
+            found = self.text(frame, task, box)
+            return next(unread, found) if found == 'Lv.7' else found
+
+        with patch.object(free, '_text', text):
+            return self.collect()
+
+    def test_entry_missed_once_is_looked_at_again(self):
+        """2027-01-02 实机：红点连着两张都认出来，紧接着一张没认准入口，有奖励却没领。"""
+        for times in (1, 5):
+            with self.subTest(times):
+                self.actions.clear()
+                self.assertEqual(self.collect_with_unread_level(times), '积分兑换已领取')
+                self.assertEqual(self.actions.count(free.ENTRIES[POINTS]), 1)
+
+    def test_entry_never_recognized_is_not_clicked(self):
+        self.assertEqual(self.collect_with_unread_level(99), '积分兑换入口没认准，未领取')
+        self.assertEqual(self.actions, [free.CORNER, (1080, 981)])
+
+    def test_blank_frame_after_a_claim_does_not_skip_the_next_reward(self):
+        self.here, self.dots = 'level', {WEEKLY, POINTS}
+        confirm = ActionJournal.confirm
+
+        def blink(journal, *args):
+            confirm(journal, *args)
+            self.flash = 1
+
+        with patch.object(ActionJournal, 'confirm', blink):
+            self.assertEqual(self.collect(), '每周报酬已领取，积分兑换已领取')
+        self.assertFalse(list_pending_records(self.journal))
+
     def test_level_click_avoids_covering_the_text(self):
         self.here = 'level'
         self.collect()
