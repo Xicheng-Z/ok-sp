@@ -96,7 +96,7 @@ def prepare(version, root, write=False):
     for old in (
         f'  <img alt="{previous} 正式版" src="https://img.shields.io/badge/stable-{previous}-238636">\n',
         f'### OK-SP {previous} 正式版\n',
-        f'[下载 Windows x64 便携包]({releases}/download/{previous}/ok-sp-win32-Windows-full-{previous}.zip)',
+        f'[下载 Windows x64 本地版]({releases}/download/{previous}/ok-sp-win32-Windows-full-{previous}.zip)',
         f'[安装包与更新说明]({releases}/tag/{previous})',
     ):
         replace('README.md', old, old.replace(previous, version))

@@ -100,7 +100,7 @@ class DeskTests(unittest.TestCase):
         from ok.ui.qt.kit import theme
         from ok.ui.qt.tasks.tasks_page import TasksPage
         from ok.util.config import Config
-        from src.look import controls, glass, melt, motion
+        from src.look import controls, glass, melt, motion, style
         from src.tasks.AssistTask import CombatAssist
         from src.tasks.DailyUnifiedTask import DailyUnifiedTask
         from src.tasks.HotelTask import HotelTask
@@ -143,7 +143,7 @@ class DeskTests(unittest.TestCase):
             def look_paint(self, p):
                 p.fillRect(self.rect(), theme.color('window'))
                 p.drawPixmap(0, 0, glass.sky(self.width(), self.height(), self.devicePixelRatioF(),
-                                             glass.state['set'], glass.dark()))
+                                             *style.current()))
 
             def paintEvent(self, _):
                 with QPainter(self) as p:
@@ -456,15 +456,15 @@ class DeskTests(unittest.TestCase):
         from PySide6.QtCore import QRect
         from ok.ui.qt.common.config import cfg
         from ok.ui.qt.kit import theme
-        from src.look import glass, style
+        from src.look import style
         self.enterContext(patch.object(cfg, 'save'))
         self.enterContext(patch.object(cfg, 'theme_mode', cfg.theme_mode))
-        self.enterContext(patch.dict(glass.state, saved=None))
+        self.enterContext(patch.dict(style.state, saved=None))
         self.addCleanup(theme.set_theme, theme.mode)
         b = self.full_board()
         self.size_window(900, 600)
         self.progress()
-        for name, color, dark in glass.SETS:
+        for name, color, dark in style.PRESETS:
             with self.subTest(theme=name):
                 style.choose(color, dark)
                 b.bar.setValue(0)
@@ -773,12 +773,12 @@ class DeskTests(unittest.TestCase):
         from ok.ui.qt.common.config import cfg
         from ok.ui.qt.kit import theme
         from ok.ui.qt.kit.feedback import show_toast, toast_host
-        from src.look import glass, style
+        from src.look import style
         from src.tasks.ActivityTask import CoffeeIdleTask
 
         self.enterContext(patch.object(cfg, 'save'))
         self.enterContext(patch.object(cfg, 'theme_mode', cfg.theme_mode))
-        self.enterContext(patch.dict(glass.state, saved=None))
+        self.enterContext(patch.dict(style.state, saved=None))
         self.addCleanup(theme.set_theme, theme.mode)
         d, win = self.desk, self.win
         win.stack = QStackedWidget(win)
@@ -809,7 +809,7 @@ class DeskTests(unittest.TestCase):
             self.assertTrue(frame.rect().contains(area))
             return frame.copy(area)
 
-        for name, color, dark in glass.SETS:
+        for name, color, dark in style.PRESETS:
             style.choose(color, dark)
             for size in (1200, 800), (900, 560):
                 with self.subTest(name=name, size=size):
@@ -1136,12 +1136,12 @@ class DeskTests(unittest.TestCase):
     def test_progress_keeps_the_tabs_live_and_hands_over_the_exact_last_frame(self):
         from ok.ui.qt.common.config import cfg
         from ok.ui.qt.kit import theme
-        from src.look import glass, style
+        from src.look import style
         self.enterContext(patch.object(cfg, 'save'))
         self.enterContext(patch.object(cfg, 'theme_mode', cfg.theme_mode))
-        self.enterContext(patch.dict(glass.state, saved=None))
+        self.enterContext(patch.dict(style.state, saved=None))
         self.addCleanup(theme.set_theme, theme.mode)
-        for name, color, dark in glass.SETS:
+        for name, color, dark in style.PRESETS:
             with self.subTest(name=name):
                 style.choose(color, dark)
                 self.pick(self.daily)

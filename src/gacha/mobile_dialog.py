@@ -13,7 +13,7 @@ from ok.ui.qt.kit import Button, Label
 from ok.ui.qt.kit.dialogs import Dialog
 from ok.ui.qt.kit.theme import rgba, theme
 from src.gacha.mobile import MobileExport, prepare
-from src.gacha.paint import paint
+from src.gacha.paint import paint, radius
 from src.look.controls import Pill
 from src.look.icons import icon
 
@@ -63,7 +63,7 @@ class CodeZoom(Dialog):
         self.image = image
         self.code = Label()
         self.code.setAlignment(CENTER)
-        self.code.setStyleSheet('background: white; border-radius: 16px')
+        self.code.setStyleSheet(f'background: white; border-radius: {radius("mobile_zoom", 16)}px')
         self.body.addWidget(self.code, 0, CENTER)
         self.body.addWidget(_line(SCAN, 'strong', True))
         self.body.addWidget(_line(SEARCH, 'secondary', True))
@@ -116,7 +116,7 @@ class MobileDialog(Dialog):
         box = QFrame()
         box.setObjectName('mobileExport')
         tint = rgba(paint('text' if theme.is_dark() else 'track_on'), .06)
-        box.setStyleSheet(f'QFrame#mobileExport {{ background: {tint}; border-radius: 21px }}')
+        box.setStyleSheet(f'QFrame#mobileExport {{ background: {tint}; border-radius: {radius("mobile_card", 21)}px }}')
         self.split = QBoxLayout(ACROSS, box)
         self.split.setSpacing(20)
         self.split.addLayout(self._export(), 1)
@@ -183,8 +183,9 @@ class MobileDialog(Dialog):
             self.code_button.setFixedSize(178, 178)
             self.code_button.setIconSize(QSize(154, 154))
             self.code_button.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.code_button.setStyleSheet('QPushButton {background: white; border: 2px solid white; border-radius: 18px}'
-                                           f'QPushButton:hover, QPushButton:focus {{border-color: {self.accent}}}')
+            self.code_button.setStyleSheet(
+                f'QPushButton {{background: white; border: 2px solid white; border-radius: {radius("mobile_code", 18)}px}}'
+                f'QPushButton:hover, QPushButton:focus {{border-color: {self.accent}}}')
             self.code_button.clicked.connect(self._zoom)
             row = QHBoxLayout()
             row.addStretch()

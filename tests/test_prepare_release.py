@@ -20,7 +20,7 @@ FILES = {
     'README.md': (
         f'  <img alt="{OLD} 正式版" src="https://img.shields.io/badge/stable-{OLD}-238636">\n'
         f'### OK-SP {OLD} 正式版\n'
-        f'[下载 Windows x64 便携包]({URL}/download/{OLD}/ok-sp-win32-Windows-full-{OLD}.zip) · '
+        f'[下载 Windows x64 本地版]({URL}/download/{OLD}/ok-sp-win32-Windows-full-{OLD}.zip) · '
         f'[安装包与更新说明]({URL}/tag/{OLD})\n'
     ),
     'CHANGELOG.md': f'# 发布记录\n\n## {OLD}\n\n- 旧说明\n',

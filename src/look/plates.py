@@ -11,7 +11,7 @@ from shiboken6 import isValid
 
 from ok.ui.qt.kit.cards import Card
 from ok.ui.qt.kit.theme import set_style_property
-from src.look import glass
+from src.look import glass, style
 from src.look.controls import ramp, solid, tone
 from src.look.motion import cut
 from src.look.patching import restore
@@ -134,7 +134,7 @@ class Edge(QWidget):
     def draw(self, p, deep, strength):
         win, d = self.window(), self.devicePixelRatioF()
         at = self.mapTo(win, QPoint())
-        key = self.size(), at, win.size(), d, glass.look(), glass.dark()
+        key = self.size(), at, win.size(), d, style.current()
         if self.kept.get(deep, (None,))[0] != key:
             image = QPixmap(ceil(self.width() * d), ceil(self.height() * d))
             image.setDevicePixelRatio(d)
