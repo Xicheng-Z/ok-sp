@@ -16,6 +16,7 @@ class Use:
     hold: bool = False    # 技能要长按，点一下发挥不出来
     stay: tuple = ()      # (动作, 秒数, 说明)：放完这一下至少还要在场这么久
     once: tuple = ()      # 放完图标仍亮、多按一下会出别的招的动作：每步只按一次，不补按
+    leave: tuple = ()     # ((动作, 秒数), ...)：后面连着切人时，按下满这么久就能走，剩下的在场下自己打完
 
 
 USES = {
@@ -25,21 +26,23 @@ USES = {
     '馨西亚二世': Use('绝技?, 蓄力 1秒, 技能?', quick=True, once=('skill',)),
     '库拉蒂': Use('绝技?, 技能?', quick=True),
     '考狄莱': Use('绝技?, 技能?', quick=True, once=('skill',)),
-    '侦探': Use('绝技?, 技能?, 等待 1秒, 技能?, 等待 1秒, 技能?, 普攻 3秒, 技能长按? 1秒, 普攻 1秒', once=('skill',)),
+    '侦探': Use('绝技?, 技能?, 等待 1秒, 技能?, 等待 1秒, 技能?, 普攻 3秒, 技能长按? 1秒, 普攻 1秒', once=('skill',),
+              leave=(('hold_skill', .7),)),
     '法索': Use('技能长按? 1.8秒, 等待 0.4秒, 绝技?', hold=True, once=('skill',)),
     '阿芙': Use('技能?, 普攻 4.5秒, 蓄力 1秒, 绝技?, 蓄力 1秒', stay=('skill', 4.4, '技能后的架枪约 4.4 秒')),
     '格林': Use('绝技?, 技能?, 等待 1秒, 技能?, 等待 1.4秒', once=('skill',)),
-    '劳伦': Use('技能?, 绝技?, 普攻 2.5秒, 技能?, 技能长按? 1秒, 普攻 2秒'),
+    '劳伦': Use('技能?, 绝技?, 普攻 2.5秒, 技能?, 技能长按? 1秒, 普攻 2秒', leave=(('hold_skill', .7),)),
     '尔阁': Use('绝技?, 普攻 1.5秒, 技能?, 等待 1.3秒', once=('skill',)),
     '边沁': Use('绝技?, 技能?, 等待 1秒, 技能?, 蓄力 2.5秒', once=('skill',)),
     '咯噔队长': Use('技能?, 蓄力 1秒, 绝技?'),
     '蓝舌': Use('绝技?, 普攻 2.5秒, 技能长按? 1秒', hold=True, once=('skill',)),
-    '梭闪': Use('技能?, 技能长按? 1秒, 绝技?, 蓄力 0.5秒'),
+    '梭闪': Use('技能?, 技能长按? 1秒, 绝技?, 蓄力 0.5秒', leave=(('hold_skill', .7),)),
     '菲斯': Use('绝技?, 普攻 1.5秒, 技能?, 蓄力 1.2秒, 等待 1秒', once=('skill',)),
-    '古科': Use('绝技?, 蓄力 1秒, 技能长按? 1秒', hold=True),
+    '古科': Use('绝技?, 蓄力 1秒, 技能长按? 1秒', hold=True, leave=(('hold_skill', .7),)),
     '雷可司': Use('技能?, 等待 1秒, 技能?, 等待 1秒, 技能?, 等待 1秒, 绝技?, 技能?, 等待 1秒, 技能?, 普攻 3秒', once=('skill',)),
     '红蔷薇': Use('绝技?, 普攻 2.5秒, 技能?, 蓄力 1秒, 等待 1秒'),
-    '摩戈': Use('技能?, 蓄力 0.7秒, 绝技?', once=('ultimate',)),
+    # 点一下就会一直放到思绪用完，按住不会更强。按下 0.3 秒后游戏才准切人。
+    '摩戈': Use('技能?, 蓄力 0.7秒, 绝技?', once=('ultimate',), leave=(('skill', .4), ('hold_skill', .5))),
 }
 OTHER = Use('绝技?, 技能?, 普攻 2秒')  # 名录里还没有的新角色
 
@@ -55,6 +58,22 @@ SAMPLE = """名称: 灰姑娘队（示例）
 +馨西亚二世 绝技?, 技能?
 +汀思黎 技能?, 普攻 5秒, 绝技?
 """
+
+
+def leave(axis, n):
+    """第 n 步后面连着切人（合轴）时，按下多久就能走；没连着或没有数据时为 None。"""
+    step, after = axis.at(n), axis.at(n+1)
+    slot = axis.slot(n)
+    if not (step and after and after.joined and after.switches and 0 < slot <= len(axis.team)):
+        return None
+    return dict(USES.get(official(axis.team[slot-1]), OTHER).leave).get(step.kind)
+
+
+def lasts(axis, n):
+    """第 n 步实际要做多久：长按技能后面连着切人，能走了就不再按着。"""
+    step = axis.at(n)
+    early = leave(axis, n) if step.kind == 'hold_skill' else None
+    return step.seconds if early is None else min(step.seconds, early)
 
 
 def suggest(team):

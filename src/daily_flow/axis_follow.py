@@ -5,6 +5,7 @@ from collections import deque
 from dataclasses import dataclass
 
 from src.daily_flow.axis import COMBO, DEFENCE, KINDS, SWITCH_APART, Track, describe
+from src.daily_flow.axis_advice import lasts
 
 REFUSED = .45     # 按了切人，还是原来那个人在场满这么久：这一下游戏没认（切成的话 0.15 秒内就会变）
 UNSWITCHED = 1.   # 换成了别的人，满这么久才跟过去
@@ -203,7 +204,7 @@ class Follow:
             self._done(now)
             return
         if key == self.key(step) and step.kind in ('hold_skill', 'charge') and self.began is not None:
-            if now - self.began >= step.seconds*ENOUGH:
+            if now - self.began >= lasts(self.axis, self.track.n)*ENOUGH:
                 self._done(now)
             else:
                 self.began = None
@@ -299,7 +300,7 @@ class Follow:
             return 0.
         if step.taps:
             return self.hits/step.taps
-        share = (now-self.began)/step.seconds
+        share = (now-self.began)/lasts(self.axis, self.track.n)
         if share >= 1 and step.kind != 'gauge':
             self._done(now)
             return 0.

@@ -281,6 +281,11 @@ def _left(actions):
     """等切人确认后再拆左键。松手时可能已经换了好几个人。"""
     result = []
     for i, act in enumerate(actions):
+        if act.kind == 'hold_skill':
+            # 按着技能就切走了：换人后再按着也没用，只算到切人那一刻，不然回放会先按满再切。
+            switch = next((a for a in actions[i+1:] if a.kind in ('switch', 'ambush')), None)
+            if switch and switch.at < act.end:
+                act = replace(act, kind='skill' if switch.at-act.at <= JOINED+1e-6 else act.kind, end=switch.at)
         if act.kind == 'lmb':
             switched = None
             for j in range(i+1, len(actions)):
