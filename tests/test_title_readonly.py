@@ -193,15 +193,19 @@ class UpdateRestartPromptTests(unittest.TestCase):
         import numpy as np
         from ok.task.task import BaseTask
         from onnxocr.onnx_paddleocr import ONNXPaddleOcr
+        from src.ocr_threads import install
         from src.resolution import normalize_frame
         from src.title_readonly import update_restart_prompt
 
+        install()           # 与正式运行用同一套线程和精度设置
         fixture = Path(__file__).resolve().parent / 'fixtures' / 'update_restart_dialog.png'
         self.assertTrue(fixture.is_file(), f'缺少真实弹窗裁剪图：{fixture}')
         crop = cv2.imdecode(np.fromfile(fixture, dtype=np.uint8), cv2.IMREAD_COLOR)
         self.assertEqual(crop.shape, (280, 640, 3))
 
         ocr_engine = ONNXPaddleOcr(use_angle_cls=False, use_gpu=False, use_npu=False, use_openvino=True)
+        for predictor in (ocr_engine.text_detector, ocr_engine.text_recognizer):
+            self.assertEqual(predictor.session.get_property('INFERENCE_PRECISION_HINT').get_type_name(), 'f32')
         executor = SimpleNamespace(
             current_task=None, current_job=None, trigger_tasks=[], paused=False, debug=False,
             blocked_by_pause=lambda: False,
