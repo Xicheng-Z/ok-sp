@@ -73,6 +73,8 @@ class CloudTests(TestCase):
         self.assertEqual((work.name, work.liked, work.saved, work.stars), ('测试工具', False, False, 0))
         self.client.catalog.write_text('{"items":[{}]}')
         self.assertEqual(self.client.remembered(), ())
+        with patch.object(self.client, 'request', return_value={'items': [record(title='坏字\ud800')]}):
+            self.assertEqual(self.client.listing()[0][0].name, '坏字\ud800')    # 存不下也照常显示
 
     @skipUnless(find_spec('requests'), '需要 requests')
     def test_reads_reuse_connection_and_drop_it_after_failure_or_idle(self):

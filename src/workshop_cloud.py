@@ -254,7 +254,7 @@ class Client:
         if tab == 'all':
             try:
                 atomic_write_json(self.catalog, {'items': public})
-            except OSError:
+            except (OSError, ValueError):  # 磁盘写不进，或文字存不成 UTF-8
                 pass  # 只影响断网时的显示
         return tuple(items), user['login'] if user else ''
 
