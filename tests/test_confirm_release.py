@@ -62,7 +62,7 @@ class ConfirmTests(unittest.TestCase):
         return subprocess.check_output(['git', *args], encoding='utf-8').strip()
 
     def setUp(self):
-        tmp = self.enterContext(TemporaryDirectory())
+        tmp = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.enterContext(chdir(tmp))
         self.git('init', '-q', '-b', 'main')
         for key, value in [('user.name', 'Example'), ('user.email', 'test@example.invalid'),
