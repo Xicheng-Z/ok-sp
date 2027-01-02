@@ -150,6 +150,25 @@ def parse(row):
                 status=status, reason=row.get('reason') or '', size=integer('bytes', 1, MAX_ZIP))
 
 
+@dataclass(frozen=True)
+class Upload:
+    file: str
+    limit: int
+    label: str
+    large: str      # 超限时怎么办
+
+
+# 桌面端能提交的纯数据作品。
+UPLOADS = {
+    'gather_route': Upload('route.json', ROUTE_LIMIT, '路线', '分享文件不能超过 2 MiB，请分段录制'),
+    'axis': Upload('axis.json', ws.LIMIT, '战斗轴', '战斗轴文件不能超过 256 KiB，请删减步骤或备注'),
+}
+
+
+class Refused(ValueError):
+    """投稿没有被接收，改好后可以再提交。"""
+
+
 class NotFound(ValueError):
     """服务明确表示该作品已不可见。"""
 
@@ -172,12 +191,29 @@ class Client:
         self.catalog = self.path.with_suffix('.catalog.json')
         self.used = 0
         self.token = ''
-        if self.path.exists() and os.name == 'nt':
+        self.stamp = None
+        self.sync()
+
+    def sync(self):
+        """别的窗口登录或退出后，重新读取同一份会话。返回会话文件有没有变。"""
+        stamp = self._stamp()
+        if stamp == self.stamp:
+            return False
+        self.stamp, self.token = stamp, ''
+        if stamp and os.name == 'nt':
             try:
                 import win32crypt
                 self.token = win32crypt.CryptUnprotectData(self.path.read_bytes(), self.origin.encode(), None, None, 1)[1].decode('ascii')
             except Exception:
                 self.token = ''
+        return True
+
+    def _stamp(self):
+        try:
+            info = self.path.stat()
+            return info.st_mtime_ns, info.st_size
+        except OSError:
+            return None
 
     @cached_property
     def session(self):
@@ -200,7 +236,7 @@ class Client:
             raise
 
     def request(self, endpoint, data=None, limit=2*1024*1024, binary=False, public=False,
-                *, route_file=None):
+                *, upload=None, kind=''):
         import requests
         headers = {'X-Workshop': '1'}
         if endpoint.startswith(('works?', 'works/', 'download/', 'vote/')) or endpoint in ('publish', 'publish/quota'):
@@ -208,25 +244,28 @@ class Client:
         if self.token and not public:
             headers['Authorization'] = 'Bearer '+self.token
         body = {'json': data}
-        if route_file is not None:
+        if upload is not None:
+            form = UPLOADS[kind]
             if endpoint != 'publish' or not self.token or public:
-                raise ValueError('请先在创意工坊登录，再提交路线')
-            if not 0 < len(route_file) <= ROUTE_LIMIT:
-                raise ValueError('分享文件不能超过 2 MiB，请分段录制')
-            body = {'data': data, 'files': {'file': ('route.json', route_file, 'application/json')}}
+                raise Refused(f'请先在创意工坊登录，再提交{form.label}')
+            if not 0 < len(upload) <= form.limit:
+                raise Refused(form.large)
+            body = {'data': data, 'files': {'file': (form.file, upload, 'application/json')}}
         url = self.origin+'/api/v1/'+endpoint
         options = dict(headers=headers, stream=True, timeout=(5, 18), allow_redirects=False)
         # 提交不复用连接，避免旧连接断开时弄不清有没有送达。
         with self._get(url, **options) if data is None else requests.request('POST', url, **body, **options) as res:
             if res.status_code in (404, 410) and endpoint.startswith('works/'):
                 raise NotFound('未找到作品')
-            if route_file is not None and res.status_code != 201:
-                raise ValueError({401: '登录已失效，请重新登录工坊', 403: '当前账号不能投稿',
-                                  409: '路线已投稿或版本重复，请查看我的投稿',
-                                  413: '路线文件过大，请分段录制', 429: '投稿次数受限，请稍后再试',
-                                  400: '工坊未接受路线，请核对格式与投稿信息'}.get(
-                                      res.status_code, '未确认投稿结果，请先查我的投稿'))
-            if route_file is None and res.status_code != 200:
+            if upload is not None and res.status_code != 201:
+                reason = {401: '登录已失效，请重新登录工坊', 403: '当前账号不能投稿',
+                          409: f'{form.label}已投稿或版本重复，请查看我的投稿',
+                          413: form.large, 429: '投稿次数受限，请稍后再试',
+                          400: f'工坊未接受{form.label}，请核对格式与投稿信息'}.get(res.status_code)
+                if reason:
+                    raise Refused(reason)
+                raise ValueError('未确认投稿结果，请先查我的投稿')
+            if upload is None and res.status_code != 200:
                 raise ValueError('请求未完成，请检查登录状态或刷新目录')
             buf = bytearray()
             for chunk in res.iter_content(65536):
@@ -325,6 +364,7 @@ class Client:
             import win32crypt
             sealed = win32crypt.CryptProtectData(token.encode(), 'OK-SP', self.origin.encode(), None, None, 1)
             atomic_write_bytes(self.path, sealed)
+            self.stamp = self._stamp()
         self.token = token
         return True
 
@@ -334,6 +374,7 @@ class Client:
         finally:
             self.token = ''
             self.path.unlink(missing_ok=True)
+            self.stamp = None
 
     def _download(self, item):
         if not item.compatible or item.status != 'published':

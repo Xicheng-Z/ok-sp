@@ -185,7 +185,7 @@ class CommunityRouteTests(TestCase):
                         routes.read(self.path)
                     self.client.token = 'offline-test'
                     with self.assertRaises(ValueError):
-                        self.client.request('publish', {}, route_file=blob+b' ')
+                        self.client.request('publish', {}, upload=blob+b' ', kind='gather_route')
                     self.assertEqual(self.http.call_count, 1)
 
     def test_listing_code_preview_and_download_share_the_same_payload(self):
@@ -240,11 +240,11 @@ class CommunityRouteTests(TestCase):
             routes.publish(self.client, shared(), '测试路线')
         blob = package(shared())
         with self.assertRaises(ValueError):
-            self.client.request('publish', {}, route_file=blob)
+            self.client.request('publish', {}, upload=blob, kind='gather_route')
         self.client.token = 'offline-test'
         for endpoint, public in [('publish', True), ('publish/quota', False)]:
             with self.assertRaises(ValueError):
-                self.client.request(endpoint, {}, route_file=blob, public=public)
+                self.client.request(endpoint, {}, upload=blob, kind='gather_route', public=public)
         for text in ('  ', '长'*1601):
             with self.assertRaises(ValueError):
                 routes.publish(self.client, shared(), text)

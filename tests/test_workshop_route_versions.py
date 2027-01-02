@@ -55,7 +55,7 @@ class RouteVersions(TestCase):
         if endpoint == 'publish/quota':
             return dict(remaining=2, routeLimit=cloud.ROUTE_LIMIT)
         if endpoint == 'publish':
-            self.posts.append((data, kwargs['route_file']))
+            self.posts.append((data, kwargs['upload']))
             return dict(code='SP-18')
         raise AssertionError(endpoint)
 

@@ -712,14 +712,18 @@ class Pages(PageCase):
         page.create(AXIS)
         self.assertTrue(page.share_button.isEnabled())
         out = self.root / '投稿.json'
-        with (patch.object(Dialog, 'exec', return_value=False) as confirm,
+        def press(dialog):
+            dialog.choice = choice
+            return False
+        choice = 'cancel'
+        with (patch.object(Dialog, 'exec', press),
               patch.object(QFileDialog, 'getSaveFileName', return_value=('', '')) as choose,
               patch.object(QDesktopServices, 'openUrl', return_value=True) as browser,
               patch('ok.ui.qt.kit.show_toast') as tip, patch.dict(os.environ, {'OK_SP_WORKSHOP_URL': ''}),
-              patch.object(cloud.Client, '__init__', side_effect=AssertionError('打开投稿页不读取会话'))):
+              patch.object(cloud.Client, 'request', side_effect=AssertionError('导出不联网'))):
             page.share_button.click()
             choose.assert_not_called()
-            confirm.return_value = True
+            choice = 'export'
             page.share_button.click()
             choose.return_value = str(out), ''
             with patch.object(records, 'write', side_effect=OSError):
@@ -742,7 +746,7 @@ class Pages(PageCase):
         from src import axis_share
         out = self.root / '仅启动.json'
         opening = replace(AXIS, loop=())
-        with (patch.object(Dialog, 'exec', return_value=True),
+        with (patch.object(Dialog, 'exec', lambda dialog: setattr(dialog, 'choice', 'export')),
               patch.object(QFileDialog, 'getSaveFileName', return_value=(str(out), '')),
               patch.object(QDesktopServices, 'openUrl', return_value=False) as browser,
               patch('ok.ui.qt.kit.show_toast') as tip,

@@ -8,9 +8,10 @@ from pathlib import Path
 
 from src.daily_flow.modules import gather_route as routes
 from src.atomic_io import atomic_write_bytes
-from src import workshop
+from src import workshop, workshop_publish
 from src import workshop_route_data as shared
 from src.workshop_cloud import ROUTE_LIMIT, ROUTE_TYPE, _read_json, parse
+from src.workshop_publish import Unavailable as RouteUnavailable, next_version, share_code  # noqa: F401 供各路线页使用
 
 KIND, SCHEMA = ROUTE_TYPE
 LEGACY = 1
@@ -20,10 +21,6 @@ KEYS = {'move_forward':'W', 'move_backward':'S', 'move_left':'A', 'move_right':'
 FIELDS = ('version','origin','points','checks','material','destination','target_id','target_xyz',
           'complete','start_world_xyz','end_world_xyz','atlas_heading','duration_ms',
           'window_resolution','events','trajectory','line_number')
-
-
-class RouteUnavailable(ValueError):
-    """只包含本地生成的提示，可直接展示。"""
 
 
 def title(data):
@@ -182,88 +179,18 @@ def share_package(data):
     return raw
 
 
-def share_code(value):
-    text = str(value).strip().upper().removeprefix('SP-')
-    if not re.fullmatch('[1-9][0-9]{0,11}', text):
-        raise RouteUnavailable('请输入有效分享码，例如 SP-123')
-    return 'SP-' + text
-
-
-def next_version(current):
-    parts = list(workshop.version(current))
-    for i in (2, 1, 0):
-        if parts[i] < 999999:
-            parts[i] += 1
-            return '.'.join(map(str, parts))
-        parts[i] = 0
-    raise RouteUnavailable('版本号已到上限，无法继续更新')
-
-
 def original(client, code):
-    """必须是本账号的同码路线。退回和已下架版本也占用版本号。"""
-    if not client.token:
-        raise RouteUnavailable('请先到创意工坊登录 GitHub')
-    code = share_code(code)
-    doc = client.request('works/' + code[3:])
-    try:
-        rows = doc['versions']
-        if (not isinstance(rows, list) or not rows or not doc['user']['login']
-                or any(row.get('mine') != 1 for row in rows)):
-            raise ValueError
-        works = tuple(map(parse, rows))
-        if any(w.code != code or w.id != works[0].id or w.kind != KIND
-               or w.author != doc['user']['login'] or not re.fullmatch('route-[a-f0-9]{16}', w.id)
-               for w in works):
-            raise ValueError
-    except (KeyError, TypeError, AttributeError, ValueError, OverflowError):
-        raise RouteUnavailable('只能更新当前账号在此工坊投稿的采集路线，请核对分享码') from None
-    if any(item.status == 'pending' for item in works):
-        raise RouteUnavailable('这个分享码已有待审版本，请先查看我的投稿')
-    return max(works, key=lambda item: workshop.version(item.version))
+    return workshop_publish.original(client, code, workshop_publish.ROUTE)
 
 
 def publish(client, data, description, *, code='', version='', notes='', name=''):
     """明确确认后只提交路线 JSON。服务端审核后才能被其他玩家下载。"""
     if not client.token:
         raise ValueError('请先到创意工坊登录 GitHub')
-    raw = share_package(data)
-    if not isinstance(description, str) or not 1 <= len(description.strip()) <= 1600:
-        raise ValueError('请填写路线说明，最多 1600 字')
-    if not isinstance(notes, str) or len(notes.strip()) > 500:
-        raise RouteUnavailable('更新说明最多 500 字')
-    if not isinstance(version, str) or not isinstance(code, (int, str)) or type(code) is bool:
-        raise RouteUnavailable('请核对分享码和版本号')
-    prior = original(client, code) if code != '' else None
-    if not isinstance(name, str):
-        raise RouteUnavailable('请核对路线标题')
-    name = name.strip() or (prior.name if prior else title(data))
-    if not name.isprintable() or len(name) > 48 or '<' in name or '>' in name:
-        raise RouteUnavailable('标题最多 48 个字，不能包含尖括号或控制字符')
-    version = version.strip() or (next_version(prior.version) if prior else '1.0.0')
-    if not re.fullmatch(r'(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}', version):
-        raise RouteUnavailable('请填写三段数字的版本号，例如 1.0.1')
-    if prior and workshop.version(version) <= workshop.version(prior.version):
-        raise RouteUnavailable('版本号必须高于原作的 ' + prior.version)
-    quota = client.request('publish/quota')
-    if (not isinstance(quota, dict) or type(quota.get('routeLimit')) is not int
-            or quota['routeLimit'] < len(raw)):
-        raise ValueError('当前工坊还不支持这份采集路线，请先导出 JSON')
-    if type(quota.get('remaining')) is not int or quota['remaining'] < 0:
-        raise ValueError('无法确认剩余投稿次数，未提交路线')
-    if quota['remaining'] == 0:
-        raise ValueError('本轮投稿次数已用完，请稍后再试')
-    category = '跑图路线' if data['material'] == shared.GENERIC else '采集路线'
-    info = dict(title=name, description=description.strip(), category=category,
-                tags=data['material'], notes=notes.strip(), minimum='0.0.42', version=version,
-                slug=prior.id if prior else 'route-'+sha256(raw).hexdigest()[:16])
-    if prior:
-        info['expected'] = prior.id
-    response = client.request('publish', info, route_file=raw)
-    code = response.get('code') if isinstance(response, dict) else None
-    if (not isinstance(code, str) or not re.fullmatch(r'SP-[1-9][0-9]{0,11}', code)
-            or prior and code != prior.code):
-        raise ValueError('未收到有效分享码，请先查看我的投稿，勿重复提交')
-    return code
+    return workshop_publish.submit(
+        client, workshop_publish.ROUTE, share_package(data), description, title=title(data),
+        category='跑图路线' if data['material'] == shared.GENERIC else '采集路线', tags=data['material'],
+        code=code, version=version, notes=notes, name=name)
 
 
 def read(path):

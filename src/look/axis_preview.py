@@ -193,7 +193,7 @@ def share(dialog, axis):
                 if obj is last and event.key() == Qt.Key_Tab:
                     dialog.cancel_button.setFocus(Qt.TabFocusReason)
                     return True
-                if obj is dialog.cancel_button and event.key() == Qt.Key_Backtab:
+                if obj is dialog.cancel_button and last.isVisible() and event.key() == Qt.Key_Backtab:
                     last.setFocus(Qt.BacktabFocusReason)
                     return True
             return False

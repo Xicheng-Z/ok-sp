@@ -647,6 +647,8 @@ def build_page(window, *, online=False, client=None, gallery=None):
                 if remembered := client.remembered():
                     self.populate(remembered, '上次的目录')
                 QTimer.singleShot(0, self.fetch)
+            elif online and not self.login_key and client.sync():
+                QTimer.singleShot(0, self.fetch)  # 在打轴页登录过，换成登录后的目录
             elif online and not self.login_key:
                 QTimer.singleShot(0, self, self.check_library)
 
