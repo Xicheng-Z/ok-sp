@@ -82,7 +82,7 @@ class ReturnToRewardTests(unittest.TestCase):
         self.actions.append('主动搜索')
         return observe()
 
-    def play(self, *, target='凶手的执意', all_energy=False, reserve=0):
+    def play(self, *, target='凶手的执意', all_energy=False, reserve=0, daily=True, expected=None):
         native = SimpleNamespace(click_client=self.click, send_reward_point=self.click,
                                  training_scroll=self.scroll, training_turn=self.turn, training_aim_sweep=self.sweep,
                                  send_reward_esc=lambda check: self.click('esc', None, check),
@@ -92,7 +92,8 @@ class ReturnToRewardTests(unittest.TestCase):
             tr.run_rounds(tr.RunPolicy(30, 1, 60 if all_energy else 30, reserve), self.task, native,
                           Mock(spec=["assert_valid"]), self.journal,
                           self.sample, lambda: None, target=target, auto_rate=all_energy,
-                          direct_only=True, receipt=self.receipt, prepare=training_nav.prepare)
+                          direct_only=daily, receipt=self.receipt, expected_energy=expected,
+                          prepare=training_nav.prepare if daily else None)
 
     def test_checked_but_missing_star_returns_once(self):
         self.after = Scene('reward_adjacent', reward_marker=(815, 184), reward_star_checked=True)
@@ -182,11 +183,42 @@ class ReturnToRewardTests(unittest.TestCase):
                 self.assertNotIn('battle', self.actions)
 
     def test_claim_prompt_without_a_checked_trip_is_never_used(self):
-        """没有按列表核对并传送过来时，旁边的「领取」说不准属于哪一场。"""
-        self.state = Scene('reward_prompt')
-        with self.assertRaises(RuntimeError):
+        """没有先在列表里核对副本就看到「领取」，说不准属于哪一场；连续挑战的下一场也不接受。"""
+        gate, prompt = Scene('gate_walk', energy=120), Scene('reward_prompt')
+        walk = lambda native, look, guard, **_: (look(), setattr(self, 'state', prompt), look(True))[-1]
+        for name, start, options in (('already there', prompt, {}), ('walking there', gate, {}),
+                                     ('travel page first', self.travel, {}), ('next round', gate, {'expected': 120})):
+            with self.subTest(name=name):
+                self.setUp()
+                self.state, self.arrival = start, prompt
+                with patch.object(tr.marker_walk, 'follow', walk), self.assertRaises((RuntimeError, tr.TrainingSkip)):
+                    self.play(daily=False, **options)
+                self.assertFalse({'f', 'training_confirm'} & set(self.actions), self.actions)
+
+    def test_next_round_after_returning_to_the_list_does_not_take_the_prompt(self):
+        """上一场刚领完又从列表回来：这时的「领取」不可能是重启前留下的。"""
+        self.arrival = Scene('reward_prompt')
+        with patch.object(tr, 'monotonic', self.clock), self.assertRaises((RuntimeError, tr.TrainingSkip)):
+            tr.execute(self.task, SimpleNamespace(click_client=self.click), Mock(spec=['assert_valid']), self.journal, self.sample,
+                       lambda: None, target='凶手的执意', receipt=self.receipt, expected_energy=120, reentered=True,
+                       direct_only=True)
+        self.assertEqual(self.actions, ['training_list', 'training_travel'])
+
+    def test_settings_changed_during_the_trip_stop_before_the_first_key(self):
+        """传送途中关掉授权、改大预留都要在按 F 之前发现。"""
+        self.arrival, click = Scene('reward_prompt'), self.click
+
+        def switched_off(name, point, guard):
+            click(name, point, guard)
+            if name == 'training_travel':
+                self.task.config[tr.ALLOW] = False
+
+        self.click = switched_off
+        try:
             self.play()
-        self.assertEqual(self.actions, [])
+        except (RuntimeError, tr.TrainingSkip):
+            pass
+        self.assertEqual(self.actions, ['training_list', 'training_travel'])
 
     def test_return_once_then_claim_original_round(self):
         self.play()

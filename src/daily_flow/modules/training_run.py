@@ -2126,7 +2126,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         return reason
     travelled = view.page == 'travel'
     # 刚从列表核对过副本并传送过来，旁边的「领取」才算这个副本上次没领的。连续挑战的下一场不接受。
-    arrivals = {'open_prompt', 'reward_prompt'} if travelled and expected_energy is None else {'open_prompt'}
+    checked = travelled and start_page in ('prep', 'scroll', 'list') and expected_energy is None
+    arrivals = {'open_prompt', 'reward_prompt'} if checked else {'open_prompt'}
     if travelled:
         # travel_to_target 已核实并发送本次直达；仅进场时采用行装落地引导。
         landing = training_targets.category(target) == '行装整顿'
