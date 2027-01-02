@@ -311,6 +311,10 @@ class PageCase(Local):
         self.enterContext(patch('ok.core.script_packager.scan_import_folders', return_value=[]))
         self.enterContext(patch('ok.core.plugin_staging.pending_plugin_changes', return_value={}))
         self.enterContext(patch.object(axis, 'Store', return_value=self.store))
+        # 后台检查在测试里当场做完。
+        pool = Mock()
+        pool.start = lambda job: job.run()
+        self.enterContext(patch.object(workshop_page, '_cover_pool', return_value=pool))
         self.manager = Mock(_busy=False)
         self.window = SimpleNamespace(plugin_tab=self.manager, add_page=Mock(), switch_to=Mock())
         Preview(None)._add_axis_page(self.window)

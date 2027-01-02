@@ -32,6 +32,8 @@ class GalleryTests(unittest.TestCase):
         self.manager, self.client = Mock(_busy=False), Mock()
         self.client.can_update.return_value = False
         self.client.supports_preview.return_value = True
+        self.client.remembered.return_value = ()
+        self.checks = self.enterContext(patch('src.workshop_library.check', return_value=[]))
         self.window = SimpleNamespace(plugin_tab=self.manager, switch_to=Mock(), app=SimpleNamespace(start_controller=None))
         self.enterContext(patch.object(og, 'executor', SimpleNamespace(onetime_tasks=[]), create=True))
         self.scan = self.enterContext(patch('ok.core.script_packager.scan_import_folders', return_value=[]))
@@ -412,6 +414,35 @@ class GalleryTests(unittest.TestCase):
         self.assertEqual(p.account.accessibleName(), '@小白')
         self.assertEqual(len(p.rows), 9)
 
+    def test_last_catalog_shows_at_once_and_stays_when_offline(self):
+        self.client.remembered.return_value = works(3)
+        page = workshop_page.build_page(self.window, online=True, client=self.client)
+        self.addCleanup(page.deleteLater)
+        self.addCleanup(page.hide)
+        page.show()
+        self.app.processEvents()
+        self.assertTrue(page.running)
+        self.assertFalse(page.content.loading)
+        self.assertEqual(len(page.rows), 5)
+        self.manager._start_job.call_args.kwargs['on_error']('离线')
+        self.assertIn('上次看到的目录', page.info.text())
+        self.assertTrue(page.gallery.retry.isVisible())
+        self.assertEqual(len(page.rows), 5)
+        self.assertTrue(page.content.isEnabled())
+
+    def test_unsaving_in_saved_list_removes_only_that_work(self):
+        p = self.page
+        items = tuple(replace(w, saved=True) for w in works(3))
+        p.user = '小白'
+        p.view._pick(2)
+        self.manager._start_job.call_args.args[1]((items, '小白'))
+        self.client.listing.reset_mock()
+        p.choose(items[1], 'saved')
+        operation, done = self.manager._start_job.call_args.args
+        done(operation())
+        self.assertEqual({i.id for i, _ in p.rows}, {'w0', 'w2'})
+        self.client.listing.assert_not_called()
+
     def test_personal_tabs_wait_for_login_then_fetch_the_selected_one(self):
         from PySide6.QtGui import QDesktopServices
         p, g = self.page, self.gallery
@@ -759,11 +790,12 @@ class GalleryTests(unittest.TestCase):
         self.key(Qt.Key_Return)
         self.assertFalse(stars.isEnabled())
         operation, done = self.manager._start_job.call_args.args
-        operation()
-        self.client.vote.assert_called_once_with(item, 'stars', 0)
-        done(None)
         updated = replace(item, stars=0, ratings=11, rating=4.4)
-        self.manager._start_job.call_args.args[1](((updated,), '小白'))
+        self.client.by_code.return_value = replace(updated, stars=5)
+        latest = operation()
+        self.client.vote.assert_called_once_with(item, 'stars', 0)
+        done(latest)
+        self.client.listing.assert_not_called()  # 不为一次评分重读整个目录
         self.settle()
         self.assertIs(sheet, self.gallery.sheet)
         self.assertEqual((stars.value, sheet.average.text(), sheet.count.text()), (0, '4.4', '11 人评分'))
@@ -833,7 +865,6 @@ class GalleryTests(unittest.TestCase):
             done(None)
             self.assertEqual(button.on.to, value)
             item = replace(item, likes=32, **{key: bool(value)})
-            self.manager._start_job.call_args.args[1](((item,), '小白'))
             self.settle()
             self.assertEqual(button.on.x, value)
             self.assertEqual(button.accessibleName().startswith('取消'), bool(value))

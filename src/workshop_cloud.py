@@ -4,19 +4,24 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic
 import json
 import os
 import re
 import secrets
 
 from src import workshop as ws
-from src.atomic_io import atomic_write_bytes
+from src.atomic_io import atomic_write_bytes, atomic_write_json
 
 DEFAULT = 'https://ok-sp-workshop.3131763179.workers.dev'
 MAX_ZIP = 8 * 1024 * 1024
 ROUTE_TYPE = ('gather_route', 2)
 ROUTE_LIMIT = 2 * 1024 * 1024
 LOCAL = 'http://127.0.0.1:8787'
+# 本机留一份上次的公开目录，只存这些字段，不存点赞、收藏等账号信息。
+PUBLIC = ('kind', 'schema', 'slug', 'hash', 'version', 'minimum', 'status', 'tags', 'rating', 'title', 'description',
+          'category', 'id', 'revision', 'author', 'updated', 'downloads', 'likes', 'ratings', 'notes', 'cover', 'bytes')
+IDLE = 60
 
 
 @dataclass(frozen=True)
@@ -164,6 +169,8 @@ class Client:
         self.origin = workshop_origin(origin)
         directory = Path(folder or ws.ROOT.parent/'configs'/'workshop')
         self.path = directory/(sha256(self.origin.encode()).hexdigest()[:20]+'.bin')
+        self.catalog = self.path.with_suffix('.catalog.json')
+        self.used = 0
         self.token = ''
         if self.path.exists() and os.name == 'nt':
             try:
@@ -171,6 +178,26 @@ class Client:
                 self.token = win32crypt.CryptUnprotectData(self.path.read_bytes(), self.origin.encode(), None, None, 1)[1].decode('ascii')
             except Exception:
                 self.token = ''
+
+    @cached_property
+    def session(self):
+        """读取时复用连接，省去每次握手。不收 Cookie，登录只靠请求头。"""
+        from http.cookiejar import DefaultCookiePolicy
+        import requests
+        session = requests.Session()
+        session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+        return session
+
+    def _get(self, url, **options):
+        # 闲置久了可能已换过网络或代理，旧连接不再用。
+        if monotonic()-self.used > IDLE:
+            self.session.close()
+        self.used = monotonic()
+        try:
+            return self.session.request('GET', url, **options)
+        except OSError:
+            self.session.close()
+            raise
 
     def request(self, endpoint, data=None, limit=2*1024*1024, binary=False, public=False,
                 *, route_file=None):
@@ -187,8 +214,10 @@ class Client:
             if not 0 < len(route_file) <= ROUTE_LIMIT:
                 raise ValueError('分享文件不能超过 2 MiB，请分段录制')
             body = {'data': data, 'files': {'file': ('route.json', route_file, 'application/json')}}
-        with requests.request('GET' if data is None else 'POST', self.origin+'/api/v1/'+endpoint,
-                              headers=headers, **body, stream=True, timeout=(5, 18), allow_redirects=False) as res:
+        url = self.origin+'/api/v1/'+endpoint
+        options = dict(headers=headers, stream=True, timeout=(5, 18), allow_redirects=False)
+        # 提交不复用连接，避免旧连接断开时弄不清有没有送达。
+        with self._get(url, **options) if data is None else requests.request('POST', url, **body, **options) as res:
             if res.status_code in (404, 410) and endpoint.startswith('works/'):
                 raise NotFound('未找到作品')
             if route_file is not None and res.status_code != 201:
@@ -212,16 +241,30 @@ class Client:
         rows = data['items']
         if not isinstance(rows, list) or len(rows) > 150:
             raise ValueError('无效的工坊目录')
-        items = []
+        items, public = [], []
         for row in rows:
             try:
                 items.append(parse(row))
+                public.append({key: row[key] for key in PUBLIC if key in row})
             except (KeyError, TypeError, ValueError, OverflowError):
                 # 单条异常投稿不能影响其他作者的作品。
                 continue
         if rows and not items:
             raise ValueError('没有有效的工坊数据')
+        if tab == 'all':
+            try:
+                atomic_write_json(self.catalog, {'items': public})
+            except OSError:
+                pass  # 只影响断网时的显示
         return tuple(items), user['login'] if user else ''
+
+    def remembered(self):
+        """上次读到的公开目录，打开时先显示。安装前仍会联网核对。"""
+        try:
+            rows = _read_json(self.catalog.read_bytes(), listing=True)['items']
+            return tuple(parse(dict(row, liked=0, saved=0, follow=0, stars=0)) for row in rows)
+        except (OSError, KeyError, TypeError, ValueError, OverflowError, RecursionError):
+            return ()
 
     def vote(self, item, key, value):
         self.request(f'vote/{item.number}', {'key': key, 'value': value})

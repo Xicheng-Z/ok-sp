@@ -39,7 +39,7 @@ class InstalledPages(PageCase):
         else:
             self.assertEqual(self.shop.view.itemText(4), '已安装 · 1 个更新')
             self.shop.view.setCurrentIndex(4)
-        self.finish()
+        self.assertFalse(self.shop.running)  # 版本在后台查，不锁住列表
         self.assertTrue(self.shop.library.isVisible())
         self.assertFalse(self.shop.scroll.isVisible())
 
@@ -70,7 +70,6 @@ class InstalledPages(PageCase):
                 self.assertEqual(self.files(), before)
                 accept = True
                 self.press(self.button(action), Qt.Key_Space)
-                self.finish()
                 self.finish()
                 if result:
                     self.assertEqual(self.tab.page().axis, result)
@@ -110,8 +109,8 @@ class InstalledPages(PageCase):
             self.shop.hide()
             self.shop.show()
             self.app.processEvents()
-            self.assertTrue(self.shop.running)
-            self.finish()
+            self.assertFalse(self.shop.running)
+            self.assertEqual(self.shop.entries[0].latest.version, '2.0.0')
             download.assert_not_called()
         self.path.write_bytes(b'{')
         self.shop.refresh.click()
@@ -126,10 +125,8 @@ class InstalledPages(PageCase):
         self.build(False)
         self.tab.page()
         self.shop.view.setCurrentIndex(4)
-        self.finish()
         with patch.object(Dialog, 'exec', return_value=True):
             self.button('卸载').click()
-        self.finish()
         self.finish()
         self.assertEqual(self.tab.page().mode.text(), '未选用')
         self.assertEqual(self.store.names(), [])
@@ -143,7 +140,6 @@ class InstalledPages(PageCase):
         page.reload(page.draft.name)
         with patch.object(Dialog, 'exec', return_value=True):
             self.button('更新').click()
-        self.finish()
         self.finish()
         self.assertIs(page.axis, page.draft)
         self.assertEqual(page.active, AXIS.name)
@@ -184,11 +180,25 @@ class InstalledPages(PageCase):
         self.start(True)
         with patch.object(self.client, 'request', side_effect=ConnectionError):
             self.shop.refresh.click()
-            self.finish()
         self.assertIn('上次结果', self.shop.entries[0].state)
         self.assertFalse(self.button('更新').isEnabled())
         self.assertTrue(self.button('卸载').isEnabled())
         self.assertEqual(self.store.load(AXIS.name), EDIT)
+
+    def test_confirm_keeps_its_buttons_until_closed_and_then_checks(self):
+        from ok.ui.qt.kit import Dialog
+        self.start(False)
+        before = self.shop.library.widget()
+
+        def answer(dialog):
+            self.shop.check_library()
+            self.assertIs(self.shop.library.widget(), before)
+            return False
+        with patch.object(Dialog, 'exec', answer):
+            self.button('卸载').click()
+        self.app.processEvents()
+        self.assertFalse(self.shop.again)
+        self.assertIsNot(self.shop.library.widget(), before)
 
     def test_four_colors_and_two_sizes_without_motion(self):
         from ok.ui.qt.kit import theme

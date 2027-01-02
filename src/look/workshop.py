@@ -1,5 +1,4 @@
 """创意工坊的新界面。只摆控件和画作品，目录、账号和操作交给原页面。"""
-from dataclasses import replace
 from functools import lru_cache
 from math import ceil
 import re
@@ -782,7 +781,8 @@ class Gallery:
 
     def offline(self):
         self.loaded()
-        self.page.info.setText('连不上工坊，下面只是助手里已有的作品。有的网络打不开工坊，换个网络或开代理后再点「重试」。')
+        seen = '上次看到的目录，可能不是最新' if any(isinstance(p, Work) for p in self.page.items) else '助手里已有的作品'
+        self.page.info.setText(f'连不上工坊，下面只是{seen}。有的网络打不开工坊，换个网络或开代理后再点「重试」。')
         self.retry.show()
         self.page.content.count = len(self.page.rows)
         self.page.content.place()
@@ -1202,13 +1202,6 @@ class Details(QWidget):
         self.average.setText(f'{item.rating:.1f}' if item.ratings else '暂无评分')
         self.count.setText(f'{number(item.ratings)} 人评分' if item.ratings else '')
         self.downloads.setText(f'{number(item.downloads)} 次下载')
-
-    def voted(self, key, value):
-        changes = {key: value if key == 'stars' else bool(value)}
-        if key == 'liked':
-            changes['likes'] = max(0, self.stats.likes+value-int(self.stats.liked))
-        self.stats = replace(self.stats, **changes)
-        self.show_votes()
 
     def choose(self, choice, rating=None):
         page = self.gallery.page

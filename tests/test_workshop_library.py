@@ -77,6 +77,20 @@ class Library(Local):
         self.assertEqual(axis_local.selected(self.store), copy)
         self.assertEqual(library.check(self.client, self.store), [])
 
+    def test_revisit_reads_last_versions_and_offline_waits_once(self):
+        name, _ = self.install()
+        self.assertEqual(library.check(self.client, self.store)[0].notice, '')
+        with patch.object(self.client, 'versions', side_effect=AssertionError('不该联网')):
+            axis_local.edit(self.store, replace(EDIT, name=name), name)
+            item, = library.check(self.client, self.store, online=False)
+            self.assertTrue(item.differences)
+            self.assertFalse(item.notice)
+        second = replace(records.load(self.path)[0], code='SP-32', work='other', local_id='b'*32)
+        records.save(self.path, [*records.load(self.path), second])
+        with patch.object(self.client, 'versions', side_effect=ConnectionError) as asked:
+            self.assertTrue(all('未能联网核对' in e.notice for e in library.check(self.client, self.store)))
+            self.assertEqual(asked.call_count, 1)
+
     def test_update_and_rollback_after_the_chosen_axis_disappears(self):
         self.install()
         self.offer()

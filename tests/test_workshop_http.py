@@ -90,7 +90,7 @@ class WorkshopHTTPTests(TestCase):
                 self.assertEqual(sha256(session.get(api+'download/21', timeout=3).content).hexdigest(),
                                  items[0]['hash'])
                 client = cloud.Client(origin, folder, previews={('sample', 1): sample_preview})
-                with patch.object(requests, 'request', session.request):
+                with patch.object(client, 'session', session):
                     works, _ = client.listing()
                     self.assertEqual([w.number for w in works], [17, 18] if modern else [17])
                     for work in works:

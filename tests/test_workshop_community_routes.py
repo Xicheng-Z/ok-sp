@@ -74,6 +74,7 @@ class CommunityRouteTests(TestCase):
         self.enterContext(patch.object(routes, 'catalog', return_value=({'材料甲', '材料乙'}, set(ports))))
         self.template = self.enterContext(patch.object(atlas_icons, 'has_template', return_value=True))
         self.http = self.enterContext(patch('requests.request', side_effect=AssertionError('未预期的 HTTP 请求')))
+        self.enterContext(patch('requests.Session.request', self.http))
         self.client = cloud.Client('https://workshop.invalid', self.root/'模拟登录', previews=page.PREVIEWS)
 
     def reply(self, *responses):

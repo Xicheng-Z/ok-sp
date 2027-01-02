@@ -27,7 +27,7 @@ class CloudTests(TestCase):
 
     @skipUnless(find_spec('requests'), '需要 requests')
     def test_versions_only_treats_missing_or_gone_as_taken_down(self):
-        with TemporaryDirectory() as folder, patch('requests.request') as send:
+        with TemporaryDirectory() as folder, patch('requests.Session.request') as send:
             client = Client(folder=folder)
             response = send.return_value.__enter__.return_value
             for status in (404, 410):
@@ -50,7 +50,7 @@ class CloudTests(TestCase):
         good = json.dumps(record()).encode()
         bad = [good[:-1] + b',"kind":"sample","kind":"plugin","schema":1}',
                good[:-1] + b',"extra":[{"rating":NaN}]}']
-        with patch('requests.request') as send:
+        with patch('requests.Session.request') as send:
             response = send.return_value.__enter__.return_value
             response.status_code = 200
             response.iter_content.return_value = [b'{"items":[' + b','.join([*bad, good]) + b']}']
@@ -60,6 +60,31 @@ class CloudTests(TestCase):
                          b'{"items":[],"user":{"login":NaN}}'):
                 response.iter_content.return_value = [body]
                 self.assertRaises(ValueError, self.client.listing)
+
+    def test_last_catalog_keeps_no_account_data(self):
+        mine = record(liked=1, saved=1, follow=1, stars=4, reason='私人')
+        with patch.object(self.client, 'request', return_value={'items': [mine], 'user': {'login': '小白'}}):
+            self.client.listing()
+            self.client.listing('saved')
+        text = self.client.catalog.read_text('utf8')
+        for word in ('小白', '私人', 'liked', 'stars'):
+            self.assertNotIn(word, text)
+        work, = Client(folder=self.folder.name).remembered()
+        self.assertEqual((work.name, work.liked, work.saved, work.stars), ('测试工具', False, False, 0))
+        self.client.catalog.write_text('{"items":[{}]}')
+        self.assertEqual(self.client.remembered(), ())
+
+    @skipUnless(find_spec('requests'), '需要 requests')
+    def test_reads_reuse_connection_and_drop_it_after_failure_or_idle(self):
+        import requests
+        with patch('requests.Session.request', side_effect=requests.ConnectionError), \
+                patch('requests.Session.close') as close:
+            self.client.used = float('inf')
+            self.assertRaises(requests.ConnectionError, self.client.listing)
+            self.assertEqual(close.call_count, 1)
+            self.client.used = -100
+            self.assertRaises(requests.ConnectionError, self.client.listing)
+            self.assertEqual(close.call_count, 3)
 
     def test_validation(self):
         for field, value in [('bytes', MAX_ZIP+1), ('hash', 'Z'*64), ('slug', 'oksp-energy'),

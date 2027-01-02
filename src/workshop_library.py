@@ -10,6 +10,7 @@ from src.workshop_installed import RecordError
 
 LIMIT = 3
 WAIT = '打轴正在用这套轴，请等本场结束后再试。'
+OFFLINE = '未能联网核对'
 STALE = '作品或本地副本有变化，请刷新后再试。'
 
 
@@ -107,20 +108,33 @@ def published(client, row):
     return {Release.of(p): p for p in items if p.schema in wa.SCHEMAS}
 
 
+def cached(path):
+    return [Release(**item) for item in json.loads(path.read_bytes())]
+
+
 def versions(client, row, path):
+    """返回可用版本、给玩家的提示，以及工坊是否连不上。"""
+    down = False
     try:
         releases = list(published(client, row))
-        content = json.dumps([asdict(p) for p in releases]).encode()
-        if axis_local.contents(path) != content:
-            installed.write(path, content)
-        return releases, ''
     except RecordError as error:
         notice = str(error)
-    except (OSError, ValueError, KeyError, TypeError):
-        notice = '未能联网核对'
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        notice, down = OFFLINE, isinstance(error, OSError)
+    else:
+        try:
+            content = json.dumps([asdict(p) for p in releases]).encode()
+            if axis_local.contents(path) != content:
+                installed.write(path, content)
+        except OSError:
+            pass  # 只影响下次断网时的显示
+        return releases, '', False
+    return *last_seen(path, notice), down
+
+
+def last_seen(path, notice):
     try:
-        releases = [Release(**item) for item in json.loads(path.read_bytes())]
-        return releases, notice+'，显示上次结果'
+        return cached(path), notice+'，显示上次结果'
     except (OSError, ValueError, TypeError):
         return None, notice
 
@@ -149,19 +163,29 @@ def entry(row, name, content, releases, notice):
     return Entry(row, name, digest, diff, latest, previous, withdrawn, notice, original)
 
 
-def check(client, store=None):
+def check(client, store=None, *, online=True):
+    """online 为假时用上次查到的版本，只重新核对本地文件。"""
     store = store or axis.Store()
     root = store.folder.parent / 'workshop'
     with axis_local.lock:
         axis_local.recover(store)
         records = installed.load(root / 'installed.json')
-    pending, checked = [], {}
+    pending, checked, down = [], {}, False
     for row in records:
         if row.kind != wa.KIND or row.schema not in wa.SCHEMAS:
             continue
         key = axis_local.digest(f'{row.origin} {row.code} {row.work}'.encode())
         if key not in checked:
-            checked[key] = versions(client, row, root / 'versions' / (key+'.json'))
+            path = root / 'versions' / (key+'.json')
+            found = None
+            if not online:
+                found, _ = last_seen(path, '')
+            if found is not None:
+                checked[key] = found, ''
+            elif down:  # 已经连不上，不再逐个等超时
+                checked[key] = last_seen(path, OFFLINE)
+            else:
+                *checked[key], down = versions(client, row, path)
         pending.append((row, checked[key]))
     if not pending:
         return []
