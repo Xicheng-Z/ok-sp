@@ -906,3 +906,77 @@ class RoundTests(TestCase):
         self.assertIn('四层速刷退出超时', message)
         self.assertEqual(actions.count('hotel_退出战斗'), 4)
         self.assertFalse(self.receipt.complete)
+
+    def test_multi_round_short_after_first_round_collects_free_rewards_on_checkout(self):
+        # 设 2 轮但共享额度/精力只够 1 轮时，第 1 轮退房即判定无法续跑并立即领掉末轮免费奖，不再开第 2 轮。
+        from src.tasks import HotelTask as hotel_task_mod
+
+        for mode, free_enabled, expected_collect in (
+            ('shared_short', True, 1),
+            ('next_short', True, 1),
+            ('shared_short', False, 0),
+        ):
+            with self.subTest(mode=mode, free_enabled=free_enabled):
+                scene, room, case = flows.scene, (12, 12), flows.HotelFlowTests()
+                collected = []
+                rounds_started = []
+
+                def collect(task, native, journal, read, guard):
+                    collected.append(read()[0])
+                    return '每周报酬已领取'
+
+                pages = [
+                    scene('start', room, 'I'), scene('battle'), scene('chest', room, 'I'),
+                    scene('popup'), scene('check', room, 'I'), scene('end'),
+                    scene('unknown'), scene('register'),
+                ]
+                short_reason = '共享额度剩余 0，不足 60' if mode == 'shared_short' else '预计还剩 20 精力，不够下一箱的 60'
+                claim = after_popup((60, ''), next_short=short_reason if mode == 'next_short' else '')
+
+                task = object.__new__(hotel_task_mod.HotelTask)
+                task.config = {
+                    hotel_task_mod.CFG_RUN_COUNT: 2,
+                    hotel_task_mod.CFG_FREE: free_enabled,
+                    special.CFG_CLAIM_REWARD: True,
+                    special.CFG_REWARD_MULT: special.REWARD_MULT_SINGLE,
+                    special.CFG_SINGLE_FALLBACK: True,
+                    '总超时（秒）': 1800,
+                }
+                task._hotel_deadline = None
+                task.info_set = Mock()
+                task.sleep = Mock()
+                task.shared_short = Mock(side_effect=lambda: short_reason if (mode == 'shared_short' and rounds_started and rounds_started[-1].claimed) else '')
+
+                native = Mock()
+                lease = Mock()
+                journal = Mock()
+
+                def sim_run(t, n, lease_arg, j, receipt):
+                    rounds_started.append(receipt)
+                    real = hotel.run_hotel
+                    with patch.object(hotel, 'run_hotel', lambda *a: real(*a, receipt)), \
+                         patch.object(special, 'reward_interact_action', side_effect=lambda f, *a, **k: (
+                             ('领取宝箱奖励', 'f') if f[0] == 'chest' else None)), \
+                         patch.object(special, 'checkout_prompt', side_effect=lambda f, *a: f[0] in ('chest', 'check')), \
+                         patch.object(special, 'reward_hud_visible', side_effect=lambda f, *a: f[0] == 'chest'), \
+                         patch.object(special, 'checkout_action', side_effect=lambda f, *a, **k: f[0] == 'check' and ('退房离店', 'f')), \
+                         patch.object(special, 'summary_exit', side_effect=lambda f, *a: f[0] == 'end' and special.SUMMARY_EXIT), \
+                         patch.object(hotel.hotel_reward, 'popup', side_effect=lambda f, *a: f[0] == 'popup'), \
+                         patch.object(hotel.hotel_reward, 'claim_once', claim), \
+                         patch.object(hotel.hotel_reward, 'decline', self.decline), \
+                         patch.object(hotel.hotel_free, 'collect', collect):
+                        msg, _ = case.simulate(pages, config=t.config)
+                    return msg
+
+                with patch.object(hotel_task_mod, 'run_hotel', side_effect=sim_run):
+                    result = task.run_flow(native, lease, journal)
+
+                self.assertEqual(len(rounds_started), 1)
+                self.assertEqual(len(collected), expected_collect)
+                self.assertIn('已完成 1/2 轮旅馆', result)
+                self.assertIn(short_reason, result)
+                self.assertIn('不再开下一轮', result)
+                if free_enabled:
+                    self.assertIn('每周报酬已领取', result)
+                else:
+                    self.assertNotIn('每周报酬已领取', result)

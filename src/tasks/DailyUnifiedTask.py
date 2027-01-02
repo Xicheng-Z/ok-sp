@@ -122,6 +122,12 @@ def preview(daily, config, shared, estimate):
     energy = shared.energy
     cost = estimate.cost or 1
     maximum = min(estimate.max_energy, energy.limit // cost * cost)
+    if config.get(WEEKLY_TOGGLE) is True:
+        weekly = consumption.weekly_plan(config)
+        if weekly.ok:
+            weekly_cost = consumption.WEEKLY_COST
+            weekly_energy = sum(count for _, count in weekly.allocations) * weekly_cost
+            maximum = min(energy.limit, maximum + min(weekly_energy, energy.limit // weekly_cost * weekly_cost))
     extra_energy, total = roam_topup.preview(config)
     maximum = min(energy.limit, maximum + extra_energy)
     for key in extras.chosen(config):
@@ -638,7 +644,12 @@ class DailyUnifiedTask(BaseSPTask):
                        else not more or not report.round_stopped)
             _insert_build_skips(report, getattr(self, '_build_skips', ()), config, orders)
             recorder.on_progress(report)
-            if through and more and not report.pending:
+            if through and more and not extras.stopped(report) and (
+                    not report.pending or any(
+                        module_id not in report.unconfirmed_modules
+                        and module_id not in report.locks
+                        and config.get(daily_order.MODULES[module_id]) is True
+                        for module_id in ('roam', 'detective'))):
                 self.claim_again(config, report, topup=topup)
             if through and topup and not extras.stopped(report):
                 if not more and defer and topup.total is not None and topup.total < roam_topup.TARGET_POINTS:
@@ -738,8 +749,9 @@ class DailyUnifiedTask(BaseSPTask):
         """接着跑的任务也会推进足迹和行令，最后再领一次。没有新的可领时，保留前面那次的结果；没领成时两次都写明。"""
         if INTERRUPTIONS.hard_stop or extras.stopped(report):
             return
+        blocked = set(report.unconfirmed_modules) | set(report.locks)
         modules = [module for module in self.build_modules() if module.module_id in ('roam', 'detective')
-                   and module.module_id not in report.unconfirmed_modules
+                   and module.module_id not in blocked
                    and config.get(daily_order.MODULES[module.module_id]) is True]
         if roam_only:
             modules = [module for module in modules if module.module_id == 'roam']

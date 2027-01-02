@@ -1335,7 +1335,16 @@ def run_hotel(task, native, lease, journal, receipt=None):
                 outside_frames = (outside_frames+1 if raw is None and hotel_entry.outside_run(frame, task, hit) else 0)
                 if outside_frames >= 2:
                     receipt.left = True
-                    collect = receipt.collect_free or (receipt.stop_after_checkout and task.config.get(hotel_free.CFG_FREE, True) is True)
+                    stop_reason = receipt.stop_after_checkout
+                    if receipt.complete and not stop_reason and not receipt.collect_free:
+                        if callable(receipt.stop_next):
+                            stop_reason = receipt.stop_next(receipt) or ''
+                        elif callable(getattr(task, 'shared_short', None)):
+                            stop_reason = task.shared_short() or ''
+                        if stop_reason:
+                            receipt.stop_reason = stop_reason
+                    collect = receipt.collect_free or (
+                        bool(stop_reason) and task.config.get(hotel_free.CFG_FREE, True) is True)
                     if receipt.complete and collect:
                         note = hotel_free.collect(task, native, journal, lambda: sample()[0], guard)
                         chest = f'住宿激励已领取 {len(receipt.claimed)} 次。' if receipt.claimed else ''

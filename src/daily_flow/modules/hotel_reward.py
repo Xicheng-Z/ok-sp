@@ -238,7 +238,7 @@ def claim_once(task, native, journal, read, guard, *, receipt=None):
                     if shared is not None and not shared.confirm_charge(token, offer.cost, verified=True):
                         raise RuntimeError('住宿激励领奖结果不明，已保留记录，不重试')
                     journal.confirm(token, plan.expected_effect)
-                    if receipt is not None and receipt.until_empty:
+                    if receipt is not None and (receipt.until_empty or receipt.stop_next is not None):
                         # 已获得可能挡住余额。只据此减少后续开局，下一次领取仍须重新读报价。
                         remaining = now if now in (left, left + 1) else left
                         single_cost = BUTTONS[special.REWARD_MULT_SINGLE][0]

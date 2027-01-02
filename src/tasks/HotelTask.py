@@ -211,8 +211,16 @@ class HotelTask(CombatTask):
                     return f'已完成 {done} 轮旅馆（末轮：{last_result}）；{why}，不再开下一轮。'
                 self._hotel_deadline = monotonic() + timeout
                 self.info_set('旅馆轮次', str(idx) if until_empty else f'{idx}/{total}')
+                def stop_next(done_round):
+                    if why := done_round.stop_after_checkout or done_round.next_short:
+                        return why
+                    if misses + int(bool(done_round.unread and not done_round.claimed)) == 2:
+                        return '连着两轮没认清宝箱'
+                    return self.shared_short() or ''
+
                 receipt = HotelRound(collect_free=idx == total and self.config.get(CFG_FREE, True) is True,
-                                     between_rounds=idx > 1, perks_failed=perks_failed, until_empty=until_empty)
+                                     between_rounds=idx > 1, perks_failed=perks_failed, until_empty=until_empty,
+                                     stop_next=stop_next if idx < total else None)
                 last_result = run_hotel(self, native, lease, journal, receipt)
                 if receipt.weekly_full:
                     self.info_set('旅馆轮次', f'{completed}/{total}')
@@ -224,7 +232,8 @@ class HotelTask(CombatTask):
                 missed += len(receipt.unread)
                 misses = misses+1 if receipt.unread and not receipt.claimed else 0
                 if why := receipt.stop_after_checkout:
-                    return f'已完成 {completed} 轮旅馆（末轮：{last_result}）；{why}，不再开下一轮。'
+                    done = f'{completed}' if until_empty else f'{completed}/{total}'
+                    return f'已完成 {done} 轮旅馆（末轮：{last_result}）；{why}，不再开下一轮。'
                 if idx < total:
                     if misses == 2:
                         return f'已完成 {completed}/{total} 轮旅馆（末轮：{last_result}）；连着两轮没认清宝箱，不再开下一轮。'

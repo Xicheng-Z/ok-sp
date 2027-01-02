@@ -130,3 +130,89 @@ class ContinueTests(unittest.TestCase):
         self.assertEqual(attempts, [plan.target_key, new_plan.target_key])
         self.assertFalse(new_report.unconfirmed_modules)
         self.assertEqual(list(self.path.iterdir()), [])
+
+    def test_unrelated_unconfirmed_module_still_allows_roam_and_detective_claim_again(self):
+        # 其他模块（如 gift）结果不明但已安全返回大世界，追加任务完成后不应挡住足迹与行令补领。
+        from src.daily_flow import extras
+        from src.tasks import DailyUnifiedTask as entry
+
+        self.task.config.update({
+            '自动执行授权': True,
+            '每日送礼': True,
+            '城中漫游/足迹': True,
+            '侦探行令': True,
+            '咖啡工坊': True,
+            '保存执行报告': False,
+        })
+        gift_mod = FakeModule('gift', '每日送礼', 10)
+        roam_mod = FakeModule('roam', '城中漫游/足迹', 20)
+        detective_mod = FakeModule('detective', '侦探行令', 30)
+        gift_plan = ActionPlan('gift', 'gift-1', 'gift', 'gift_send', '送礼未确认', mutating=True)
+
+        def gift_uncertain(task, lease, gateway, **options):
+            journal = gateway.journal
+            journal.mark_uncertain(journal.begin(gift_plan), '回执未确认')
+            return ModuleResult('gift', ModuleStatus.UNCERTAIN, '每日送礼', actions=1, returned_home=True)
+
+        gift_mod.run = Mock(side_effect=gift_uncertain)
+        self.task.build_modules = Mock(return_value=[gift_mod, roam_mod, detective_mod])
+        self.task.show_results = Mock()
+        self.task.clear_results = Mock()
+        self.task.check_runtime = Mock()
+
+        with patch.object(entry, 'ActionJournal', return_value=self.root), \
+                patch.object(entry.og, 'my_app', Mock(), create=True), \
+                patch.object(entry, 'create_recorder_for_task') as recorder_factory, \
+                patch.object(extras, 'run', return_value=True) as run_extras:
+            recorder_factory.return_value.try_begin.return_value = True
+            recorder_factory.return_value.order = ['gift', 'roam', 'detective']
+            entry.DailyUnifiedTask.run(self.task)
+
+        run_extras.assert_called_once()
+        self.assertEqual(gift_mod.run.call_count, 1)
+        self.assertEqual(roam_mod.calls, 2)
+        self.assertEqual(detective_mod.calls, 2)
+        report, = self.task.show_results.call_args.args
+        self.assertTrue(report.pending)
+        self.assertEqual(report.unconfirmed_modules, ['gift'])
+
+    def test_roam_unconfirmed_skips_roam_but_still_claims_detective_again(self):
+        # 仅当足迹自身未确认时才跳过足迹补领，行令照常补领。
+        from src.daily_flow import extras
+        from src.tasks import DailyUnifiedTask as entry
+
+        self.task.config.update({
+            '自动执行授权': True,
+            '城中漫游/足迹': True,
+            '侦探行令': True,
+            '咖啡工坊': True,
+            '保存执行报告': False,
+        })
+        roam_mod = FakeModule('roam', '城中漫游/足迹', 20)
+        detective_mod = FakeModule('detective', '侦探行令', 30)
+        roam_plan = ActionPlan('roam', 'roam-1', 'roam', 'roam_claim', '足迹未确认', mutating=True)
+
+        def roam_uncertain(task, lease, gateway, **options):
+            journal = gateway.journal
+            journal.mark_uncertain(journal.begin(roam_plan), '回执未确认')
+            return ModuleResult('roam', ModuleStatus.UNCERTAIN, '城中漫游/足迹', actions=1, returned_home=True)
+
+        roam_mod.run = Mock(side_effect=roam_uncertain)
+        self.task.build_modules = Mock(return_value=[roam_mod, detective_mod])
+        self.task.show_results = Mock()
+        self.task.clear_results = Mock()
+        self.task.check_runtime = Mock()
+
+        with patch.object(entry, 'ActionJournal', return_value=self.root), \
+                patch.object(entry.og, 'my_app', Mock(), create=True), \
+                patch.object(entry, 'create_recorder_for_task') as recorder_factory, \
+                patch.object(extras, 'run', return_value=True):
+            recorder_factory.return_value.try_begin.return_value = True
+            recorder_factory.return_value.order = ['roam', 'detective']
+            entry.DailyUnifiedTask.run(self.task)
+
+        self.assertEqual(roam_mod.run.call_count, 1)
+        self.assertEqual(detective_mod.calls, 2)
+        report, = self.task.show_results.call_args.args
+        self.assertTrue(report.pending)
+        self.assertEqual(report.unconfirmed_modules, ['roam'])

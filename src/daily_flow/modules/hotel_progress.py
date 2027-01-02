@@ -1,5 +1,6 @@
 """State retained for one hotel task, independent of its eventual room count."""
 from dataclasses import dataclass, field
+from typing import Any
 
 from src.daily_flow.modules.hotel_catalog import exact_item
 
@@ -18,10 +19,14 @@ class HotelRound:
     perks_failed: bool = False  # 加点没认准，本次启动的后几轮也跳过
     until_empty: bool = False
     next_short: str = ''  # 本箱已核验，按报价和扣费判断下一箱付不起。只用于停手，不作扣后余额凭证。
+    stop_reason: str = ''  # 退房收尾时确认不能再开下一轮的原因
+    stop_next: Any = None  # 退房收尾回调：返回不能继续下一轮的原因，空串表示可续跑
     weekly_full: bool = False  # 开局前已确认周报酬满并回到大世界，不计为打完一轮
 
     @property
     def stop_after_checkout(self):
+        if self.stop_reason:
+            return self.stop_reason
         if not self.until_empty:
             return ''
         return self.next_short or ('' if self.claimed else '本轮没有领到宝箱')

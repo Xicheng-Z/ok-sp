@@ -204,3 +204,69 @@ class DailyLedgerTests(unittest.TestCase):
         self.assertTrue(set(rb.MAXIMUM).isdisjoint(desk_meta.shown(task, fields)))
         task.config[rb.ENABLED] = True
         self.assertTrue(set(rb.MAXIMUM).issubset(desk_meta.shown(task, fields)))
+
+    def test_energy_preview_combines_weekly_new_training_and_hotel(self):
+        from types import SimpleNamespace
+        from src.daily_flow import consumption_plan as cp, reward_budget as rb
+        from src.daily_flow.modules import hotel_special, training_run as tr
+        try:
+            from src.tasks import DailyUnifiedTask as module
+        except ModuleNotFoundError as exc:
+            if exc.name not in ('ok', 'PySide6', 'pyappify'):
+                raise
+            self.skipTest(f'需要 {exc.name}')
+
+        def energy_line(config, *, extra_tasks=()):
+            shared = rb.SharedBudget.start(config)
+            daily = SimpleNamespace(executor=SimpleNamespace(onetime_tasks=list(extra_tasks)))
+            est = tr.estimate(config, daily=True)
+            return list(module.preview(daily, config, shared, est))[0]
+
+        base = {
+            rb.ENABLED: True, rb.ENERGY_LIMIT: 180, rb.ENERGY_RESERVE: 0,
+            '自动历练': False, module.WEEKLY_TOGGLE: False,
+        }
+        # 仅开 1 场周本：之前漏算周本会显示最多消耗 0，现在应显示 60。
+        weekly_one = {
+            **base, module.WEEKLY_TOGGLE: True,
+            cp.WEEK_MODE_KEY: cp.MODE_COUNT, '永恒与瞬息次数': 1, '告别与焚毁次数': 0,
+        }
+        self.assertIn('预计最多消耗 60', energy_line(weekly_one))
+
+        # 共享上限 100 开 2 场周本：按 60 步长封顶为 60。
+        weekly_two_capped = {**weekly_one, rb.ENERGY_LIMIT: 100, '永恒与瞬息次数': 2}
+        self.assertIn('预计最多消耗 60', energy_line(weekly_two_capped))
+
+        # 新历练次数消耗（90 精力）+ 1 场周本（60 精力）合算为 150，上限 120 时封顶为 120。
+        train_count = {
+            **weekly_one,
+            '自动历练': True, tr.ALLOW: True,
+            cp.TRAIN_MODE_KEY: cp.MODE_COUNT, cp.RATE_KEY: cp.RATE_AUTO,
+            cp.TRAIN_COUNT_PLAN_KEY: cp.training_count_to_config([('实战锻炼', 90)]),
+        }
+        self.assertIn('预计最多消耗 150', energy_line(train_count))
+        self.assertIn('预计最多消耗 120', energy_line({**train_count, rb.ENERGY_LIMIT: 120}))
+
+        # 新历练全部消耗：已授权时按 30 步长封顶；未授权时历练贡献 0，仅计周本 60。
+        train_all = {
+            **weekly_one,
+            rb.ENERGY_LIMIT: 100,
+            '自动历练': True, tr.ALLOW: True,
+            cp.TRAIN_MODE_KEY: cp.MODE_ALL,
+            cp.TRAIN_ALL_PLAN_KEY: cp.training_all_to_config(['实战锻炼']),
+        }
+        self.assertIn('预计最多消耗 100', energy_line(train_all))
+        self.assertIn('预计最多消耗 90', energy_line({**train_all, module.WEEKLY_TOGGLE: False}))
+        self.assertIn('预计最多消耗 60', energy_line({**train_all, tr.ALLOW: False}))
+
+        # 兼容 #999 旅馆刷到精力用完（刷取次数 0）+ 周本合算并按共享上限封顶。
+        hotel = type('HotelTask', (), {
+            'config': {
+                hotel_special.CFG_CLAIM_REWARD: True,
+                '刷取次数': 0,
+                hotel_special.CFG_REWARD_MULT: hotel_special.REWARD_MULT_SINGLE,
+                hotel_special.CFG_SINGLE_FALLBACK: True,
+            },
+        })()
+        with_hotel = {**weekly_one, rb.ENERGY_LIMIT: 180, '希尔伯特旅馆': True}
+        self.assertIn('预计最多消耗 180', energy_line(with_hotel, extra_tasks=(hotel,)))
