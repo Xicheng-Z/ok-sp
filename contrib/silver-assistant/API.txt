@@ -1,0 +1,110 @@
+白银之城 2.3   /   本机接口
+
+本程序提供 Python、命令行和本机 HTTP 三种调用方式。它沿用了本机 MAA 的添加任务、启动、查询和停止流程。任务类型、参数和结果为本项目专用，不能直接加载 MaaCore.dll 或导入方舟关卡。
+参考 https://docs.maa.plus/zh-cn/protocol/
+
+角色名单默认留空。养成预演和控制前，在配队页填写角色并保存。项目未附带私有模板，操作限制见 README.md。
+
+一  命令行
+在助手目录打开 PowerShell。以下查询和预演不会操作游戏。
+
+python -X utf8 api_cli.py status
+python -X utf8 api_cli.py run Team --params '{"mode":"首领破势","core":"厄什栗"}'
+python -X utf8 api_cli.py run Map --params '{"kind":"密码","layer":"全部","limit":3}'
+python -X utf8 api_cli.py run Train --params '{"character":"厄什栗","max_level":41}'
+python -X utf8 -B api_example.py
+
+Locate 仅对后台游戏取帧定位。执行控制类任务时要同时给出 --control 和 JSON 中的 "commit":true。省略 commit 时仅校验任务参数，不取帧、不改变游戏。命令行失败返回非零退出码。
+使用 PowerShell 7 传递 JSON。若旧版 PowerShell 丢失引号，可将参数写入 UTF-8 的 JSON 文件后通过标准输入和 --params - 传递。
+以下命令会操作游戏。Inspect 会从地面、主菜单或角色页核对当前角色，不自动换人。
+
+python -X utf8 api_cli.py run Inspect --control --params '{"commit":true}'
+
+二  Python
+从本目录导入 silver_api.Asst。示例见 api_example.py。构造参数 control=True 才允许提交控制类任务，回调 callback(job) 会在单个任务结束后收到结果副本。
+append_task(type_name, params) 返回整数编号。set_task_params(id, params) 可在运行前替换参数。
+start() 异步运行。running()、status()、result(id) 分别返回活动标记、简略队列和指定任务详情。wait(timeout) 阻塞等待并报告是否已结束。
+stop() 发出停止信号并取消未开始的任务。请等待 running() 变为 False 后再新建队列。单项失败会取消剩余步骤。
+每个实例最多保留 128 个任务，达到容量后清理已结束记录。每个实例的任务编号从 1 开始。
+
+三  本机 HTTP
+从任务中心点击「启动本机接口」，或执行 python -X utf8 api_cli.py serve。需要操作游戏时，先勾选「允许游戏控制」或在 serve 后加 --control。
+服务仅监听 127.0.0.1，默认随机端口，命令行也可用 --port 指定端口。URL、授权凭据和控制模式保存在「探索存档\本地接口.json」。请勿把这个文件发给别人。每次启动生成新凭据，关闭服务后失效。
+仅接受本机非浏览器客户端。所有请求都需要 Authorization: Bearer <token>。POST 只接受 JSON 对象，最多 16 KiB。URL 不接受查询参数。
+GET  /v1/status      获取版本、游戏状态、任务摘要、定位和队列
+POST /v1/tasks       {"task":"Team","params":{"mode":"日常清怪"}}
+POST /v1/start       {}
+GET  /v1/tasks/1     查询任务 1
+POST /v1/stop        {}   返回停止请求状态，已发出的游戏动作无法撤回
+
+PowerShell 示例，只读状态
+$c = Get-Content -Raw -Encoding utf8 .\探索存档\本地接口.json | ConvertFrom-Json
+$headers = @{Authorization = "Bearer $($c.token)"}
+Invoke-RestMethod -Uri "$($c.url)/v1/status" -Headers $headers
+
+四  任务参数
+Status     无参数。游戏未运行也可用。
+Map        query、kind、zone、layer、x、y、limit、hide_done、route。默认地面和前十条。layer 可填 surface、楼层编号或「全部」。
+Team       mode 为现有练度、日常清怪、首领破势、谐振队或双队不重复。可传 core 指定必带角色，levels 传角色名到等级的映射，team 用四人数组分析指定队。不会修改存档。
+Locate     后台地面定位，保留最近一次结果。
+Inspect    核实游戏当前角色与等级。
+WolfSource 厄什栗 40 级时，检查狼人掉落是否有可核实的游戏内路线。
+Daily      打开日常页核对可见足迹与档位。
+Claim      查看日常页并尝试领取可确认的免费奖励。足迹达到 100 且各档没有红点时退出。
+Fight      仅在已进入战斗且可确认敌方血条时进行有界输出。不会自动找怪。
+Walk       id 为地面点位编号，via 可填最多 12 组 [x,y] 途经点。其他参数同下。
+Puzzle     指定地图解谜点或锁箱编号 id。默认只读，提交仅走到附近。见第七节。
+ChestRun   在附近地面按开箱上限巡查。参数见第六节。
+Chest      走近一个普通箱后，在识别到明确 F 提示时尝试一次。
+Liquid     徒步接近并尝试一次液银抓取。
+SelectBook 预选一次已经标定的普通经验材料。
+Train      character 为游戏中的角色名，max_level 为目标等级。厄什栗 41 级专用流程会在当前出战的四个角色里核对厄什栗，并按突破面板的实际库存选取合成、狼人或燃烧实验。其他角色仍按当前已选角色执行原流程。
+同目录再次提交相同目标时读取「探索存档\厄什栗断点.json」。Status 的 training 字段返回该记录。phase 是当前步骤，pending 是待核对操作，energy 记录已预留的精力预算，stock 依次记录精馏高温原液、金枝槲寄生、完整的铁血爪牙。角色界面复核达标后 phase 才会变成 done。
+后台运行时保持游戏窗口展开。点击需要鼠标及焦点短暂稳定。F9 或停止按钮会终止本次运行，保留断点。每个厄什栗 41 级任务最多预留两次 30 精力。重启沿用已预留金额，不能通过重复提交增加预算。不能核实到账时保留 pending 并停止，避免重复消耗。请勿删除或复制未核对的断点。
+
+五  厄什栗 41 级后台任务
+下方命令会实际操作游戏。可使用低阶爪牙、绿色和蓝色经验书、现有精力及盎司。不会使用紫色或金色经验书，不会付费补充。allow_blue 默认为 false，仅在这个目标下可用。续跑时会重新检查此开关。
+python -X utf8 api_cli.py run Train --control --params '{"character":"厄什栗","max_level":41,"commit":true,"allow_blue":true}'
+python -X utf8 api_cli.py status
+单次历练结算只允许选择 30 精力的单倍奖励，最多预留 60 点。40 级突破消耗 30,000 盎司，升至 41 级消耗 12,000 盎司。books 依次表示绿色、蓝色、紫色、金色书的选择量。已完成的目标按当前目录内的断点直接返回，不重复点击。不同账号应使用独立目录。
+临时输入中断会在同一进程中等待恢复。单次运行最多等待或执行 16 分钟，最多恢复 42 次。F9、停止请求、关闭游戏会结束本次运行。重启游戏后在相同目录重新提交相同参数，程序结合画面和断点继续。页面变化过大或消费缺少回执时会停在待核验步骤。
+
+六  宝箱巡查 ChestRun
+下面两条命令只预演。只有 count、ids 和 commit 三种可选参数。
+python -X utf8 api_cli.py run ChestRun
+python -X utf8 api_cli.py run ChestRun --params '{"count":1,"ids":["SP1695","SP1701"]}'
+
+下面这条命令会实际操作后台游戏。先停在地面探索页，保持游戏窗口展开并用其他窗口遮住。
+python -X utf8 api_cli.py run ChestRun --control --params '{"count":3,"commit":true}'
+
+count 默认为 3，范围 1 至 293。ids 默认空数组，会优先检查附近目标并降低之前受阻点的优先级。提供 ids 时只能填不重复的地面基础、精工、珍藏宝箱编号，程序按给定顺序在每次定位后筛选 720 地图像素内的点。不会自动传送或切换楼层。
+预演的 total、supported、excluded、unconfirmed 分别为请求范围的地图总数、可巡查数、仅查图数和扣除已确认及待核验后的可尝试数。预演不读取游戏画面，不代表实时可达。
+执行结束请检查 result.goal_met。即使本段已正常结束，也可能没有达到开箱上限。result.chests 和 status 的 chests 字段包含本轮进度。opened 列出本轮核实的编号，skipped 记录跳过原因，pending 是正在核验的编号，uncertain 是续跑时仍缺少证据的编号，receipts 记录已读到的部分奖励数量，reroutes 为重新规划次数。
+遇阻先短跳和侧移，最多改道两次，仍不通就换目标。附近无候选点时结束本段。无法稳定定位、交互有风险或未能核对奖励时会停止。可用 status 查询现场记录。
+F9 或停止请求保留断点。单次时限 30 分钟，续跑需使用同目录、相同 count 和相同顺序的 ids。待核验也占一次上限，不会重复发送 F。已结束的任务再次提交会新开一轮，全局已确认和待核验的点仍然跳过。
+「探索存档/地图/<底图版本>」下的「宝箱巡查.json」记录最近一轮，「进度.json」保存全局进度，「开箱记录.json」保存确认依据，「开箱凭据」存放奖励和交互区域的图像片段，「受阻路段.json」内的障碍 30 分钟后失效。不要混用不同账号的存档。
+
+七  机关指引与寻路 Puzzle
+
+以下预演只读本机，不取帧或发送按键。需要用 PowerShell 7 或按第一节通过 --params - 输入 JSON。
+python -X utf8 api_cli.py run Puzzle --params '{"id":"SP3555"}'
+python -X utf8 api_cli.py run Puzzle --params '{"id":"SP3011"}'
+
+result.puzzle 中 code 是地图明确给出的四位游戏答案，缺少时是 null。references 只列出原备注提到的编号，nearby_chests 表示空间邻近，不保证存在关联。method 和 guide 说明处理能力及线索。can_walk 表示点位类型和本地进度允许尝试，can_try_liquid 代表可以单独调用 Liquid，auto_solve 为 false。
+有本机上次定位且点位支持寻路时，result.route 返回该位置到目标的距离、范围判断和候选途经点。预演没有读取当前位置，执行时会重新定位。Map 任务也会返回宝箱和解谜点的 terrain，包含地图高度 z、邻近电门电网 adjacent_gates、高差样本 other_heights 和相近高度样本 similar_heights。
+下方命令会移动角色，只能在后台地面探索页执行。在 Python 或 HTTP 接口提交时，同样须有控制权限和 commit=true。
+python -X utf8 api_cli.py run Puzzle --control --params '{"id":"SP3555","commit":true}'
+范围 720 地图像素，单次 8 分钟。程序不会执行攻击、F、试抓、搬运或输入数字。成功到达只标记「到附近」。执行结果在 result.navigation，status 的 puzzle 字段和「探索存档/地图/<底图版本>/机关寻路.json」显示最近的机关寻路记录。F9 停止后在同目录提交相同编号可重新定位续跑。遇敌请先回到地面探索页。
+
+宝箱默认排序会降低附近有待核实电门、电网或有高差提示的点的优先级。临近目标但未出现开箱提示时，在其他交互提示为空且改道次数尚有余量时，可换侧尝试一次。alternates 记录各点换侧参考，reroutes 包含换侧在内。未核实的邻近电门或电网会在缺提示时触发跳过。高度样本仅用于判断有无高差风险或选择接近方向。
+
+上述功能不依赖远程 AI API。SilverAPI 是本机任务接口，不使用在线模型密钥。OCR 使用本地 RapidOCR。
+
+八  本机地图与任务结果
+
+先在地图页导入本机 ZIP，重启后可选择导入已核对的地面坐标表。地图不随程序分发。
+Map 的 available 表示已配置底图，revision 是当前版本标识。未配置点位时只有资料包里的地标和兴趣点，仅供查图。
+Walk 的 id 可用 PIN_横坐标_纵坐标 指定地面目标，例如 PIN_3100_2100。只接受底图内的非负十进制整数。途经点仍用 via。未指定 commit=true 只预演。
+地图页点击空白处可选择同样的目标。点击走到附近才开始后台移动。图块不能证明街道可通行。此坐标表未提供楼层高度和锁箱答案，实景图只从当前版本的本地目录读取。
+任务结果 state 为 done 时本次目标已完成。pending_review 表示待核验，incomplete 表示目标未达。这两种状态都会撤销本轮排在后面的任务，保留回执和断点，人工确认后重新排队。
+通用养成一次最多升一级，必须匹配完整等级预览、消耗和余额，单次升级的保护上限是 12000 盎司。切换目标不会清除未核验记录。

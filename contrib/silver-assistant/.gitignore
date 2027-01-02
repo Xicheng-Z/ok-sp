@@ -1,0 +1,8 @@
+*
+!*.py
+!*.pyw
+!*.cs
+!API.txt
+!requirements.txt
+!README.md
+!.gitignore
