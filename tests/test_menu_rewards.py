@@ -258,6 +258,32 @@ class MenuRun(unittest.TestCase):
         self.assertEqual(self.sent, ['menu_arrow', 'achievement_entry', ESC, 'menu_back', ESC, ESC])
         self.assertTrue(ach.returned_home)
 
+    def test_swallowed_escape_on_reputation_and_achievement_retries_bounded(self):
+        rep = self.play(ReputationModule, FIRST, level(), level(), FIRST, keep=True)
+        self.assertEqual(self.sent, ['rep_entry', ESC, ESC])
+        self.assertTrue(rep.returned_menu)
+        self.assertIn('Esc 后未及时切页，补按 1 次后返回', rep.note)
+        self.assertIsNotNone(known_cause(rep.note.split('，')[0]))
+
+        ach = self.play(AchievementModule, FIRST, OTHER, GONE, GONE, OTHER, FIRST, keep=True)
+        self.assertEqual(self.sent, ['menu_arrow', 'achievement_entry', ESC, ESC, 'menu_back'])
+        self.assertTrue(ach.returned_menu)
+        self.assertIn('Esc 后未及时切页，补按 1 次后返回', ach.note)
+        self.assertIsNotNone(known_cause(ach.note.split('，')[0]))
+
+        stuck = self.play(ReputationModule, FIRST, level(), level(), level(), level(), level(), keep=True)
+        self.assertEqual(self.sent, ['rep_entry', ESC, ESC, ESC, ESC])
+        self.assertEqual(stuck.status, ModuleStatus.FAILED)
+        self.assertIn('已补按 3 次', stuck.note)
+        self.assertFalse(self.journal.has_pending())
+
+        for blocked_view in (Snapshot(), GOT):
+            with self.subTest(blocked_view=blocked_view.page):
+                stopped = self.play(ReputationModule, FIRST, level(), blocked_view, keep=True)
+                self.assertEqual(self.sent, ['rep_entry', ESC])
+                self.assertEqual(stopped.status, ModuleStatus.FAILED)
+                self.assertFalse(self.journal.has_pending())
+
     def test_nothing_and_menu_handover(self):
         rep = self.play(ReputationModule, WORLD, FIRST, level(), FIRST, keep=True)
         self.assertEqual(self.sent, [ESC, 'rep_entry', ESC])

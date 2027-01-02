@@ -68,6 +68,7 @@ class RewardModule:
     supports_menu = False
     exit_title = None
     turns = ()
+    tab_switches = frozenset()
     resume_pages = frozenset()
     page_reader = collect = empty_gap = claim_gap = None
     claim_timeout = ActionPlan.timeout
@@ -237,9 +238,21 @@ class RewardModule:
             if staged:
                 mark()
             progress.rejected = 0
+            tab_switch = pc and not claim and continuation is None and (before.page, key) in self.tab_switches
+
+            def same_view(a, b):
+                if not tab_switch:
+                    return matches(a, b)
+                if a.page != b.page:
+                    return False
+                x, y = a.target(key), b.target(key)
+                if x is None or y is None or (x.point is None) != (y.point is None):
+                    return False
+                return x.point is None or max(abs(i - j) for i, j in zip(x.point, y.point)) <= 2
+
             # 发送时只用复读帧里的唯一目标，不沿用上次的坐标。
             def unchanged(view):
-                return matches(before, view) and view.target(key) is not None
+                return same_view(before, view) and view.target(key) is not None
 
             def read_claim():
                 # 在网关记账和按下之前复核，所有读数共用这一次动作的时限。
@@ -334,7 +347,7 @@ class RewardModule:
                         raise FlowError('动作超时，未发送。')
                     return unchanged(view)
 
-                stable(reconfirm, same=before.page)
+                stable(reconfirm, same=before.page, equal=same_view)
                 if gateway.clock() >= step_deadline:
                     raise FlowError('动作超时，未发送。')
             if claim and (before.page, key) not in self.turns:
