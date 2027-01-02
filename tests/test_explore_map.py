@@ -282,6 +282,7 @@ class IsolationTest(unittest.TestCase):
 
     #388 桌面路线编辑器只允许延迟加载纯离线路线数据模块（route / route_recorder）。
     #687 仅材料采集的只读数据/定位适配器、传送点与采集会话可以直接复用 pack 或 locate；
+    实时位置图仅通过独立只读适配器复用 resources，禁止页面直接访问资源库或探索运行入口。
     不放开旅馆、其他玩法、桌面页面或回放诊断模块。
     """
     PACKAGE = ROOT / 'src/daily_flow/modules/exploration'
@@ -293,6 +294,7 @@ class IsolationTest(unittest.TestCase):
         'src/daily_flow/modules/harvest_materials.py': 'pack',
         'src/daily_flow/modules/harvest_run.py': 'pack',
         'src/daily_flow/modules/harvest_locate.py': 'locate',
+        'src/daily_flow/modules/live_map_resource.py': 'resources',
     }
     ALLOWED = {'dataclasses', 'math', 'json', 'os', 'pathlib', 're', 'contextlib', 'struct', 'time', 'cv2', 'numpy',
                'src.daily_flow.frame_gate'}
@@ -384,6 +386,20 @@ class IsolationTest(unittest.TestCase):
                     if not any(target == m or target.startswith(m + '.') for m in allowed_route):
                         bad_users.append(f'{rel}: 仅允许延迟导入离线路线模块，禁止导入 {target}')
         self.assertEqual(bad_users, [])
+
+    def test_live_map_resource_adapter_is_readonly(self):
+        """只读地图资源适配器不得引入探索路线、定位算法、修改/激活资源或任务。"""
+        path = ROOT / 'src/daily_flow/modules/live_map_resource.py'
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+        inside = 'src.daily_flow.modules.exploration'
+        self.assertEqual(self._imported_targets(tree), [
+            (True, 'dataclasses'), (True, 'dataclasses.dataclass'),
+            (True, inside), (True, f'{inside}.resources'),
+        ])
+        self.assertEqual({node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}, {
+            'MapResourceManager', 'active_id', 'load_active', 'DEFAULT_COORD_VERSION',
+            'manifest', 'map_id', 'grid', 'units_per_px', 'resource_id', 'load_resource_ground',
+        })
 
     def test_package_imports_only_pure_modules(self):
         inside = 'src.daily_flow.modules.exploration'

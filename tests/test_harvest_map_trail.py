@@ -83,6 +83,156 @@ class MapTrailTests(TestCase):
         pixel = image.pixelColor((m.canvas.xy(point) * image.devicePixelRatio()).toPoint())
         return pixel.green()>180 and pixel.green()>pixel.red()+60 and pixel.blue()>140
 
+    def test_position_map_uses_bundled_ground_without_catalog_or_recording_coordinates(self):
+        from tempfile import TemporaryDirectory
+        from src.daily_flow.modules.exploration import resources
+        store = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(resources, '_DEFAULT_STORE', store))
+        from src.daily_flow.modules import live_material_points as layer
+        self.enterContext(patch.object(layer, 'STORE', store / 'points.json'))
+        self.enterContext(patch.object(layer.atlas_points, 'ROOT', store / 'missing'))
+        with (patch.object(self.view.Thread, 'start'), patch.object(self.h.pack, 'load_pack', side_effect=AssertionError),
+              patch.object(self.h.atlas_points, 'selectable', side_effect=AssertionError)):
+            m = self.view.open_position_map(self.task)
+            self.addCleanup(m.close)
+            self.assertIs(self.view.open_position_map(self.task), m)
+        m.live_timer.stop()
+        self.assertEqual(m.ground.shape, (4096, 5120))
+        self.assertTrue(m.sidebar.isHidden())
+        self.assertFalse(m.points or m.ports)
+        self.assertFalse(m.canvas.grab().isNull())
+        poses = [(2010, 2050, 12), (2012, 2050, 13), None]
+        captures = self.observe(m, poses)
+        self.assertEqual([c[0] for c in captures], poses)
+        self.assertEqual(m.center, poses[1][:2])
+        self.assertIsNone(m.pose)
+        m.switch_size()
+        m.switch_size()
+        self.assertTrue(m.sidebar.isHidden())
+        overlay.recording_material = 'other'
+        overlay.recording_session = NS()
+        m.live()
+        self.assertFalse(m.active)
+        self.assertFalse(m.track)
+        m.close()
+        self.assertIsNone(overlay.external_map)
+
+    def test_position_map_import_filter_nearest_and_restore(self):
+        from tempfile import TemporaryDirectory
+        from src.daily_flow.modules import live_material_points as layer
+        from src.daily_flow.modules.exploration import resources
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(resources, '_DEFAULT_STORE', root))
+        self.enterContext(patch.object(layer.atlas_points, 'ROOT', root / 'missing'))
+        self.enterContext(patch.object(layer, 'STORE', root / 'saved.json'))
+        self.enterContext(patch.object(self.view.Thread, 'start'))
+        m = self.view.open_position_map(self.task)
+        self.addCleanup(m.close)
+        grid = m.point_bar.grid
+        a, b = (2010, 2050), (2210, 2050)
+        first = list(grid.map_to_world(*a))
+        second = list(grid.map_to_world(*b))
+        from src.daily_flow.modules import gather_route, gather_routes, harvest_lines
+        routes = root / 'routes'
+        routes.mkdir()
+        self.enterContext(patch.object(gather_route, 'ROOT', routes))
+        trajectory = {'version': 1, 'origin': {}, 'points': [[0, 0], [1, 0], [2, 0]], 'checks': []}
+        gather_route.store(1, '轨迹', trajectory)
+        route = gather_route.folder(1) / '轨迹.json'
+        selected = root / gather_routes.FILE
+        book = gather_routes.Routes(selected)
+        book.saved['样本巡逻'] = {
+            '巡逻点': next(iter(gather_routes.SPOT)), '日期': '2027-01-02 00:00:00',
+            '轨迹': [{'位置': [0, y]} for y in range(0, 25, 2)],
+        }
+        book.save()
+        planned = root / 'harvest_lines.json'
+        planned.write_bytes(b'{"combos":{}}')
+        self.enterContext(patch.object(harvest_lines, 'SOURCE', planned))
+        originals = {path: path.read_bytes() for path in (route, selected, planned)}
+        source = root / 'input.json'
+        source.write_bytes(layer.encode({'花': [first, first], '果': [second]}))
+        source_raw = source.read_bytes()
+        with patch.object(self.view.QFileDialog, 'getOpenFileName', return_value=(str(source), '')):
+            m.point_bar.import_points()
+        self.assertEqual(m.points, (a, b))
+        self.assertFalse(m.canvas.grab().isNull())
+        m.point_bar.box.setCurrentIndex(2)
+        self.assertEqual(m.points, (b,))
+        self.observe(m, [(*a, 0)])
+        self.assertIn('果', m.caption)
+        self.assertIn('78 米', m.caption)
+        m.point_bar.box.setCurrentIndex(3)
+        self.assertFalse(m.points)
+        self.assertEqual({path: path.read_bytes() for path in originals}, originals)
+        self.assertEqual(gather_route.load(1, '轨迹'), trajectory)
+        self.assertEqual(gather_routes.Routes(selected).saved, book.saved)
+        self.assertEqual(source.read_bytes(), source_raw)
+        m.close()
+        source.unlink()
+        reopened = self.view.open_position_map(self.task)
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.points, (a, b))
+
+    def test_position_map_reloads_grid_after_active_map_changes(self):
+        from tempfile import TemporaryDirectory
+        from src.daily_flow.modules.exploration import resources
+        from src.daily_flow.modules import live_material_points as layer
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(resources, '_DEFAULT_STORE', root / 'maps'))
+        self.enterContext(patch.object(layer, 'STORE', root / 'points.json'))
+        self.enterContext(patch.object(layer.atlas_points, 'ROOT', root / 'missing'))
+        self.enterContext(patch.object(self.view.Thread, 'start'))
+        manager = resources.MapResourceManager()
+        built = manager.load_active()
+        world = built.grid.map_to_world(2010, 2050)
+        layer.STORE.write_bytes(layer.encode({'花': [list(world)]}))
+        first = self.view.open_position_map(self.task)
+        self.addCleanup(first.close)
+        first.live_timer.stop()
+        self.observe(first, [(2010, 2050, 12)])
+        self.assertEqual(first.points, ((2010, 2050),))
+        self.assertIsNotNone(first.pose)
+
+        source = resources.write_synthetic_resource_pack(root / 'incoming', center_world=world)
+        local = manager.import_pack(source)
+        first.live()
+        self.assertIsNone(first.pose)
+        self.assertFalse(first.track)
+        self.assertTrue(first.stop.is_set())
+        second = self.view.open_position_map(self.task)
+        self.addCleanup(second.close)
+        second.live_timer.stop()
+        self.assertIsNot(first, second)
+        self.assertEqual(second.ground.shape, (256, 256))
+        self.assertEqual(second.points, (local.grid.world_to_map(*world),))
+        self.assertIsNone(second.pose)
+        self.assertFalse(second.track)
+
+        self.observe(second, [(128, 128, 24)])
+        self.assertIsNotNone(second.pose)
+        manager.set_active(built.manifest.resource_id)
+        # Reopen before the timer can observe the switch.
+        third = self.view.open_position_map(self.task)
+        self.assertTrue(second.stop.is_set())
+        self.assertIsNone(second.pose)
+        self.assertFalse(second.track)
+        self.addCleanup(third.close)
+        third.live_timer.stop()
+        self.assertIsNot(second, third)
+        self.assertEqual(third.ground.shape, (4096, 5120))
+        self.assertEqual(third.points, ((2010, 2050),))
+        self.assertIsNone(third.pose)
+        self.assertFalse(third.track)
+
+    def test_position_map_reports_invalid_resource_without_starting_capture(self):
+        from src.daily_flow.modules.exploration import resources
+        with (patch.object(resources.MapResourceManager, 'load_active', side_effect=ValueError('地图损坏')),
+              patch.object(self.view.QMessageBox, 'warning') as warning, patch.object(self.view.Thread, 'start') as start):
+            self.assertIsNone(self.view.open_position_map(self.task))
+            warning.assert_called_once()
+            start.assert_not_called()
+
     def test_paint_projects_edge_markers_but_skips_distant_points_after_pan(self):
         owner = NS(center=(100, 100), zoom=2, selected='near', focus=(100, 100), unit=1, reach=50)
         edge, far = (185, 100), (100, 300)

@@ -821,7 +821,14 @@ class Singles(Helpers):
             rows.append(('跑图顺序', lambda: self.desk.page.select_task(self.shop)))
         if 'hunt' in self.runs:
             rows.append(('找回自带的路', self.restore))
+        if 'gather' in self.runs:
+            rows.append(('实时位置地图', self.position_map))
         self.menu(self.desk.dots, rows)
+
+    def position_map(self):
+        from src.harvest_map_view import open_position_map
+        if not self.active():
+            open_position_map(self.runs['gather'].task)
 
     def library(self):
         from src.workshop_route_dialog import route_dialog
