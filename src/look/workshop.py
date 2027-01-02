@@ -23,7 +23,7 @@ from src.workshop_page import AXES, ONLY, ROUTE, SORT, STATUS, TITLE, VIEWS, VOT
 from src.workshop_route_dialog import INSTALL_HINT, INSTALL_ROUTE
 
 EDGE, GAP = 26, 16
-RADIUS = glass.KIND['card'][0]
+RADIUS = style.radius('card')
 
 
 def button(kind, title, run, mark=None):
@@ -155,7 +155,7 @@ def hills(p, rect, slug, category, kind, trees=True):
     h, w = rect.height(), rect.width()
     p.setPen(Qt.NoPen)
     x = (.58 + seed % 22 / 100)*w
-    p.setBrush(blend(tone('pill' if glass.dark() else 'window'), tint, .10))
+    p.setBrush(blend(tone('pill' if style.is_dark() else 'window'), tint, .10))
     p.drawEllipse(QPointF(x, .30*h), .15*h, .15*h)
     for j in range(8):
         p.drawEllipse(QPointF(w*((seed+43*j) % 100)/100, h*(.08+(seed*j+7*j) % 26/100)), 1., 1.)
@@ -242,7 +242,7 @@ class Chip(Tile):
         rect = QRectF(self.rect())
         with self.start() as p:
             squeeze(p, rect, self.held)
-            fill = tone('tile' if style.current() == (glass.PLAIN, False) else 'control')
+            fill = tone('chip_fill')
             solid(p, rect, 15, gradient(rect) if self.isChecked() else fill)
             if self.over.x:
                 p.setOpacity(cut(self.over.x))
@@ -1390,13 +1390,23 @@ class Details(QWidget):
         self.setGeometry(self.gallery.page.rect())
         self.frost()
         theme.changed.connect(self.frost)
+        self.destroyed.connect(self._unwatch_theme)
         self.gallery.body.setEnabled(False)
         self.show()
         self.raise_()
         self.back.setFocus(Qt.TabFocusReason)
         self.grow.aim(1)
 
+    def _unwatch_theme(self, *_):
+        try:
+            theme.changed.disconnect(self.frost)
+        except (RuntimeError, TypeError):
+            pass
+
     def frost(self):
+        from shiboken6 import isValid
+        if not isValid(self) or not isValid(self.gallery.body) or not style.active():
+            return
         body = self.gallery.body
 
         def paint(p):
@@ -1414,9 +1424,11 @@ class Details(QWidget):
 
     def detach(self):
         """关掉以后，页面上的新提示不再写到这里。"""
+        self._unwatch_theme()
         self.gallery.page.info.changed.disconnect(self.note.setText)
 
     def dismiss(self):
+        self._unwatch_theme()
         if self.gallery.sheet is self:
             self.detach()
         self.setEnabled(False)
@@ -1454,13 +1466,13 @@ class Details(QWidget):
     def paintEvent(self, event):
         with QPainter(self) as p:
             p.setRenderHints(SMOOTH)
-            p.setClipPath(glass.shape(QRectF(self.rect()), glass.KIND['panel'][0]))
+            p.setClipPath(glass.shape(QRectF(self.rect()), style.radius('panel')))
             p.setOpacity(cut(self.grow.x))
             p.drawImage(QRectF(self.rect()), *self.background)
             p.fillRect(self.rect(), tone('scrim'))
             p.setOpacity(1)
             box = QRectF(self.panel.geometry())
-            solid(p, box, glass.KIND['panel'][0], tone('surface'))
+            solid(p, box, style.radius('panel'), tone('surface'))
             glass.plate(p, box, 'panel', self.devicePixelRatioF())
             if self.scroll.hasFocus():
                 p.setBrush(Qt.NoBrush)

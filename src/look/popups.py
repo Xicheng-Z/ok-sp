@@ -13,8 +13,8 @@ from shiboken6 import isValid
 from ok.ui.qt.kit import Button, Label, theme
 from ok.ui.qt.kit.popover import Popover
 from ok.ui.qt.kit.theme import set_style_property
-from src.look import glass
-from src.look.controls import VEIL, Ink, Menu, tone
+from src.look import glass, style
+from src.look.controls import Ink, Menu, tone
 from src.look.motion import CLOSE, LIGHT, OUT, PAGE, WINDOW, Spring, animations, clock, cut, mix
 from src.look.patching import log
 
@@ -243,7 +243,7 @@ class Bed(Card):
         area, d, shot = QRectF(self.geometry()), self.win.devicePixelRatioF(), self.back
 
         def under(p):
-            p.fillRect(area.adjusted(-60, -60, 60, 60), QColor(glass.FLAT[glass.dark()]))
+            p.fillRect(area.adjusted(-60, -60, 60, 60), QColor(style.spec().backdrop))
             p.drawPixmap(area.topLeft(), shot)
 
         image, source = glass.frost(under, area, d)
@@ -251,7 +251,7 @@ class Bed(Card):
         with QPainter(pane) as p:
             p.setRenderHints(SMOOTH)
             p.drawImage(QRectF(pane.rect()), image, source)
-            p.fillRect(pane.rect(), QColor(*VEIL[glass.state['set'], glass.dark()]))
+            p.fillRect(pane.rect(), tone('veil'))
         self.pane = QBrush(pane)
         self.pane.setTransform(QTransform.fromTranslate(area.x(), area.y()).scale(1 / d, 1 / d))
         if self.busy():

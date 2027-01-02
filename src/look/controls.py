@@ -6,6 +6,7 @@ from functools import lru_cache
 from math import ceil, hypot
 import re
 from time import perf_counter
+import weakref
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (QBrush, QColor, QFont, QFontMetricsF, QGuiApplication, QLinearGradient, QPainter, QPen,
@@ -15,7 +16,7 @@ import shiboken6
 
 from ok.ui.qt.kit import theme
 from ok.ui.qt.kit.labels import Label
-from src.look import glass
+from src.look import glass, style
 from src.look.icons import icon
 from src.look.motion import LEAD, LIGHT, OUT, PAGE, POP, TRAIL, Spring, animations, clock, cut, mix
 
@@ -25,36 +26,49 @@ TIGHT, SWITCH, MENU, GONE = (.24, .9), (.32, .74), (.32, .78), (.18, 1.)
 
 # ---- 画的时候共用的几样 ----
 
-TEXT = ('Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC')
-TITLE = ('Noto Serif SC', 'Source Han Serif SC', 'Microsoft YaHei UI')
+TEXT = style.TEXT_FONTS
+TITLE = style.TITLE_FONTS
 
 
 @lru_cache(maxsize=64)
-def font(px, weight=400, title=False):
+def _font(px, weight, families):
     made = QFont()
-    made.setFamilies(TITLE if title else TEXT)
+    made.setFamilies(families)
     screen = QGuiApplication.primaryScreen()
     made.setPointSizeF(px * 72 / (screen.logicalDotsPerInch() if screen else 96))
     made.setWeight(QFont.Weight(weight))
     return made
 
 
+def font(px, weight=400, title=False):
+    return _font(px, weight, style.font_families(title))
+
+
 @lru_cache(maxsize=1024)
+def _wide(text, px, weight, families):
+    return QFontMetricsF(_font(px, weight, families)).horizontalAdvance(text)
+
+
 def wide(text, px, weight=400):
-    return QFontMetricsF(font(px, weight)).horizontalAdvance(text)
+    return _wide(text, px, weight, style.font_families(False))
 
 
 @lru_cache(maxsize=1024)
+def _short(text, px, weight, room, families):
+    """放不下就在末尾省略。"""
+    return QFontMetricsF(_font(px, weight, families)).elidedText(text, Qt.ElideRight, max(1., room))
+
+
 def short(text, px, weight, room):
     """放不下就在末尾省略。"""
-    return QFontMetricsF(font(px, weight)).elidedText(text, Qt.ElideRight, max(1., room))
+    return _short(text, px, weight, room, style.font_families(False))
 
 
 @lru_cache(maxsize=512)
-def lines(text, px, weight, room, most=2):
+def _lines(text, px, weight, room, most, families):
     """按宽度折行，最多 most 行，还放不下就省略。最后一行太短时把上一行匀过来一点。"""
     def cut_at(width):
-        layout, out = QTextLayout(text, font(px, weight)), []
+        layout, out = QTextLayout(text, _font(px, weight, families)), []
         layout.setTextOption(QTextOption(Qt.AlignLeft))
         layout.beginLayout()
         while True:
@@ -64,32 +78,72 @@ def lines(text, px, weight, room, most=2):
             line.setLineWidth(width)
             at = line.textStart()
             if len(out) == most - 1:
-                out.append(short(text[at:], px, weight, width))
+                out.append(_short(text[at:], px, weight, width, families))
                 break
             out.append(text[at:at + line.textLength()].rstrip())
         layout.endLayout()
         return out
 
     made = cut_at(room)
-    if len(made) == 2 and wide(made[1], px, weight) < room * .3:
-        made = cut_at(max(room * .5, wide(text, px, weight) * .62))
+    if len(made) == 2 and _wide(made[1], px, weight, families) < room * .3:
+        made = cut_at(max(room * .5, _wide(text, px, weight, families) * .62))
     return tuple(made)
 
 
+def lines(text, px, weight, room, most=2):
+    """按宽度折行，最多 most 行，还放不下就省略。最后一行太短时把上一行匀过来一点。"""
+    return _lines(text, px, weight, room, most, style.font_families(False))
+
+
 _TONES = {}
+_TONES_REV = -1
+
+
+def clear_caches():
+    """清理颜色与字体度量缓存。"""
+    global _TONES_REV
+    _TONES.clear()
+    _TONES_REV = style.revision()
+    _font.cache_clear()
+    _wide.cache_clear()
+    _short.cache_clear()
+    _lines.cache_clear()
+
+
+def _watch_theme(widget, callback):
+    ref = weakref.ref(widget)
+
+    def changed():
+        obj = ref()
+        if obj is not None and shiboken6.isValid(obj) and style.active():
+            callback(obj)
+
+    def cleanup(*_):
+        try:
+            theme.changed.disconnect(changed)
+        except (RuntimeError, TypeError):
+            pass
+
+    theme.changed.connect(changed)
+    widget.destroyed.connect(cleanup)
 
 
 def tone(name):
     """取颜色。一帧里要问很多次，同一套颜色只解析一遍。"""
-    key = name, glass.state['set'], theme.is_dark()
+    global _TONES_REV
+    rev = style.revision()
+    if rev != _TONES_REV:
+        _TONES.clear()
+        _TONES_REV = rev
+    key = name, style.current()
     if key not in _TONES:
         _TONES[key] = QColor(theme.color(name))
     return QColor(_TONES[key])
 
 
 def base():
-    """小控件的底。纯白那套里白底看不出来，换成淡灰蓝。"""
-    return tone('tile' if glass.state['set'] == glass.PLAIN and not glass.dark() else 'high')
+    """小控件的底。"""
+    return tone('control_base')
 
 
 def blend(a, b, t):
@@ -97,10 +151,10 @@ def blend(a, b, t):
     return QColor.fromRgbF(*(cut(mix(x, y, t)) for x, y in zip(a.getRgbF(), b.getRgbF())))
 
 
-def gradient(rect, top='pill', bottom='pill_end'):
+def gradient(rect, top='pill', bottom='pill_end', resolve=tone):
     brush = QLinearGradient(0, rect.top(), 0, rect.bottom())
-    brush.setColorAt(0, tone(top))
-    brush.setColorAt(1, tone(bottom))
+    brush.setColorAt(0, resolve(top))
+    brush.setColorAt(1, resolve(bottom))
     return brush
 
 
@@ -112,7 +166,7 @@ def solid(p, rect, r, brush):
 
 def soft_shadow(p, rect, r, drop=5, spread=9, alpha=.20):
     """小块底下的影子，几圈叠出来。"""
-    base = QColor(0, 0, 0) if glass.dark() else QColor(24, 30, 62)
+    base = QColor(0, 0, 0) if style.is_dark() else QColor(24, 30, 62)
     p.setPen(Qt.NoPen)
     for i in range(spread, 0, -2):
         base.setAlphaF(alpha * 2 / spread * (1 - i / (spread + 2)) * 1.6)
@@ -273,9 +327,16 @@ class Roll:
 
 
 class Drawn:
-    """自画控件的公共部分：整块变淡、键盘焦点圈。"""
+    """自画控件的公共部分：整块变淡、键盘焦点圈、主题变化刷新。"""
 
     shade, by_key = 1., False
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        _watch_theme(self, lambda obj: obj._on_theme_changed())
+
+    def _on_theme_changed(self):
+        self.update()
 
     def focusInEvent(self, event):
         self.by_key = event.reason() in (Qt.TabFocusReason, Qt.BacktabFocusReason, Qt.ShortcutFocusReason)
@@ -347,10 +408,15 @@ class Cast(Drawn):
     def mood(self):
         """影子现在的样子由什么决定；没变就用上次画好的。"""
 
+    def _on_theme_changed(self):
+        self.kept = None
+        self.around()
+        super()._on_theme_changed()
+
     def _shadow(self, area):
         """影子先画成一张图。离父控件边上不够远的那几边，在剩下的距离里淡到没有，免得被齐齐切断。"""
         me, d = QRectF(self.geometry()), self.devicePixelRatioF()
-        key = QRectF(area).translated(-me.topLeft()), me.size(), d, glass.state['set'], glass.dark(), self.mood()
+        key = QRectF(area).translated(-me.topLeft()), me.size(), d, style.current(), self.mood()
         if self.kept and self.kept[0] == key:
             return self.kept[1]
         image = QPixmap(ceil(area.width() * d), ceil(area.height() * d))
@@ -474,13 +540,20 @@ class Pill(Cast, QAbstractButton):
     def mood(self):
         return self.kind in ('go', 'stop') and round(cut(self.turn.x), 2)
 
+    def _on_theme_changed(self):
+        super()._on_theme_changed()
+        need = self._need()
+        if need != self.width_.to:
+            self.width_.jump(need)
+            self.updateGeometry()
+
     def halo(self, p):
         rect = QRectF(self.geometry())
         r = rect.height() / 2
         p.save()
         self.outside(p, rect, r)
         if self.kind in ('go', 'stop'):
-            glow, strength = tone('go_end'), (.32 if glass.dark() else .36) * (1 - cut(self.turn.x))
+            glow, strength = tone('go_end'), (.32 if style.is_dark() else .36) * (1 - cut(self.turn.x))
             if strength > .004:
                 p.setPen(Qt.NoPen)
                 for i in range(24, 0, -1):
@@ -510,7 +583,7 @@ class Pill(Cast, QAbstractButton):
                     p.setBrush(gradient(rect, 'go', 'go_end'))
                     p.drawPath(path)
                     shine = QLinearGradient(0, 0, 0, rect.height())
-                    shine.setColorAt(0, QColor(255, 255, 255, 120 if glass.dark() else 74))
+                    shine.setColorAt(0, QColor(255, 255, 255, 120 if style.is_dark() else 74))
                     shine.setColorAt(.35, QColor(255, 255, 255, 0))
                     p.setPen(QPen(QBrush(shine), 1))
                     p.setBrush(QColor(255, 255, 255, round(22 * over)))
@@ -665,6 +738,31 @@ class Segments(Cast, QWidget):
         if self.tab and self.parentWidget():
             self.parentWidget().update()
 
+    def _measure(self):
+        n = max(1, len(self.options))
+        if self.tab and not self.fixed:
+            cells = [92.] * n
+        elif self.fixed:
+            cells = [(self.fixed - 2 * self.pad) / n] * n
+        else:
+            cells = [float(max(32, ceil(wide(o, self.px, 600)) + 22)) for o in self.options]
+        self.edges = [self.pad + sum(cells[:i]) for i in range(n + 1)]
+
+    def _on_theme_changed(self):
+        super()._on_theme_changed()
+        if not self.options:
+            return
+        self._measure()
+        total = self.edges[-1] + self.pad
+        a, b = self._ends(self.current)
+        if self.w.to != total:
+            self.w.jump(total)
+            self.updateGeometry()
+        if self.a.to != a:
+            self.a.jump(a)
+        if self.b.to != b:
+            self.b.jump(b)
+
     def set_options(self, options):
         """换几格的字；字变了会滚过去，格数变了宽度跟着变。"""
         options, show = [str(o) for o in options], self.isVisible()
@@ -674,13 +772,7 @@ class Segments(Cast, QWidget):
         self.rolls = (self.rolls + [Roll(self, o) for o in options[len(self.rolls):]])[:len(options)]
         for roll, text in zip(self.rolls, options):
             roll.put(text, 1, show)
-        if self.tab and not self.fixed:
-            cells = [92.] * n
-        elif self.fixed:
-            cells = [(self.fixed - 2 * self.pad) / n] * n
-        else:
-            cells = [float(max(32, ceil(wide(o, self.px, 600)) + 22)) for o in self.options]
-        self.edges = [self.pad + sum(cells[:i]) for i in range(n + 1)]
+        self._measure()
         self.current = min(self.current, n - 1)
         for spring, to in zip((self.w, self.a, self.b), (self.edges[-1] + self.pad, *self._ends(self.current))):
             if spring.to != to:
@@ -766,7 +858,7 @@ class Segments(Cast, QWidget):
             if self.current >= 0:
                 p.save()
                 p.setClipPath(glass.shape(rect, r), Qt.IntersectClip)
-                soft_shadow(p, thumb, tr, 2, 7, .22 if glass.dark() else .13)
+                soft_shadow(p, thumb, tr, 2, 7, .22 if style.is_dark() else .13)
                 p.restore()
                 solid(p, thumb, tr, gradient(thumb))
                 p.save()
@@ -798,6 +890,18 @@ class Stepper(Drawn, QWidget):
 
     def _need(self):
         return max(34, ceil(wide(self.text.text, self.px)) + 6)
+
+    def _on_theme_changed(self):
+        need = self._need()
+        if need != self.w.to:
+            self.w.jump(need)
+            self.updateGeometry()
+        if self.edit is not None and shiboken6.isValid(self.edit):
+            self.edit.setFont(font(self.px))
+            self.edit.setStyleSheet(
+                f'QLineEdit {{background: transparent; border: none; padding: 0; color: {tone("text").name()};'
+                f' selection-background-color: {tone("track_on").name()}}}')
+        super()._on_theme_changed()
 
     def _fit(self):
         self.setFixedSize(round(self.w.x + 2 * self.knob[0] + 6), self.high)
@@ -935,13 +1039,8 @@ class Stepper(Drawn, QWidget):
 
 # ---- 小菜单和下拉 ----
 
-# 毛玻璃上再盖一层，字才看得清
-VEIL = {(glass.PLAIN, True): (30, 32, 40, 70), (glass.PLAIN, False): (250, 251, 255, 120),
-        (glass.BLEND, True): (17, 22, 36, 120), (glass.BLEND, False): (250, 252, 255, 140)}
-
-
-def frosted(p, path, rect, frost):
-    """把抹匀的底图贴进这个形状里。"""
+def frosted(p, path, rect, frost, *, veil=True, veil_alpha=1.):
+    """把抹匀的底图贴进这个形状里，可选叠一层主题蒙版。"""
     image, source = frost
     brush = QBrush(image)
     fit = QTransform()
@@ -952,6 +1051,12 @@ def frosted(p, path, rect, frost):
     p.setPen(Qt.NoPen)
     p.setBrush(brush)
     p.drawPath(path)
+    if veil and veil_alpha > 0:
+        tint = tone('veil')
+        if veil_alpha < 1:
+            tint.setAlphaF(tint.alphaF() * cut(veil_alpha))
+        p.setBrush(tint)
+        p.drawPath(path)
 
 
 def behind(win, rect, cover=None):
@@ -961,7 +1066,7 @@ def behind(win, rect, cover=None):
     shot = win.grab(area)
 
     def paint(p):
-        p.fillRect(QRectF(rect).adjusted(-40, -40, 40, 40), QColor(glass.FLAT[glass.dark()]))
+        p.fillRect(QRectF(rect).adjusted(-40, -40, 40, 40), QColor(style.spec().backdrop))
         p.drawPixmap(QPointF(area.topLeft()), shot)
 
     return glass.frost(paint, QRectF(rect), win.devicePixelRatioF())
@@ -1131,7 +1236,6 @@ class Menu(QWidget):
 
     def paintEvent(self, event):
         x, dpr, box = self.grow.x, self.devicePixelRatioF(), self.box
-        night = glass.dark()
         with QPainter(self) as p:
             p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing | QPainter.SmoothPixmapTransform)
             p.setOpacity(cut(x * 1.6))
@@ -1142,8 +1246,6 @@ class Menu(QWidget):
             p.translate(-at)
             path = glass.shape(box, self.ROUND)
             frosted(p, path, box, self.frost)
-            p.setBrush(QColor(*VEIL[glass.state['set'], night]))
-            p.drawPath(path)
             glass.plate(p, box, 'window', dpr, radius=self.ROUND)
             inner = box.adjusted(self.PAD, self.PAD, -self.PAD, -self.PAD)
             p.setClipRect(inner)
@@ -1185,6 +1287,13 @@ class Select(Drawn, QAbstractButton):
         self.setFocusPolicy(Qt.TabFocus)
         self.w.jump(self._need())
         self.clicked.connect(self.open)
+
+    def _on_theme_changed(self):
+        need = self._need()
+        if need != self.w.to:
+            self.w.jump(need)
+            self.updateGeometry()
+        super()._on_theme_changed()
 
     def _say(self):
         return self.options[self.index] if 0 <= self.index < len(self.options) else '请选择'
@@ -1311,6 +1420,11 @@ class Chips(Drawn, QWidget):
 
     def hasHeightForWidth(self):
         return True
+
+    def _on_theme_changed(self):
+        self.spots = self._flow(self.width())
+        self.updateGeometry()
+        super()._on_theme_changed()
 
     def resizeEvent(self, event):
         self.spots = self._flow(self.width())
@@ -1489,6 +1603,12 @@ class Field(QWidget):
             self.setToolTip(tr(str(tip)))
         if isinstance(self.control, (Toggle, Select)):
             self.setCursor(Qt.PointingHandCursor)
+        _watch_theme(self, lambda obj: obj._on_theme_changed())
+
+    def _on_theme_changed(self):
+        self.place()
+        self.updateGeometry()
+        self.update()
 
     # 控件
 

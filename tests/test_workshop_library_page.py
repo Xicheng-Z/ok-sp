@@ -202,14 +202,14 @@ class InstalledPages(PageCase):
 
     def test_four_colors_and_two_sizes_without_motion(self):
         from ok.ui.qt.kit import theme
-        from src.look import glass, style
+        from src.look import style
         self.start(True)
         self.addCleanup(theme.set_theme, theme.mode)
         self.addCleanup(style.fill)
-        self.addCleanup(glass.state.update, set=glass.state['set'])
+        self.addCleanup(style.state.update, preset=style.preset())
         colors = set()
-        for _, base, dark in glass.SETS:
-            glass.state['set'] = base
+        for _, base, dark in style.PRESETS:
+            style.state['preset'] = base
             style.fill()
             theme.set_theme('dark' if dark else 'light')
             theme._refresh()

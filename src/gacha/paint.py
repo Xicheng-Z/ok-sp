@@ -7,8 +7,8 @@ from PySide6.QtGui import QBrush, QColor, QFont, QLinearGradient, QPainter, QPai
 from PySide6.QtWidgets import QWidget
 
 from ok.ui.qt.kit.theme import theme
-from src.look import glass
-from src.look.controls import press, ripple
+from src.look import glass, style
+from src.look.controls import frosted, gradient, press, ripple
 from src.look.motion import PAGE, Spring, animations, clock, cut
 
 # 前一个用在浅色主题，后一个用在深色主题
@@ -24,14 +24,14 @@ LEFT = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
 RIGHT = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
 CENTER = Qt.AlignmentFlag.AlignCenter
 BOLD, BLACK = QFont.Weight.DemiBold, QFont.Weight.Black
-TEXT = ['Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI']
-TITLES = ['Noto Serif SC', 'Source Han Serif SC', 'Microsoft YaHei UI']
+TEXT = list(style.TEXT_FONTS)
+TITLES = list(style.TITLE_FONTS)
 SMOOTH = (QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing
           | QPainter.RenderHint.SmoothPixmapTransform)
 # 新界面多出来的颜色名；没装上新界面时，用框架原来的哪个颜色代替
 PLAIN = dict(live='accent', track_on='accent', go='accent', go_end='accent', pill='text', pill_end='text', ink='surface',
              high='control_hover', tile='control', hair='separator', edge='border_strong', well='surface_alt',
-             bad_soft='control')
+             bad_soft='control', veil='surface_alt')
 
 
 def fresh():
@@ -86,6 +86,14 @@ def write(painter, rect, text, pixels=13, color='text', weight=QFont.Weight.Norm
 
 
 # 玻璃和小块 ----------------------------------------------------------------
+def shape(rect, r):
+    return glass.shape(rect, r)
+
+
+def radius(kind: str, fallback: int = 16) -> int:
+    return style.radius(kind, fallback) if fresh() else fallback
+
+
 def pane(painter, rect, dpr, kind='card', radius=None, **light):
     """一张卡片：装上新界面时是玻璃，没有时是原来带细边的底色块。"""
     if fresh():
@@ -94,6 +102,18 @@ def pane(painter, rect, dpr, kind='card', radius=None, **light):
     painter.setPen(QPen(paint('border'), 1))
     painter.setBrush(paint('surface'))
     painter.drawRoundedRect(rect.adjusted(.5, .5, -.5, -.5), radius or 16, radius or 16)
+
+
+def frosted_pane(painter, rect, dpr, under, *, kind='card', corner=None, up=0., veil_alpha=1.):
+    """毛玻璃卡片：装上新界面时画模糊背景、主题蒙版和玻璃边光；关闭新界面时降级为普通底色卡片。"""
+    r = corner if corner is not None else radius(kind)
+    if not fresh():
+        pane(painter, rect, dpr, kind=kind, radius=r)
+        return
+    path = shape(rect, r)
+    frost = glass.frost(under, rect, dpr)
+    frosted(painter, path, rect, frost, veil_alpha=veil_alpha)
+    glass.plate(painter, rect, kind, dpr, up=up)
 
 
 def block(painter, rect, radius, brush, strength=1.):
@@ -117,10 +137,7 @@ def chosen(painter, rect, radius):
 
 
 def slope(rect, top='pill', bottom='pill_end'):
-    brush = QLinearGradient(0, rect.top(), 0, rect.bottom())
-    brush.setColorAt(0, paint(top))
-    brush.setColorAt(1, paint(bottom))
-    return brush
+    return gradient(rect, top, bottom, resolve=paint)
 
 
 def portrait(painter, rect, gold, lit=('pill', 'pill_end', 'ink'), dim=('tile', 'tile', 'text_secondary')):
