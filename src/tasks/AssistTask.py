@@ -67,6 +67,18 @@ class Assist(TriggerTask):
         hwnd = getattr(window, 'hwnd', 0)
         return bool(hwnd and win32gui.IsWindow(hwnd) and win32gui.IsWindowVisible(hwnd) and not win32gui.IsIconic(hwnd))
 
+    def _remote_desktop(self):
+        method = getattr(self.executor, 'method', None)
+        window = getattr(method, 'hwnd_window', None)
+        dm = getattr(window, 'device_manager', None) or getattr(self.executor, 'device_manager', None)
+        if dm is None:
+            try:
+                from ok import og
+                dm = getattr(og, 'device_manager', None)
+            except Exception:
+                dm = None
+        return bool(getattr(dm, 'in_child_session', False))
+
     def acquire_input(self):
         if self.wants_background():
             return self.executor.interaction.background_input()
@@ -77,8 +89,12 @@ class Assist(TriggerTask):
                 p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
             )
         except (TypeError, ValueError):
-            supports = True
-        return foreground(no_steal_focus=True) if supports else foreground()
+            supports = False
+        if supports:
+            return foreground(no_steal_focus=True)
+        if self._remote_desktop():
+            raise RuntimeError('当前输入驱动不支持不抢焦点模式，远程桌面下不在前台时不强制切窗。')
+        return foreground()
 
     def picture(self):
         from src.resolution import normalize_frame, unsupported_reason
@@ -122,6 +138,8 @@ class Assist(TriggerTask):
                     return False
                 if self.rebind or not self._bound:
                     self.executor.interaction.on_run()  # OK 只替普通任务调用；不调就不会绑定游戏窗口
+                if not self.can_run_window():
+                    return False
                 native = self.acquire_input()
                 self._bound = True
                 try:

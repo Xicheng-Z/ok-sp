@@ -64,6 +64,38 @@ class AssistTests(unittest.TestCase):
         self.assertEqual(self.run_twice(task), (False, True))
         fg_input.assert_called_once_with(no_steal_focus=True)
 
+    def test_focus_lost_during_on_run_skips_binding_and_engage(self):
+        task = Probe()
+        in_fg = True
+
+        def on_run():
+            nonlocal in_fg
+            in_fg = False
+
+        fg_input = MagicMock()
+        task.on_foreground = lambda: in_fg
+        task.executor.interaction.on_run = on_run
+        task.executor.interaction.foreground_input = fg_input
+        self.assertEqual(self.run_twice(task), (False, False))
+        fg_input.assert_not_called()
+        self.assertEqual(task.engaged, 0)
+
+    def test_remote_desktop_refuses_legacy_driver_without_no_steal_focus(self):
+        task = Probe()
+        called = []
+
+        def legacy_foreground():
+            called.append(1)
+            return SimpleNamespace(hwnd_window=SimpleNamespace(visible_monitors=[]))
+
+        task.executor.method = SimpleNamespace(hwnd_window=SimpleNamespace(device_manager=SimpleNamespace(in_child_session=True)))
+        task.executor.interaction.foreground_input = legacy_foreground
+        self.assertEqual(self.run_twice(task), (False, True))
+        self.assertEqual(called, [])
+        self.assertEqual(task.engaged, 0)
+        self.assertIn('先让开', task.info['状态'])
+        self.assertIn('不支持不抢焦点', task.info['状态'])
+
     def test_waits_while_a_start_is_resizing_the_window(self):
         """启动正在调整窗口时先让开，不当成故障关掉开关；调整完照常接手。"""
         from src.daily_flow.actions import acquire_window_lease
