@@ -90,7 +90,9 @@ class AxisAssist:
                              '轴里有处决时，只按轴等红圈，不再额外追击。'
                              '临时格挡或闪避后，松手不到半秒就接着打。你按切人、技能键或持续操作时会让开，松手约一秒后接着打。'
                              '用简化模式时关掉「进攻辅助」「自动释放大招」「自动释放切人」，免得游戏抢着放。按 F10 停止。')
-        self.trigger_interval = .08
+        self.trigger_interval = .04
+        self._quick_open = self._opening = False
+        self._first_clock = self._engaged_at = None
         self._lock = RLock()
         self._follow = self._play = None   # 这一场的进度；两种打法共用
         self._player = self._keys = None
@@ -98,6 +100,7 @@ class AxisAssist:
         self._untimed_frames = 0
         self._untimed_noted = self._watched = False
         self._seen_at = self._began = self._clock_at = -1e9
+        self._clock_hint_since = None
         self._waiting_at = None
         self._recovered = 0       # 程序打时已经处理过几次断线恢复
         self._red_at = self._finish_after = -1e9
@@ -277,11 +280,28 @@ class AxisAssist:
         self.watch(frame, now)
         return False
 
+    @property
+    def quiet(self):
+        return .10 if getattr(self, '_quick_open', False) else super().quiet
+
+    @property
+    def sure(self):
+        return 1 if getattr(self, '_quick_open', False) else super().sure
+
     def seen(self, frame):
         now = monotonic()
         state = self.watch(frame, now)
         if state['page'] == 'combat':
             self._look_mode(frame)
+        self._quick_open = False
+        if state['page'] == 'combat' and state.get('timed') and self._opening:
+            if self._first_clock is None:
+                self._first_clock = now
+            # 两帧队伍核对通过，且开场尚未手动出招，复用已有确认。
+            self._quick_open = bool(self._play and self._follow and not self._follow.held
+                                    and self._checks >= 2 and not self._doubts and not self._reason
+                                    and self._follow.slot is not None and self._play.track.n <= 1
+                                    and now-self._first_clock < 1.5)
         return (self._play is not None and self._follow.paused is None and not self._reason
                 and state['page'] == 'combat' and state['timed']
                 and (self._checks > 1 or now-self._began >= UNCHECKED))
@@ -297,6 +317,8 @@ class AxisAssist:
             state.get('timed') or getattr(self._player, 'clock', False)
         )
         if clock_seen:
+            if self._clock_hint_since is None or now-self._clock_at > combat.PROMPT_STALE:
+                self._clock_hint_since = now
             self._clock_at = now
         if state['page'] == 'combat':
             if not self._fighting or now-self._seen_at > self.lost_after:
@@ -349,6 +371,9 @@ class AxisAssist:
             self._follow, self._play = (Follow(found, track), Play(found, track)) if found else (None, None)
             self._timed, self._untimed_frames = now-self._clock_at <= combat.PROMPT_STALE, 0
         self._fighting, self._began, self._checks, self._doubts, self._note = True, now, 0, 0, (-1e9, '')
+        self._opening = bool(found and any('快速接管' in step.note.split('·') for step in found.steps[:2]))
+        self._quick_open = False
+        self._first_clock = self._engaged_at = None
         self._announced = False
         self._simple = self._untimed_noted = False
         self.info_set('状态', self._reason or f'看到战斗，按「{found.name}」打轴')
@@ -391,6 +416,9 @@ class AxisAssist:
         if self._timing is not None:
             self.last_timing = self._timing.report()
             self.log_info(self.last_timing)
+            if self._play is not None:
+                for line in self._timing.step_report(self._play.axis):
+                    self.log_info(line)
             self._timing = None
 
     def finish(self):
@@ -406,6 +434,7 @@ class AxisAssist:
         self._waiting_at = None
         self._fighting = self._over = self._untimed_noted = False
         self._clock_at = -1e9
+        self._clock_hint_since = None
         self._reason = ''
         axis_overlay.hide()
 
@@ -450,6 +479,7 @@ class AxisAssist:
                 else:
                     self.recording.press(key, now)
             elif not self._driving and self._follow is not None and not self._reason:
+                self._opening = self._quick_open = False
                 self._follow.press(key, now)
 
     def released(self, key, now):
@@ -464,6 +494,9 @@ class AxisAssist:
     def engage(self, native, lease):
         if self.recording:
             return
+        if self._opening:
+            self._engaged_at = monotonic()
+        self._opening = self._quick_open = False
         journal = ActionJournal()
         journal.assert_clear()
         self.info_set('状态', f'看到战斗，按「{self._play.axis.name}」打轴')
@@ -480,6 +513,17 @@ class AxisAssist:
                     has_finish = self._follow.has_finish
 
                     class _BoundAxisPlayer(AxisPlayer):
+                        # 有显式处决的轴由处决格独占 F。
+                        auto_qte = not has_finish
+
+                        def options(self, task):
+                            options = super().options(task)
+                            play = getattr(task, '_play', None)
+                            step = play.track.step if play else None
+                            if step and '禁自动闪避' in step.note.split('·'):
+                                options[combat.OPTIONAL['dodge']] = False
+                            return options
+
                         def __init__(self, prompts=None, *, untimed=False):
                             super().__init__(
                                 prompts,
@@ -550,6 +594,12 @@ class AxisAssist:
                         state['ultimate_dim'], team_wheel.charged(frame), finish)
             lag = now-state.get('taken', now) + monotonic()-self._seen_at
             events = self._sender.fill(seen, self._simple, self._hands.take_click(), lag)
+            if self._engaged_at is not None and any(e.down for e in events):
+                clock = self._first_clock if self._first_clock is not None else self._began
+                hint = self._clock_hint_since if self._clock_hint_since is not None else clock
+                self.log_info(f'开场 HUD 计时：倒计时首见到完整识别 {max(0., clock-hint):.3f} 秒')
+                self.log_info(f'开场计时：识别到接手 {self._engaged_at-clock:.3f} 秒，接手到首次排键 {monotonic()-self._engaged_at:.3f} 秒')
+                self._engaged_at = None
             if any(e.down and e.key == axis.KINDS['finish'].key for e in events):
                 self._finish_after = now+combat.FINISH_GAP
             # 玩家抢着按技能时，要知道当时亮没亮

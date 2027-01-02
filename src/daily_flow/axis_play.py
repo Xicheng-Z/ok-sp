@@ -1,5 +1,6 @@
 """程序打：一帧一帧决定现在该做轴里的哪一下。只作判断，化解和闪避永远排在前面。"""
 from dataclasses import dataclass
+import re
 
 from src.daily_flow.axis import KINDS, SWITCH_APART, Track, describe, official
 from src.daily_flow.axis_advice import OTHER, USES
@@ -16,6 +17,8 @@ TRIES = 2           # 技能按过还亮着，最多按这么多次；放完仍�
 PAUSE = .25         # 化解和闪避时游戏变慢，也不来问该打什么；两次问之间最多算这么久，免得爆发里的技能还没好就跳过
 CUTSCENE = 1.       # 隔这么久才来问：中间是大招演出或玩家在打，不算在这一步的时间里
 LIT_WAIT = 12.      # 必须放的技能，最多边打边等这么久
+REFILL_RETRY = 4.   # 连点补能后仍没满，再短蓄一次
+REFILL_LIMIT = 7.   # 仍未满就转下一位，不冒充奇袭
 SKIP_DARK = .25     # 选了「没亮就跳过」的，连续暗这么久就跳过
 RECOVER = 1.        # 刚开打，或刚应付完化解、闪避、演出，两个图标可能都还灰着：先打这么久再决定跳过
 STRAY = .6          # 在场的一直不是该在场的人，满这么久就重新切一次
@@ -41,6 +44,19 @@ class Seen:
     finish: bool | None = None
 
 
+def wait_limit(note, default):
+    """动作备注里的等亮或补能上限，不改变按住时长。"""
+    for part in note.split('·'):
+        match = re.fullmatch(r'超时([0-9]{1,2}(?:[.][0-9]{1,2})?)秒', part)
+        if match and .1 <= float(match[1]) <= 12:
+            return float(match[1])
+    return default
+
+
+def needs_energy(step):
+    return step.kind == 'ambush' and '满能再切' in step.note.split('·')
+
+
 class Play:
     """next() 返回 'attack' 普攻、'charge' 按住左键、'hold_skill' 按住技能、'idle' 松手，
     或要按一下的键：'1'～'4'、'e'、'q'、'f'、'shift'。"""
@@ -51,6 +67,7 @@ class Play:
         self.notes = []       # 没做成的步骤，供显示和日志
         self.last = self.slot = None
         self.here = 0.        # 现在在场的人已经上场多久
+        self.ready_frame = None
         self.tapped = self.switched = -1e9  # 上一次点左键、成功切人时按键的时刻
         self.dark = {'skill': 0., 'ultimate': 0., 'finish': 0.}  # 各自连续暗了多久
         self.calm = 0.        # 上一次被打断后打了多久
@@ -83,6 +100,7 @@ class Play:
 
     def reconnected(self):
         """断线时键已松开。按到一半的长按不能接着算，重新看亮没亮、从头按满；其余步骤原样往下走。"""
+        self.ready_frame = None
         self.calm, self.dark = 0., dict.fromkeys(self.dark, 0.)
         step = self.track.step
         if step and self.spent < step.seconds and (
@@ -128,6 +146,7 @@ class Play:
             seen.slot = 1
         if self.track.step:
             self._look(seen, gap)
+            self._confirm_ready(seen, now, lag)
         for _ in range(len(self.axis.steps)+1):
             step = self.track.step
             if step is None:
@@ -138,7 +157,8 @@ class Play:
                 self.timing.late(self.axis, self.track.n, now-self.due-LANDED, '切人确认晚')
             move = self._switch(step, seen, now, now-lag) if step.switches else self._act(step, seen, now)
             if move is not None:
-                if self.timing and not self.sent and move not in ('idle', 'attack'):
+                if (self.timing and not self.sent and move not in ('idle', 'attack')
+                        and (move != 'charge' or self.started is None)):
                     self.timing.late(self.axis, self.track.n, now-self.due, '技能没亮' if self.unlit else '画面晚')
                 return move
             # 点按后的停手时间从发键算。下一帧来晚了，多停的部分也算进紧接着的等待。
@@ -170,6 +190,7 @@ class Play:
         if not self.sent:
             self.pressed, self.tries = None, 0
         self.started = self.due = None
+        self.ready_frame = None
         self.calm = 0.
 
     def settled(self, seen, now):
@@ -248,6 +269,20 @@ class Play:
                     n += 1
                     add(at)
                     continue
+                if needs_energy(step):
+                    # 不用上一格的画面预排奇袭，等实际到达后重新检查。
+                    if not current or move != step.key:
+                        if current and move == 'attack':
+                            # 每帧复核圆盘，满能立即释放并切人。未满时短蓄一次再恢复连点。
+                            phase = self.spent
+                            if self._refill(step) and phase >= REFILL_RETRY:
+                                phase -= REFILL_RETRY
+                            if self._refill(step) and seen.slot is not None and phase < .85:
+                                add(now, 'left', True)
+                                add(min(limit, now+.85-phase), 'left')
+                            else:
+                                self._filler(events, now, simple)
+                        break
                 if self.absent.get(step.slot, 0) > at:
                     break
                 if not current or move == step.key or self.pressed is None:
@@ -303,9 +338,33 @@ class Play:
             add(at)
         return events
 
+    def _confirm_ready(self, seen, now, lag):
+        # 只缩短刚切入后的图标保护期。两张不同的新画面必须同时确认角色和亮键。
+        previous = self.ready_frame
+        self.ready_frame = None
+        if not seen.slot or not 0 <= lag <= .06 or self.here >= LANDED:
+            return
+        taken = now-lag
+        skill = seen.skill and not seen.skill_dark
+        ultimate = seen.ultimate and not seen.ultimate_dark
+        fast = None
+        if previous and previous[0] == seen.slot and .005 <= taken-previous[1] <= .08:
+            if self.here-lag >= .10 and self.calm >= .10 and 0 < now-self.switched < .6:
+                fast = (skill and previous[2], ultimate and previous[3])
+        self.ready_frame = (seen.slot, taken, skill, ultimate, fast)
+
+    def _landed(self, seen, n):
+        if self.here >= LANDED:
+            return True
+        if not self.ready_frame or not self.ready_frame[4] or seen.slot != self.axis.slot(n):
+            return False
+        skill, ultimate = self.ready_frame[4]
+        kind = self.axis.at(n).kind
+        return (kind == 'skill' and skill) or (kind == 'ultimate' and ultimate)
+
     def _lit(self, seen, n):
         step = self.axis.at(n)
-        if self.here < LANDED or seen.slot != self.axis.slot(n):
+        if not self._landed(seen, n) or seen.slot != self.axis.slot(n):
             return False
         if step.kind == 'ultimate':
             return seen.ultimate
@@ -317,6 +376,10 @@ class Play:
         if simple or now-self.tapped >= TAP:
             events.append(Event(now, 'left', True, self.track.n))
             events.append(Event(now+(TAP if simple else .05), 'left', False, self.track.n))
+
+    @staticmethod
+    def _refill(step):
+        return '短蓄补能' in step.note.split('·')
 
     def _switch(self, step, seen, now, taken):
         """返回 None 表示这一步做完了，下同。有没有切成按画面拍下的那一刻算，认画面慢了不能当成没切过去。"""
@@ -340,6 +403,16 @@ class Play:
                 return 'idle'
         elif now-self.switched < SWITCH_APART+.02:
             return 'idle'
+        if needs_energy(step) and self.pressed is None:
+            if not seen.full:
+                if self.spent >= wait_limit(step.note, REFILL_LIMIT):
+                    self._note(f'奇袭补能 {self.spent:.2f} 秒仍未满，跳过本次切人和该角色动作')
+                    # 未切入时不能让上一位代打。仅有一个切人点的循环留到下圈重试。
+                    dest = next((i for i in self.track.ahead() if self.axis.at(i).switches), None)
+                    self._go((dest if dest is not None else len(self.axis.steps))-1)
+                    return None
+                return 'attack' if seen.slot is not None else 'idle'
+            self.spent, self.started = 0., None
         self.pressed = now
         return step.key
 
@@ -371,7 +444,7 @@ class Play:
                 return 'idle' if waited < SETTLE else 'attack'
             if self.tries >= TRIES:
                 return None
-        elif self.here < LANDED:
+        elif not self._landed(seen, self.track.n):
             return 'idle'
         elif not lit:
             self.unlit = True
@@ -379,7 +452,8 @@ class Play:
                 if self.cut:
                     self._note(f'{describe(step)}断线时没按满，已经用掉了，先往下打')
                 return None
-            if self.spent >= LIT_WAIT:
+            limit = wait_limit(step.note, LIT_WAIT) if step.kind == 'hold_skill' else LIT_WAIT
+            if self.spent >= limit:
                 if self.timing:
                     self.timing.late(self.axis, self.track.n, now-self.due, '技能没亮')
                 self._note(f'{describe(step)}一直没亮，跳过')

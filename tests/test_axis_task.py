@@ -321,6 +321,7 @@ class ProgramTests(Case):
         red, missing = FinisherTest().prompt(), FinisherTest().prompt(ring=0)
 
         def run_combat(*_, player, choose_attack, **__):
+            self.assertFalse(player.auto_qte)
             self.assertFalse(player().options(self.task)[module.combat.FINISH])
             moves = []
             for n in range(16):
@@ -333,6 +334,16 @@ class ProgramTests(Case):
 
         self.play(run_combat)
         self.assertTrue(self.task.config[module.combat.FINISH])
+
+    def test_quick_open_requires_two_matches_and_no_manual_action(self):
+        self.found = axis.parse(TEXT.replace('技能', '技能{快速接管}', 1)), ''
+        self.frames(.1)
+        self.assertFalse(self.task._quick_open)
+        self.frames(.1)
+        self.assertTrue(self.task._quick_open)
+        self.task.pressed('e', self.now)
+        self.frames(.1)
+        self.assertFalse(self.task._quick_open)
 
     def test_waits_for_the_team_check(self):
         self.assertEqual(self.frames(.3), [False, True, True])
