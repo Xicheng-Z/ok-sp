@@ -120,14 +120,15 @@ def still(page, task, same):
     第一眼就对上直接放行。否则先不点，限时接着看，连着两张都对上才放行。连着两张都不一样说明真的变了，不再等。
     认出是别的页面时，由 same 直接报错。"""
     until = last = None
+    epoch = recoveries()
     while True:
-        before = recoveries()
         seen = same(page.frame())
         now = monotonic()
         if until is not None and now >= until:
             return False        # 取帧太慢，过了时限才看到的不算
-        if before != recoveries():
-            seen = last = None  # 断线前后的画面不能算连着两张
+        if epoch != recoveries():
+            epoch = recoveries()
+            seen = last = None  # 断线前后的画面不能算连着两张，取两张之间断过也一样
         if seen is not None and (seen == last or seen and until is None):
             return seen
         last = seen

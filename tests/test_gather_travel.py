@@ -112,11 +112,18 @@ class GatherTravelTests(unittest.TestCase):
             self.assertEqual(events, [('gather_pin', self.point)]*2 + [('gather_travel', (1620, 988))])
             self.assertEqual(world.call_count, 4)
 
-    def press(self, looks, *, pin=False, ready=True):
-        """走一次点击前复核。looks 依次是每张画面读到什么，最后一项会一直重复。返回 (是否按下, 看了几张, 用了几秒)。"""
+    def press(self, looks, *, pin=False, ready=True, drop=None):
+        """走一次点击前复核。looks 依次是每张画面读到什么，最后一项会一直重复。返回 (是否按下, 看了几张, 用了几秒)。
+
+        drop：看完第几张后、取下一张之前断线又恢复。"""
         now, seen, pressed = [0.], [], []
         task, native = MagicMock(), MagicMock()
-        task.sleep.side_effect = lambda seconds: now.__setitem__(0, now[0]+seconds)
+
+        def sleep(seconds):
+            now[0] += seconds
+            if len(seen) == drop:
+                reconnect.recovered()
+        task.sleep.side_effect = sleep
         page = travel._Map(task, native, None)
         page.guard, page.ready = MagicMock(), lambda frame: ready
 
@@ -166,6 +173,9 @@ class GatherTravelTests(unittest.TestCase):
             with self.subTest(name):
                 pressed, seen, _ = self.press(looks)
                 self.assertEqual((pressed, seen), ([target], count))
+
+    def test_reconnect_between_two_looks_starts_counting_again(self):
+        self.assertEqual(self.press([None, GOOD], drop=2)[:2], ([GOOD[1]], 5))
 
     def test_real_change_before_travel_still_stops(self):
         for name, looks, most in (
