@@ -36,12 +36,12 @@
 
 ### v0.0.46 网盘下载
 
-| Windows x64 便携版 | 提取码 |
+| Windows x64 本地版 | 提取码 |
 | --- | :---: |
 | [夸克网盘](https://pan.quark.cn/s/dc813a026be1) | 无需提取码 |
 | [百度网盘](https://pan.baidu.com/s/1k6N8zbl44wA-i5t0In-qEA) | `98kg` |
 
-完整便携包 `ok-sp-win32-Windows-full-v0.0.46.zip`（227.63 MiB）
+本地版 `ok-sp-win32-Windows-full-v0.0.46.zip`（227.63 MiB）
 
 [官方 SHA-256 校验值](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.46/SHA256SUMS.txt) · `c97108d1013158bb97fbb5a6a8c3a9bd61607c832d2a738c4472e9711f958ac8`。
 
