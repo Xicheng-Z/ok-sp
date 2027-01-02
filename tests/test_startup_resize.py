@@ -1273,6 +1273,30 @@ class SupportedWindowTest(StartHarness):
                     self.assertEqual(self.desktop.size, size)
                     self.assert_order(size)
 
+    def test_explicit_size_stays_on_monitor_left_of_primary(self):
+        from src.startup_resize import Room
+        desktop = self.build(SMALL, resize=FULL_HD, screen=(2560, 1440), scale=1.5)
+        room = Room(desktop.edges, (-2560, -90, 0, 1350), (-2560, -90, 0, 1278))
+        with patch.object(self.windows, '_window_room', return_value=room):
+            self.assertTrue(self.start(), self.error())
+        self.ctrl.resize_to_requested_size.assert_not_called()
+        self.assertEqual(desktop.size, FULL_HD)
+        self.assert_order(FULL_HD)
+        self.assertEqual(len(desktop.placed), 1)
+        x, y, w, h = desktop.placed[0]
+        self.assertTrue(-2560 <= x < x+w <= 0 and -90 <= y < y+h <= 1350)
+        self.assertEqual(self.window._enforced_size, FULL_HD)
+
+    def test_explicit_size_does_not_move_to_primary_when_second_screen_is_too_small(self):
+        from src.startup_resize import Room
+        desktop = self.build(SMALL, resize=FULL_HD, screen=(3840, 2160))
+        room = Room(desktop.edges, (3840, 0, 5440, 900), (3840, 0, 5440, 860))
+        with patch.object(self.windows, '_window_room', return_value=room):
+            self.assertFalse(self.start())
+        self.ctrl.resize_to_requested_size.assert_not_called()
+        self.assertEqual(desktop.resizes, [])
+        self.assertIn('当前屏幕放不下', self.error())
+
     def test_request_equal_to_current_size_does_not_move_the_window(self):
         self.build(FULL_HD, resize=FULL_HD)
         self.assertTrue(self.start(), self.error())

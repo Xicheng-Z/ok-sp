@@ -527,7 +527,7 @@ def _fit_window(target, fit, room, cancelled):
     """把刚核实过的游戏窗口改成 fit 给出的尺寸和位置。游戏拒绝时不报错，由调用方重新核实客户区。"""
     import win32con
     goal, rect = fit
-    _log(f'客户区 {target.size} 不受支持，改成 {goal}：{room}，外框 {rect}')
+    _log(f'客户区 {target.size}，改成 {goal}：{room}，外框 {rect}')
     try:
         if win32gui.GetWindowPlacement(target.hwnd)[1] == win32con.SW_SHOWMAXIMIZED:
             win32gui.ShowWindow(target.hwnd, win32con.SW_RESTORE)  # 最大化的窗口不还原就改尺寸，状态会错乱
@@ -805,7 +805,14 @@ def _start_game_device(controller, *, task=None, initial_refresh_done=False, con
             reason = '窗口身份已变化，等待再次核验。'
             return
         confirmed = target
-        if sizing.requested is not None:
+        # OK 3.0.26 的显式调窗按主屏居中。副屏使用刚复核的游戏所在屏幕和物理像素。
+        current_room = _window_room(target.hwnd) if sizing.requested and target.size != sizing.requested else None
+        if current_room is not None and current_room.monitor[:2] != (0, 0):
+            fit = current_room.fit((sizing.requested,))
+            if fit is None:
+                raise RuntimeError('当前屏幕放不下指定的游戏窗口，请调小 --resize 或移到更大的屏幕。')
+            _fit_window(target, fit, current_room, cancelled)
+        elif sizing.requested is not None:
             resize = getattr(controller, '_oksp_resize', controller.resize_to_requested_size)
             resize()
             release_enforced_size(window)  # 保持线程不核实身份，等允许开始时再开启

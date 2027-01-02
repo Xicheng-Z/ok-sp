@@ -53,12 +53,12 @@ class Room(NamedTuple):
     monitor: tuple
     work: tuple
 
-    def fit(self):
-        """放得下的最大标准客户区，和外框应摆的 (x, y, 宽, 高)；都放不下时为 None。
+    def fit(self, sizes=RESIZE_TO):
+        """按候选顺序返回首个放得下的客户区和外框 (x, y, 宽, 高)，都放不下时返回 None。
 
         有标题栏的窗口要避开任务栏，两侧和底部的边框是看不见的拖动边，可以伸出屏幕。无边框窗口可以占用整块屏幕。"""
         left, top, right, bottom = self.edges
-        for width, height in RESIZE_TO:
+        for width, height in sizes:
             for x0, y0, x1, y1 in (self.work,) if top else (self.work, self.monitor):
                 x, y = x0+(x1-x0-width)//2, y0+(y1-y0-top-height)//2
                 if x >= x0 and y >= y0:
