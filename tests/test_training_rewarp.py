@@ -185,7 +185,12 @@ class ReturnToRewardTests(unittest.TestCase):
     def test_claim_prompt_without_a_checked_trip_is_never_used(self):
         """没有先在列表里核对副本就看到「领取」，说不准属于哪一场；连续挑战的下一场也不接受。"""
         gate, prompt = Scene('gate_walk', energy=120), Scene('reward_prompt')
-        walk = lambda native, look, guard, **_: (look(), setattr(self, 'state', prompt), look(True))[-1]
+
+        def walk(native, look, guard, **_):
+            look()
+            self.state = prompt
+            return look(True)
+
         for name, start, options in (('already there', prompt, {}), ('walking there', gate, {}),
                                      ('travel page first', self.travel, {}), ('next round', gate, {'expected': 120})):
             with self.subTest(name=name):
