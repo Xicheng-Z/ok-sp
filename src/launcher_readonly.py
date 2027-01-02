@@ -50,14 +50,15 @@ def client_edition(game_path):
 
     TapTap 国服和国际服独立版的游戏不在官方启动器目录里，launcher_edition 认不出。
     那个函数还用来核对启动器，不能在那里放宽。"""
-    if launcher_edition_conflict(game_path):
-        return None
     parts = str(game_path or "").replace('\\', '/').casefold().split('/')
     size = len(TAPTAP_ROOT)
     taptap = any(tuple(parts[i:i + size]) == TAPTAP_ROOT for i in range(len(parts)))
-    if global_install(game_path):
-        return None if taptap else "global"
-    return "cn" if taptap else launcher_edition(game_path)
+    has_global, has_cn = _edition_flags(game_path)
+    has_global = has_global or global_install(game_path)
+    has_cn = has_cn or taptap
+    if has_global == has_cn:  # 都没有，或同时像国服和国际服
+        return None
+    return "global" if has_global else "cn"
 
 
 def launcher_button_status(button, uia, api):

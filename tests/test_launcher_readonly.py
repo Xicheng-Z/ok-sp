@@ -115,6 +115,9 @@ class LauncherReadonlyTests(unittest.TestCase):
                               (r'E:\TapTap\PC Games\123456\taptap\Game\Silver Palace Tap', None),
                               (r'E:\PC Games\754910\taptap\SilverPalaceLauncherGlobal', None),
                               ('D:/SilverPalaceLauncherCN/SilverPalaceLauncherGlobal', None),
+                              ('D:/SilverPalaceLauncherCN/SilverPalaceGamesGlobal', None),
+                              ('D:/SilverPalaceLauncherCN/Silver Palace Epic', None),
+                              (r'E:\PC Games\754910\taptap\SilverPalaceGamesGlobal', None),
                               ('D:/Games/Silver Palace', None)):
             with self.subTest(root=root):
                 self.assertEqual(reader.client_edition(root + tail), edition)
