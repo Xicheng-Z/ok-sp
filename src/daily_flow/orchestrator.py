@@ -489,6 +489,8 @@ class DailyOrchestrator:
                     else:
                         result.returned_page = ''
                 can_follow = next((m for m in enabled[index+1:] if not locked(m) and self._evidence(m) in AUTO_EVIDENCE), None)
+                # 日常项都做完了，排在末尾的单独任务也算后面还有要做的。
+                more = can_follow is not None or bool(self.extra_schedule and self.extra_schedule.tail)
                 recover = getattr(self.task, 'recover_daily', None)
                 halt = (getattr(module, 'halt_on_failure', False) is True
                         and result.status in (ModuleStatus.FAILED, ModuleStatus.PARTIAL,
@@ -502,7 +504,7 @@ class DailyOrchestrator:
                     # 普通模块的异常退出不代替交接前的安全画面复核。
                     result.returned_home = result.returned_menu = False
                 navigation_only = not own and result.navigation_only and not result.verified_actions
-                if ((can_follow is not None or navigation_only or return_only) and callable(recover) and not stop_round
+                if ((more or navigation_only or return_only) and callable(recover) and not stop_round
                         and not halt
                         and (own or uncertain or result.status in (ModuleStatus.FAILED, ModuleStatus.PARTIAL,
                                               ModuleStatus.UNCONFIRMED, ModuleStatus.NOT_RETURNED,
@@ -510,7 +512,11 @@ class DailyOrchestrator:
                         and result.returned_home is not True and not result.returned_menu
                         and not self.actions.journal.has_pending() and not self.actions.expired()):
                     resume = None
+                    # 后面还有要做的，才让本项先退出自己停留的页面；有一笔没看清结果时不动。
+                    leave = getattr(module, 'leave_page', None) if more and not own else None
                     try:
+                        if callable(leave) and not INTERRUPTIONS.blocked:
+                            leave(self.task, lease, self.actions)
                         exit_page = getattr(module, 'pending_exit_page', None) if own else None
                         options = dict(exit_page=exit_page, pending=own) if exit_page else {}
                         if navigation_only or (uncertain and (not own or len(locks) > 1)):
@@ -537,7 +543,7 @@ class DailyOrchestrator:
                         result.returned_menu = resume == 'menu'
                         if result.status is ModuleStatus.NOT_RETURNED:
                             result.status = ModuleStatus.PARTIAL if result.verified_actions else ModuleStatus.FAILED
-                        if can_follow is not None:
+                        if more:
                             report.notes.append(f'{result.display_name()} 未完成；已确认可继续下一项。')
                 report.modules.append(result)
                 daily_order.finish(self.task)

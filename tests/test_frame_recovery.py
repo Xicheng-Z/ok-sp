@@ -220,7 +220,7 @@ class RecoveryTests(unittest.TestCase):
                     training_nav.prepare(self.task, self.native, lease, gateway.journal,
                                          lambda: sample(training_nav.Scene('list')), lambda: None)
                 elif entry == '历练返回':
-                    with patch.object(training_return, 'recognize', new=lambda *_: ('world', None)):
+                    with patch.object(training_return, 'recognize', new=lambda *_, **options: ('world', None)):
                         training_return.back(self.task, self.native, lease, gateway, None, settings=lambda: None)
                 else:
                     def look():
@@ -368,7 +368,7 @@ class RecoveryTests(unittest.TestCase):
         self.feed(*[(Picture(), stamp, .1) for stamp in (10, 11, 11, 12, 13, 14, 15, 16)])
         sent = []
         self.native.send_reward_esc = lambda _: sent.append(len(self.taken))
-        def page(*_):
+        def page(*_, **options):
             return ('world' if sent else 'menu', None)
         with patch.object(training_return, 'recognize', new=page):
             result = training_return.back(self.task, self.native, NS(assert_valid=lambda: None),

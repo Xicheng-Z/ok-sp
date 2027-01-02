@@ -14,7 +14,7 @@ const AS_PROPERTY = new Set(['disabled', 'hidden', 'src', 'type', 'placeholder',
 function set(node, name, value) {
   if (name === 'key' || name === 'style') return;
   if (name === 'class') node.className = value ?? '';
-  else if (name === 'glyph') node.innerHTML = `<svg viewBox="0 0 24 24" fill="currentColor">${ICONS[value]}</svg>`; // Only ever our own drawings.
+  else if (name === 'glyph') node.innerHTML = `<svg viewBox="0 0 24 24" fill="currentColor">${ICONS[value] ?? ICONS.dots}</svg>`; // Only ever our own drawings.
   else if (name === 'value') { if (document.activeElement !== node && node.value !== String(value ?? '')) node.value = value ?? ''; }
   else if (name.startsWith('on') || AS_PROPERTY.has(name)) node[name] = value ?? (name.startsWith('on') ? null : name === 'src' || name === 'placeholder' ? '' : false);
   else if (value === null || value === undefined || value === false) node.removeAttribute(name);

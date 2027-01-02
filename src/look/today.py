@@ -1,4 +1,5 @@
 """「一键日常」那一页：点左侧图标增减，点卡片展开设置。跑完的结果直接写在卡片上。"""
+from math import ceil
 from time import monotonic
 
 from PySide6.QtCore import QPointF, QRectF, Qt
@@ -8,7 +9,7 @@ from PySide6.QtWidgets import QApplication, QWidget, QPushButton
 from src.daily_flow import consumption_plan as cp
 from src.daily_flow import plain, reward_budget
 from src.daily_flow.modules import energy_refill
-from src.look import glass
+from src.look import glass, style
 from src.look.controls import (
     Cast, Stepper, Roll, CENTER, LEFT, Segments, blend, font, gradient, lines, short, solid, symbol, tone, wide,
 )
@@ -228,8 +229,8 @@ class Item(Tile):
         p.setPen(Qt.NoPen)
         p.setBrush(glass.color((0, 0, 0), .22))
         p.drawEllipse(QPointF(0, 1.4), 11, 11)
-        gold = tone('track_on') if kind != 'look' or glass.dark() else tone('warning')
-        p.setBrush({'ok': glass.color((.247, .616, .420)), 'none': QColor('#7d8494')}.get(kind, gold))
+        gold = tone('track_on') if kind != 'look' or style.is_dark() else tone('warning')
+        p.setBrush({'ok': tone('badge_ok'), 'none': tone('badge_none')}.get(kind, gold))
         p.drawEllipse(QPointF(0, 0), 10.4, 10.4)
         if kind == 'ok':
             symbol(p, 'tick', QColor('#ffffff'), 12, 0, 0, d)
@@ -720,9 +721,18 @@ class EnergyEditor(QWidget):
                 (self.bottles, energy_refill.LIMIT, '体力药', 104)):
             control.setAccessibleName(name)
             control.move(self.width() - control.width() - 10, y)
+            control.w.heard.append(self.line_up)
             control.changed.connect(lambda value, key=key: self.edit(key, value))
+        self.own, self.drug, self.cells = (Spring(0, PAGE, .01, [self.update]) for _ in range(3))
         self.mode.picked.connect(lambda index: self.edit(reward_budget.ENABLED, index == 0))
         self.sync()
+        for spring in (self.own, self.drug, self.cells):
+            spring.jump(spring.to)
+
+    def line_up(self):
+        """数字变宽时右边对齐不动。"""
+        for control in (self.limit, self.bottles):
+            control.move(self.width() - control.width() - 10, control.y())
 
     def edit(self, key, value):
         # 直接输入数字时，排队造成的失焦也能触发提交。
@@ -748,7 +758,12 @@ class EnergyEditor(QWidget):
         self.mode.set_current(0 if enabled else 1)
         self.limit.setVisible(enabled)
         self.limit.set_value(config[reward_budget.ENERGY_LIMIT])
-        self.bottles.set_value(energy_refill.allowed(config))
+        count = energy_refill.allowed(config)
+        self.bottles.set_value(count)
+        own = min(config[reward_budget.ENERGY_LIMIT], reward_budget.FULL) if enabled else reward_budget.FULL
+        self.own.aim(ceil(own / energy_refill.GAIN))
+        self.drug.aim(count)
+        self.cells.aim(4 + max(2, count))
         self.sheet.tile.say.put(self.sheet.tile.words())
         self.setEnabled(not self.sheet.desk.locked())
         self.update()
@@ -772,12 +787,18 @@ class EnergyEditor(QWidget):
             text(14, 123, '每瓶补 60')
             own = reward_budget.FULL if unlimited else min(self.limit.value, reward_budget.FULL)
             count = self.bottles.value
-            cells = 4 + max(2, count)
-            step = (width + 4) / cells
-            for i in range(cells):
-                active = i * energy_refill.GAIN < own if i < 4 else i - 4 < count
-                color = 'pill' if i < 4 else 'track_on'
-                solid(p, QRectF(14 + step * i, 158, step - 4, 9), 4.5, tone(color if active else 'track'))
+            step = (width + 4) / self.cells.x
+            p.save()
+            p.setClipRect(QRectF(14, 150, width, 24))
+            for i in range(ceil(self.cells.x - .01)):
+                rect = QRectF(14 + step * i, 158, step - 4, 9)
+                solid(p, rect, 4.5, tone('track'))
+                lit = cut(self.own.x - i if i < 4 else self.drug.x - (i - 4))
+                if lit:
+                    color = QColor(tone('pill' if i < 4 else 'track_on'))
+                    color.setAlphaF(color.alphaF() * lit)
+                    solid(p, rect, 4.5, color)
+            p.restore()
             text(14, 172, '现有精力' if unlimited else f'自带最多 {own}')
             text(14 + max(96, 4 * step), 172, f'药 {count}×60' if count else '不喝药',
                  color='link' if count else 'text_secondary')

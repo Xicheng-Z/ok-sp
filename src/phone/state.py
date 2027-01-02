@@ -4,10 +4,10 @@ import secrets
 import threading
 import time
 
-from src.phone.runs import LAUNCHER
+from src.phone.runs import LAUNCHER, steps_of
 from src.phone.server import text_of
 
-DAILY = 'DailyUnifiedTask'
+HIDDEN = (LAUNCHER, 'GachaTask')
 QUIET = {'Log', 'Error', 'Warning', '结论', '结果', '任务结果', '执行报告', '结果统计'}
 
 
@@ -29,13 +29,26 @@ def _lines():
                 for at, grade, text in list(log_overlay._lines)[-8:]]
 
 
-def _steps(task):
-    """一键日常做到第几项，和电脑任务页上的一样。"""
-    from src.daily_flow import daily_order
-    if type(task).__name__ != DAILY:
-        return []
-    return [{'name': key, 'state': state, 'text': text, 'seconds': int(seconds)}
-            for key, (state, text, seconds) in daily_order.progress(task).items()]
+def tasks_of(executor):
+    """能单独运行的任务，分组和电脑任务页一样。只打一场的自动战斗在电脑上藏在常驻开关里，这里一样列出来。"""
+    from src import task_registry as registry
+    found = []
+    for task in list(executor.onetime_tasks):
+        item, name = registry.definition(task), type(task).__name__
+        if name in HIDDEN or not (getattr(task, 'visible', True) or task.enabled or name == 'CombatTask'):
+            continue
+        found.append((task, item.group if item and item.group else registry.LIVE if name == 'CombatTask' else registry.REST, item.icon if item else 'dots'))
+    return found
+
+
+def _state(task, controller, paused=False):
+    if controller.is_task_pending(task):
+        return 'queued'
+    if not task.enabled:
+        return 'idle'
+    if task.paused or (task.running and paused):
+        return 'paused'
+    return 'running' if task.running else 'queued'
 
 
 def game_open():
@@ -50,7 +63,7 @@ def game_open():
 def build(service):
     from ok import og
     executor, controller = og.executor, og.app.start_controller
-    run, last, launching = service.runs.running(), service.runs.last(), service.runs.launching()
+    run, launching = service.runs.running(), service.runs.launching()
     waiting = [task for task in list(executor.onetime_tasks) if task is not run and type(task).__name__ != LAUNCHER
                and (task.enabled or controller.is_task_pending(task))]
     order = list(executor.onetime_task_queue)
@@ -60,11 +73,12 @@ def build(service):
         'game': 'open' if game_open() else 'closed', 'launching': launching, 'launch': service.launch if launching else None,
         'run': None if run is None else {
             'name': str(run.name), 'paused': bool(run.paused or executor.paused), 'startedAt': text_of(run.start_time),
-            'info': _info(run), 'lines': _lines(), 'steps': _steps(run)},
+            'info': _info(run), 'lines': _lines(), 'steps': steps_of(run)},
         'queue': [str(task.name) for task in waiting], 'needs': service.needs,
-        'last': None if last is None else {
-            'name': str(last[0].name) if last[0] is not None else '打开游戏', 'endedAt': text_of(last[1]),
-            'text': last[2], 'steps': _steps(last[0])},
+        'last': next(iter(service.runs.list), None),
+        'tasks': [{'id': type(task).__name__, 'name': str(task.name), 'group': group, 'icon': icon,
+                   'state': _state(task, controller, executor.paused)}
+                  for task, group, icon in tasks_of(executor)],
     }
 
 

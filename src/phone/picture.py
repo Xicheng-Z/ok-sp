@@ -41,15 +41,23 @@ def jpeg(frame):
     return data.tobytes()
 
 
-def grab(running):
-    """(截到的时刻, 画面)。任务在跑时用它自己取到的那一张，不去抢截图。OK 每次睡眠都会清掉当前帧，另留的这一张本来给出错截图用。
+def latest():
+    """(截到的时刻, 任务自己最近取到的画面)，只读引用。OK 每次睡眠都会清掉当前帧，另留的这一张本来给出错截图用。
 
     任务暂停后这一张不会再换，时刻也还是当时的。不知道时刻就给 None，不拿现在的时间顶替。"""
     from ok import og
     at = getattr(og.executor, '_last_frame_time', None)  # 先取时刻：正好换了一张时，只会说得早一点
-    frame = getattr(og.executor, '_last_frame', None) if running else None
+    return at or None, getattr(og.executor, '_last_frame', None)
+
+
+def grab(running, launching=False):
+    """(截到的时刻, 画面)。任务在跑时用它自己取到的那一张，不去抢截图。正在打开游戏、还没有这一张时才另取。"""
+    from ok import og
+    at, frame = latest() if running or launching else (None, None)
     if frame is not None:
-        return at or None, frame
+        return at, frame
+    if running:
+        raise NoPicture('任务刚开始，还没有画面。')
     method = og.device_manager.capture_method
     if method is None or not method.connected():
         raise NoPicture('游戏没有打开。')
@@ -59,6 +67,5 @@ def grab(running):
     return time.time(), frame
 
 
-def current(running):
-    at, frame = grab(running)
-    return at, 'data:image/jpeg;base64,' + base64.b64encode(jpeg(frame)).decode()
+def data_uri(data):
+    return 'data:image/jpeg;base64,' + base64.b64encode(data).decode()

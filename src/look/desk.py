@@ -16,7 +16,7 @@ from ok.ui.qt.kit import Label, theme
 from ok.ui.qt.tasks import tasks_page as base
 from src import task_registry as registry
 from src.daily_flow import daily_order, roam_topup
-from src.look import glass, weekly
+from src.look import glass, style, weekly
 from src.look.controls import LEFT, Field, Menu, Pill, Roll, Segments, Toggle, font, ramp, solid, symbol, tone, wide
 from src.look.desk_meta import (
     SYMBOL,
@@ -1226,7 +1226,7 @@ class Desk(QWidget):
     def soften(self, p, widget):
         """影子和光晕到右边缘时淡出，看不出被切断。"""
         side, d, size = 14, self.devicePixelRatioF(), self.right.size()
-        key = size, d, glass.look(), glass.dark(), self.window().size()
+        key = size, d, style.current(), self.window().size()
         if self.strip is None or self.strip[0] != key:
             image = QPixmap(round(side * d), max(1, round(size.height() * d)))
             image.setDevicePixelRatio(d)

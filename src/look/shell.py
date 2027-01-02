@@ -11,7 +11,7 @@ from ok.ui.qt.kit import theme
 from src import wgc_compat
 from src.config import child_selected
 from src.look import glass, popups, style
-from src.look.controls import (CENTER, VEIL, Drawn, Ink, Menu, behind, blend, draw_switch, font, frosted,
+from src.look.controls import (CENTER, Drawn, Ink, Menu, behind, blend, draw_switch, font, frosted,
                                gradient, soft_shadow, solid, symbol, tile, tone)
 from src.look.motion import LEAD, LIGHT, OUT, PAGE, POP, SLIDE, TRAIL, Spring, animations, clock, cut, mix
 from src.look.patching import restore
@@ -70,7 +70,7 @@ class Ground:
         """在窗口坐标里画出整张底，毛玻璃也用它。"""
         win = self.win
         dpr, size, plates = win.devicePixelRatioF(), (win.width(), win.height()), self.plates()
-        look, busy = (glass.state['set'], glass.dark(), dpr), self.wait.isActive()
+        look, busy = (*style.current(), dpr), self.wait.isActive()
         if not self.made or self.made[0] != look or self.made[1] != size and not busy:
             self.sky, self.made = glass.sky(*size, dpr, *look[:2]), (look, size)
         if busy:
@@ -86,9 +86,9 @@ class Ground:
         p.drawPixmap(0, 0, self.picture)
 
     def compose(self, p, plates, dpr):
-        rect = self.win.rect()
-        if glass.state['set'] == glass.PLAIN:
-            p.fillRect(rect, QColor(glass.FLAT[glass.dark()]))
+        rect, spec = self.win.rect(), style.spec()
+        if spec.sky is None:
+            p.fillRect(rect, QColor(spec.backdrop))
         elif self.made[1] == (rect.width(), rect.height()):
             p.drawPixmap(0, 0, self.sky)
         else:
@@ -120,7 +120,6 @@ class AppreciationButton(Drawn, QAbstractButton):
         self.setToolTip('微信赞赏')
         self.setCursor(Qt.PointingHandCursor)
         self.clicked.connect(self.open_dialog)
-        theme.changed.connect(self.update)
 
     def open_dialog(self):
         from src.appreciation import show_appreciation
@@ -365,13 +364,11 @@ class Dock(QWidget):
 @lru_cache(maxsize=8)
 def preview(name, night, w, h, dpr):
     """一套颜色的小样：底、一条导航、几块玻璃。"""
-    colors = style.TOKENS[name, night]
+    colors = style.spec(name, night).tokens
     picture = QPixmap(round(w * dpr), round(h * dpr))
     picture.setDevicePixelRatio(dpr)
     sky = glass.sky.__wrapped__(w, h, dpr, name, night)
-    body = QColor(255, 255, 255, (34 if name == glass.PLAIN else 46) if night else (0 if name == glass.PLAIN else 150))
-    if name == glass.PLAIN and not night:
-        body = QColor('#e9ecf4')
+    body = style.parse_color(colors['preview_body'])
     with QPainter(picture) as p:
         p.setRenderHints(SMOOTH)
         p.drawPixmap(QRectF(0, 0, w, h), sky, QRectF(sky.rect()))
@@ -393,13 +390,13 @@ class Looks(Menu):
     W, H, GAP = 134, 76, 12
 
     def __init__(self, anchor):
-        super().__init__(anchor, [name for name, _, _ in glass.SETS], self.which())
-        self.lift = [Spring(0, LIGHT, heard=[self.update]) for _ in glass.SETS]
+        super().__init__(anchor, [name for name, _, _ in style.PRESETS], self.which())
+        self.lift = [Spring(0, LIGHT, heard=[self.update]) for _ in style.PRESETS]
 
     @staticmethod
     def which():
-        now = glass.state['set'], glass.dark()
-        return next(i for i, (_, name, night) in enumerate(glass.SETS) if (name, night) == now)
+        now = style.current()
+        return next(i for i, (_, name, night) in enumerate(style.PRESETS) if (name, night) == now)
 
     def popup(self):
         win = self.parentWidget()
@@ -443,7 +440,7 @@ class Looks(Menu):
         self.current = i
         spot = QPointF(self.pos()) + (self.cells()[i].center() if self.over != i else
                                       QPointF(self.mapFromGlobal(self.cursor().pos())))
-        repaint(self.parentWidget(), *glass.SETS[i][1:], spot, self)
+        repaint(self.parentWidget(), *style.PRESETS[i][1:], spot, self)
 
     def keyPressEvent(self, event):
         step = {Qt.Key_Left: -1, Qt.Key_Right: 1, Qt.Key_Up: -2, Qt.Key_Down: 2}.get(event.key())
@@ -472,10 +469,8 @@ class Looks(Menu):
             p.translate(-at)
             path = glass.shape(box, 26)
             frosted(p, path, box, self.frost)
-            p.setBrush(QColor(*VEIL[glass.state['set'], glass.dark()]))
-            p.drawPath(path)
             glass.plate(p, box, 'window', dpr, radius=26)
-            for i, (cell, (word, name, night)) in enumerate(zip(self.cells(), glass.SETS)):
+            for i, (cell, (word, name, night)) in enumerate(zip(self.cells(), style.PRESETS)):
                 p.save()
                 s = 1 + .025 * self.lift[i].x
                 p.translate(cell.center())
@@ -1605,9 +1600,9 @@ def appearance(page):
     old = getattr(page, 'backdrop_tabs', None)
     row = old.parentWidget() if old is not None else None
     tabs = TabStrip()
-    for name, text in ((glass.PLAIN, '纯色'), (glass.BLEND, '渐变')):
+    for name, text in style.STYLES:
         tabs.add_tab(name, text)
-    tabs.set_current(glass.state['set'])
+    tabs.set_current(style.preset())
     if isinstance(row, SettingRow):
         title, description = row.title_label.text(), row.description_label.text()
         row.title_label.setText('背景')
@@ -1620,13 +1615,13 @@ def appearance(page):
     page.base_tabs = tabs
 
     def pick(name):
-        if name != glass.state['set']:
+        if name != style.preset():
             win = page.window()
-            repaint(win, name, glass.dark(), tabs.mapTo(win, tabs.rect().center()))
+            repaint(win, name, style.is_dark(), tabs.mapTo(win, tabs.rect().center()))
 
     def follow():
         from ok.ui.qt.common.config import cfg
-        tabs.set_current(glass.state['set'])
+        tabs.set_current(style.preset())
         page.theme_tabs.set_current(cfg.theme_mode)
 
     def undo():

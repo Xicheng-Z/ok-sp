@@ -44,7 +44,7 @@ def problem(address, port):
 
 
 class PhoneServer:
-    """backend 提供 feed（状态）、picture()（画面）和 name。places 是 addresses.find 的结果。"""
+    """backend 提供 feed（状态）、picture(哪一次运行)（画面）、runs.list（记录）、act(要做的事, 请求还算不算数) 和 name。places 是 addresses.find 的结果。"""
 
     def __init__(self, backend, pairing, places, port, allowed=addresses.allowed):
         self.backend, self.pairing, self.allowed = backend, pairing, allowed
@@ -88,10 +88,14 @@ class PhoneServer:
             for one in self._sockets:
                 one.close()
 
-    def close(self):
+    def stop(self):
+        """不再接受连接。不等它收完尾。"""
         self._closing.set()
         self.backend.feed.wake()
         self._server.should_exit = True
+
+    def close(self):
+        self.stop()
         self._thread.join(4)
 
     async def _app(self, scope, receive, send):
@@ -133,10 +137,18 @@ class PhoneServer:
             moment = now_text()
             reply = {'ok': True, 'time': moment, 'rev': rev}
             return 200, {**reply, 'snapshot': {'time': moment, **snapshot}} if snapshot is not None else reply
-        if route == ('GET', '/v1/picture'):
+        if route == ('GET', '/v1/runs'):
+            return 200, {'ok': True, 'runs': self.backend.runs.list}
+        if route in (('GET', '/v1/picture'), ('POST', '/v1/command')):
+            if route[0] == 'GET':
+                call = self.backend.picture, request.query_params.get('run', '')
+            else:  # 轮到它以前，设备可能被移除，服务也可能关了。动手前再问一次
+                call = self.backend.act, await _body(request), lambda: self._device(request) is not None and not self._closing.is_set()
+            if self._device(request) is None:  # 请求还没收完就被移除了，不照做
+                return FORGOTTEN
             try:
-                reply = {'ok': True, **await asyncio.to_thread(self.backend.picture)}
-            except ValueError as error:  # 游戏没开、UID 没遮住：说明原因，不发画面
+                reply = {'ok': True, **await asyncio.to_thread(*call)}
+            except ValueError as error:  # 游戏没开、UID 没遮住、要先在电脑上确认：说明原因
                 reply = {'ok': False, 'error': str(error)}
             return (200, reply) if self._device(request) is not None else FORGOTTEN  # 取画面的时候被移除了，什么也不发
         if route == ('POST', '/v1/leave'):

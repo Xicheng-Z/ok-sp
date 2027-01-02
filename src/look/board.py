@@ -9,8 +9,8 @@ from PySide6.QtWidgets import QScrollBar, QWidget
 from ok.ui.qt.kit import theme
 from ok.ui.qt.tasks import tasks_page as base
 from src.daily_flow import daily_order
-from src.look import glass
-from src.look.controls import CENTER, LEFT, Roll, blend, font, ramp, short as elide, wide
+from src.look import glass, style
+from src.look.controls import CENTER, LEFT, Roll, blend, font, gradient, ramp, short as elide, wide
 from src.look.desk_meta import BRIEF, daily_items, summary as _summary
 from src.look.icons import icon
 from src.look.melt import seen
@@ -23,13 +23,6 @@ TILE, TALL, SPACE_X, SPACE_Y = 242, 64, 12, 10
 
 def summary(task):
     return _summary(task, base._app_tr)
-
-
-def pill_brush(rect):
-    brush = QLinearGradient(0, rect.top(), 0, rect.bottom())
-    brush.setColorAt(0, theme.color('pill'))
-    brush.setColorAt(1, theme.color('pill_end'))
-    return brush
 
 
 def snapped(value, dpr):
@@ -117,7 +110,7 @@ class Tile:
             scene(p, rect, self)
         near = (self.spot[0] - self.w / 2, self.spot[1] - high / 2, self.light.x) if self.light.x > .01 else None
         glass.plate(p, rect, 'tile', d, lit=0 if self.plain else cut(self.on.x * 2.5), at=self.at, spread=self.on.x,
-                    up=cut(self.up.x), go=(self.flow.x, (.34 if not glass.dark() else .40) * self.glow.x), near=near)
+                    up=cut(self.up.x), go=(self.flow.x, (.34 if not style.is_dark() else .40) * self.glow.x), near=near)
         self.face(p, rect, d, count)
         p.restore()
 
@@ -133,7 +126,7 @@ class Tile:
             inner = QRectF(0, 0, 40 * k, 40 * k)
             inner.moveCenter(box.center())
             p.setOpacity(whole * on)
-            p.setBrush(pill_brush(inner))
+            p.setBrush(gradient(inner))
             p.drawRoundedRect(inner, 15 * k, 15 * k)
         spot = box.topLeft() + QPointF(10, 10)
         for name, strength in (('text_secondary', 1 - on), ('ink', on)):
@@ -171,7 +164,7 @@ class Tile:
         p.setPen(Qt.NoPen)
         p.setBrush(glass.color((0, 0, 0), .20))
         p.drawEllipse(QPointF(0, 1.4), 9.6, 9.6)
-        color = blend(theme.color('track_on'), theme.color('danger') if fail > .5 else glass.color((.247, .616, .420)), max(done, fail))
+        color = blend(theme.color('track_on'), theme.color('danger') if fail > .5 else theme.color('badge_ok'), max(done, fail))
         p.setBrush(color)
         p.drawEllipse(QPointF(0, 0), 9, 9)
         count *= 1 - max(done, fail)
@@ -331,7 +324,7 @@ class Sliding(Panel):
 
     def _fade(self, p, d, tall, bottom, strength=1.):
         y = self.height() - tall if bottom else 0
-        key = (self.size(), self.window().size(), self.mapTo(self.window(), QPoint()), d, glass.look(), glass.dark(),
+        key = (self.size(), self.window().size(), self.mapTo(self.window(), QPoint()), d, style.current(),
                None if bottom else self.desk.thrown())
         if self.fade.get((tall, bottom), (None,))[0] != key:
             image = QPixmap(round(self.width() * d), round(tall * d))

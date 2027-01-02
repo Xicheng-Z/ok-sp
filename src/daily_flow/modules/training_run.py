@@ -277,6 +277,8 @@ class TrainingReceipt:
     # 不能由调用方指定，replace 出的新回执另取序号。
     serial: int = field(default_factory=count(1).__next__, init=False, repr=False, compare=False)
 
+    # 这一场打完后认出了战后画面。entered 在点「进入历练」前就置真，领以前留下的奖励时也会置真，都不能说明打完了。
+    fought: bool = field(default=False, compare=False)
     energy_after: int | None = field(default=None, compare=False)  # 末组结束后从列表复读，不使用估算值
 
     @property
@@ -1174,6 +1176,11 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                        else '检测到手动操作键盘或鼠标')
             task.info_set('历练星芒', message)
             raise hard_stop(message)
+
+    def missed(message):
+        """没走到奖励或一直认不清画面：只放弃这一场，由日常确认回到大世界后接着做别的。玩家动过键鼠仍停整轮。"""
+        check_player()
+        return RuntimeError(message)
 
     def check_budget():
         check_player()
@@ -2337,17 +2344,17 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                     raise RuntimeError(timeout)
                 seen = sample(True)
                 if epoch != recoveries():
-                    raise hard_stop(stop_message)
+                    raise missed(stop_message)
                 elsewhere = 0 if readable(seen) or unclear_view(seen) else elsewhere + 1
                 if elsewhere == 2:
-                    raise hard_stop(stop_message)
+                    raise missed(stop_message)
                 clear = clear + 1 if readable(seen) else 0
                 if clear == 2:
                     task.info_set('历练星芒', f'转动时画面没认出，停转后已看清，继续寻找（第 {unclear} 次）')
                     return seen
             if clock() >= guide_deadline:
                 raise RuntimeError(timeout)
-            raise hard_stop(stop_message)
+            raise missed(stop_message)
 
         def clear_view(view, *, allow_sidestep=True):
             """两次近中线过冲后先停稳连续三帧确认：±48px 内直接前进，否则最多左移一次。"""
@@ -2361,7 +2368,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 check_budget()
                 view = sample(True)
                 if epoch != recoveries():
-                    raise hard_stop('对中复核期间发生重连，未向领奖点前进')
+                    raise missed('对中复核期间发生重连，未向领奖点前进')
                 if view.page in interaction:
                     return view, False
                 if not readable(view):
@@ -2402,7 +2409,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 check_budget()
                 fresh = sample(True)
                 if epoch != recoveries():
-                    raise hard_stop('对中复核期间发生重连，未向领奖点前进')
+                    raise missed('对中复核期间发生重连，未向领奖点前进')
                 if fresh.page in interaction:
                     task.info_set('历练星芒', f'左移后复核 {fresh.page}，星芒可见 {fresh.reward_star is not None}')
                     return fresh, False
@@ -2443,7 +2450,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 if (current.page not in reward_routes | search_pages
                         or not current.reward_star_checked or not fresh.reward_star_checked
                         or not _same_view(current, fresh)):
-                    raise hard_stop('搜索后画面未稳定，未回传或领取')
+                    raise missed('搜索后画面未稳定，未回传或领取')
                 if current.reward_star or fresh.reward_star:
                     saw_star = True
                     current = fresh
@@ -2738,7 +2745,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             check_budget()
             walk_seconds = min(walk_seconds, guide_deadline - clock())
             if walk_seconds < 1.:
-                raise hard_stop(f'重新接近奖励超过 {APPROACH_SECONDS:.0f} 秒，停止移动，未领取')
+                raise missed(f'重新接近奖励超过 {APPROACH_SECONDS:.0f} 秒，停止移动，未领取')
         epoch = recoveries()    # 按键之前取：F 发出后到松键前断过线，也说不准它有没有生效
         walk_started = clock()
         walk_deadline = monotonic() + walk_seconds
@@ -2775,15 +2782,16 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             if index < PANEL_FRAMES-1:
                 task.sleep(.15)
         if last in ('reward_walk', 'reward_adjacent'):
-            raise hard_stop(f'一次 {walked:.1f} 秒长按后仍在战后移动页，F 连点 {taps[0]} 次；未确认领奖页，未重复按 F 或领取')
+            raise missed(f'一次 {walked:.1f} 秒长按后仍在战后移动页，F 连点 {taps[0]} 次；未确认领奖页，未重复按 F 或领取')
         reason = f'；提前松手原因：{stopped[0]}' if stopped[0] else ''
-        raise hard_stop(f'领奖点对中并冲刺 {walked:.1f} 秒后未确认领奖页；连点 F {taps[0]} 次，最后页面 {last}，未提交领取{reason}')
+        raise missed(f'领奖点对中并冲刺 {walked:.1f} 秒后未确认领奖页；连点 F {taps[0]} 次，最后页面 {last}，未提交领取{reason}')
 
     if leftover:    # 提示不见了就停，不到处找，也不再传送
         view = wait({'reward_prompt'}, 3, reason='走到可领取的奖励旁，没停在能领取的地方')
     else:
         view = wait(reward_routes | search_pages, 14, choose_route=bool(prepare and auto_rate),
                     reason='未确认战后大世界或奖励指引，未转动或领奖')
+        receipt.fought = True
     # 只在第一次战后观察时选路。开始对中后，交互或画面不明时停手。
     use_star = auto_rate and view.reward_star_checked and view.page != 'reward_prompt'
     if use_star:
@@ -2800,7 +2808,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         player = None
         if approached is None:
             fresh = sample(True)
-            raise hard_stop(f'星芒接近中发生重连，恢复后页面 {fresh.page}，未补按 F 或提交领取')
+            raise missed(f'星芒接近中发生重连，恢复后页面 {fresh.page}，未补按 F 或提交领取')
         view = approached
         if view.page == 'result':
             raise hard_stop('星芒接近时已见结算页，未提交领取，请人工核对')

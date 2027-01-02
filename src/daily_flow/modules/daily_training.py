@@ -2,14 +2,14 @@
 from dataclasses import dataclass, field
 from src.daily_flow.menu import TODO_LOCKED
 from src.daily_flow import battle_mode, consumption_plan as consumption, reward_budget
-from src.daily_flow.actions import check_task_runtime
+from src.daily_flow.actions import check_task_runtime, task_input
 from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
 from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.loading import Loading, loading_percent
 from src.daily_flow.modules import training_goal, training_nav, training_return, training_run
 from src.daily_flow.modules.training_entry import TrainingSkip
 from src.daily_flow.reconnect import monotonic
-from src.daily_flow.window_retry import INTERRUPTIONS
+from src.daily_flow.window_retry import INTERRUPTIONS, TakenOver, hard_stop
 from src.resolution import supported_size
 
 
@@ -216,6 +216,36 @@ class _Training:
         task.info_set(training_goal.RESULT, '培养目标里没有可打的副本，改按原设置打')
         return target, run(target, **options)
 
+    def _stopped(self, result, gateway, error):
+        """中途出错时的结果。玩家自己动了键鼠就停整轮，其余只算历练没做成。"""
+        if isinstance(error, TakenOver) and INTERRUPTIONS.hard_stop is None:
+            hard_stop(str(error))
+        if gateway.journal.has_pending():
+            return result(ModuleStatus.UNCERTAIN, '历练没看清结果，本轮跳过')
+        if isinstance(error, training_return.ReturnStopped):
+            return result(ModuleStatus.NOT_RETURNED, str(error))
+        return result(ModuleStatus.FAILED, str(error))
+
+    def _unclaimed(self):
+        """最后一场已确认打完，还没点过「领取」。"""
+        played = self.receipts if hasattr(self, 'receipts') else [self.receipt]
+        last = played[-1].rounds[-1] if played else None
+        return last is not None and last.fought and not last.submitted
+
+    def leave_page(self, task, lease, gateway):
+        """没做成、后面还有别的要做时，由日常在确认大世界之前调用：从认得的页面一页页退回。
+        最后一场已确认打完、还没点「领取」时，领奖窗口也用 Esc 关掉。
+
+        没退成也不算错，能不能接着做仍只看日常有没有认出大世界。"""
+        try:
+            with task_input(task) as native:
+                training_return.back(task, native, lease, gateway, None, settings=lambda: None,
+                                     after_fight=self._unclaimed())
+        except RuntimeError as error:
+            if isinstance(error, TakenOver) and INTERRUPTIONS.hard_stop is None:
+                hard_stop(str(error))
+            task.info_set('历练返回', str(error))
+
 
 class DailyTraining(_Training):
     module_id, config_key, order = 'training', training_run.TARGET, 35
@@ -257,6 +287,8 @@ class DailyTraining(_Training):
                 task._training_gateway = gateway
                 prepare(lease, gateway.journal)
                 simple = getattr(task, '_daily_simple_confirmed', False)
+            except TakenOver as error:
+                return self._stopped(result, gateway, error)
             except RuntimeError as error:
                 if INTERRUPTIONS.hard_stop is not None:
                     raise
@@ -305,11 +337,7 @@ class DailyTraining(_Training):
                               f'已核验 {completed}/{self.receipt.planned_runs} 场；{message}', True)
             return result(ModuleStatus.COMPLETED, message, True)
         except RuntimeError as error:
-            if gateway.journal.has_pending():
-                return result(ModuleStatus.UNCERTAIN, '历练没看清结果，本轮跳过')
-            if isinstance(error, training_return.ReturnStopped):
-                return result(ModuleStatus.NOT_RETURNED, str(error))
-            return result(ModuleStatus.FAILED, str(error))
+            return self._stopped(result, gateway, error)
         finally:
             task._training_gateway = None
             monitors = native.hwnd_window.visible_monitors
@@ -387,6 +415,8 @@ class DailyTrainingAll(_Training):
                     return result(ModuleStatus.NOT_AUTHORIZED, '缺少简化模式准备入口')
                 try:
                     prepare(lease, gateway.journal)
+                except TakenOver:
+                    raise
                 except RuntimeError as error:
                     task.info_set('历练停止', f'{type(error).__name__}: {error}')
                     return result(ModuleStatus.FAILED, f'操作模式检查失败：{error}')
@@ -503,11 +533,7 @@ class DailyTrainingAll(_Training):
             return result(ModuleStatus.COMPLETED, '\n'.join(messages), True)
         except RuntimeError as error:
             task.info_set('历练停止', f'{type(error).__name__}: {error}')
-            if gateway.journal.has_pending():
-                return result(ModuleStatus.UNCERTAIN, '历练没看清结果，本轮跳过')
-            if isinstance(error, training_return.ReturnStopped):
-                return result(ModuleStatus.NOT_RETURNED, str(error))
-            return result(ModuleStatus.FAILED, str(error))
+            return self._stopped(result, gateway, error)
         finally:
             task._training_gateway = None
             monitors = native.hwnd_window.visible_monitors
@@ -613,11 +639,7 @@ class DailyTrainingCount(_Training):
             return result(ModuleStatus.COMPLETED, '\n'.join(messages), True)
         except RuntimeError as error:
             task.info_set('历练停止', f'{type(error).__name__}: {error}')
-            if gateway.journal.has_pending():
-                return result(ModuleStatus.UNCERTAIN, '历练没看清结果，本轮跳过')
-            if isinstance(error, training_return.ReturnStopped):
-                return result(ModuleStatus.NOT_RETURNED, str(error))
-            return result(ModuleStatus.FAILED, str(error))
+            return self._stopped(result, gateway, error)
         finally:
             task._training_gateway = None
             monitors = native.hwnd_window.visible_monitors

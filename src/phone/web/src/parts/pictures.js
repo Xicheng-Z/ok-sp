@@ -4,7 +4,7 @@ import { now, onRender, render, state } from '../core/store.js';
 import { takenAt } from '../logic/time.js';
 import { isPicture, isRunning } from '../logic/view.js';
 import { picture } from '../pc/link.js';
-import { big, note } from './ui.js';
+import { big, note, screen } from './ui.js';
 
 const PACE = 3000;
 const latest = { src: null, at: null, error: null }; // The last picture, and why there is no newer one.
@@ -39,6 +39,6 @@ onRender(({ snapshot }) => {
 
 export function drawPicture(snapshot) {
   if (snapshot.game !== 'open') return null;
-  const live = isRunning(snapshot), frame = live || latest.src ? h('div', { class: 'picture' }, latest.src ? h('img', { src: latest.src, alt: '游戏画面' }) : h('span', { class: 'wait' }, latest.error ?? '正在取画面…'), latest.src ? h('time', {}, takenAt(latest.at, live ? now() : 0)) : null) : null;
+  const live = isRunning(snapshot), frame = live || latest.src ? screen(latest.src, latest.src && takenAt(latest.at, live ? now() : 0), latest.error ?? '正在取画面…') : null;
   return h('section', { key: 'picture' }, frame, latest.error && (latest.src || !live) ? note(latest.error, 'bad') : null, live ? null : big(latest.src ? '再取一张' : '看画面', () => void once(), { kind: 'soft', disabled: asked }));
 }

@@ -18,6 +18,10 @@ class RetryExhausted(RuntimeError):
     pass
 
 
+class TakenOver(RuntimeError):
+    """玩家自己按了键或动了鼠标，这次没有再输入。只停手还是停整轮，由接住它的流程决定。"""
+
+
 class WindowRetry:
     def __init__(self, task, *, check=None, remaining=None, clock=None, sleep=None):
         self.task = task

@@ -1,46 +1,19 @@
-"""四套底色和玻璃。纯黑、纯白，加夜里和白天两套渐变；影子、边光只算一次，之后按九宫格贴。"""
+"""玻璃和底图渲染引擎。预设、颜色、字体与圆角统一由 style.py 提供；影子、边光只算一次，之后按九宫格贴。"""
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from math import hypot
 
-PLAIN, BLEND = '纯色', '渐变'
-SETS = (('纯黑', PLAIN, True), ('纯白', PLAIN, False), ('夜色渐变', BLEND, True), ('晴空渐变', BLEND, False))
+from src.look import style
 
-# 渐变从上到下的颜色，和四团柔光 (横, 竖, 宽, 高, 颜色, 强度)，按 1200×800 的窗口写
-SKY = {
-    True: ([(0, '#050916'), (.30, '#0a1731'), (.56, '#12294e'), (.80, '#1f3e65'), (1, '#33577f')],
-           [(960, 60, 450, 330, '#b9ccf4', .26), (70, 440, 400, 420, '#17809a', .24),
-            (1080, 860, 560, 240, '#f3d2ac', .15), (560, 640, 440, 270, '#3f5fb4', .20)]),
-    False: ([(0, '#8db8ec'), (.30, '#b0cef3'), (.56, '#d3e2f6'), (.80, '#eef0f1'), (1, '#fbeedd')],
-            [(960, 60, 470, 330, '#fffdf4', .90), (70, 440, 440, 430, '#7fb4ee', .45),
-             (1000, 840, 620, 330, '#ffd3a0', .55), (520, 620, 430, 280, '#c3d4f8', .40)])}
-FLAT = {True: '#000000', False: '#ffffff'}
-
-# body 玻璃本身的颜色，tint 有多浓，lift 把背后提亮多少，lamp 顶上的微亮，glow/lit 勾上时的亮光，
-# rim 边光颜色，edge 左上、右下、顶上、一圈各有多亮，shade 影子的颜色
-LOOK = {
-    (PLAIN, True): dict(body=(.150, .160, .195), tint=2.2, lift=0, lamp=(1, .965, .91), glow=(.60, .70, 1), lit=.20, rim=(1, .985, .955),
-                        edge=(.52, .30, .045, .085), shade=(0, 0, 0), dark=1, gold=(.93, .68, .34)),
-    (PLAIN, False): dict(body=(.905, .920, .955), tint=2.3, lift=0, lamp=(1, 1, 1), glow=(1, 1, 1), lit=.88, rim=(.74, .785, .885),
-                         edge=(.16, .62, .30, .40), shade=(.25, .30, .50), dark=.40, gold=(.36, .42, .86)),
-    (BLEND, True): dict(body=(.075, .095, .19), tint=1, lift=.055, lamp=(1, .965, .91), glow=(.56, .71, 1), lit=.20, rim=(1, .985, .955),
-                        edge=(.80, .56, .105, .080), shade=(.004, .008, .03), dark=1, gold=(.93, .68, .34)),
-    (BLEND, False): dict(body=(.985, .99, 1), tint=.62, lift=0, lamp=(1, 1, 1), glow=(1, 1, 1), lit=.38, rim=(1, 1, 1),
-                         edge=(1, .95, .26, .30), shade=(.26, .29, .56), dark=.50, gold=(.36, .42, .86))}
 # 圆角、边有多厚、多浓、影子多深
-KIND = dict(panel=(30, 22, .34, .46), tile=(24, 16, .26, .34), card=(26, 17, .28, .34), pill=(22, 12, .26, .26),
-            window=(25, 16, .36, .62))
+KIND = dict(
+    panel=(style.RADII['panel'], 22, .34, .46),
+    tile=(style.RADII['tile'], 16, .26, .34),
+    card=(style.RADII['card'], 17, .28, .34),
+    pill=(style.RADII['pill'], 12, .26, .26),
+    window=(style.RADII['window'], 16, .36, .62),
+)
 MARGIN, LIFTED = 52, 98
-state = {'set': PLAIN}
-
-
-def dark():
-    from ok.ui.qt.kit import theme
-    return theme.is_dark()
-
-
-def look():
-    return LOOK[state['set'], dark()]
 
 
 def _rgb(color):
@@ -88,11 +61,11 @@ def _grain(h, w):
     return grain
 
 
-@lru_cache(maxsize=2)
-def _gradient(night):
-    """固定尺寸的渐变只与明暗主题有关，缩放时复用。"""
+@lru_cache(maxsize=4)
+def _gradient(name, night):
+    """固定尺寸的渐变只与外观预设和明暗主题有关，缩放时复用。"""
     import numpy as np
-    base, glow = SKY[night]
+    base, glow = style.spec(name, night).sky
     x, y = np.meshgrid((np.arange(240, dtype=np.float32) + .5) * 5, (np.arange(160, dtype=np.float32) + .5) * 5)
     t = y / 800 * .84 + x / 1200 * .16
     weight = [np.exp(-((t - at) / .15) ** 2) for at, _ in base]
@@ -109,14 +82,15 @@ def _gradient(night):
 def sky(w, h, dpr, name, night):
     """整个窗口的底。"""
     from PySide6.QtGui import QColor, QPixmap
-    if name == PLAIN:
+    item = style.spec(name, night)
+    if item.sky is None:
         flat = QPixmap(8, 8)
-        flat.fill(QColor(FLAT[night]))
+        flat.fill(QColor(item.backdrop))
         return flat
     import cv2
     import numpy as np
     w, h = max(1, round(w * dpr)), max(1, round(h * dpr))
-    fine = _gradient(night)
+    fine = _gradient(name, night)
     image, view = _image(w, h, True)
     speck = np.uint16((_grain(128, w) * 1.6 + .2) * 128)[..., None].repeat(4, 2)
 
@@ -143,7 +117,7 @@ def _plate(w, h, r, kind, up, dpr, name, night):
     import cv2
     import numpy as np
     n = np.float32
-    this = LOOK[name, night]
+    this = style.spec(name, night).glass
     _, bezel, tint, shadow = KIND[kind]
     tint, lift = min(1., tint * this['tint']), this['lift']
     m, fw, fh = LIFTED if up else MARGIN, w, h
@@ -247,7 +221,7 @@ def _whole(w, h, r, kind, dpr, name, night, lit):
     from PySide6.QtCore import QPointF, QRectF, Qt
     from PySide6.QtGui import QPainter, QPixmap
     body, rim, m = _plate(w, h, r, kind, 0, dpr, name, night)
-    this, whole = LOOK[name, night], QPixmap(body)
+    this, whole = style.spec(name, night).glass, QPixmap(body)
     with QPainter(whole) as p:
         if lit:
             p.setRenderHint(QPainter.Antialiasing)
@@ -323,9 +297,10 @@ def plate(p, rect, kind, dpr, *, lit=0., at=None, spread=1., up=0., go=None, nea
     near 鼠标附近的微光，middle 在身子和边光之间再画点什么。"""
     from PySide6.QtCore import QPointF, QRectF, Qt
     from PySide6.QtGui import QLinearGradient, QRadialGradient
-    this, name, night = look(), state['set'], dark()
+    name, night = style.current()
+    this = style.spec(name, night).glass
     w, h = SIZE[kind]
-    r = radius or KIND[kind][0]
+    r = radius or style.radius(kind, KIND[kind][0])
     if rect.height() < 2 * r:
         r = max(1, int(rect.height() / 2))
     if abs(rect.width() - w) > .01 or abs(rect.height() - h) > .01:
@@ -395,7 +370,7 @@ def plate(p, rect, kind, dpr, *, lit=0., at=None, spread=1., up=0., go=None, nea
 def moving(p, rect, kind, dpr, radius):
     """动着的一块玻璃：大小每帧都在变，拿标准大小的那张拉伸，不逐个重算。"""
     from PySide6.QtGui import QPainter
-    whole, m = _whole(*SIZE[kind], radius, kind, dpr, state['set'], dark(), False)
+    whole, m = _whole(*SIZE[kind], radius, kind, dpr, *style.current(), False)
     smooth = bool(p.renderHints() & QPainter.SmoothPixmapTransform)
     p.setRenderHint(QPainter.SmoothPixmapTransform, False)  # 拉伸的都是纯色和直边，不用抹匀
     _nine(p, whole, rect.adjusted(-m, -m, m, m), m + radius)

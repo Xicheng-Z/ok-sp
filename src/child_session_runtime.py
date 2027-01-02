@@ -28,7 +28,7 @@ from src.daily_flow.camera_turn import check_run, check_view_turn, training_unit
 from src.daily_flow.key_runtime import one_action
 from src.daily_flow.training_aim import (
     aim_sweep_geometry, check_aim_sweep, training_aim_cycle)
-from src.daily_flow.window_retry import INTERRUPTIONS, UNCLEAR_INPUT, hard_stop
+from src.daily_flow.window_retry import INTERRUPTIONS, UNCLEAR_INPUT, TakenOver, hard_stop
 from src.estate_run import BONUS, ESC, INCOME, TARGETS, button
 from src.launcher_readonly import LAUNCHER_EXES, LAUNCHER_NAMES, launcher_edition, launcher_edition_conflict
 from src.resolution import CHILD_DESKTOPS, CHILD_SIZES, WINDOW_SIZES, client_point, supported_size, unsupported_reason
@@ -306,7 +306,7 @@ class ChildInputBase:
         allowed = set(allowed_vk)
         for vk in probe.get("down") or []:
             if vk not in allowed:
-                raise RuntimeError(MANUAL_INPUT)
+                raise TakenOver(MANUAL_INPUT)
 
     def _require_front(self, probe, *, check_blocked=True, held=None):
         self._validate_probe(probe)
@@ -654,12 +654,12 @@ class ChildInputBase:
             if not isinstance(reply, dict) or reply.get("aim_watched") is not True:
                 raise RuntimeError("子会话 agent 还是旧版本，未按键")
             if reply.get("safety_stop"):
-                raise RuntimeError(MANUAL_INPUT)
+                raise TakenOver(MANUAL_INPUT)
             result = self._watched_aim(sign, speed, max_seconds, guard, observe)
         finally:
             stopped = client.try_call("ok_aim_watch", enabled=False)
         if not stopped or stopped.get("aim_watched") is not False or stopped.get("safety_stop") is not False:
-            raise RuntimeError(MANUAL_INPUT)
+            raise TakenOver(MANUAL_INPUT)
         return result
 
     def _watched_aim(self, sign, speed, max_seconds, guard, observe):
@@ -690,7 +690,7 @@ class ChildInputBase:
                 self._require_front(probe)
                 self._require_pointer(probe)
                 if not probe.get("aim_watched"):
-                    raise RuntimeError(MANUAL_INPUT)
+                    raise TakenOver(MANUAL_INPUT)
                 guard()
                 if stop_event.is_set():
                     return

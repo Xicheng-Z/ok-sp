@@ -413,7 +413,7 @@ class InlineTrainingPlanEditorTests(_TaskCase):
     def test_four_themes_refresh_editor_without_crashing(self):
         from ok.ui.qt.common.config import cfg
         from ok.ui.qt.kit import theme
-        from src.look import glass, style
+        from src.look import style
         task, form, editor = self.editor(mode=cp.MODE_COUNT)
         editor.add_row()
         self.app.processEvents()
@@ -423,8 +423,8 @@ class InlineTrainingPlanEditorTests(_TaskCase):
         with ExitStack() as stack:
             stack.enter_context(patch.object(cfg, 'save'))
             stack.enter_context(patch.object(cfg, 'theme_mode', cfg.theme_mode))
-            stack.enter_context(patch.dict(glass.state, saved=None))
-            for name, color, dark in glass.SETS:
+            stack.enter_context(patch.dict(style.state, saved=None))
+            for name, color, dark in style.PRESETS:
                 style.choose(color, dark)
                 self.app.processEvents()
                 self.assertFalse(editor.isHidden())
@@ -432,7 +432,7 @@ class InlineTrainingPlanEditorTests(_TaskCase):
                 self.assertEqual(len(editor.rows), 1)
                 self.assertIn('color:rgba(', editor.summary.styleSheet())
                 sheets.append(editor.summary.styleSheet())
-        self.assertEqual(len(glass.SETS), 4)
+        self.assertEqual(len(style.PRESETS), 4)
         self.assertGreaterEqual(len(set(sheets)), 2)
         # 换肤后继续编辑/添加仍然工作。
         editor.add_row()

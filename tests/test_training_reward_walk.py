@@ -719,11 +719,8 @@ class ClaimRecoveryTest(unittest.TestCase):
         text = str(caught.exception)
         self.assertIn('旁边多了一个领奖标记', text)
         self.assertIn('未按交互', text)
-        self.assertIn('退出副本会丢掉未领的奖励', text)
         self.assertNotIn('f', self.keys(tape), tape.calls)
-        cause = known_cause(text)
-        self.assertIn('不能退出', cause.action)
-        self.assertNotIn('放弃', cause.action)
+        self.assertIn('手动走到奖励处', known_cause(text).action)
 
     def test_paired_markers_stop_without_moving(self):
         for other in ((1100, 160), (1120, 320), (1100, 320)):
@@ -740,12 +737,9 @@ class ClaimRecoveryTest(unittest.TestCase):
             walk(tape)
         text = str(caught.exception)
         self.assertIn('完全没有领奖标记', text)
-        self.assertIn('退出副本会丢掉未领的奖励，所以不退出', text)
         self.assertNotIn('f', self.keys(tape), tape.calls)
         self.assertNotIn('esc', self.keys(tape))
-        cause = known_cause(text)
-        self.assertIn('不能退出', cause.action)
-        self.assertIn('后面的日常先不开始', cause.action)
+        self.assertIn('手动走到奖励处', known_cause(text).action)
         nearby = ('近点横移或前进未确认领奖：近点，末帧=reward_walk，'
                   '原因=连续 5 秒未重获同一领奖标记；未领奖')
         self.assertIn('放弃本场', known_cause(nearby).action)

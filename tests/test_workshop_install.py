@@ -449,7 +449,7 @@ class Pages(PageCase):
         from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QLabel, QWidget
         from src.axis_overlay import COLORS
-        from src.look import glass, style
+        from src.look import style
         from src.look.controls import short
         found = axis.parse('队伍: 灰姑娘, 汀思黎, 馨西亚二世, 库拉蒂\n'
                            + '灰姑娘 技能, 绝技?, 普攻 3秒, 闪避\n+馨西亚二世 技能, 绝技?, 普攻 2秒, 闪避\n'*4)
@@ -478,9 +478,9 @@ class Pages(PageCase):
         self.assertTrue(sheet.rect().contains(sheet.panel.geometry()))
         self.addCleanup(theme.set_theme, theme.mode)
         self.addCleanup(style.fill)
-        self.addCleanup(glass.state.update, set=glass.state['set'])
-        for _, base, dark in glass.SETS:
-            glass.state['set'] = base
+        self.addCleanup(style.state.update, preset=style.preset())
+        for _, base, dark in style.PRESETS:
+            style.state['preset'] = base
             style.fill()
             theme.set_theme('dark' if dark else 'light')
             theme._refresh()
