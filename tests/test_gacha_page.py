@@ -590,6 +590,7 @@ class NewLookTests(GachaPageTests):
             raise AssertionError('新界面没有装上')
 
 
+@unittest.skipUnless(importlib.util.find_spec('PySide6'), '离屏界面测试需要 PySide6')
 class GachaFallbackTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
