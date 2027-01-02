@@ -24,6 +24,7 @@ class ReturnToRewardTests(unittest.TestCase):
         self.travel = Scene('travel', (1624, 986))
         self.after = Scene('reward_adjacent', reward_marker=(815, 184))
         self.landing = Scene('reward_prompt')
+        self.arrival = Scene('enter', (1675, 987), 120, 4)
         self.map_after = self.travel
         self.state = self.listing
         self.time = 0
@@ -46,7 +47,7 @@ class ReturnToRewardTests(unittest.TestCase):
         returning = 'battle' in self.actions
         self.state = {
             'training_list': self.map_after if returning else self.travel,
-            'training_travel': self.landing if returning else Scene('enter', (1675, 987), 120, 4),
+            'training_travel': self.landing if returning else self.arrival,
             'training_enter': Scene('battle'),
             'esc': Scene('menu', (440, 300)),
             'roam_entry': Scene('roam', (640, 220)),
@@ -132,6 +133,60 @@ class ReturnToRewardTests(unittest.TestCase):
         self.assertEqual(self.actions.count('esc'), 1)
         self.assertEqual(self.actions.count('training_confirm'), 1)
         self.assertEqual(self.receipt.charged, 30)
+
+    CLAIMED = ['training_list', 'training_travel', 'f', 'training_confirm', 'training_result']
+
+    def test_reward_left_from_before_a_restart_is_claimed_without_a_new_fight(self):
+        """#1013：重启前打完没领。传送到核对过的目标后看到「领取」，直接领，不再打一场。"""
+        self.arrival = Scene('reward_prompt')
+        self.play()
+        self.assertEqual(self.actions, self.CLAIMED)
+        self.assertTrue(self.receipt.submitted and self.receipt.verified and self.receipt.exited)
+        self.assertEqual(self.receipt.energy_before, 120)
+        self.assertFalse(self.journal.has_pending())
+
+    def test_leftover_reward_is_found_while_walking_to_the_gate(self):
+        self.arrival, native_keys = Scene('gate_walk'), []
+        prompt = Scene('reward_prompt')
+
+        def follow(native, look, guard, **_):
+            self.assertEqual(look().action, tr.marker_walk.WALK)
+            native_keys.append('w')
+            self.state = prompt
+            return look(True)
+
+        with patch.object(tr.marker_walk, 'follow', follow):
+            self.play()
+        self.assertEqual((self.actions, native_keys), (self.CLAIMED, ['w']))
+
+    def test_leftover_reward_keeps_every_spending_check(self):
+        self.arrival = Scene('reward_prompt')
+        for name, changes, words in (('not allowed', {tr.ALLOW: False}, None), ('reserve', {}, '预留'),
+                                     ('energy changed', {}, '预算基线'), ('unclear before', {}, '没看清结果')):
+            with self.subTest(name=name):
+                self.setUp()
+                self.arrival = Scene('reward_prompt')
+                self.task.config.update(changes)
+                if name == 'energy changed':
+                    self.payout_energy = 80
+                if name == 'unclear before':
+                    plan = tr.ActionPlan('training', 'training_reward', 'single', 'training_confirm', '', mutating=True)
+                    self.journal = self.journal.for_module('training')     # 编排器交给历练的就是分项回执
+                    self.journal.begin(plan)
+                try:
+                    self.play(reserve=100 if name == 'reserve' else 0)
+                except (RuntimeError, tr.TrainingSkip) as error:
+                    if words and name != 'energy changed':
+                        self.assertIn(words, str(error))
+                self.assertNotIn('training_confirm', self.actions)
+                self.assertNotIn('battle', self.actions)
+
+    def test_claim_prompt_without_a_checked_trip_is_never_used(self):
+        """没有按列表核对并传送过来时，旁边的「领取」说不准属于哪一场。"""
+        self.state = Scene('reward_prompt')
+        with self.assertRaises(RuntimeError):
+            self.play()
+        self.assertEqual(self.actions, [])
 
     def test_return_once_then_claim_original_round(self):
         self.play()

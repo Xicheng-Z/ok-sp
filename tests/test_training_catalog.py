@@ -37,7 +37,9 @@ class CatalogTest(unittest.TestCase):
         read = Mock(side_effect=AssertionError('走着的时候不该认字'))
         for seen, page, detail in (({'hud_h'}, 'gate_walk', ''), ((), 'unknown', ''),
                                    ({'hud_h', 'training_start', 'training_interact'}, 'open_prompt', ''),
-                                   ({'hud_h', 'training_start'}, 'unknown', '看到了开启历练，没认出交互键')):
+                                   ({'hud_h', 'training_start'}, 'unknown', '看到了开启历练，没认出交互键'),
+                                   ({'hud_h', 'training_take', 'training_interact'}, 'reward_prompt', ''),
+                                   ({'hud_h', 'training_take'}, 'gate_walk', '')):
             asked = []
 
             def hit(name, *area):
@@ -46,7 +48,7 @@ class CatalogTest(unittest.TestCase):
             with self.subTest(seen=seen):
                 view = run.recognize(None, SimpleNamespace(ocr=read), hit, False, '实战锻炼', walking=True)
                 self.assertEqual((view.page, view.detail), (page, detail))
-                self.assertLessEqual(set(asked), {'training_start', 'training_interact', 'training_reward_f', 'hud_h'})
+                self.assertLessEqual(set(asked), {'training_start', 'training_take', 'training_interact', 'training_reward_f', 'hud_h'})
         for seen, page in (({'training_interact', 'training_take'}, 'reward_prompt'), ({'training_take'}, 'unknown'),
                            ({'hud_h', 'hud_alt'}, 'reward_world'), ({'hud_h'}, 'unknown'), ({'hud_alt'}, 'unknown')):
             with self.subTest(reward=seen):

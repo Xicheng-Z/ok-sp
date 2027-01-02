@@ -799,6 +799,8 @@ def recognize(frame, task, hit, in_run=False, target=EXERCISE, *, edge_hit=None,
             return Scene('reward_world') if corner and on_foot() else Scene()
         if hit('training_start', 1021,505,1223,630,.86):
             return Scene('open_prompt') if pressable() else Scene(detail=HALF_PROMPT[0])
+        if hit('training_take', 1021,505,1223,630,.84) and pressable():  # 重启前打完没领的奖励（#1013）
+            return Scene('reward_prompt')
         return Scene('gate_walk') if on_foot() else Scene()
     if training_targets.indirect(hit):
         raise TargetUnavailable('没有副本直达按钮，未前往或追踪')
@@ -1759,8 +1761,11 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                         save(name='历练入口未确认')
             raise
 
-    def approach_gate(view):
-        """与战后宝箱共用持键和松键流程。看到开启提示就松键，入场前再复核。"""
+    def approach_gate(view, arrivals):
+        """与战后宝箱共用持键和松键流程。看到开启提示就松键，入场前再复核。
+
+        arrivals 里有 reward_prompt 时，走到上次没领的奖励旁也算到达。"""
+        nonlocal reward
         if view.page != 'gate_walk':
             return view
         remaining = 18 * .12  # 沿用原有累计前进上限，丢标后重新确认不重置。
@@ -1778,6 +1783,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 last = sample(False, walking=walking)
                 if last.page == 'open_prompt':
                     return marker_walk.Intent(marker_walk.ARRIVED, '已看到开启历练提示')
+                if last.page in arrivals:
+                    return marker_walk.Intent(marker_walk.ARRIVED, '已看到领取提示')
                 if last.page != 'gate_walk' or (not walking and not _same_view(view, last)):
                     return marker_walk.stop('松键后原地复核入口')
                 if not walking:
@@ -1786,6 +1793,9 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
                 return marker_walk.Intent(marker_walk.WALK, '走向历练入口', seconds=remaining)
 
             end = marker_walk.follow(native, look, guard, turn=None, steer=None)
+            if last.page == 'reward_prompt' and last.page in arrivals:
+                reward = True
+                return settled('reward_prompt', guard, '走到上次没领的奖励旁，没停在能领取的地方')
             if end.action == marker_walk.ARRIVED or last.detail in HALF_PROMPT:
                 task.info_set('历练导航', f'走向入口松键（{last.detail or end.reason}，页面 {last.page}），停稳复核')
                 return settled('open_prompt', guard, reason)
@@ -1796,8 +1806,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             if remaining <= 0:
                 task.info_set('历练导航', '走向入口达到前进时限，停稳复核')
                 return settled('open_prompt', guard, reason)
-            view = wait({'gate_walk', 'open_prompt'}, 3, reason=reason)
-            if view.page == 'open_prompt':
+            view = wait({'gate_walk', *arrivals}, 3, reason=reason)
+            if view.page != 'gate_walk':
                 return view
         raise RuntimeError('入口反复丢失，停止移动')
 
@@ -2115,16 +2125,30 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     if reason := travel_to_target():
         return reason
     travelled = view.page == 'travel'
+    # 刚从列表核对过副本并传送过来，旁边的「领取」才算这个副本上次没领的。连续挑战的下一场不接受。
+    arrivals = {'open_prompt', 'reward_prompt'} if travelled and expected_energy is None else {'open_prompt'}
     if travelled:
         # travel_to_target 已核实并发送本次直达；仅进场时采用行装落地引导。
         landing = training_targets.category(target) == '行装整顿'
         task.info_set('历练导航', f'等待传送，查找「{target}」入口')
-        view = wait({'gate_walk','open_prompt','difficulty','enter','battle'}, 32,
+        view = wait({'gate_walk','difficulty','enter','battle',*arrivals}, 32,
                     reason=f'传送后未找到「{target}」的入口或开启提示')
         if view.page == 'battle':
             raise RuntimeError('传送后已在战斗中，未确认副本，未接管')
-    view = approach_gate(view)
+    view = approach_gate(view, arrivals)
     landing = False
+    leftover = view.page == 'reward_prompt'
+    if leftover:
+        if reason := unpaid(baseline, '有上次没领的奖励，未领取'):
+            return skip(reason)
+        if below_reserve(baseline):
+            return skip(reserve_reason(baseline, '有上次没领的奖励，未领取'), LimitReached)
+        check_shared(baseline)
+        task.info_set('历练导航', '目标旁有上次没领的奖励，直接领取，不开新的一场')
+        receipt.energy_before = baseline
+        if on_entry is not None:
+            on_entry(baseline, True)
+        receipt.entered = True
     if view.page == 'open_prompt':
         before = recoveries()
         send(view)
@@ -2172,11 +2196,12 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         receipt.entered = True
         send(view, True)
         view = wait({'battle'}, 32, reason='点击「进入历练」后未确认限时战斗，未重复点击')
-    if view.page != 'battle':
-        raise RuntimeError('未确认限时战斗')
-    receipt.entered = True
-    task.info_set('历练', combat.run_combat(task, native, lease, journal, wait_reason=wait_for_clock,
-                                          resume_wait=12, watch=training_combat_nav.recorder(task)))
+    if not leftover:
+        if view.page != 'battle':
+            raise RuntimeError('未确认限时战斗')
+        receipt.entered = True
+        task.info_set('历练', combat.run_combat(task, native, lease, journal, wait_reason=wait_for_clock,
+                                              resume_wait=12, watch=training_combat_nav.recorder(task)))
     if not can_pay() or baseline is None:
         return '无入场前精力基线或未授权，战斗已停止，未领取或放弃奖励'
     reward = True
