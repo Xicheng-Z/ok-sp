@@ -48,7 +48,7 @@ class ExtraTests(unittest.TestCase):
         self.report = DailyReport.create().finish('completed')
         self.report.modules.append(ModuleResult('mail', ModuleStatus.COMPLETED, '邮件', EvidenceLevel.LIVE_VERIFIED))
 
-    def go_home(self, _daily, leave=True):
+    def go_home(self, _daily, leave=True, *, skip_coffee=False):
         self.log.append('回大世界')
         self.leaves.append(leave)
         if self.away:
@@ -91,13 +91,16 @@ class ExtraTests(unittest.TestCase):
         self.assertEqual((rows[VINE], self.report.overall_status), ('已完成：原因', 'partial'))
         self.assertEqual(self.leaves, [True, False, False, True])       # 没有正常结束的，停在结算页就留给用户
 
-    def test_only_just_finished_free_coffee_can_skip_the_first_clear_screen(self):
-        for claims in (True, False):
-            daily = self.daily()
+    def test_only_just_finished_coffee_can_skip_the_first_clear_screen(self):
+        """正常结束，或设了不领奖，才在首通页点「跳过」。结果没看清的不点。"""
+        for claims, kind, skips in ((False, Kind.FINISHED, True), (True, Kind.FINISHED, True), (False, Kind.STOPPED, True),
+                                    (True, Kind.STOPPED, False), (False, Kind.UNCLEAR, None)):
+            daily = self.daily(**{COFFEE: ending(kind)})
             self.tasks[COFFEE].will_claim = claims
-            with self.subTest(claims=claims), patch.object(extras, 'go_home') as back:
+            with self.subTest(claims=claims, kind=kind), patch.object(extras, 'go_home') as back:
                 extras.run(daily, self.report, [COFFEE, HOTEL])
-                self.assertEqual([c.kwargs.get('skip_coffee', False) for c in back.call_args_list], [False, not claims, False])
+                self.assertEqual([c.kwargs.get('skip_coffee', False) for c in back.call_args_list],
+                                 [False] if skips is None else [False, skips, False])
 
     def test_everything_after_a_real_stop_is_left_alone(self):
         def manual(task):
@@ -511,27 +514,6 @@ class HomeTests(unittest.TestCase):
                     note = report.modules[min(after, 1)].note
                     self.assertIn(message, note)
                     self.assertIs(known_cause(note).kind, Kind.STOPPED)
-
-    def test_coffee_first_clear_needs_title_and_exact_pair_and_permission_to_leave(self):
-        from src.daily_flow.modules import go_home
-        run = go_home.HomeRun.__new__(go_home.HomeRun)
-        run.task = MagicMock()
-        run.task.main_page.return_value = None
-        run.skip_coffee = True
-        frame = MagicMock(shape=(1080, 1920, 3))
-        skip, claim = ('跳过', (705, 989), ()), ('领取奖励', (1215, 988), ())
-        for title, buttons, leave, want in (
-                ('营业完成', [claim, skip], True, go_home.FIRST_COFFEE),
-                ('营业完成', [skip, claim], False, None),
-                ('', [skip, claim], True, None),
-                ('营业完成', [skip, claim, claim], True, None),
-                ('营业完成', [('跳过', (1215, 989), ()), claim], True, None)):
-            run.leave = leave
-            with patch.object(go_home, '_button', return_value=None), patch.object(go_home, '_text', return_value=title), \
-                 patch('src.daily_flow.modules.coffee_business.end_step', return_value={}), \
-                 patch.object(go_home, '_ocr_boxes', return_value=buttons):
-                self.assertEqual(run.place(frame), want)
-                self.assertEqual(run.exit, (705, 989) if want else None)
 
     def test_only_the_exit_next_to_try_again_is_pressed(self):
         from src.daily_flow.modules import go_home

@@ -541,7 +541,7 @@ class DailyCases:
         def one(daily, key):
             self.ran.append(key)
             return extras.result(key, ModuleStatus.COMPLETED, ''), True
-        self.enterContext(patch.object(extras, 'go_home', lambda *_: None))
+        self.enterContext(patch.object(extras, 'go_home', lambda *_, **__: None))
         self.enterContext(patch.object(extras, 'run_one', one))
 
     def reputation(self):

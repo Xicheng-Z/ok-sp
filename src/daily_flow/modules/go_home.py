@@ -1,11 +1,13 @@
 """从认得的页面一页页退回大世界。一键日常接着跑别的任务时用：上一个任务做完，停在哪一页都有可能。
 
 只认以下画面：大世界（到了）、主菜单（按一次 Esc）、有标题而且右上角是金色叉号或返回箭头的页面（点它）、
-咖啡和红藤的结算页（点左边的「退出」，本轮免费咖啡首通时可点「跳过」，不碰「重新挑战」和要花行程的「领取奖励」）、「是否退出咖啡工坊？」（点「退出」）。
+咖啡和红藤的结算页（点左边的「退出」，本轮咖啡打完停在首通页时点「跳过」，不碰「重新挑战」和要花行程的「领取奖励」）、「是否退出咖啡工坊？」（点「退出」）。
 每一步都要连着两张新画面认出来才动，画面换了才算这一步做成。认不出就停下，不连着盲按 Esc，也不点别的按钮。"""
+from contextlib import contextmanager, suppress
+
 from src.daily_flow.daily_catalog import UNCLAIMED
 from src.daily_flow.loading import loading_percent
-from src.daily_flow.modules import coffee_business
+from src.daily_flow.modules import coffee, coffee_business, coffee_reward
 from src.daily_flow.modules.detective_reader import reward_popup_visible
 from src.daily_flow.page_run import PageRun
 from src.daily_flow.modules.esc_retry import settled_after_retry
@@ -21,6 +23,7 @@ RECHECK_FRAMES = 25
 BUTTONS = 430, 955, 1500, 1024      # 结算页最下面那一排按钮
 RESULT = '结算页'
 FIRST_COFFEE = '咖啡首通·跳过行程领奖'
+SKIPS = 3       # 首通页的「跳过」最多发几次。点击可能被吞，只在新画面证实仍停在原页时才补
 CAFE = '是否退出咖啡工坊'
 
 
@@ -32,30 +35,35 @@ def leave_button(frame, task):
         return found[0]
 
 
+class _SkipMiss(Exception):
+    """鼠标移到「跳过」后重看，已不是刚才那一页：这次没有点，重新识别。"""
+
+
 def coffee_skip(frame, task):
-    """首通页没有「重新挑战」。只在营业完成页核对整行两个按钮，不碰右侧领奖。"""
-    if getattr(frame, 'shape', ())[:2] != (1080, 1920):
-        return None
-    words = _ocr_boxes(frame, task, *BUTTONS)
-    if len(words) != 2:
-        return None
-    (left, (x, y), _), (right, (rx, ry), _) = sorted(words, key=lambda word: word[1][0])
-    if (left == '跳过' and right == '领取奖励' and 675 <= x <= 735 and 1180 <= rx <= 1240
-            and 975 <= y <= 1005 and abs(ry-y) <= 8
-            and _text(frame, task, (839, 151, 1080, 244)) == '营业完成'):
-        return x, y
+    """咖啡首通页「跳过」的位置，与咖啡工坊自己退出时认法相同。报错框盖着时，底下的按钮看得见也不算。"""
+    from src.daily_flow.template_match import Feature, unique_hit
+
+    def find(key, x, y, r, b, threshold=.90):
+        return unique_hit(frame, task.executor.feature_set, Feature.auto('coffee_' + key, x, y, r, b), threshold)
+
+    try:
+        if not coffee_reward.error_dialog(frame) and find('complete', 839, 151, 1080, 244):
+            return coffee.first_skip(frame, task, find)
+    except RuntimeError as error:
+        if str(error) != '视觉目标存在多个匹配':     # 这一张没认清，换新画面重看
+            raise
 
 
 class HomeRun(PageRun):
     """等画面、点击和窗口恢复使用公共能力，不加载悬赏和地图导航。"""
     NAME, KEY = '退回大世界', 'home'
-
-    skip_coffee = False
+    skips = 0       # 首通页的「跳过」还能发几次
 
     def __init__(self, task, native, lease, journal, leave=True, *, skip_coffee=False):
-        """leave：停在结算页时要不要点「退出」。没领的奖励退出后就没了，上一个任务没有正常结束时留给用户处理。"""
+        """leave：停在结算页时要不要点「退出」。没领的奖励退出后就没了，上一个任务没有正常结束时留给用户处理。
+        skip_coffee：本轮咖啡刚打完，可以在首通页点「跳过」。"""
         super().__init__(task, native, lease, journal)
-        self.skip_coffee = skip_coffee
+        self.skips = SKIPS if skip_coffee else 0
         self.leave, self.exit = leave, None     # exit：结算页上「退出」在哪
 
     def place(self, frame):
@@ -68,7 +76,7 @@ class HomeRun(PageRun):
         self.exit = leave_button(frame, self.task) if not kind or not self.leave else None
         if self.exit:
             return RESULT
-        if not kind and self.leave and self.skip_coffee:
+        if not kind and self.leave and self.skips:
             self.exit = coffee_skip(frame, self.task)
             if self.exit:
                 return FIRST_COFFEE
@@ -79,6 +87,26 @@ class HomeRun(PageRun):
             self.exit = coffee_business.end_step(frame, self.task, 'workshop').get('click')
             return CAFE if self.exit else None
 
+    @contextmanager
+    def _skipped(self):
+        """驱动真正按下前才记一次。窗口被挡、重看不符都没有点出去，不算。"""
+        self.skips -= 1
+        yield
+
+    def skip(self):
+        """点首通页的「跳过」。鼠标移到位后再看一张新画面，仍是同一页同一位置才按下。"""
+        point = self.exit
+
+        def verify():
+            self.guard()
+            if getattr(self.native, 'point', None) is not None:
+                if self.place(self.frame()) != FIRST_COFFEE or self.exit != point:
+                    raise _SkipMiss
+                self.guard()
+
+        with suppress(_SkipMiss):
+            self.native.click_client('home_back', point, verify, once=self._skipped())
+
     def run(self):
         here = self.wait(self.place, LOADING, '没有认出能退回大世界的画面')
         for _ in range(PAGES):
@@ -87,10 +115,8 @@ class HomeRun(PageRun):
             if here == RESULT and not self.leave:
                 raise RuntimeError(UNCLAIMED)
             step = ((lambda: self.native.send_reward_esc(self.guard)) if here == MENU
-                    else lambda: self.click('back', self.exit if here in (RESULT, CAFE, FIRST_COFFEE) else CORNER))
-            if here == FIRST_COFFEE:
-                # 首通结算的「跳过」只发一次，随后等待「退出 / 重新挑战」或营业列表。
-                self.skip_coffee = False
+                    else self.skip if here == FIRST_COFFEE
+                    else lambda: self.click('back', self.exit if here in (RESULT, CAFE) else CORNER))
             here = self.act(step, lambda frame: self.place(frame) == here,
                             lambda frame: at if (at := self.place(frame)) != here else None, '没有退回大世界', seconds=LOADING)
         raise RuntimeError('退了几页还没有回到大世界')

@@ -46,7 +46,7 @@ class Schedule:
 
 def task_of(daily, key):
     """已经登记的那个任务，用户的设置就在它上面。"""
-    return next((task for task in getattr(daily.executor, 'onetime_tasks', None) or ()
+    return next((task for task in getattr(getattr(daily, 'executor', None), 'onetime_tasks', None) or ()
                  if type(task).__name__ == TASKS[key]), None)
 
 
@@ -128,13 +128,16 @@ def run(daily, report, keys, *, on_progress=None, active_locks=None, expired=Non
 
     def back(when):
         try:
-            # 只允许本轮刚正常结束且明确不领奖的咖啡跳过首通页，不碰启动前遗留的结算。
-            skip = (quiet and not locks and found is not None and found.module_id == 'extra_coffee'
-                    and getattr(task_of(daily, '咖啡工坊'), 'will_claim', None) is False)
-            if skip:
+            leave, coffee = quiet and not locks, found is not None and found.module_id == 'extra_coffee'
+            if (coffee and found.status is not ModuleStatus.UNCERTAIN
+                    and getattr(task_of(daily, '咖啡工坊'), 'will_claim', None) is False):
+                # 设了不领奖就没有奖励可丢：咖啡没正常结束、别的项目待核，都不耽误离开结算页接着做后面的。
+                leave = True
+            # 首通页只有本轮刚打完的咖啡能点「跳过」，不碰启动前遗留的结算。
+            if leave and coffee:
                 go_home(daily, skip_coffee=True)
             else:
-                go_home(daily, quiet and not locks)
+                go_home(daily, leave)
             if between and found is not None:
                 found.returned_home = True
             return ''
