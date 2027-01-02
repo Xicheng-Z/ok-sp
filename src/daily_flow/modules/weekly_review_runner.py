@@ -161,6 +161,7 @@ EXIT_POINTS = {PAUSED: (189, 984), LEAVING: (1130, 640), FULL: (788, 640)}  # �
 CANCEL_POINT = (788, 640)   # 进场前的提示上的「取消」
 WAIT_FRAMES = 40
 START_FRAMES = 30
+CARD_TARGET_FRAMES = 6       # 已在重案回顾卡片页时，确认目标副本卡片可见（防切页动画单帧漏读第二张卡）
 RECHECK_FRAMES = 20          # 点之前那一眼对不上时，最多再看几张
 RECHECK_SECONDS = 2.5        # 领奖面板还没显示全，或点之前对不上时，最多再看这么久
 DEADLINE_SECONDS = 120
@@ -228,9 +229,50 @@ class WeeklyPlayer(combat.Player):
         return {combat.ATTACK: True, **super().options(task)}
 
 
-def _cards_ready(task, frame):
+_CARDS_EXCLUDE = (
+    '培养还需获取资源',
+    '培养目标',
+    '日常筹备',
+    '潜质探索',
+    '行装整顿',
+    '手法积累',
+    '实战锻炼',
+    '动机分析',
+    '资金筹集',
+    '本周可收取奖励次数',
+    '进入历练',
+)
+_CARD_COST_PATTERN = re.compile(r'(?<!\d)60(?!\d)')
+
+
+def _visible_cards(task, frame):
+    """返回重案回顾卡片区当前可见的已知副本名元组；非重案回顾卡片页返回空元组。
+
+    - 两张卡片同时可见时直接确认（兼容已解锁全部周本的常规账号与旧单测）；
+    - 只解锁首张周本（「永恒与瞬息」）时，要求卡片区不含其他历练页/详情页排除词，
+      且具备卡片区强特征（「前往」或独立数字「60」）或左侧「重案回顾」入口，
+      同时排除右下角出现「进入历练」的详情页。
+    """
     text = _joined(task, frame, CARDS_REGION)
-    return all(name in text for name in DUNGEONS)
+    if not text or any(word in text for word in _CARDS_EXCLUDE):
+        return ()
+    found = tuple(name for name in DUNGEONS if name in text)
+    if not found:
+        return ()
+    if len(found) == len(DUNGEONS):
+        return found
+    if found != (DUNGEONS[0],):
+        return ()
+    has_card_cue = '前往' in text or bool(_CARD_COST_PATTERN.search(text))
+    if not has_card_cue and '重案回顾' not in _joined(task, frame, CATEGORY_REGION):
+        return ()
+    if '进入历练' in _joined(task, frame, DETAIL_ENTER):
+        return ()
+    return found
+
+
+def _cards_ready(task, frame):
+    return bool(_visible_cards(task, frame))
 
 
 def _formation_ready(task, frame):
@@ -1470,9 +1512,26 @@ class WeeklyReviewModule:
                 native.click_client('weekly_category', CATEGORY_POINT, guard)
                 state = wait_state(lambda value: value == CARDS)
                 if state is None:
-                    return give_up('点击「重案回顾」后未确认两张副本卡片，已停止（未继续点击）。')
+                    return give_up('点击「重案回顾」后未确认副本卡片，已停止（未继续点击）。')
 
-            # ---- 4. 点所选副本卡片 → 连续两帧确认详情页次数 ----
+            # ---- 4. 确认目标副本卡片可见 → 点所选副本卡片 → 连续两帧确认详情页次数 ----
+            seen_cards = ()
+
+            def target_cards():
+                nonlocal seen_cards
+                cards = _visible_cards(task, capture())
+                if cards:
+                    seen_cards = cards
+                return cards
+
+            if _wait_for(task, target_cards, lambda cards: dungeon in cards,
+                         limit=CARD_TARGET_FRAMES) is None:
+                if seen_cards:
+                    return give_up(
+                        f'重案回顾页面未看到目标副本「{dungeon}」卡片'
+                        f'（仅识别到{"、".join(seen_cards)}，可能尚未解锁），已停止（未继续点击）。'
+                    )
+                return give_up(f'点击副本卡片「{dungeon}」前未确认目标副本卡片，已停止（未继续点击）。')
             guard()
             native.click_client('weekly_card', CARD_POINTS[dungeon], guard)
             view = _wait_for(task, lambda: read_weekly_view(task, capture()),

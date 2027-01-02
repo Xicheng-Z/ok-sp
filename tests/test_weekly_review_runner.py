@@ -788,6 +788,99 @@ class WeeklyRunnerFlowTests(_FakeGameCase):
         self.assertEqual(self.native.calls, [])
         self.assertEqual(self.game.state, 'world')
 
+    def test_single_unlocked_card_enters_eternal_dungeon(self):
+        """只解锁首张周本「永恒与瞬息」时（卡片区含前往/60 或左侧含重案回顾）可正常进入。"""
+        cases = (
+            ('card_cue_go', (wr.DUNGEONS[0], '前往'), ()),
+            ('card_cue_cost', (wr.DUNGEONS[0], '消耗60'), ()),
+            ('sidebar_only', (wr.DUNGEONS[0],), ('重案回顾',)),
+        )
+        base_read = self._read
+        for label, card_words, category_words in cases:
+            with self.subTest(case=label):
+                self.game.state = 'world'
+                self.game.title = wr.DUNGEONS[0]
+                self.game.remaining = 0
+                self.native.calls.clear()
+
+                def custom_read(task, frame, region, cw=card_words, cat=category_words):
+                    if frame.state == 'cards' and tuple(region) == runner.CARDS_REGION:
+                        return self._words(*cw)
+                    if frame.state == 'cards' and tuple(region) == runner.CATEGORY_REGION:
+                        return self._words(*cat)
+                    return base_read(task, frame, region)
+
+                with patch.object(runner, '_read', side_effect=custom_read):
+                    result = self._run(重案回顾副本=wr.DUNGEONS[0], 重案回顾阶段='最高已解锁')
+                self.assertIs(result.status, ModuleStatus.SKIPPED_COOLDOWN)
+                self.assertIs(result.returned_home, True)
+                self.assertEqual(self._clicks(), ['weekly_category', 'weekly_card'])
+                card_click = next(c for c in self.native.calls
+                                  if c[0] == 'click' and c[1] == 'weekly_card')
+                self.assertEqual(card_click[2], runner.CARD_POINTS[wr.DUNGEONS[0]])
+                self.assertEqual(self.game.state, 'world')
+
+    def test_single_unlocked_card_refuses_locked_second_dungeon_without_clicking_card(self):
+        """只解锁「永恒与瞬息」但目标为「告别与焚毁」时，拒点卡片并退回大世界。"""
+        base_read = self._read
+
+        def custom_read(task, frame, region):
+            if frame.state == 'cards' and tuple(region) == runner.CARDS_REGION:
+                return self._words(wr.DUNGEONS[0], '前往', '60')
+            if frame.state == 'cards' and tuple(region) == runner.CATEGORY_REGION:
+                return self._words('重案回顾')
+            return base_read(task, frame, region)
+
+        with patch.object(runner, '_read', side_effect=custom_read):
+            result = self._run(重案回顾副本=wr.DUNGEONS[1], 重案回顾阶段='最高已解锁')
+        self.assertIs(result.status, ModuleStatus.FAILED)
+        self.assertIs(result.returned_home, True)
+        self.assertIs(self.module.halt_on_failure, False)
+        self.assertNotIn('weekly_card', self._clicks())
+        self.assertEqual(self._clicks(), ['weekly_category'])
+        self.assertIn(wr.DUNGEONS[1], result.note)
+        self.assertIn('尚未解锁', result.note)
+        self.assertEqual(self.game.state, 'world')
+
+    def test_other_training_pages_and_detail_or_stray_text_are_not_misclassified_as_cards(self):
+        """培养目标/其他历练页、详情页漏读次数、或孤立文本都绝不误认成重案回顾 CARDS。"""
+        frame = SimpleNamespace(shape=(1080, 1920, 3), state='custom', percent=None)
+        cases = (
+            # 培养目标页：即使列出「永恒与瞬息」+「前往」且左侧有「重案回顾」，也必须是 TODO 而非 CARDS
+            ('target_page_with_eternal',
+             {runner.CARDS_REGION: ('培养还需获取资源', wr.DUNGEONS[0], '前往', '60'),
+              runner.CATEGORY_REGION: ('重案回顾',)},
+             runner.TODO),
+            # 日常筹备/潜质探索/行装整顿/手法积累等其他历练页
+            ('daily_prep_page',
+             {runner.CARDS_REGION: ('日常筹备', '实战锻炼', '前往', '30'),
+              runner.CATEGORY_REGION: ('重案回顾',)},
+             runner.TODO),
+            ('potential_explore_page',
+             {runner.CARDS_REGION: ('潜质探索', '前往', '40'),
+              runner.CATEGORY_REGION: ('重案回顾',)},
+             runner.TODO),
+            # 详情页万一漏读次数，但右下有「进入历练」：绝不误认成 CARDS
+            ('detail_without_count',
+             {runner.CARDS_REGION: (wr.DUNGEONS[0], '60'),
+              runner.DETAIL_ENTER: ('进入历练',)},
+             runner.UNKNOWN),
+            # 未知页出现孤立的「永恒与瞬息」（无前往/60、无左侧重案回顾）
+            ('stray_eternal_text',
+             {runner.CARDS_REGION: (wr.DUNGEONS[0],)},
+             runner.UNKNOWN),
+        )
+        for label, regions, expected_state in cases:
+            with self.subTest(case=label):
+                def custom_read(task, f, region, mapping=regions):
+                    return self._words(*mapping.get(tuple(region), ()))
+
+                with patch.object(runner, '_read', side_effect=custom_read), \
+                        patch.object(wr, '_read', side_effect=custom_read):
+                    state, view = runner._classify(self.task, frame)
+                self.assertEqual(state, expected_state)
+                self.assertIsNone(view)
+
 
 @skipIf(tr is None, '需要 NumPy')
 class WeeklyOrchestratorTests(_FakeGameCase):
