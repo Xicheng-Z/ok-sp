@@ -949,6 +949,7 @@ def build_page(window, *, online=False, client=None, gallery=None):
                 self.working(False, note)
                 if not route:
                     self.reload_axis_page()
+                    self.checked_at = None  # 存下的版本里可能没有刚装的这一版
                     self.check_library()
                 if sheet:
                     if self.gallery and self.gallery.sheet is sheet:
@@ -1097,7 +1098,10 @@ def build_page(window, *, online=False, client=None, gallery=None):
                     if self.gallery and self.gallery.sheet and self.gallery.sheet.stats == item:
                         self.gallery.sheet.stats = changed
                     gone = self.tab == choice and not value
-                    self.items = tuple(changed if p == item else p for p in self.items if not (gone and p == item))
+
+                    def same(p):  # 详情可能比目录新，只比作品和修订
+                        return isinstance(p, Work) and (p.number, p.revision) == (item.number, item.revision)
+                    self.items = tuple(changed if same(p) else p for p in self.items if not (gone and same(p)))
                     self.rebuild()
                     if self.gallery and self.gallery.sheet:
                         self.gallery.sheet.refresh()

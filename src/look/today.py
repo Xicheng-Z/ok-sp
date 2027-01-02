@@ -63,7 +63,7 @@ class Item(Tile):
     def words(self):
         task = self.owner.task
         self.needs = self.owner.picked(self) and bool(plain.missing(task, self.key))
-        return plain.summary(task, self.key) or super().words()
+        return plain.summary(self.task, self.key) or super().words()
 
     def become(self, kind):
         """右下角的小圆换一种：编号、做好了、没有可领的、要看一眼。"""

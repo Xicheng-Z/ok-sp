@@ -282,7 +282,7 @@ class MenuReward(RewardModule):
     def turns(self):
         return TURNS[self.mode]
 
-    def collect(self, current, counts, goto, move, claim):
+    def collect(self, current, counts, goto, move, claim, leave=None):
         if current.page == HOME:
             current = goto(current, ESC, {MENU, SECOND})
         partial = False
@@ -337,7 +337,12 @@ class MenuReward(RewardModule):
             note = f'声望奖励已领取 {counts.verified} 次' if counts.verified else '没有可领的声望奖励'
             if partial:
                 note = '已领满本轮 10 次，还有声望等级未检查'
-        current = goto(current, ESC, {HOME, MENU, SECOND})
+        if leave is not None:
+            current, pressed = leave(current, {HOME, MENU, SECOND})
+            if pressed:
+                note = f'{note}，Esc 后未及时切页，补按 {pressed} 次后返回'
+        else:
+            current = goto(current, ESC, {HOME, MENU, SECOND})
         if current.page == SECOND:
             current = move(current, 'menu_back', lambda v: v.page == MENU)
         return current, note, partial

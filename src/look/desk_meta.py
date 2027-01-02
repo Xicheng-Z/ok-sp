@@ -77,6 +77,8 @@ def minutes(task, keys):
 
 def summary(task, translate=None):
     item = registry.definition(task)
+    if item and item.name == 'HotelTask':
+        return hotel_summary(task)
     if item and item.name == 'WeeklyReviewTask':
         from src import daily_extended_ui
         return daily_extended_ui.weekly_summary(task)
@@ -148,12 +150,14 @@ def times(task, keys, unit='领'):
     return f'{unit} {count} 次' if count else '不领奖'
 
 
+def hotel_summary(task, keys=()):
+    from src.daily_flow import plain
+    return plain.summary(task, '希尔伯特旅馆')
+
+
 # 接着跑的任务：一行小结、小窗里先放哪几样。与独立任务共用一份配置。
 AFTER = {
-    '希尔伯特旅馆': (lambda t, k: ' · '.join(str(t.config[x]).split('（')[0] if short(x) != '刷取次数' else f'刷 {t.config[x]} 次'
-                                              for x in k if short(x) in ('旅馆层级', '旅馆难度', '刷取次数')),
-                   ('旅馆层级', '旅馆难度', '刷取次数', '主 C', '旅馆选牌策略', '自动领取宝箱奖励', '领奖倍率',
-                    '精力不足双倍时改领单倍')),
+    '希尔伯特旅馆': (hotel_summary, ('自动领取宝箱奖励', '领奖倍率', '精力不足双倍时改领单倍', '刷取次数', '旅馆层级', '旅馆难度', '主 C', '旅馆选牌策略')),
     '咖啡工坊': (times, ('领取次数', '通关后进入下一关')),
     '速清空闲行程': (lambda t, k: '用完全部行程' if t.config[k[0]] == '全部' else times(t, ['部分领取次数']), ('消耗模式',)),
     '红藤秘弈': (times, ('领取次数', '红藤出牌策略')),

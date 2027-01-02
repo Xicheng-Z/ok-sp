@@ -10,7 +10,6 @@ from types import ModuleType, SimpleNamespace as NS
 import unittest
 from unittest.mock import patch
 
-import numpy as np
 
 from src.daily_flow import battle_mode as combat_modes
 from src.daily_flow.actions import WindowLeaseManager
@@ -561,7 +560,7 @@ class HotelTests(RunCase):
         for value in ('已点击退房结算页退出，未操作奖励或重新挑战。', '已点击退房结算页退出，住宿激励已领取 1 次，未重新挑战。',
                       '四层速刷完成：已按设置处理奖励，已退出。', '旅馆已完成，免费奖励已领取。已点击退房结算页退出，未操作奖励或重新挑战。'):
             with self.subTest(value[:12]):
-                self.assertIn('（刷取次数 1，已打完 1 轮）｜建议：想连着刷几局，在高级设置调大「刷取次数」',
+                self.assertIn('（刷取次数 1，已打完 1 轮）｜建议：想连着刷宝箱，选「刷宝箱领奖（花精力）」后调整「刷取次数」',
                               self.outcome(value))
         self.assertIn('1 只刷一轮', self.task.config_description['刷取次数'])
 

@@ -91,6 +91,17 @@ class Library(Local):
             self.assertTrue(all('未能联网核对' in e.notice for e in library.check(self.client, self.store)))
             self.assertEqual(asked.call_count, 1)
 
+    def test_fresh_versions_survive_a_failed_cache_write(self):
+        self.install()
+        self.assertFalse(self.check().update)
+        self.offer()
+        with patch.object(library.installed, 'write', side_effect=PermissionError):
+            self.assertTrue(self.check().update)
+        item, = library.check(self.client, self.store, online=False)
+        self.assertEqual((item.update, item.notice), (True, ''))
+        self.assertTrue(self.check().update)
+        self.assertFalse(library.unsaved)
+
     def test_update_and_rollback_after_the_chosen_axis_disappears(self):
         self.install()
         self.offer()

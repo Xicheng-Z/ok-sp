@@ -651,6 +651,21 @@ class Pages(PageCase):
         self.assertEqual(sheet.action.accessibleName(), '前往打轴')
         self.assertEqual((self.store.using(), self.store.names()), ('测试队', ['常用队', '测试队']))
 
+    def test_new_version_installed_by_code_is_not_shown_as_withdrawn(self):
+        self.build(True)
+        self.shop.details(self.item)
+        self.finish()
+        self.shop.gallery.sheet.action.click()
+        self.finish()
+        self.assertIsNotNone(self.shop.checked_at)      # 存下的版本只有旧的一版
+        self.shop.gallery.sheet.dismiss()
+        self.publish(wa.export(AXIS), revision=42, version='2.0.0')
+        self.shop.details(cloud.parse(self.row))
+        self.finish()
+        self.shop.gallery.sheet.save_only.click()
+        self.finish()
+        self.assertFalse(next(e for e in self.shop.entries if e.row.version == '2.0.0').withdrawn)
+
     def test_using_an_installed_copy_again_only_changes_the_choice(self):
         self.store.save(replace(AXIS, name='常用队'))
         self.store.use('常用队')

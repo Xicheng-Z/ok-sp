@@ -91,6 +91,16 @@ def missing(task, key):
 
 
 def summary(task, key):
+    if key == daily_order.EXTRAS['extra_hotel']:
+        config = task.config
+        runs = config.get('刷取次数', 1)
+        if config.get('自动领取宝箱奖励') is not True:
+            rounds = max(1, min(99, runs)) if type(runs) is int else 1
+            return f'每周报酬 {rounds} 轮，不领宝箱'
+        multiple = config.get('领奖倍率', '单倍领取')
+        rate = {'单倍领取': '单倍', '双倍领取': '双倍'}.get(multiple, '请检查倍率')
+        count = '刷到精力用完' if runs == 0 else f'刷 {runs} 次'
+        return f'刷宝箱领奖 · {rate} · {count}'
     need, text = _choice(task.config, key)
     if key == _WEEK and not need:
         return weekly_review.progress_summary(task) or text

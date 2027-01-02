@@ -87,5 +87,6 @@ class DetectiveModule(RewardModule):
     staged, jitter_retries = True, 2
     # 窗口恢复后从已确认的行令页面接手（run_pc 先切到纪事页并重读状态，已领不会再点）。
     resume_pages = frozenset({TRACK, TASKS})
+    tab_switches = frozenset({(TRACK, 'pass_tasks_tab'), (TASKS, 'pass_track_tab')})
     stage_of = staticmethod(stage_of)
     stage_note = staticmethod(stage_note)

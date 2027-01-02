@@ -12,6 +12,7 @@ LIMIT = 3
 WAIT = '打轴正在用这套轴，请等本场结束后再试。'
 OFFLINE = '未能联网核对'
 STALE = '作品或本地副本有变化，请刷新后再试。'
+unsaved = {}    # 没能写进磁盘的版本结果，免得再看时退回更旧的那份
 
 
 @dataclass(frozen=True)
@@ -126,15 +127,16 @@ def versions(client, row, path):
             content = json.dumps([asdict(p) for p in releases]).encode()
             if axis_local.contents(path) != content:
                 installed.write(path, content)
+            unsaved.pop(path, None)
         except OSError:
-            pass  # 只影响下次断网时的显示
+            unsaved[path] = releases
         return releases, '', False
     return *last_seen(path, notice), down
 
 
 def last_seen(path, notice):
     try:
-        return cached(path), notice+'，显示上次结果'
+        return unsaved.get(path) or cached(path), notice+'，显示上次结果'
     except (OSError, ValueError, TypeError):
         return None, notice
 

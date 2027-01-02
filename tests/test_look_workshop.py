@@ -888,6 +888,21 @@ class GalleryTests(unittest.TestCase):
         self.assertEqual(sheet.buttons['liked'].on.x, 1)
         self.assertIn('操作失败', sheet.note.text())
 
+    def test_vote_updates_the_catalog_row_that_is_older_than_the_details(self):
+        p = self.page
+        p.user = '小白'
+        row = replace(works(1)[0], likes=1)
+        p.populate((row,), '目录')
+        item = replace(row, likes=2)
+        p.details(item)
+        self.settle()
+        self.gallery.sheet.stats = item
+        p.choose(item, 'liked')
+        operation, done = self.manager._start_job.call_args.args
+        done(replace(item, likes=3))
+        self.assertEqual([(w.liked, w.likes) for w in p.items], [(True, 3)])
+        self.assertEqual((self.gallery.sheet.stats.liked, self.gallery.sheet.stats.likes), (True, 3))
+
     def test_short_and_long_details_keep_action_fixed_and_hide_internal_info(self):
         from PySide6.QtWidgets import QLabel
         from src.look import glass

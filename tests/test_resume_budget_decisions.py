@@ -144,14 +144,15 @@ class ResumeBudgetDecisions(unittest.TestCase):
             if chest is not None:
                 hotel['自动领取宝箱奖励'] = chest
             order, digest = plan_order_and_digest(config, extra_configs={'extra_hotel': hotel})
+            self.assertEqual(order, ('mail', 'extra_hotel', 'gift'))
             cp = resume.from_daily_report(DailyReport.create(), order, cycle_key='day',
                                           account_digest='account_hash', config_digest=digest)
             self.store.save(cp)
             args = dict(self.keys, current_order=order, current_config_digest=digest,
                         current_config=config, live_pending_records=(), free_override_modules=free)
             with self.subTest(buy=buy, chest=chest, free=free):
-                expected = ('mail', *free)
-                blocked = tuple(key for key in ('gift', 'extra_hotel') if key not in free)
+                expected = tuple(key for key in order if key == 'mail' or key in free)
+                blocked = tuple(key for key in ('extra_hotel', 'gift') if key not in free)
                 model = inspect_resume(self.store, **args)
                 self.assertEqual(model.runnable_titles, tuple(i.title for i in cp.items if i.module_id in expected))
                 self.assertFalse(model.can_execute_spending)

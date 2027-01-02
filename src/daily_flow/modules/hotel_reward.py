@@ -121,7 +121,7 @@ def decline(task, native, read, guard, back):
     return False
 
 
-def claim_once(task, native, journal, read, guard):
+def claim_once(task, native, journal, read, guard, *, receipt=None):
     """返回 (扣掉的精力, '')。没有点击、只放弃这个宝箱时返回 (None, 原因)：精力不够，或一直没认清（原因在 UNREAD 里）。
     还有没确认的消费时返回 (0, 原因)，停在这里。点击后核验不全则保留记录并抛错，不重发。"""
     configured = task.config.get(special.CFG_REWARD_MULT, special.REWARD_MULT_SINGLE)
@@ -194,7 +194,7 @@ def claim_once(task, native, journal, read, guard):
             if shared is not None and not shared.begin(token, offer.cost, balance=offer.energy, authorized=offer.cost):
                 raise _Changed
             native.click_client('hotel_'+multiple, offer.point, last_look)
-            clicked = True
+            clicked = True  # noqa: F841 - stop_outcome.hotel_result 从异常栈读取是否已点击
             deadline = monotonic()+10
             deducted = cap_odd = got_pair = recheck = False
             got = wrong = deducted_frames = 0
@@ -238,6 +238,16 @@ def claim_once(task, native, journal, read, guard):
                     if shared is not None and not shared.confirm_charge(token, offer.cost, verified=True):
                         raise RuntimeError('住宿激励领奖结果不明，已保留记录，不重试')
                     journal.confirm(token, plan.expected_effect)
+                    if receipt is not None and receipt.until_empty:
+                        # 已获得可能挡住余额。只据此减少后续开局，下一次领取仍须重新读报价。
+                        remaining = now if now in (left, left + 1) else left
+                        single_cost = BUTTONS[special.REWARD_MULT_SINGLE][0]
+                        next_cost = (single_cost if fallback and configured == special.REWARD_MULT_DOUBLE
+                                     and single_cost <= remaining < BUTTONS[special.REWARD_MULT_DOUBLE][0]
+                                     else offer.cost)
+                        receipt.next_short = shared.exhausted(next_cost, remaining) if shared is not None else ''
+                        if remaining < next_cost:
+                            receipt.next_short = f'预计还剩 {remaining} 精力，不够下一箱的 {next_cost}'
                     return offer.cost, ''
             if cap_odd:
                 raise RuntimeError('精力上限前后不一致')
