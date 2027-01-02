@@ -4,7 +4,7 @@ from hashlib import sha256
 import re
 
 from src import workshop
-from src.workshop_cloud import Refused, UPLOADS, parse
+from src.workshop_cloud import Expired, Refused, UPLOADS, parse
 
 
 class Unavailable(ValueError):
@@ -52,6 +52,8 @@ def original(client, code, form):
         raise Unavailable('请先到创意工坊登录 GitHub')
     code = share_code(code)
     doc = client.request('works/' + code[3:])
+    if isinstance(doc, dict) and doc.get('user', '') is None:
+        raise Expired
     try:
         rows = doc['versions']
         if (not isinstance(rows, list) or not rows or not doc['user']['login']

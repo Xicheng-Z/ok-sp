@@ -101,7 +101,7 @@ class Publish(TestCase):
             response.iter_content.return_value = [b'{"code":"SP-31"}']
             client.request('publish', {'title': '速切'}, upload=CONTENT, kind='axis')
             self.assertEqual(post.call_args.kwargs['files'], {'file': ('axis.json', CONTENT, 'application/json')})
-            for status, kind in [(400, cloud.Refused), (409, cloud.Refused), (429, cloud.Refused), (500, ValueError)]:
+            for status, kind in [(400, cloud.Refused), (401, cloud.Expired), (409, cloud.Refused), (429, cloud.Refused), (500, ValueError)]:
                 response.status_code = status
                 with self.assertRaises(kind) as caught:
                     client.request('publish', {}, upload=CONTENT, kind='axis')
@@ -197,6 +197,73 @@ class Window(PageCase):
             self.assertTrue(dialog.login.isVisible())
             self.assertIn('登录已失效', dialog.status.text())
         self.share(service, steps)
+
+    def test_switching_works_replaces_only_untouched_fields(self):
+        first = dict(work(), mine=1, title='甲', description='甲的说明', tags=['零命'])
+        service = Service([first, dict(first, id=32, slug='axis-b', title='乙', description='乙的说明')])
+
+        def steps(dialog, client):
+            self.wait(lambda: dialog.user)
+            dialog.ok_button.click()
+
+            def filled():
+                return dialog.name.text(), dialog.tags.text(), dialog.about.toPlainText()
+            fresh = filled()
+            self.assertEqual(fresh, (AXIS.name, ' '.join(AXIS.team), ''))
+            for index in (1, 2, 0):
+                dialog.target.setCurrentIndex(index)
+                item = dialog.chosen()
+                self.assertEqual(filled(), (item.name, ' '.join(item.tags), item.description) if item else fresh)
+            dialog.about.setPlainText('自己写的')
+            for index in (1, 2, 0):
+                dialog.target.setCurrentIndex(index)
+                self.assertEqual(dialog.about.toPlainText(), '自己写的')
+        self.share(service, steps)
+
+    def test_session_expiring_while_writing_keeps_text_and_choice(self):
+        from PySide6.QtGui import QDesktopServices
+        row = dict(work(wa.export(replace(AXIS, name='旧版'))), mine=1, description='原说明')
+        for stage in ('works/', 'publish/quota', 'publish'):
+            with self.subTest(stage=stage):
+                service, expired = Service([row]), [True]
+
+                def request(endpoint, *args, **options):
+                    if expired[0] and (endpoint == stage or stage == 'works/' and endpoint.startswith(stage)):
+                        raise cloud.Expired
+                    return service(endpoint, *args, **options)
+
+                def steps(dialog, client):
+                    client.request = request
+                    self.wait(lambda: dialog.user)
+                    dialog.ok_button.click()
+                    dialog.target.setCurrentIndex(1)
+                    dialog.about.setPlainText('新的说明')
+                    dialog.ok_button.click()
+                    self.wait(lambda: not dialog.job)
+                    self.assertIn('登录已失效', dialog.status.text())
+                    self.assertFalse(dialog.locked)
+                    self.assertFalse(dialog.ok_button.isEnabled())
+                    self.assertTrue(dialog.login.isVisible())
+                    expired[0] = False
+                    with (patch.object(QDesktopServices, 'openUrl', return_value=True),
+                          patch.object(client, 'poll', return_value=True)):
+                        dialog.login.click()
+                        dialog.poll()
+                        self.wait(lambda: dialog.user)
+                    self.assertEqual(dialog.target.count(), 2)
+                    self.assertEqual((dialog.chosen().code, dialog.about.toPlainText()), ('SP-31', '新的说明'))
+                    dialog.ok_button.click()
+                    self.wait(lambda: dialog.step == 'done')
+                self.share(service, steps)
+                self.assertEqual(len(service.posts), 1)
+
+    def test_signed_out_answers_ask_for_login_everywhere(self):
+        service = Service([dict(work(), mine=1)])
+        service.login = ''
+        plain = service.__call__
+        client = client_for(self, lambda endpoint, *a, **k: dict(plain(endpoint, *a, **k), user=None))
+        with self.assertRaises(cloud.Expired):
+            axis_share.publish(client, AXIS, '说明', title='', code='SP-31')
 
     def test_offline_offers_retry_instead_of_login(self):
         service = Service()

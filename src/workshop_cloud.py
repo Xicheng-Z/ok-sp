@@ -169,6 +169,13 @@ class Refused(ValueError):
     """投稿没有被接收，改好后可以再提交。"""
 
 
+class Expired(Refused):
+    """登录已失效，重新登录后可以再试。"""
+
+    def __init__(self):
+        super().__init__('登录已失效，请重新登录工坊')
+
+
 class NotFound(ValueError):
     """服务明确表示该作品已不可见。"""
 
@@ -257,8 +264,10 @@ class Client:
         with self._get(url, **options) if data is None else requests.request('POST', url, **body, **options) as res:
             if res.status_code in (404, 410) and endpoint.startswith('works/'):
                 raise NotFound('未找到作品')
+            if res.status_code == 401:
+                raise Expired
             if upload is not None and res.status_code != 201:
-                reason = {401: '登录已失效，请重新登录工坊', 403: '当前账号不能投稿',
+                reason = {403: '当前账号不能投稿',
                           409: f'{form.label}已投稿或版本重复，请查看我的投稿',
                           413: form.large, 429: '投稿次数受限，请稍后再试',
                           400: f'工坊未接受{form.label}，请核对格式与投稿信息'}.get(res.status_code)

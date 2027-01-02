@@ -5,7 +5,7 @@ from time import monotonic
 
 from src import workshop_axis, workshop_installed, workshop_publish
 from src.daily_flow.axis import check
-from src.workshop_cloud import Client, workshop_origin
+from src.workshop_cloud import Client, Expired, workshop_origin
 
 READY = '提交即表示你有权公开这些内容。审核通过后，其他玩家才能看到。'
 POLL_MS, PAIR_SECONDS = 3500, 300
@@ -60,6 +60,7 @@ def share_dialog(parent, client, axis, content):
                              width=580, scroll_message=True)
             self.step = 'check'
             self.works, self.user, self.code = [], '', ''
+            self.filled = ''        # 自动填入的说明，和输入框一致表示玩家没改过
             self.job = self.after = self.secret = None
             self.locked = False     # 结果不明后不能再次提交
             self.offline = False    # 有会话，但读不到自己的投稿
@@ -154,16 +155,28 @@ def share_dialog(parent, client, axis, content):
 
         def load(self):
             def done(found):
+                before = self.chosen()
                 self.works, self.user = found
-                self.say('' if self.user else '登录已失效，请重新登录。')
+                self.target.blockSignals(True)
+                while self.target.count() > 1:
+                    self.target.removeItem(1)
                 for work in self.works:
                     self.target.addItem(f'更新 {work.code}「{work.name}」')
+                # 重新登录后仍停在原来选的作品，换了账号就回到新作品。
+                codes = [work.code for work in self.works]
+                self.target.setCurrentIndex(codes.index(before.code)+1 if before and before.code in codes else 0)
+                self.target.blockSignals(False)
+                self.choose()
+                if not self.user:
+                    self.say('登录已失效，请重新登录。')
                 digest = sha256(content).hexdigest()
                 same = next((w for w in self.works if w.sha256 == digest), None)
                 if same:
                     self.say(f'同样的内容已经投过，分享码 {same.code}，请先查看我的投稿。')
 
-            def failed(_):
+            def failed(error):
+                if isinstance(error, Expired):
+                    return self.say(str(error))
                 self.offline = True
                 self.say('连不上工坊，请检查网络后重试，也可以导出 JSON。')
 
@@ -228,19 +241,18 @@ def share_dialog(parent, client, axis, content):
             index = self.target.currentIndex()
             return self.works[index-1] if 0 < index <= len(self.works) else None
 
-        def choose(self, _):
+        def choose(self, _=0):
+            """没改过的内容跟着所选作品换，玩家改过的保留。"""
             work = self.chosen()
             self.update_field.setVisible(bool(work))
-            if work:
-                if not self.name.isModified():
-                    self.name.setText(work.name)
-                if not self.tags.isModified() and work.tags:
-                    self.tags.setText(' '.join(work.tags))
-                if not self.about.toPlainText().strip():
-                    self.about.setPlainText(work.description)
-                self.say(f'将更新 {work.code}「{work.name}」，分享码不变，版本号自动加一。')
-            else:
-                self.say('')
+            if not self.name.isModified():
+                self.name.setText(work.name if work else axis.name)
+            if not self.tags.isModified():
+                self.tags.setText(' '.join(work and work.tags or dict.fromkeys(axis.team)))
+            if self.about.toPlainText().strip() in ('', self.filled.strip()):
+                self.filled = work.description if work else ''
+                self.about.setPlainText(self.filled)
+            self.say(f'将更新 {work.code}「{work.name}」，分享码不变，版本号自动加一。' if work else '')
 
         def changed(self):
             sending = self.step == 'sending'
@@ -287,6 +299,8 @@ def share_dialog(parent, client, axis, content):
         def unsent(self, error):
             self.step = 'fill'
             self.locked = isinstance(error, workshop_publish.Uncertain)
+            if isinstance(error, Expired):
+                self.user = ''
             known = isinstance(error, ValueError)
             self.say(str(error) if known else '连不上工坊，没有提交。请检查网络后再试，也可以导出 JSON。')
 
