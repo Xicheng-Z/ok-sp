@@ -160,6 +160,27 @@ class ReturnToRewardTests(unittest.TestCase):
             self.play()
         self.assertEqual((self.actions, native_keys), (self.CLAIMED, ['w']))
 
+    def test_prompt_that_shows_only_after_the_walk_limit_is_still_used(self):
+        """走到时限刚松键，人还在往前滑，这时才露出「领取」。"""
+        self.arrival, prompt = Scene('gate_walk'), Scene('reward_prompt')
+
+        def follow(native, look, guard, **_):
+            look()
+            self.time += 5      # 用完前进时限，松键时还没看到提示
+            end = look(True)
+            self.state = prompt
+            return end
+
+        with patch.object(tr.marker_walk, 'follow', follow):
+            self.play()
+        self.assertEqual(self.actions, self.CLAIMED)
+
+    def test_every_new_stop_has_advice(self):
+        for text in ('走到上次没领的奖励旁，没停在能领取的地方', '没读到当前精力，有上次没领的奖励，未领取',
+                     '当前精力 20，不够这一场的 30，有上次没领的奖励，未领取', '没有打开「允许消耗精力领奖」，有上次没领的奖励，未领取'):
+            with self.subTest(text):
+                self.assertIsNotNone(known_cause(text))
+
     def test_leftover_reward_keeps_every_spending_check(self):
         self.arrival = Scene('reward_prompt')
         for name, changes, words in (('not allowed', {tr.ALLOW: False}, None), ('reserve', {}, '预留'),

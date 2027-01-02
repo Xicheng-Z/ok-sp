@@ -1765,10 +1765,24 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         """与战后宝箱共用持键和松键流程。看到开启提示就松键，入场前再复核。
 
         arrivals 里有 reward_prompt 时，走到上次没领的奖励旁也算到达。"""
-        nonlocal reward
         if view.page != 'gate_walk':
             return view
         remaining = 18 * .12  # 沿用原有累计前进上限，丢标后重新确认不重置。
+
+        def slid_to_claim():
+            """前进时限用完、刚松键时人还在往前滑，原地再看一会儿有没有露出「领取」。"""
+            for _ in range(8 if 'reward_prompt' in arrivals else 0):
+                guard()
+                task.sleep(.12)
+                if sample(False).page == 'reward_prompt':
+                    return True
+            return False
+
+        def at_leftover():
+            nonlocal reward
+            reward = True   # 之后按战后的画面认，走过头时往回退
+            return settled('reward_prompt', guard, '走到上次没领的奖励旁，没停在能领取的地方')
+
         reason = '已落地，没看到开启历练，停止移动' if landing else '看到了入口，没看到开启历练，停止移动'
         for _ in range(3):
             started = None
@@ -1794,8 +1808,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
 
             end = marker_walk.follow(native, look, guard, turn=None, steer=None)
             if last.page == 'reward_prompt' and last.page in arrivals:
-                reward = True
-                return settled('reward_prompt', guard, '走到上次没领的奖励旁，没停在能领取的地方')
+                return at_leftover()
             if end.action == marker_walk.ARRIVED or last.detail in HALF_PROMPT:
                 task.info_set('历练导航', f'走向入口松键（{last.detail or end.reason}，页面 {last.page}），停稳复核')
                 return settled('open_prompt', guard, reason)
@@ -1804,6 +1817,8 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
             if started is not None:
                 remaining -= monotonic() - started
             if remaining <= 0:
+                if slid_to_claim():
+                    return at_leftover()
                 task.info_set('历练导航', '走向入口达到前进时限，停稳复核')
                 return settled('open_prompt', guard, reason)
             view = wait({'gate_walk', *arrivals}, 3, reason=reason)
