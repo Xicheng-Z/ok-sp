@@ -324,6 +324,67 @@ class LookTests(unittest.TestCase):
         theme.changed.emit()
         self.assertEqual(errors, [], f'Unexpected slot errors: {errors!r}')
 
+    def test_danger_button_disabled_style_distinguishes_from_enabled_across_presets(self):
+        from PySide6.QtCore import QPoint
+        from PySide6.QtGui import QImage
+        from PySide6.QtWidgets import QApplication, QWidget
+        from ok.ui.qt.common.config import cfg
+        from ok.ui.qt.kit import Button, Card, theme
+        from ok.ui.qt.kit.theme import contrast_ratio
+        from src.look import style
+
+        old_mode = theme.mode
+        old_preset = style.state['preset']
+        self.addCleanup(theme.set_theme, old_mode)
+        self.addCleanup(style.state.update, preset=old_preset)
+        self.enterContext(patch.object(cfg, 'save'))
+        self.enterContext(patch.object(cfg, 'theme_mode', cfg.theme_mode))
+        self.enterContext(patch.dict(style.state, saved=None))
+        self.enterContext(patch.object(look, '_log'))
+        self.assertTrue(look.install())
+
+        root = QWidget()
+        root.setObjectName('kitRoot')
+        root.resize(320, 160)
+        theme.install(root)
+        self.addCleanup(root.deleteLater)
+        self.addCleanup(root.close)
+        card = Card(root)
+        card.setGeometry(16, 16, 288, 128)
+        enabled = Button('删除', 'trash', 'danger', 'small', parent=card)
+        disabled = Button('删除', 'trash', 'danger', 'small', parent=card)
+        disabled.setEnabled(False)
+        enabled.setGeometry(20, 20, 96, 30)
+        disabled.setGeometry(20, 72, 96, 30)
+
+        def sample(button, image):
+            pos = button.mapTo(root, QPoint(0, 0))
+            bg = image.pixelColor(pos.x() + 4, pos.y() + button.height() // 2)
+            lpos = button._text_label.mapTo(root, QPoint(0, 0))
+            best = bg
+            best_diff = -1
+            for x in range(lpos.x(), lpos.x() + button._text_label.width()):
+                for y in range(lpos.y(), lpos.y() + button._text_label.height()):
+                    color = image.pixelColor(x, y)
+                    diff = abs(color.red() - bg.red()) + abs(color.green() - bg.green()) + abs(color.blue() - bg.blue())
+                    if diff > best_diff:
+                        best_diff, best = diff, color
+            return bg, best
+
+        for label, preset, dark in style.PRESETS:
+            with self.subTest(preset=label):
+                style.choose(preset, dark)
+                theme._apply(root)
+                QApplication.processEvents()
+                image = QImage(root.size(), QImage.Format_ARGB32)
+                image.fill(style.parse_color(style.spec().tokens['window']))
+                root.render(image)
+                en_bg, en_txt = sample(enabled, image)
+                dis_bg, dis_txt = sample(disabled, image)
+                self.assertNotEqual(dis_bg, en_bg)
+                self.assertNotEqual(dis_txt, en_txt)
+                self.assertGreaterEqual(contrast_ratio(dis_txt, dis_bg), 4.0)
+
 
 if __name__ == '__main__':
     unittest.main()

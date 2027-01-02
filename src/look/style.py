@@ -155,6 +155,8 @@ Button[variant="tonal"]:hover {{ background: {tile}; }}
 Button[variant="subtle"] {{ background: transparent; border-color: transparent; }}
 Button[variant="subtle"]:hover {{ background: {tile}; }}
 Button[variant="danger"] {{ background: {bad_soft}; border-color: transparent; }}
+Button[variant="danger"]:disabled {{ background: transparent; border-color: {hair}; }}
+Button[variant="danger"] QLabel#buttonText:disabled {{ color: {text_disabled}; }}
 Button:checked {{ background: {live_soft}; border-color: transparent; }}
 
 TabStrip, TabStrip[look="pill"] {{ background: {tile}; border: none; border-radius: 18px; }}
