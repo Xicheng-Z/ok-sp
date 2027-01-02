@@ -1272,6 +1272,38 @@ class WeeklyOrchestratorTests(_FakeGameCase):
                                  (0, 0) if pressed else (1, 1))
                 self.assertEqual(report.pending, pressed)
 
+    def test_any_interruption_after_pressing_start_is_unclear(self):
+        """「开始战斗」可能已经按下，被 F10 或驱动报错打断：写没看清结果，不说没打完可以再跑；没按下的照旧。"""
+        from src.daily_flow.window_retry import hard_stop
+        self.addCleanup(INTERRUPTIONS.clear)
+        for error in (lambda: hard_stop('手动接管：按下 F10'), lambda: RuntimeError('鼠标按下未确认'),
+                      lambda: OSError('发送输入失败')):
+            for pressed in (True, False):
+                with (self.subTest(error(), pressed=pressed),
+                      patch.object(runner.logging.getLogger(runner.__name__), 'exception')):
+                    INTERRUPTIONS.clear()
+                    self.setUp()
+                    click = self.native.click_client
+
+                    def start(action, point, guard, click=click, error=error, pressed=pressed):
+                        if action != 'weekly_start_battle':
+                            return click(action, point, guard)
+                        if pressed:
+                            guard()
+                            raise error()
+                        with patch.object(self.native, 'check', side_effect=error()):
+                            guard()
+                    self.native.click_client = start
+                    with patch.object(runner.combat, 'run_combat') as fight:
+                        report, follower = self._daily()
+                    fight.assert_not_called()
+                    follower.run.assert_not_called()
+                    weekly = report.modules[0]
+                    self.assertIs(weekly.status, ModuleStatus.UNCERTAIN if pressed else ModuleStatus.FAILED)
+                    self.assertEqual(report.pending, pressed)
+                    self.assertIn(str(error()), weekly.note)
+                    self.assertEqual('未确认有没有开打' in weekly.note, pressed)
+
     def test_swallowed_cancel_is_clicked_again_only_on_the_same_notice(self):
         """「精力不足」上的「取消」没点上：提示还在才再点，最多补 3 次；换成别的窗口就不点。"""
         for lost, clicks, home in ((1, 2, True), (3, 4, True), (99, 4, False), ('leaving', 1, False)):
