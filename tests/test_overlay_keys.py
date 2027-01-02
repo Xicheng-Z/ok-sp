@@ -174,7 +174,7 @@ class ToggleCombatAssistTests(unittest.TestCase):
         with patch.dict('sys.modules', {'ok': SimpleNamespace(og=fake_og)}), \
                 patch.object(overlay_keys, 'quick_toggle_enabled', return_value=True), \
                 patch.object(overlay_keys, '_dispatch_quick_toggle',
-                             side_effect=lambda act, ex, sc: apply_quick_toggle(act, ex, sc)), \
+                             side_effect=lambda act, ex, sc, active=None: apply_quick_toggle(act, ex, sc, active=active)), \
                 patch.object(overlay_keys, '_emit_notice'), \
                 patch.object(overlay_keys, '_update_task_ui'), \
                 patch.object(overlay_keys.time, 'monotonic', side_effect=lambda: clock['t']), \
@@ -267,7 +267,7 @@ class ToggleCombatAssistTests(unittest.TestCase):
         with patch.dict('sys.modules', {'ok': SimpleNamespace(og=fake_og)}), \
                 patch.object(overlay_keys, 'quick_toggle_enabled', return_value=True), \
                 patch.object(overlay_keys, '_dispatch_quick_toggle',
-                             side_effect=lambda act, ex, sc: apply_quick_toggle(act, ex, sc)), \
+                             side_effect=lambda act, ex, sc, active=None: apply_quick_toggle(act, ex, sc, active=active)), \
                 patch.object(overlay_keys, '_emit_notice'), \
                 patch.object(overlay_keys, '_update_task_ui'), \
                 patch.object(overlay_keys.time, 'monotonic', side_effect=lambda: clock['t']), \
@@ -355,7 +355,7 @@ class ToggleCombatAssistTests(unittest.TestCase):
         with patch.dict('sys.modules', {'ok': SimpleNamespace(og=fake_og)}), \
                 patch.object(overlay_keys, 'quick_toggle_enabled', return_value=True), \
                 patch.object(overlay_keys, '_dispatch_quick_toggle',
-                             side_effect=lambda act, ex, sc: apply_quick_toggle(act, ex, sc)), \
+                             side_effect=lambda act, ex, sc, active=None: apply_quick_toggle(act, ex, sc, active=active)), \
                 patch.object(overlay_keys, '_emit_notice'), \
                 patch.object(overlay_keys, '_update_task_ui'), \
                 patch.object(overlay_keys.time, 'monotonic', side_effect=lambda: clock['t']), \
@@ -396,6 +396,79 @@ class ToggleCombatAssistTests(unittest.TestCase):
             self.assertTrue(trigger.enabled)
             self.assertFalse(executor.paused)
             executor.start.assert_called_once()
+
+    def test_quick_mode_rechecks_foreground_and_connection_panel_before_deferred_enable(self):
+        try:
+            import win32api  # noqa: F401
+        except ImportError as error:
+            self.skipTest(f'需要 Windows 运行库：{error}')
+        trigger = self._make_trigger(False)
+        popover = SimpleNamespace(_connection_open=False)
+        main_window = SimpleNamespace(run_bar=SimpleNamespace(popover=popover))
+        executor = SimpleNamespace(
+            current_task=None,
+            onetime_tasks=[],
+            trigger_tasks=[trigger],
+            get_task_by_class_name={'CombatAssist': trigger}.get,
+            onetime_task_queue=[],
+            paused=True,
+            exclusive_owner=None,
+            start=MagicMock(side_effect=lambda: setattr(executor, 'paused', False)),
+            pause=MagicMock(),
+        )
+        controller = SimpleNamespace(starting=False, cancel_start=MagicMock())
+        fake_og = SimpleNamespace(
+            executor=executor,
+            app=SimpleNamespace(start_controller=controller, main_window=main_window),
+        )
+        hotkeys = Hotkeys(MagicMock(), lambda: False)
+        clock = {'t': 400.0}
+        keys = set()
+        front = {'active': True}
+        pending = []
+
+        def async_key(vk):
+            return 0x8000 if vk in keys else 0
+
+        def defer_dispatch(act, ex, sc, active=None):
+            pending.append((act, ex, sc, active))
+
+        with patch.dict('sys.modules', {'ok': SimpleNamespace(og=fake_og)}), \
+                patch.object(overlay_keys, 'quick_toggle_enabled', return_value=True), \
+                patch.object(overlay_keys, '_dispatch_quick_toggle', side_effect=defer_dispatch), \
+                patch.object(overlay_keys, '_emit_notice'), \
+                patch.object(overlay_keys, '_update_task_ui'), \
+                patch.object(overlay_keys.time, 'monotonic', side_effect=lambda: clock['t']), \
+                patch('win32api.GetAsyncKeyState', side_effect=async_key):
+            # 1) 松键时仍在前台，但后台线程真正执行开启前已切到其他软件 -> 放弃开启
+            keys.add(overlay_keys.F10)
+            hotkeys.poll(lambda: front['active'])
+            clock['t'] += 0.1
+            keys.discard(overlay_keys.F10)
+            hotkeys.poll(lambda: front['active'])
+            self.assertEqual(len(pending), 1)
+            front['active'] = False
+            act, ex, sc, active_cb = pending.pop()
+            self.assertEqual(apply_quick_toggle(act, ex, sc, active=active_cb), 'skipped_inactive')
+            self.assertFalse(trigger.enabled)
+            self.assertTrue(executor.paused)
+            executor.start.assert_not_called()
+
+            # 2) 松键时连接面板未开，但后台线程真正执行开启前打开了连接面板 -> 放弃开启
+            front['active'] = True
+            clock['t'] += 2.0
+            keys.add(overlay_keys.F10)
+            hotkeys.poll(lambda: front['active'])
+            clock['t'] += 0.1
+            keys.discard(overlay_keys.F10)
+            hotkeys.poll(lambda: front['active'])
+            self.assertEqual(len(pending), 1)
+            popover._connection_open = True
+            act, ex, sc, active_cb = pending.pop()
+            self.assertEqual(apply_quick_toggle(act, ex, sc, active=active_cb), 'skipped_busy')
+            self.assertFalse(trigger.enabled)
+            self.assertTrue(executor.paused)
+            executor.start.assert_not_called()
 
     def test_quick_toggle_exempts_background_frame_pump_task(self):
         trigger = self._make_trigger(False)
@@ -439,6 +512,22 @@ class ToggleCombatAssistTests(unittest.TestCase):
         queued.disable.assert_called_once()
         self.assertTrue(pump.enabled)
         pump.disable.assert_not_called()
+
+        # 3) 反例：未登记为 BACKGROUND 且未设 live_assist 的触发任务不得免停
+        custom_trigger = type('CustomPluginTrigger', (), {})()
+        custom_trigger.name = '第三方触发任务'
+        custom_trigger.enabled = True
+        custom_trigger.disable = MagicMock(side_effect=lambda: setattr(custom_trigger, 'enabled', False))
+        executor.onetime_task_queue = []
+        executor.trigger_tasks = [pump, trigger, custom_trigger]
+        executor.current_task = custom_trigger
+        busy, _, _, current, _, _ = overlay_keys._quick_state(executor, controller)
+        self.assertTrue(busy)
+        self.assertIs(current, custom_trigger)
+        with patch.object(overlay_keys, '_emit_notice'), patch.object(overlay_keys, '_update_task_ui'):
+            self.assertEqual(apply_quick_toggle('stop_onetime', executor, controller), 'stopped_onetime')
+        custom_trigger.disable.assert_called_once()
+        self.assertFalse(custom_trigger.enabled)
 
 
 if __name__ == '__main__':

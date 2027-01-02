@@ -119,15 +119,12 @@ def _resolve_runtime(executor=None, start_controller=None):
     return executor, start_controller
 
 
-def _is_background_trigger(task, executor):
-    """只在后台取帧的常驻任务（如模糊保持）不算忙碌，也不应被 F10 禁用。"""
+def _is_background_trigger(task):
+    """只豁免在任务注册表明确登记为 BACKGROUND 的只读后台任务（如模糊保持）。"""
     if task is None:
         return False
     item = task_registry.definition(task)
-    if item is not None and item.kind == task_registry.BACKGROUND:
-        return True
-    return (task in (getattr(executor, 'trigger_tasks', None) or ())
-            and not getattr(task, 'live_assist', False))
+    return item is not None and item.kind == task_registry.BACKGROUND
 
 
 def _connection_editing(executor=None):
@@ -154,10 +151,10 @@ def _quick_state(executor, start_controller):
     if trigger not in executor.trigger_tasks:
         trigger = None
     current = getattr(executor, 'current_task', None)
-    if current is trigger or _is_background_trigger(current, executor):
+    if current is trigger or _is_background_trigger(current):
         current = None
     queued = [t for t in (getattr(executor, 'onetime_task_queue', ()) or ())
-              if t is not trigger and not _is_background_trigger(t, executor) and getattr(t, 'enabled', False)]
+              if t is not trigger and not _is_background_trigger(t) and getattr(t, 'enabled', False)]
     starting = bool(getattr(start_controller, 'starting', False))
     other_running = bool(current is not None and getattr(current, 'enabled', True))
     busy = bool(other_running or queued or starting)
@@ -165,7 +162,7 @@ def _quick_state(executor, start_controller):
     return busy, trigger, combat_enabled, current, queued, starting
 
 
-def apply_quick_toggle(action, executor=None, start_controller=None):
+def apply_quick_toggle(action, executor=None, start_controller=None, *, active=None):
     """执行一次 F10 状态机动作（'stop_onetime' / 'disable' / 'enable'）。"""
     executor, start_controller = _resolve_runtime(executor, start_controller)
     if executor is None or action not in ('stop_onetime', 'disable', 'enable'):
@@ -214,9 +211,17 @@ def apply_quick_toggle(action, executor=None, start_controller=None):
             _update_task_ui(trigger)
             return 'disabled'
 
-        # action == 'enable'：复核仍为空闲且未开启，防止按键松开与任务入队竞态。
+        # action == 'enable'：复核仍为空闲、未开启、游戏/助手仍在前台且未在连接面板编辑，
+        # 防止松键后、执行前失焦、打开连接面板或任务入队竞态。
         if busy or combat_enabled or _connection_editing(executor):
             return 'skipped_busy'
+        if active is not None:
+            try:
+                is_active = bool(active())
+            except Exception:
+                is_active = False
+            if not is_active:
+                return 'skipped_inactive'
         trigger.enable()
         if getattr(executor, 'paused', False) and callable(getattr(executor, 'start', None)):
             try:
@@ -230,8 +235,13 @@ def apply_quick_toggle(action, executor=None, start_controller=None):
         return 'enabled'
 
 
-def _dispatch_quick_toggle(action, executor, start_controller):
-    threading.Thread(target=apply_quick_toggle, args=(action, executor, start_controller), daemon=True).start()
+def _dispatch_quick_toggle(action, executor, start_controller, active=None):
+    threading.Thread(
+        target=apply_quick_toggle,
+        args=(action, executor, start_controller),
+        kwargs={'active': active},
+        daemon=True,
+    ).start()
 
 
 class KeyLogic:
@@ -379,7 +389,7 @@ class Hotkeys:
                 can_enable = is_active and not shift and not _connection_editing(executor)
                 quick_action = self.quick_logic.step(now, quick_f10, busy, combat_enabled, can_enable=can_enable)
                 if quick_action is not None:
-                    _dispatch_quick_toggle(quick_action, executor, start_controller)
+                    _dispatch_quick_toggle(quick_action, executor, start_controller, active=active)
             else:
                 self.quick_logic.cancel()
             if self.stop_feedback and task is None and not assisting():
