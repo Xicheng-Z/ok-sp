@@ -9,7 +9,7 @@ from src import combat_preferences as prefs
 from src.daily_flow import battle_mode
 from src.daily_flow.mode_prompt import dialog_buttons
 from src.daily_flow.modules import fight_icon, finisher, qte
-from src.daily_flow.window_retry import WindowRetry, WindowTemporarilyBlocked
+from src.daily_flow.window_retry import TakenOver, WindowRetry, WindowTemporarilyBlocked
 from src.resolution import supported_size
 
 HUD_NEEDS = tuple('combat_' + k for k in (
@@ -858,7 +858,7 @@ def _check_manual_skills(guard=None, *, finish=False):
                 raise _StaleFinish
             sleep(.02)
             continue
-        raise RuntimeError('检测到手动技能按键，停止战斗任务')
+        raise TakenOver('检测到手动技能按键，停止战斗任务')
 
 
 def _controller(native, guard, on_attempt=None, *, own_left=False, finish=False):
@@ -896,7 +896,7 @@ def _controller(native, guard, on_attempt=None, *, own_left=False, finish=False)
     def controller(button):
         if button not in ('left', 'right', 'middle'):
             if button.isdigit() and win32api.GetAsyncKeyState(ord(button)) & 0x8000:
-                raise RuntimeError('检测到手动技能按键，停止战斗任务')
+                raise TakenOver('检测到手动技能按键，停止战斗任务')
             if _cursor_covered(native):
                 raise CursorCovered('鼠标所在位置被其他窗口遮挡')
             pair = native._key_controller(button)
@@ -1114,7 +1114,7 @@ def run_combat(task, native, lease, journal, *, player=None, allow_manual_skills
         lease.assert_valid()
         check_key_runtime(task)
         if person is not None and person.acting():
-            raise RuntimeError('检测到手动操作键盘或鼠标')
+            raise TakenOver('检测到手动操作键盘或鼠标')
         if monotonic() >= deadline:
             raise RuntimeError('限时战斗任务达到总超时')
         native.check()

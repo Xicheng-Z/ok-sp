@@ -167,3 +167,40 @@ class ReturnTests(TestCase):
             names.add(name)
             self.assertIsNone(view())
             names.remove(name)
+
+    def test_reward_window_is_recognized_only_after_a_fight(self):
+        """关掉领奖窗口后「领取」提示还在旁边，不挡着认大世界。战斗和结算页始终不认。"""
+        frame, names = np.zeros((1080, 1920, 3), np.uint8), set()
+        def view(**options):
+            return training_return.recognize(frame, self.task, None, lambda k, *a: (1, 1) if k in names else None, **options)
+        with patch.object(training_return.training_nav, 'navigation_scene', return_value=NS(page='world')):
+            for shown, before, after in ((('training_payout', 'training_confirm_text', 'training_take'), None, ('reward', None)),
+                                         (('training_payout', 'training_confirm'), None, ('reward', None)),
+                                         (('training_payout',), None, None),        # 只有标题，说不准是哪个窗口
+                                         (('training_take',), None, ('world', None)),
+                                         (('training_payout', 'training_confirm', 'combat_clock'), None, None),
+                                         (('training_payout', 'training_confirm', 'training_done'), None, None),
+                                         ((), ('world', None), ('world', None))):
+                with self.subTest(shown=shown):
+                    names = set(shown)
+                    self.assertEqual((view(), view(after_fight=True)), (before, after))
+
+    def test_reward_window_is_closed_with_one_escape(self):
+        reward, world, menu = [('reward', None)], [('world', None)], [('menu', None)]
+        for states, page, inputs in ((reward*3 + world*2, 'world', ['esc']),
+                                     (reward + [None] + reward*3 + world*2, 'world', ['esc']),
+                                     (world*2, 'world', []),
+                                     (reward*60, '领奖窗口', ['esc']),       # 没关掉也不补按
+                                     (reward*3 + menu*60, '主菜单', ['esc']),
+                                     (reward*2 + [None]*60, '领奖窗口', []),   # 按之前再看一张，变了就不按
+                                     ([None]*60, '未认出页面', [])):
+            with self.subTest(states=len(states), page=page), acquire_window_lease() as lease, \
+                    patch.object(training_return, 'recognize', side_effect=states):
+                self.inputs.clear()
+                try:
+                    left = training_return.back(self.task, self.native, lease, self.gateway, None,
+                                                settings=lambda: None, after_fight=True)
+                except training_return.ReturnStopped as stopped:
+                    left = str(stopped).removeprefix('历练返回超时，最后确认：')
+                    self.assertIn(page, note_cause(str(stopped)).reason)
+                self.assertEqual((left, self.inputs), (page, inputs))

@@ -26,7 +26,7 @@ from src.daily_flow.key_runtime import one_action
 from src.daily_flow.player_input import stopped_by_f10
 from src.daily_flow.training_aim import (
     aim_sweep_geometry, check_aim_sweep, training_aim_cycle)
-from src.daily_flow.window_retry import INTERRUPTIONS, WAIT_RELEASE, blocked, hard_stop
+from src.daily_flow.window_retry import INTERRUPTIONS, WAIT_RELEASE, TakenOver, blocked, hard_stop
 from src.resolution import client_point, supported_size, unsupported_reason
 
 
@@ -1996,7 +1996,7 @@ class LiveInput(PynputInteraction):
             # 只在首次按下前查：自己按下后 GetAsyncKeyState 也会报告本次自动
             # 点按的键，持键期间再查会自触发。W/Shift 不在自动点按集合内。
             if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in ACTIVITY_TAP_VKS):
-                raise RuntimeError('检测到手动按键，停止活动输入')
+                raise TakenOver('检测到手动按键，停止活动输入')
             self.check()
 
         activity_tap_during_hold(self._key_controller, key, guard, down_time=down_time,
@@ -2005,7 +2005,7 @@ class LiveInput(PynputInteraction):
     @staticmethod
     def _check_run_keys():
         if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in (32, 65, 68, 70, 83, 87)):
-            raise RuntimeError('检测到手动按键，停止活动输入')
+            raise TakenOver('检测到手动按键，停止活动输入')
 
     @one_action
     def run_route_action(self, direction, extra, guard, next_keys):
@@ -2075,7 +2075,7 @@ class LiveInput(PynputInteraction):
             manual += (86, 77)
         if ((not self.is_background or win32gui.GetForegroundWindow() == self.target)
                 and any(win32api.GetAsyncKeyState(k) & 0x8000 for k in manual)):
-            raise RuntimeError('检测到手动按键，停止活动输入')
+            raise TakenOver('检测到手动按键，停止活动输入')
         from src.daily_flow.key_runtime import hold_keys
         if keys in (('w','a'), ('w','d')) and release_when is not None:
             # W 先按后松。侧向只参与起步，异常路径两键独立释放。
