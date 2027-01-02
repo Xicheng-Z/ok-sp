@@ -518,7 +518,9 @@ def dialogue_line(frame, task) -> tuple[str, str] | None:
 
 
 def _phone_context(frame, task, room):
-    """返回已核对的对白信息和未通过的原因。提示只用固定说明，不带玩家名或识别原文。"""
+    """返回已核对的对白信息和未通过的原因。提示只用固定说明，不带玩家名或识别原文。
+
+    玩家自己说话时写的是昵称，只有标点或很短的读不出来：说话人留空交回，台词按最严的一档检查。"""
     if getattr(frame, 'shape', ())[:2] != (1080, 1920):
         return None, '未确认电话事件画面'
     cleaned = whole(w.strip(_SPECKS) for w in _read(frame, task, 36, 88, 213, 185) if w.strip(_SPECKS))
@@ -538,17 +540,21 @@ def _phone_context(frame, task, room):
         return None, '画面中有商店标题'
     speaker = ''.join(_read(frame, task, *EVENT_DIALOGUE_SPEAKER))
     line = ''.join(_read(frame, task, *EVENT_DIALOGUE_LINE))
-    if not speaker or not line:
+    if not line:
         return None, '未读清说话人或台词'
-    if not _safe_dialogue_line(speaker, line):
+    if not speaker:
+        safe = _safe_dialogue_line('玩家', line) and not any(w in line for w in ('购买', '硬币', '金币'))
+    else:
+        safe = _safe_dialogue_line(speaker, line)
+    if not safe:
         return None, '对白未通过安全检查'
     return (room_title, speaker, line), ''
 
 
 def chef_notice(frame, task, room, meal):
     """已派发选餐点击但还未确认后续页面。不可将诊断当成点击依据。"""
-    _, reason = _phone_context(frame, task, room)
-    reason = reason or '未连续确认下一步'
+    context, reason = _phone_context(frame, task, room)
+    reason = reason or ('未连续确认下一步' if context[1] else '未读清说话人或台词')
     return f'地狱厨神点选「{meal}」后未确认后续对白或事件结果（{reason}）'
 
 
@@ -562,6 +568,7 @@ def phone_dialogue(frame, task, room, *, begun=False):
     - 严格拦截商店/消费/精力/确认弹窗等危险页面。
 
     begun：这间的事件对白已经开始过。玩家自己说话时写的是玩家的名字，事先认不出，也照常推进。
+    昵称读不到时也一样，但旁边有选项就不动。
     room 为 None：对白进行到一半时启动，还不知道房号，左上角是「进度」和一个房号就行。
     """
     context, _ = _phone_context(frame, task, room)
@@ -608,11 +615,15 @@ def phone_dialogue(frame, task, room, *, begun=False):
         return '电话对白·备餐', advance
     if speaker == '希尔伯特旅馆' and '香气扑鼻的烤肉' in line:
         return '电话对白·用餐', advance
+    if not speaker and not begun:
+        return None
 
     # 2. 通用选项列表检测：拒绝在三选一卡片页上误扫选项；要求 >= 2 个有效选项且无价格/消费确认词。
     if room_title in ('纪念品选择', '礼宾卡选择', '催化剂选择'):
         return None
     option_rows = _read_event_options(frame, task)
+    if not speaker:     # 不知道是谁在说，只往下点台词，不替玩家选
+        return None if option_rows else ('事件对白·推进(没读到名字)', advance)
     if len(option_rows) >= 2:
         option_texts = [text for text, _ in option_rows]
         from src.daily_flow.modules.hotel_event_strategy import choose_event_option

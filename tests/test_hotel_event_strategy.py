@@ -262,6 +262,7 @@ class GenericDialogueAndOptionIntegrationTests(unittest.TestCase):
     def test_chef_follow_up_requires_the_existing_room_and_dialogue_evidence(self):
         for who, words, step in (
             ('某位侦探', ('我需要充足的能量', '食肉者狂欢'), '答复'),
+            ('', ('我需要充足的能量', '食肉者狂欢'), '答复'),     # 昵称只有标点，读不出来
             ('地狱厨神', ('双份的肉汁',), '备餐'),
             ('希尔伯特旅馆', ('香气扑鼻的烤肉',), '用餐'),
         ):
@@ -279,7 +280,6 @@ class GenericDialogueAndOptionIntegrationTests(unittest.TestCase):
             ((36, 88, 213, 185), (), '未读清电话事件房号'),
             ((36, 88, 213, 185), ('进度', '4/12'), '电话事件房号不符'),
             (special.EVENT_DIALOGUE_LINE, (), '未读清说话人或台词'),
-            (special.EVENT_DIALOGUE_SPEAKER, (), '未读清说话人或台词'),
             (special.MODAL_TITLE, ('购买确认',), '弹窗标题区有其他文字'),
             (special.ROOM_TITLE, ('商店',), '画面中有商店标题'),
             (special.EVENT_DIALOGUE_LINE, ('消耗60精力',), '对白未通过安全检查'),
@@ -291,6 +291,26 @@ class GenericDialogueAndOptionIntegrationTests(unittest.TestCase):
                 self.assertNotIn('某位侦探', message)
                 self.assertNotIn('我需要充足的能量', message)
                 self.assertNotIn('60精力', message)
+
+    def test_line_without_a_readable_name_only_moves_a_begun_event_on(self):
+        """玩家昵称只有标点时读不到说话人：事件开始过就接着点台词，有选项、像是花钱或还没开始的都不点。"""
+        self.labels[special.EVENT_DIALOGUE_SPEAKER] = ()
+        self.labels[special.EVENT_DIALOGUE_LINE] = ('好吧，那我就试一试。',)
+
+        def read(begun=True):
+            return special.phone_dialogue(self.frame, self.task, (3, 12), begun=begun)
+        self.assertEqual(read(), ('事件对白·推进(没读到名字)', special.EVENT_DIALOGUE_ADVANCE))
+        self.assertIsNone(read(begun=False))
+        self.assertIn('未读清说话人或台词', special.chef_notice(self.frame, self.task, (3, 12), '食肉者狂欢'))
+        for area, words in ((special.EVENT_DIALOGUE_LINE, ('要购买这个盲盒吗？',)), (special.EVENT_DIALOGUE_LINE, ('给你两枚金币。',)),
+                            (special.EVENT_DIALOGUE_LINE, ('支付报酬',)), (special.EVENT_DIALOGUE_LINE, ()),
+                            (special.ROOM_TITLE, ('补给商店',)), (special.ROOM_TITLE, ('催化剂选择',)),
+                            (special.MODAL_TITLE, ('住宿激励',)), ((36, 88, 213, 185), ('进度', '4/12'))):
+            with self.subTest(words=words), patch.dict(self.labels, {area: words}):
+                self.assertIsNone(read())
+        for options in ([self._word('试一试', 1300, 480)], [self._word('试一试', 1300, 480), self._word('算了吧', 1300, 560)]):
+            self.task.ocr.return_value = options
+            self.assertIsNone(read())
 
     def test_hell_chef_keeps_compatibility_and_records_strategy(self):
         self.labels.update({
