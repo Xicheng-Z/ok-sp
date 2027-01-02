@@ -353,6 +353,17 @@ def local_clock():
 
 @unittest.skipIf(sys.platform != "win32", "Windows child-session runtime")
 class ChildSessionRuntimeTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows DPI')
+    def test_agent_initializes_physical_pixels_before_framework_import(self):
+        from src import child_session_agent as agent
+        # Neither importing the wrapper in the host nor testing it changes host DPI.
+        with (patch.object(agent.ctypes.windll.shcore, 'SetProcessDpiAwareness', return_value=0) as dpi,
+              patch.object(agent, '_bootstrap', side_effect=RuntimeError('stop before agent import')),
+              patch.object(agent, '_boot_log')):
+            with self.assertRaisesRegex(RuntimeError, 'stop before agent import'):
+                agent.main([])
+            dpi.assert_called_once_with(2)
+
     def setUp(self):
         self.enterContext(local_clock())
         self.enterContext(patch("ok.child_session.win_api.child_session_id", return_value=None))
@@ -972,6 +983,31 @@ class ChildSessionRuntimeTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as empty_tmp:
                 self.assertIsNone(rt.find_launcher(str(Path(empty_tmp) / "missing.exe"), env={}))
             self.assertIsNone(rt.find_launcher("", env={}))
+
+    def test_split_child_install_reuses_registered_launcher_with_signature_and_edition_checks(self):
+        from src import game_start
+        with tempfile.TemporaryDirectory() as tmp:
+            for suffix, edition in (("", "CN"), ("Global", "Global")):
+                folder = Path(tmp) / ("SilverPalaceGames" + suffix) / "Silver Palace"
+                game = folder / "SilverPalace" / "Binaries" / "Win64" / GAME_EXE
+                game.parent.mkdir(parents=True)
+                game.touch()
+                launcher = Path(tmp) / ("SilverPalaceLauncher" + edition) / "Launcher.exe"
+                launcher.parent.mkdir()
+                launcher.touch()
+                with (patch.object(game_start, "_registered_launcher", return_value=launcher) as lookup,
+                      patch.object(game_start, "trusted_native_launcher", return_value=True) as verify):
+                    self.assertEqual(rt.find_launcher(game, env={}), str(launcher))
+                    lookup.assert_called_once_with(game)
+                    verify.assert_called_once_with(launcher)
+                    for failed in (None, False):
+                        verify.return_value = failed
+                        with self.assertRaisesRegex(RuntimeError, "签名"):
+                            rt.find_launcher(game, env={})
+                    lookup.return_value = Path(tmp) / ("SilverPalaceLauncherCN" if suffix else
+                                                      "SilverPalaceLauncherGlobal") / "Launcher.exe"
+                    with self.assertRaisesRegex(RuntimeError, "区服"):
+                        rt.find_launcher(game, env={})
 
     def test_find_launcher_keeps_cn_and_global_separate(self):
         with tempfile.TemporaryDirectory() as tmp:

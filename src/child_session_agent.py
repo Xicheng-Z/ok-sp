@@ -1173,11 +1173,23 @@ def _install():
     _PATCHED = True
 
 
+def _init_process_dpi():
+    # 独立代理不经过 ok.App。让 GetClientRect 与 WGC、输入坐标都使用物理像素。
+    if os.name == 'nt':
+        try:
+            return ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except (OSError, AttributeError):
+            return None
+
+
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
     try:
+        dpi_result = _init_process_dpi()
         project = _project_from_argv(args)
         _bootstrap(project)
+        if dpi_result != 0:
+            _boot_log(f"SetProcessDpiAwareness(2) returned {dpi_result}")
         import ok.child_session.agent as upstream
         _install()
         return upstream.main(args)
