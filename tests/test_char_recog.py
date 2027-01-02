@@ -170,6 +170,26 @@ class CharRecogTests(unittest.TestCase):
             self.assertIsNotNone(st)
             self.assertEqual(st.active, 'cinderella')
 
+    def test_normalized_frame_in_char_recog_keeps_source_size(self):
+        from src.resolution import BASE, normalize_frame, scaled_from_other_size, source_size
+
+        self.addCleanup(normalize_frame, np.zeros((1080, 1920, 3), dtype=np.uint8))
+        for size in ((1280, 720), (2560, 1440), (3840, 2160)):
+            with self.subTest(size=size):
+                raw = np.full((size[1], size[0], 3), 40, dtype=np.uint8)
+                norm = normalize_frame(raw)
+                self.assertEqual(source_size(), size)
+                self.assertTrue(scaled_from_other_size())
+                self.recog.recognize_wheel(norm)
+                self.recog.recognize_wheel(norm.copy())
+                self.recog.recognize_hotel_slots(norm)
+                self.recog.recognize_roster_grid(norm)
+                self.assertEqual(source_size(), size)
+                self.assertTrue(scaled_from_other_size())
+        normalize_frame(np.zeros((1080, 1920, 3), dtype=np.uint8))
+        self.assertEqual(source_size(), BASE)
+        self.assertFalse(scaled_from_other_size())
+
 
 if __name__ == '__main__':
     unittest.main()

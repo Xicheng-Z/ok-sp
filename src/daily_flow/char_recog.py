@@ -24,7 +24,7 @@ import cv2
 import numpy as np
 
 from src.daily_flow.char_catalog import BY_ELEMENT, BY_SLUG, ELEMENTS, EXTRA_LOOKS, resolve_character, zh_name
-from src.resolution import normalize_frame
+from src.resolution import BASE, normalize_frame
 
 DEFAULT_ASSETS_DIR = Path(__file__).resolve().parents[2] / 'assets' / 'chars'
 DEFAULT_WHEEL_CACHE_DIR = Path(__file__).resolve().parents[2] / 'configs' / 'char_wheel_cache'
@@ -172,6 +172,8 @@ def _imwrite_unicode(path: Path, img: np.ndarray) -> bool:
 def _prepare_frame(frame: np.ndarray) -> np.ndarray:
     if frame is None or getattr(frame, 'ndim', 0) != 3 or frame.shape[2] < 3:
         raise ValueError('无效画面帧，需要 BGR 三通道图像')
+    if frame.shape[:2] == (BASE[1], BASE[0]):
+        return frame[:, :, :3]
     norm = normalize_frame(frame)
     return norm[:, :, :3]
 

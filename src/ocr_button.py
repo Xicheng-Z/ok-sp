@@ -29,11 +29,14 @@ def read_screen():
         if view is None:
             return alert_error('没能遮住左下角的 UID，这次没有认字。')
         result = og.executor.get_all_tasks()[0].ocr(frame=view, log=True, screenshot=True)
-        alert_info(diagnostics._tr(f'OCR success (Logged): {result}'))
+        if result:
+            alert_info(diagnostics._tr(f'OCR success (Logged): {result}'))
+        else:
+            alert_info('未识别到文字。')
         folder = og.ok.screenshot.screenshot_folder
         if folder:
-            if result:
-                with open(os.path.join(folder, 'ocr_result.txt'), 'w', encoding='utf-8') as file:
+            with open(os.path.join(folder, 'ocr_result.txt'), 'w', encoding='utf-8') as file:
+                if result:
                     file.writelines(f'{box.name}, {box}, {box.confidence}\n' for box in result)
             diagnostics.open_explorer_folder(os.path.abspath(folder))
     except Exception as error:

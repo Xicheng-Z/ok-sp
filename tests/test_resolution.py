@@ -2,7 +2,16 @@
 from types import SimpleNamespace
 import unittest
 
-from src.resolution import client_point, normalize_frame, size_problem, supported_size, unsupported_reason
+from src.resolution import (
+    BASE,
+    client_point,
+    normalize_frame,
+    scaled_from_other_size,
+    size_problem,
+    source_size,
+    supported_size,
+    unsupported_reason,
+)
 
 SIZES = ((1280, 720), (1366, 768), (1600, 900), (1920, 1080), (2560, 1440), (3840, 2160))
 
@@ -97,3 +106,23 @@ class ResolutionTests(unittest.TestCase):
                 self.assertEqual(found, target)
                 x, y = client_point(found, size)
                 np.testing.assert_array_equal(capture[y, x], (16, 128, 255))
+
+    @unittest.skipIf(cv2 is None, '需要 OpenCV 和 NumPy')
+    def test_renormalizing_same_frame_preserves_source_size_until_native_1080p(self):
+        for size in ((1280, 720), (2560, 1440), (3840, 2160)):
+            with self.subTest(size=size):
+                raw = np.zeros((size[1], size[0], 3), dtype=np.uint8)
+                norm = normalize_frame(raw)
+                self.assertEqual(source_size(), size)
+                self.assertTrue(scaled_from_other_size())
+                self.assertIs(normalize_frame(norm), norm)
+                self.assertEqual(source_size(), size)
+                self.assertTrue(scaled_from_other_size())
+                view = norm[:, :, :3]
+                self.assertIs(normalize_frame(view), view)
+                self.assertEqual(source_size(), size)
+                self.assertTrue(scaled_from_other_size())
+                native = np.zeros((1080, 1920, 3), dtype=np.uint8)
+                self.assertIs(normalize_frame(native), native)
+                self.assertEqual(source_size(), BASE)
+                self.assertFalse(scaled_from_other_size())

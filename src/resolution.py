@@ -53,6 +53,7 @@ def size_problem(size):
 # 最近一次 normalize_frame 的原始客户区尺寸。非 1920×1080 时，游戏界面并非按比例整体缩放：
 # 实测 3840×2160 缩回 1920×1080 后，各控件尺寸与模板相差约 ±1–3%，且方向不一。
 _LAST_SOURCE = [BASE]
+_LAST_NORMALIZED = [None]
 SOFTEN = .5  # 4K 缩回 1080p 后的柔化半径；实测领奖弹窗五个模板各升 0.01～0.03 分
 
 
@@ -66,6 +67,11 @@ def scaled_from_other_size():
     return _LAST_SOURCE[0] != BASE
 
 
+def _same_normalized(frame):
+    last = _LAST_NORMALIZED[0]
+    return last is not None and (frame is last or getattr(frame, 'base', None) is last)
+
+
 def normalize_frame(frame):
     """只缩放识别用的帧，不修改 OK 的截图缓存和窗口信息。"""
     if not hasattr(frame, '__array_interface__'):
@@ -77,15 +83,20 @@ def normalize_frame(frame):
     reason = unsupported_reason(size) if frame.ndim >= 2 else '截图尺寸无效'
     if reason:
         raise RuntimeError(f'不支持的截图尺寸：{reason}')
-    _LAST_SOURCE[0] = size
     if size == BASE:
+        if _same_normalized(frame):
+            return frame
+        _LAST_SOURCE[0] = BASE
+        _LAST_NORMALIZED[0] = None
         return frame
+    _LAST_SOURCE[0] = size
     import cv2
     interpolation = cv2.INTER_AREA if size[0] > BASE[0] else cv2.INTER_CUBIC
     out = cv2.resize(frame, BASE, interpolation=interpolation)
     if size[0] > BASE[0]:
         # 高分辨率缩回来的字边比 1080p 原生画面锐利，模板对不齐；柔化到同样的清晰度再比对。
         out = cv2.GaussianBlur(out, (0, 0), SOFTEN * min(1., size[0]/BASE[0]-1))
+    _LAST_NORMALIZED[0] = out
     return out
 
 

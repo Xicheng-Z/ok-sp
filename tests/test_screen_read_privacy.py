@@ -170,6 +170,37 @@ class OcrButtonPrivacyTests(unittest.TestCase):
             seen, alerts, opened, text = self.press(frame, paused)
             self.assertEqual((seen, len(alerts), opened, text), ([], 1, [], None))
 
+    def test_empty_second_ocr_clears_stale_result_and_reports_no_text(self):
+        import ok
+        from ok.ui.qt.shell import diagnostics
+        from ok.ui.qt.util import Alert
+        from src import ocr_button
+
+        self.addCleanup(setattr, diagnostics, '_ocr_log', diagnostics._ocr_log)
+        ocr_button.install()
+        frame = np.full((1080, 1920, 3), 40, np.uint8)
+        results = [[SimpleNamespace(name='旅馆', confidence=.99)], []]
+        alerts, opened = [], []
+        task = SimpleNamespace(ocr=lambda frame=None, **kw: results.pop(0))
+        with TemporaryDirectory() as folder:
+            og = SimpleNamespace(config={'blur_area': blur_area}, global_config=None,
+                                 ok=SimpleNamespace(screenshot=SimpleNamespace(screenshot_folder=folder)),
+                                 executor=SimpleNamespace(paused=False, frame=frame, get_all_tasks=lambda: [task]))
+            with patch.object(ok, 'og', og), patch.object(diagnostics, 'open_explorer_folder', opened.append), \
+                    patch.object(Alert, 'alert_info', alerts.append), patch.object(Alert, 'alert_error', alerts.append):
+                for _ in range(2):
+                    diagnostics.ocr_log()
+                    for thread in [t for t in threading.enumerate() if t.name == 'OcrLog']:
+                        thread.join(20)
+            file = Path(folder, 'ocr_result.txt')
+            self.assertTrue(file.exists())
+            self.assertEqual(file.read_text(encoding='utf-8'), '')
+        self.assertEqual(len(opened), 2)
+        self.assertEqual(len(alerts), 2)
+        self.assertIn('OCR success', alerts[0])
+        self.assertNotIn('OCR success', alerts[1])
+        self.assertIn('未识别到文字', alerts[1])
+
 
 if __name__ == '__main__':
     unittest.main()
