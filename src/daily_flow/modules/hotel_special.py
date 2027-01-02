@@ -394,7 +394,7 @@ EVENT_DIALOGUE_SPEAKER = (565, 816, 840, 868)
 EVENT_DIALOGUE_LINE = (570, 864, 1390, 990)
 EVENT_DIALOGUE_ADVANCE = (960, 1004)
 _EVENT_DANGER_LINE_WORDS = (
-    '消耗', '支付', '扣除', '扣费', '花费', '兑换', '充值', '精力', '硬币', '金币',
+    '消耗', '支付', '扣除', '扣费', '花费', '兑换', '充值', '精力',
     '购买确认', '确认购买', '立即购买',
 )
 _EVENT_DANGER_OPTION_WORDS = ('购买确认', '确认购买', '立即购买', '支付', '扣除', '消耗精力', '兑换')
@@ -480,6 +480,9 @@ def _safe_dialogue_line(speaker: str, line: str) -> bool:
     if line in _EVENT_REJECT_SPEAKERS or line == '礼品商店':
         return False
     if any(w in line for w in _EVENT_DANGER_LINE_WORDS):
+        return False
+    # 「硬币的去向」等事件的台词本来就有硬币，只在服务员说话时当成要花钱。
+    if speaker == '礼品商店服务员' and any(w in line for w in ('硬币', '金币')):
         return False
     # 「购买」只允许在明确属于随机事件叙事（如死神保险、盲盒）时通过，绝不在商店/确认弹窗放行。
     if '购买' in line and not any(k in (speaker + line) for k in ('死神保险', '保险推销员', '礼品商店', '盲盒', '意外险', '代金券')):

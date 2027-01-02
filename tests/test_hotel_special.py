@@ -40,7 +40,7 @@ class HotelSpecialTests(TestCase):
 
     def test_gift_shop_speaker_does_not_override_shop_or_fee_text(self):
         for line in ('商店', '礼品商店', '补给商店', '购买确认', '确认购买盲盒', '立即购买',
-                     '购买盲盒需要支付硬币', '支付10', '盲盒10硬币', '扣费确认'):
+                     '购买盲盒需要支付硬币', '支付10', '盲盒10硬币', '盲盒10金币', '扣费确认'):
             with self.subTest(line=line):
                 self.assertFalse(special._safe_dialogue_line('礼品商店服务员', line))
 
@@ -65,6 +65,22 @@ class HotelSpecialTests(TestCase):
             ):
                 with self.subTest(text=text, region=region), patch.dict(crops, {region: (text,)}):
                     self.assertIsNone(special.phone_dialogue(self.frame, self.task, (3, 12), begun=True))
+
+    @patch.object(special, '_read_event_options', return_value=[])
+    def test_coin_event_dialogue_still_advances(self, _options):
+        for speaker, line in (
+            ('神秘商客', '只要你能猜对硬币藏在我的哪只手里，我就会送你一样东西。'),
+            ('希尔伯特旅馆', '你没能猜到硬币的去向，遗憾落败。'),
+        ):
+            crops = {
+                (36, 88, 213, 185): ('3/12', '进度'),
+                special.EVENT_DIALOGUE_SPEAKER: (speaker,),
+                special.EVENT_DIALOGUE_LINE: (line,),
+            }
+            with self.subTest(line=line), \
+                    patch.object(special, '_read', side_effect=lambda _f, _t, *r, crops=crops: crops.get(r, ())):
+                self.assertEqual(special.phone_dialogue(self.frame, self.task, (3, 12)),
+                                 (f'事件对白·推进({speaker})', special.EVENT_DIALOGUE_ADVANCE))
 
     def test_event_dialogue_rejects_ui_titles(self):
         for title in (
