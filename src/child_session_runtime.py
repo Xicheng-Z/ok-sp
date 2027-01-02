@@ -312,8 +312,9 @@ class ChildInputBase:
         self._validate_probe(probe)
         if probe.get("safety_stop"):
             reason = probe.get('stop_reason')
-            if reason in ('F10', 'manual', 'missing', 'focus'):
-                detail = {'F10': '按下 F10', 'manual': '检测到人工输入', 'missing': '窗口消失', 'focus': '游戏失焦'}
+            if reason in ('F10', 'manual', 'missing', 'focus', 'dpi'):
+                detail = {'F10': '按下 F10', 'manual': '检测到人工输入', 'missing': '窗口消失', 'focus': '游戏失焦',
+                          'dpi': 'DPI 坐标单位未确认，未发送坐标输入（请检查子会话代理的 DPI 模式）'}
                 raise RuntimeError(f"子会话 agent 已触发安全停止：{detail[reason]}，请重新启动任务")
             raise RuntimeError("子会话 agent 已触发安全停止（F10、失焦或人工输入），请重新启动任务")
         if _f10_pressed() or _latched_f10():

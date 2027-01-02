@@ -120,6 +120,8 @@ psutil.Process = lambda pid=None: SimpleNamespace(exe=lambda: rt.GAME_EXE, name=
 win_api.current_session_id = lambda: 2
 win_api.is_elevated = lambda: True
 agent_module._install()
+# 本文件用替身 Windows API 验证协议与输入保护，不模拟 DPI；DPI 边界另有专项回归。
+agent_module._dpi_state = lambda: {"ok": True, "state": "ok", "process": 2, "thread": 2}
 agent_module._send_relative_mouse_input = relative
 rt._f10_pressed = lambda: False
 
