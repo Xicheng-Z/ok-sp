@@ -90,7 +90,8 @@ class Canvas(QWidget):
             if not (left <= point[0] <= right and top <= point[1] <= bottom):
                 continue
             at = self.xy(point)
-            near = dist(point,m.focus)*m.unit <= m.reach
+            focus = m.pose if getattr(m, 'position_only', False) else m.focus
+            near = focus is not None and dist(point, focus[:2]) * m.unit <= m.reach
             p.setBrush(nearby if near else distant)
             r = 5 if near else 3
             p.drawEllipse(at,r,r)
@@ -108,6 +109,9 @@ class Canvas(QWidget):
         self.drag=self.press=e.position()
 
     def mouseMoveEvent(self,e):
+        if self.drag is None and getattr(self.owner, 'position_only', False):
+            self.owner.point_bar.hover(e)
+            return
         if self.drag is not None:
             delta=e.position()-self.drag
             m=self.owner
@@ -234,11 +238,14 @@ class MaterialMap(QDialog):
         if position_only:
             self.sidebar.hide()
             clues.hide()
-            self.details = (legend, tip, self.title)
+            from src.live_point_bar import PointBar
+            self.point_bar = PointBar(self, data.grid, tip)
+            outer.insertWidget(1, self.point_bar)
+            self.canvas.setMouseTracking(True)
+            self.details = (legend, tip, self.title, self.point_bar)
             title.setText('实时位置地图')
             self.status.setText('等待游戏画面')
-            legend.setText('▲ 人物与朝向　━ 已走轨迹　·　滚轮缩放，拖动浏览，点击「跟随人物」回到当前位置')
-            tip.setText('只显示位置和轨迹，不含采集点。请保持大世界小地图可见，定位中断时会隐藏箭头。')
+            legend.setText('▲ 人物与朝向　━ 已走轨迹　● 采集点（80 米内高亮）　·　滚轮缩放，拖动浏览，悬停查看名称')
             self.caption = '等待大世界小地图'
         outer.addWidget(tip)
         self.live_timer=QTimer(self)
@@ -463,7 +470,11 @@ class MaterialMap(QDialog):
             if harvest_overlay.recording_session is not None:
                 text = '录制中，暂停定位'
             self.status.setText(text)
-            self.caption = '实时定位' if self.pose else '请保持大世界小地图可见'
+            if self.pose and self.points:
+                nearest = min(self.points, key=lambda uv: dist(self.pose[:2], uv))
+                self.caption = '最近 · ' + self.point_bar.label(nearest)
+            else:
+                self.caption = '实时定位' if self.pose else '请保持大世界小地图可见'
             self.canvas.update()
             return
         self.status.setText(text+'  ·  '+str(sum(dist(p,self.pose[:2])*self.unit<=self.reach for p in self.points))+' 点' if self.pose else text)

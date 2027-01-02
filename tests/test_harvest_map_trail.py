@@ -88,6 +88,9 @@ class MapTrailTests(TestCase):
         from src.daily_flow.modules.exploration import resources
         store = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(patch.object(resources, '_DEFAULT_STORE', store))
+        from src.daily_flow.modules import live_material_points as layer
+        self.enterContext(patch.object(layer, 'STORE', store / 'points.json'))
+        self.enterContext(patch.object(layer.atlas_points, 'ROOT', store / 'missing'))
         with (patch.object(self.view.Thread, 'start'), patch.object(self.h.pack, 'load_pack', side_effect=AssertionError),
               patch.object(self.h.atlas_points, 'selectable', side_effect=AssertionError)):
             m = self.view.open_position_map(self.task)
@@ -113,6 +116,40 @@ class MapTrailTests(TestCase):
         self.assertFalse(m.track)
         m.close()
         self.assertIsNone(overlay.external_map)
+
+    def test_position_map_import_filter_nearest_and_restore(self):
+        from tempfile import TemporaryDirectory
+        from src.daily_flow.modules import live_material_points as layer
+        from src.daily_flow.modules.exploration import resources
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(resources, '_DEFAULT_STORE', root))
+        self.enterContext(patch.object(layer.atlas_points, 'ROOT', root / 'missing'))
+        self.enterContext(patch.object(layer, 'STORE', root / 'saved.json'))
+        self.enterContext(patch.object(self.view.Thread, 'start'))
+        m = self.view.open_position_map(self.task)
+        self.addCleanup(m.close)
+        grid = m.point_bar.grid
+        a, b = (2010, 2050), (2210, 2050)
+        first = list(grid.map_to_world(*a))
+        second = list(grid.map_to_world(*b))
+        source = root / 'input.json'
+        source.write_bytes(layer.encode({'花': [first, first], '果': [second]}))
+        with patch.object(self.view.QFileDialog, 'getOpenFileName', return_value=(str(source), '')):
+            m.point_bar.import_points()
+        self.assertEqual(m.points, (a, b))
+        self.assertFalse(m.canvas.grab().isNull())
+        m.point_bar.box.setCurrentIndex(2)
+        self.assertEqual(m.points, (b,))
+        self.observe(m, [(*a, 0)])
+        self.assertIn('果', m.caption)
+        self.assertIn('78 米', m.caption)
+        m.point_bar.box.setCurrentIndex(3)
+        self.assertFalse(m.points)
+        m.close()
+        source.unlink()
+        reopened = self.view.open_position_map(self.task)
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.points, (a, b))
 
     def test_position_map_reports_invalid_resource_without_starting_capture(self):
         from src.daily_flow.modules.exploration import resources
