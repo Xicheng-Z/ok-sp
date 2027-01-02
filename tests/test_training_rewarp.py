@@ -9,10 +9,12 @@ from src.daily_flow.failure import Kind, known_cause
 from src.daily_flow.journal import ActionJournal
 from src.daily_flow.modules import training_nav, training_run as tr
 from src.daily_flow.modules.training_vision import Scene
+from src.daily_flow.window_retry import INTERRUPTIONS
 
 
 class ReturnToRewardTests(unittest.TestCase):
     def setUp(self):
+        INTERRUPTIONS.clear()
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
@@ -112,6 +114,7 @@ class ReturnToRewardTests(unittest.TestCase):
         self.sweep = lost
         with self.assertRaisesRegex(RuntimeError, '搜索后画面未稳定'):
             self.play(all_energy=True, reserve=60)
+        self.assertIsNone(INTERRUPTIONS.hard_stop)     # 只放弃这一场
         self.assertNotIn('esc', self.actions)
         self.assertNotIn('f', self.actions)
 

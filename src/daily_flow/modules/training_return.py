@@ -1,4 +1,4 @@
-"""历练开战前的有界返回。只取消图钉提示或退出已确认的页面。"""
+"""历练的有界返回。只取消图钉提示或退出已确认的页面；打完没领到奖时，领奖窗口也只用 Esc 关掉。"""
 from src.daily_flow.reconnect import monotonic
 from src.resolution import supported_size
 
@@ -10,11 +10,11 @@ from src.daily_flow.template_match import Feature, unique_hit
 NEEDS = ('training_return_cancel', 'training_return_enemy', 'training_return_preview')
 _END = {'menu', 'world'}
 _AFTER = {'pin': _END | {'map', 'list'}, 'map': _END | {'list'},
-          'detail': _END | {'map', 'list'}, 'list': _END, 'menu': {'world'}}
+          'detail': _END | {'map', 'list'}, 'list': _END, 'menu': {'world'}, 'reward': {'world'}}
 
 
 _PAGES = {'pin': '图钉提示', 'map': '地图', 'detail': '副本详情', 'list': '待办事项列表',
-          'menu': '主菜单', 'world': '大世界'}
+          'menu': '主菜单', 'world': '大世界', 'reward': '领奖窗口'}
 
 
 class ReturnStopped(RuntimeError):
@@ -43,12 +43,15 @@ def _list_title(frame, features, hit):
             or hit('todo_training', 26, 24, 222, 110))
 
 
-def recognize(frame, task, features, hit):
-    # 即使背景仍有可识别的地图或菜单，也不在战斗或奖励页发送返回。
+def recognize(frame, task, features, hit, *, after_fight=False):
+    """after_fight：打完没领到奖，改为也认领奖窗口；关掉以后「领取」提示还在旁边，不挡着认大世界。"""
+    # 即使背景仍有可识别的地图或菜单，也不在战斗或结算页发送返回；开战前看到奖励页同样不发。
     if (hit('combat_clock', 870, 140, 999, 214, .74)
-            or hit('training_payout', 438, 246, 701, 351)
-            or hit('training_done', 838, 185, 1090, 296, .84)
-            or hit('training_take', 1021, 505, 1223, 630, .84)):
+            or hit('training_done', 838, 185, 1090, 296, .84)):
+        return None
+    if hit('training_payout', 438, 246, 701, 351):
+        return ('reward', None) if after_fight else None
+    if not after_fight and hit('training_take', 1021, 505, 1223, 630, .84):
         return None
     notice = hit('training_notice', 878, 360, 1046, 476, .86)
     pin = hit('training_indirect', 655, 463, 1265, 591, .86)
@@ -95,8 +98,10 @@ def _same(before, after):
         and max(abs(a-b) for a, b in zip(before[1], after[1])) <= 4)
 
 
-def back(task, native, lease, gateway, target, *, keep_menu=False, home_only=False, settings=None):
-    """settings：独立队列传入自己的设置核对（变化时抛出），代替按一键日常下拉框核对目标。"""
+def back(task, native, lease, gateway, target, *, keep_menu=False, home_only=False, settings=None,
+         after_fight=False):
+    """settings：独立队列传入自己的设置核对（变化时抛出），代替按一键日常下拉框核对目标。
+    after_fight：打完没领到奖，领奖窗口也按一次 Esc 关掉，不点领取或放弃。"""
     gate = FrameGate()
     deadline = monotonic() + 8
     last = '未认出页面'
@@ -131,7 +136,7 @@ def back(task, native, lease, gateway, target, *, keep_menu=False, home_only=Fal
         def hit(name, x, y, r, b, threshold=.90):
             return unique_hit(frame, features, Feature.auto(name, x, y, r, b), threshold)
 
-        view = recognize(frame, task, features, hit)
+        view = recognize(frame, task, features, hit, after_fight=after_fight)
         guard()
         return view
 

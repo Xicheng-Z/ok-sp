@@ -430,7 +430,7 @@ class StarRewardFlowTests(unittest.TestCase):
     def test_daily_hud_missing_centered_star_candidate_taps_zero_f(self):
         self._unconfirmed_walk(None, direct_only=True, hud_missing=True)
 
-    def test_persistent_drift_and_walk_page_stop_the_whole_round(self):
+    def test_persistent_drift_and_walk_page_give_up_only_this_training(self):
         self._unconfirmed_walk((1021, 400))
 
     def _unconfirmed_walk(self, point, *, direct_only=False, deadline_after_probe=False,
@@ -508,7 +508,7 @@ class StarRewardFlowTests(unittest.TestCase):
                            direct_only=direct_only, walk_probe=probe,
                            expected_energy=240 if direct_only else None)
         self.assertIn("仍在战后移动页" if point else "提前松手原因：新帧未见领奖星芒", str(caught.exception))
-        self.assertEqual(INTERRUPTIONS.hard_stop, str(caught.exception))
+        self.assertIsNone(INTERRUPTIONS.hard_stop)      # 没领到奖只放弃历练，不当成玩家接手
         self.assertEqual(taps, [])
         if deadline_after_probe:
             self.assertEqual(probes, [1])
@@ -988,7 +988,7 @@ class StarGuidanceAndCapabilityTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "未确认领奖场景"):
                 self._crossings(tr.Scene("unknown", reward_star_checked=True), record)
             self.assertEqual(record["sidesteps"], [("a",)])
-            self.assertEqual(INTERRUPTIONS.hard_stop, "对中复核未确认领奖场景，未前进或按 F")
+            self.assertIsNone(INTERRUPTIONS.hard_stop)
             self.assertFalse(record["walks"] or record["taps"])
 
         with self.subTest(case='single_unknown_recovers_without_second_sidestep'):
@@ -1159,13 +1159,19 @@ class StarGuidanceAndCapabilityTests(unittest.TestCase):
         self.assertEqual((len(record['sprints']), record['taps']), (1, ['f']))
 
     def test_time_running_out_while_aiming_again_stops_before_any_key(self):
-        """截止点是绝对的：补走时转完视角已经超时，就不再冲刺和按 F。"""
+        """截止点是绝对的：补走时转完视角已经超时，或只剩不到 1 秒，就不再冲刺和按 F。只放弃这一场，不停整轮。"""
+        from src.daily_flow.window_retry import INTERRUPTIONS
         walking = tr.replace(self._star(1100), page='reward_walk', reward_distance=4)
-        record, late, ticks = {}, [0.], iter(range(1, 100000))
-        with self.assertRaises(RuntimeError):
-            self._short_sprints([[walking] * 30] * 3, record=record, swept=lambda: late.__setitem__(0, 59.),
-                                clock=Mock(side_effect=lambda: next(ticks)*.05 + late[0]))
-        self.assertEqual((len(record['sprints']), record['taps']), (1, ['f']))
+        for now, reason in ((61., '仍未对准'), (59.3, '重新接近奖励超过')):
+            with self.subTest(now=now):
+                self.setUp()
+                record, late, ticks = {}, [0.], iter(range(1, 100000))
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    self._short_sprints([[walking] * 30] * 3, record=record,
+                                        swept=lambda: late.__setitem__(0, now - next(ticks)*.05),
+                                        clock=Mock(side_effect=lambda: next(ticks)*.05 + late[0]))
+                self.assertEqual((len(record['sprints']), record['taps']), (1, ['f']))
+                self.assertIsNone(INTERRUPTIONS.hard_stop)
 
     def test_second_sprint_is_cut_to_the_time_left(self):
         walking, record = tr.replace(self._star(1100), page='reward_walk', reward_distance=4), {}
@@ -1336,6 +1342,65 @@ class StarGuidanceAndCapabilityTests(unittest.TestCase):
                     self._blurred_search([unknown] * 9, aiming=aiming, record=record)
                 self.assertEqual(record['clicks'], ['training_enter'])
                 self.assertFalse(record['walks'] or record['taps'])
+
+    def _missed(self, seen, *, sprint=False, outage=False, touched=False, **limits):
+        """转动停下（或冲刺松键）后一直是 seen 这张画面。看最后一眼时可以断线，或玩家动了键鼠。"""
+        from contextlib import nullcontext
+        from src.daily_flow.window_retry import INTERRUPTIONS
+        self.setUp()
+        player, outages = SimpleNamespace(movement_pressed=False, touched=False), []
+        state, record = {'current': None, 'settle': []}, {}
+
+        class LastLook(list):
+            def pop(inner, _):
+                outages.extend([1] * outage)
+                player.touched = touched
+                return list.pop(inner)
+
+        def sweep(direction, guard, observe, **kw):
+            state['current'] = seen
+            view = observe()
+            state['settle'] = LastLook([seen])
+            return view
+
+        def keys(*args, **kw):
+            state['settle'] = LastLook([seen])
+
+        with patch.multiple(tr, recoveries=lambda: len(outages), **limits), \
+                self.assertRaises(RuntimeError) as caught:
+            self._flow(reward_world=self._star(960 if sprint else 1200), state=state, sweep=sweep, record=record,
+                       watch=lambda: nullcontext(player), sprint=keys)
+        self.assertEqual(record['clicks'], ['training_enter'])
+        self.assertFalse(self.journal.has_pending())
+        return str(caught.exception), INTERRUPTIONS.hard_stop
+
+    def test_missing_the_reward_is_not_a_takeover(self):
+        """看不清、断线、冲刺后没见到窗口，都只放弃这一场。放弃前玩家动了键鼠，仍停整轮。"""
+        unknown = tr.Scene('unknown', reward_star_checked=True)
+        for text, way in (('画面不明', dict(seen=unknown, UNCLEAR_LOOKS=1)),
+                          ('画面不明', dict(seen=unknown, outage=True)),
+                          ('画面不明', dict(seen=tr.Scene('battle'))),
+                          ('仍在战后移动页', dict(seen=tr.Scene('reward_walk'), sprint=True, PANEL_FRAMES=1)),
+                          ('未确认领奖页', dict(seen=unknown, sprint=True, PANEL_FRAMES=1))):
+            with self.subTest(**way):
+                reason, stop = self._missed(**way)
+                self.assertIn(text, reason)
+                self.assertIsNone(stop)
+                self.assertEqual(self._missed(**way, touched=True), ('检测到手动操作键盘或鼠标',) * 2)
+
+    def test_reconnect_while_settling_never_walks_and_is_not_a_takeover(self):
+        from src.daily_flow.window_retry import INTERRUPTIONS
+        for name in ('停稳复核', '左移后复核'):
+            with self.subTest(name=name):
+                self.setUp()
+                record, pause = {}, self.task.sleep
+                outages = ((lambda: len(record.get('sidesteps', ()))) if name == '左移后复核' else
+                           lambda: sum(call.args == (.12,) for call in pause.call_args_list))
+                with patch.object(tr, 'recoveries', outages), self.assertRaisesRegex(RuntimeError, '对中复核期间发生重连'):
+                    self._crossings(self._star(960), record)
+                self.assertEqual(len(record.get('sidesteps', ())), int(name == '左移后复核'))
+                self.assertFalse(record['walks'] or record['taps'])
+                self.assertIsNone(INTERRUPTIONS.hard_stop)
 
     def test_never_clear_again_stops_without_turning(self):
         unknown, record = tr.Scene('unknown', reward_star_checked=True), {}
@@ -1512,6 +1577,7 @@ class StarGuidanceAndCapabilityTests(unittest.TestCase):
 
     def test_reconnect_after_f_releases_before_wait_and_never_retries_or_submits(self):
         from src.daily_flow import reconnect
+        from src.daily_flow.window_retry import INTERRUPTIONS
         state = {"current": None, "settle": []}
         record = {}
         self.addCleanup(reconnect._spent.reset, reconnect._spent.set(0.))
@@ -1529,6 +1595,7 @@ class StarGuidanceAndCapabilityTests(unittest.TestCase):
 
         with self.assertRaisesRegex(RuntimeError, "重连.*single.*未补按"):
             self._flow(reward_world=self._star(960), state=state, record=record, walk_probe=probe)
+        self.assertIsNone(INTERRUPTIONS.hard_stop)
         self.assertEqual(record["taps"], ["f"])
         self.assertEqual(len(record["walks"]), 1)
         self.assertEqual(record["clicks"], ["training_enter"])

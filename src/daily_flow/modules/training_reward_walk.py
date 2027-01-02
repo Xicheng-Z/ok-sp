@@ -295,6 +295,5 @@ def walk_reward(task, native, sample, guard, measure_turn, search, clock, anchor
 
     end = mw.follow(native, look, guard, turn, steer)
     if end.action != mw.ARRIVED:
-        # 宝箱还没领。退出副本会把这一场奖励丢掉，所以停在这里，不替玩家退出。
-        raise RuntimeError(f'近点横移或前进未确认领奖：{end.reason}。退出副本会丢掉未领的奖励，所以不退出')
+        raise RuntimeError(f'近点横移或前进未确认领奖：{end.reason}')
     return previous
