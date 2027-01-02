@@ -158,7 +158,9 @@ class InlineTrainingPlanEditorTests(_TaskCase):
         form.config_widget_by_key['高级设置'].switch_button.setChecked(True)
         self.app.processEvents()
         shown = _shown(form)
-        for key in (cp.TRAIN_MODE_KEY, tr.RATE, tr.BUDGET, tr.RESERVE,
+        for key in (tr.BUDGET, tr.RESERVE):
+            self.assertNotIn(key, shown)
+        for key in (cp.TRAIN_MODE_KEY, tr.RATE,
                     cp.EDIT_TRAIN_PLAN_KEY, cp.TRAIN_PREVIEW_KEY):
             self.assertIn(key, shown)
         editor = form.config_widget_by_key[cp.EDIT_TRAIN_PLAN_KEY]

@@ -57,6 +57,17 @@ class SharedTrainingTests(unittest.TestCase):
         self.assertFalse(self.journal.has_pending())
         self.assertEqual(shared.pending, 'other')
 
+    def test_standalone_training_stops_at_card_limit(self):
+        self.task.config.update({tr.RATE: tr.DOUBLE, tr.RUNS: 3})
+        self.task.config.pop(tr.BUDGET, None)
+        self.task.energy_config = {**reward_budget.DEFAULTS, reward_budget.ENERGY_LIMIT: 60}
+        self.task.shared_budget = reward_budget.SharedBudget.start(self.task.energy_config)
+        self.play(tr.Scene('list', (872, 458), 240), 'retry',
+                  policy=tr.RunPolicy.read(self.task), direct_only=False)
+        self.assertEqual(self.moves.count('training_confirm'), 1)
+        self.assertEqual(self.task.shared_budget.energy.remaining, 0)
+        self.assertNotIn('training_retry', self.moves)
+
     def test_verified_charges_stop_before_retry_even_with_retry_button(self):
         for limit, reserve in ((125, 0), (180, 115)):
             self.moves.clear()
@@ -202,10 +213,10 @@ class SharedTrainingTests(unittest.TestCase):
         self.journal.for_module('weekly_review').assert_clear()
 
     def test_weekly_pending_locks_energy_and_caps_training_refills(self):
-        """周本领奖待核让下一轮历练把补药场数收为 0；待核清算后才按共享额度补药。"""
+        """周本领奖待核锁住精力共享账本并阻止领奖页补药；待核清算后才恢复允许补药。"""
         from src.daily_flow.journal import ActionPlan
         self.task.config.update({reward_budget.ENABLED: True, reward_budget.ENERGY_LIMIT: 180,
-                                 reward_budget.ENERGY_RESERVE: 0})
+                                 reward_budget.ENERGY_RESERVE: 0, tr.energy_refill.LIMIT: 2})
         self.task.shared_budget = reward_budget.SharedBudget.start(self.task.config)
         shared = self.task.shared_budget.energy
         token = self.journal.begin(ActionPlan('weekly_review', 'weekly_reward', '永恒与瞬息',
@@ -215,8 +226,10 @@ class SharedTrainingTests(unittest.TestCase):
         self.assertTrue(shared.journal_locked)
         self.assertEqual(shared.available(balance=240, authorized=60), 0)
         self.assertIn('上笔消费未确认', shared.blocked(60, balance=240, authorized=60))
-
         from types import SimpleNamespace
+        lease = SimpleNamespace()
+        self.assertFalse(tr.energy_refill.can_cover(self.task, lease, 0, 60, shared=shared))
+
         session = SimpleNamespace(sample=lambda: tr.Scene('list', (872, 458), 240),
                                   guard=lambda: None, turn_probe=None, measure_turn=None)
         with patch.object(tr, 'open_session', return_value=session), \
@@ -224,18 +237,18 @@ class SharedTrainingTests(unittest.TestCase):
                 patch.object(tr.RunPolicy, 'read', return_value=tr.RunPolicy(60, 1, 60)), \
                 patch.object(tr, 'run_rounds', return_value='ok'), \
                 patch.object(tr.energy_refill, 'before_training') as before:
-            self.assertEqual(tr.run_training(self.task, Mock(), Mock(), self.journal,
+            self.assertEqual(tr.run_training(self.task, Mock(), lease, self.journal,
                                               target=tr.EXERCISE, direct_only=True, potions=object()), 'ok')
             before.assert_not_called()
 
-            # 待核确认清除后再检查账本：锁解除，可恢复按额度补药。
+            # 待核确认清除后再检查账本：锁解除，领奖页可按共享额度补药，开战前不预先喝药。
             self.journal.for_module('weekly_review').confirm(token, '人工核对完成')
             self.task.shared_budget.check_records(self.journal)
             self.assertFalse(shared.journal_locked)
-            self.assertEqual(tr.run_training(self.task, Mock(), Mock(), self.journal,
+            self.assertTrue(tr.energy_refill.can_cover(self.task, lease, 0, 60, shared=shared))
+            self.assertEqual(tr.run_training(self.task, Mock(), lease, self.journal,
                                               target=tr.EXERCISE, direct_only=True, potions=object()), 'ok')
-            before.assert_called_once()
-            self.assertEqual(before.call_args.args[5].runs, 1)
+            before.assert_not_called()
 
 
     def test_reserve_must_not_waste_or_increase_refills(self):

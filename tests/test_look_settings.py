@@ -107,20 +107,10 @@ class SettingsLookTests(SettingsCase):
                          ['玩法与资源', '运行与控制'])
         play, run = body.findChildren(Group)
         self.assertLess(play.geometry().bottom(), run.y())
-        self.assertEqual([f.key for f in play.fields], [prefs.ATTACK, prefs.LOCK_ONCE, prefs.SINGLE, prefs.RESTORE,
-                                                      '跨任务共享预算'])
+        self.assertEqual([f.key for f in play.fields], [prefs.ATTACK, prefs.LOCK_ONCE, prefs.SINGLE, prefs.RESTORE, budget.TRIP_ENABLED])
         self.assertEqual([f.name for f in run.fields], ['一键日常最长运行时间', '一键日常保存执行报告', '允许自动锁定小地图视角'])
         self.assertEqual(run.fields[-1].key, '允许自动修改小地图锁定')
-        switch = play.fields[-1]
-        self.assertEqual(switch.name, '日常合算总精力')
-        self.assertIn('所有玩法合起来最多花这么多；具体哪项花精力，仍在各自卡片里开', switch.text)
-        self.assertIn('0', switch.text)
-        switch.control.click()
-        self.app.processEvents()
-        self.assertIs(daily.config['跨任务共享预算'], True)
-        self.assertNotIn('日常合算总精力', daily.config)
-        play, run = page.scroll.widget().findChildren(Group)
-        self.assertEqual([f.key for f in play.fields[-4:]], list(budget.MAXIMUM))
+        self.assertFalse({budget.ENABLED, *budget.MAXIMUM} & {f.key for f in play.fields})
         run.fields[-1].control.changed.emit(['自动悬赏'])
         self.assertEqual(store.get_config(task_settings.MAP_SECTION)[MAP_ACCESS], ['自动悬赏'])
 

@@ -16,6 +16,7 @@ from src.daily_flow.modules.training_targets import TARGET
 
 ENABLE = '启用历练队列'
 QUEUE = '历练队列'
+OLD_LIMIT = '_旧队列精力上限'  # 内部：[升级前的本轮预算, *当时的队列]，不在界面出现
 PLAN = '历练队列计划'
 RESULT = '历练队列结果'
 PROGRESS = '历练队列进度'
@@ -51,6 +52,8 @@ class QueueItem:
 def configure(task):
     task.default_config[ENABLE] = False
     task.default_config[QUEUE] = []
+    task.default_config[OLD_LIMIT] = []
+    task.config_type[OLD_LIMIT] = {'hidden': True}
     task.config_type[QUEUE] = {'options_available': list(OPTIONS), 'allow_duplication': True}
     if hasattr(task, 'config_description'):
         task.config_description[ENABLE] = ('默认关闭，只打上方所选副本，行为与原来相同。开启后按下方队列执行；'
@@ -58,7 +61,7 @@ def configure(task):
         task.config_description[QUEUE] = (
             f'开启「{ENABLE}」后生效。点「修改」从列表添加「分类 · 副本 · 场数」，可删除和上移下移，最多 {MAX_ITEMS} 项。'
             f'{SCROLLED}需下翻列表，每次运行只能出现在一处（相邻多项可以）。按顺序执行，忽略上方副本和「连续挑战上限」；'
-            '倍率、授权、本轮精力预算和预留精力对整个队列共用，切换副本不重置预算，预算不足一场时不再开新场。'
+            '倍率、授权和日常第一格的精力上限对整个队列共用，切换副本不重置预算，预算不足一场时不再开新场。'
             '每项都从历练列表核对目标名称和「快速移动」直达按钮；只有点击本项后读到前往、追踪或最近图钉提示，'
             '并确认回到大世界或主菜单，才跳过该项继续。点击无响应、来源不明的地图、超时、读数冲突、领取结果不明、'
             '失焦、手动停止或显示计划后改设置时整个队列停止，不重复领取。'
@@ -92,6 +95,30 @@ def read(config):
     return tuple(items)
 
 
+def migrate_budget(config):
+    """只在旧文件仍有独立预算时按原倍率向下折算，队列按原顺序分配。"""
+    fee = training_run.cost(SimpleNamespace(config=config))
+    budget, runs = config[training_run.BUDGET], config.get(RUNS, 1)
+    try:
+        items = read(config)
+    except QueueError:
+        items = ()
+        fee = None
+    total = sum(item.rounds for item in items) if items else runs
+    if (not fee or type(budget) is not int or not 0 <= budget <= 480
+            or type(runs) is not int or not 1 <= runs <= MAX_ROUNDS
+            or (budget < fee and (budget != 0 or total != 1))):
+        config[ALLOW] = False
+        return '旧历练预算不足或无效，已关闭消耗精力领奖'
+    left = budget // fee if budget else 1
+    config[RUNS] = min(runs, left)
+    queue = config.get(QUEUE)
+    if isinstance(queue, list) and queue:
+        # 队列原样保留：前项打不了时，剩余预算仍要递补到后项。
+        config[OLD_LIMIT] = [budget or fee, *queue]
+    return '旧历练预算已按领取倍率折算为场数'
+
+
 def policy(config, items):
     """整个队列共用的策略：runs 为各项场数之和，预算与预留按原规则校验。"""
     holder = SimpleNamespace(config=config)
@@ -100,7 +127,12 @@ def policy(config, items):
     total = sum(item.rounds for item in items)
     # 借用原校验：总场数 1 时预算可填 0（按单场费用计），多场须填写总预算。
     probe = SimpleNamespace(config={**config, RUNS: 1 if total == 1 else 2})
-    return replace(RunPolicy.read(probe), runs=total)
+    base = RunPolicy.read(probe)
+    budget = base.budget if training_run.BUDGET in config else total * base.cost
+    saved = config.get(OLD_LIMIT)
+    if saved and saved[1:] == config.get(QUEUE):  # 玩家改过队列就是新计划，不再受旧预算限制
+        budget = min(budget, saved[0])
+    return replace(base, runs=total, budget=budget)
 
 
 def allotment(base, items):
@@ -289,7 +321,10 @@ def run_queue(task, native, lease, journal, plan, report, *, prepare):
             report.stop = f'本轮预算剩余 {left}，不足一场 {base.cost}，第 {index+1} 项起未开始'
             break
         # 预计值只用来停止；继续时仍以下一场入场前的实际读数为准。
-        if balance is not None and not current.keeps_reserve(balance):
+        if (balance is not None and not current.keeps_reserve(balance)
+                and not training_run.energy_refill.can_cover(
+                    task, lease, balance, base.cost, base.reserve,
+                    training_run.reward_budget.shared_resource(task, 'energy'))):
             report.stop = (f'预计剩余精力 {balance}（未核实）扣除下一场 {base.cost} 后'
                            + (f'低于预留 {base.reserve}' if base.reserve else '不足') + f'，第 {index+1} 项起未开始')
             break

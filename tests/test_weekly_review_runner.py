@@ -1576,6 +1576,97 @@ class WeeklyClaimTests(_FakeGameCase):
         self.assertGreater(len(self._activities('f')), 1)
         self.assertEqual(self.native.calls[-1][:2], ('activity', ('f',)))
 
+    def test_refill_before_weekly_entry(self):
+        def refill(*args, **kwargs):
+            self.assertEqual(self.game.state, 'detail')
+            self.game.energy += 60
+            return self.game.energy
+
+        with (patch.object(runner.energy_refill, 'remaining', return_value=1),
+              patch.object(runner, '_claim_detail_energy', side_effect=lambda *_: runner.energy_refill.Balance(self.game.energy, self.game.cap)),
+              patch.object(runner.energy_refill, 'replenish', side_effect=refill) as use):
+            result = self._run_claim(energy=1)
+        use.assert_called_once()
+        self.assertIs(result.status, ModuleStatus.COMPLETED, result.note)
+        self.assertEqual(self.game.claim_clicks, 1)
+
+    def test_refill_then_verify_weekly_reward(self):
+        def refill(*args, **kwargs):
+            self.game.energy += 60
+            return self.game.energy
+
+        with (patch.object(runner.energy_refill, 'remaining', return_value=1),
+              patch.object(runner.energy_refill, 'replenish', side_effect=refill) as use):
+            result = self._run_claim(energy=1)
+        use.assert_called_once()
+        self.assertIs(result.status, ModuleStatus.COMPLETED, result.note)
+        self.assertEqual(self.game.energy, 1)
+        self.assertEqual(self.game.claim_clicks, 1)
+
+    def test_refill_allows_only_one_recovered_point(self):
+        for place in ('detail', 'panel'):
+            for gain, done in ((1, True), (2, False)):
+                with self.subTest(place=place, gain=gain):
+                    self.setUp()
+
+                    def refill(*args, **kwargs):
+                        self.game.energy += 60 + gain
+                        return self.game.energy - gain
+
+                    def detail(*_):
+                        if place == 'detail':
+                            return runner.energy_refill.Balance(self.game.energy, self.game.cap)
+
+                    with (patch.object(runner.energy_refill, 'remaining', return_value=1),
+                          patch.object(runner, '_claim_detail_energy', side_effect=detail),
+                          patch.object(runner.energy_refill, 'replenish', side_effect=refill) as use):
+                        result = self._run_claim(energy=1)
+                    use.assert_called_once()
+                    self.assertEqual(self.game.claim_clicks, int(done), result.note)
+
+    def _check_refill_last_look(self, action, field, value):
+        # 真 replenish + 真调用方回调；模拟移动鼠标后、实际按下前一帧发生变化。
+        original_click = self.native.click_client
+        self.native.point = (0, 0)
+        attempted = []
+
+        def click(name, point, guard):
+            if name == action:
+                attempted.append(name)
+                if field == 'authorization':
+                    self.task.config['允许消耗精力领奖'] = False
+                else:
+                    setattr(self.game, field, value)
+            return original_click(name, point, guard)
+
+        def detail_energy(*_):
+            if action == 'energy_plus':
+                return runner.energy_refill.Balance(self.game.energy, self.game.cap)
+
+        self.native.click_client = click
+        with (patch.object(runner.energy_refill, 'automatic', return_value=1),
+              patch.object(runner.energy_refill, 'reader', return_value=self._frame),
+              patch.object(runner, '_claim_detail_energy', side_effect=detail_energy)):
+            result = self._run_claim(energy=1)
+        self.assertEqual(attempted, [action], result.note)
+        self.assertNotIn(action, self._clicks())
+        self.assertNotIn('energy_choose', self._clicks())
+        self.assertEqual(self.game.claim_clicks, 0)
+        self.assertIsNot(result.status, ModuleStatus.COMPLETED)
+
+    def test_weekly_reward_refill_last_look_rejects_change(self):
+        for field, value in (('state', 'dark'), ('energy', 2), ('cost', 30), ('authorization', False)):
+            with self.subTest(field=field):
+                self.setUp()
+                self._check_refill_last_look('energy_reward_open', field, value)
+
+    def test_weekly_detail_refill_last_look_rejects_change(self):
+        for field, value in (('state', 'dark'), ('energy', 2), ('stage', '一阶'),
+                             ('title', wr.DUNGEONS[0]), ('authorization', False)):
+            with self.subTest(field=field):
+                self.setUp()
+                self._check_refill_last_look('energy_plus', field, value)
+
     def test_insufficient_energy_stops_without_confirm(self):
         result = self._run_claim(energy=59)
         self.assertIs(result.status, ModuleStatus.UNCONFIRMED)

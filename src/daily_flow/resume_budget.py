@@ -5,11 +5,13 @@ from dataclasses import dataclass, replace
 from src.daily_flow.checkpoint_fields import (
     CheckpointError, check_forbidden, clean_text, non_neg_int, optional_non_neg_int,
 )
+from src.daily_flow.reward_budget import TRIP_ENABLED, SharedBudget
 from src.daily_flow.journal import ActionJournal, affects, list_pending_records
 
 
 SHARED_BUDGET_ENABLED_KEY = '跨任务共享预算'
 SHARED_BUDGET_LIMIT_KEYS = (
+    TRIP_ENABLED,
     '共享精力上限',
     '共享精力预留',
     '共享空闲行程上限',
@@ -34,6 +36,8 @@ class BudgetSnapshot:
     idle_trip_remaining: int | None = None
     locked: bool = False
     source: str = 'unconnected'
+    # 只信本次核对过的实时开关，不把放行依据写入断点。
+    independent: str | None = None
 
     def __post_init__(self):
         if (not isinstance(self.enabled, bool) or not isinstance(self.confirmed, bool)
@@ -61,7 +65,7 @@ class BudgetSnapshot:
 
     def state_for(self, resource_kind: str) -> tuple[str, int | None]:
         """返回 ('disabled' | 'unconfirmed' | 'verified', remaining)。"""
-        if not self.enabled:
+        if not self.enabled or (self.independent == resource_kind and not self.locked):
             return 'disabled', None
         rem = self.remaining_for(resource_kind)
         if rem is None:
@@ -224,7 +228,10 @@ def snapshot_shared_budget(
         raw_flag = config.get(SHARED_BUDGET_ENABLED_KEY)
         if type(raw_flag) is not bool:
             return _preserve_checkpoint_usage(checkpoint_budget, locked=True, source='invalid_budget_config')
-        cfg_flag = raw_flag
+        trip_flag = config.get(TRIP_ENABLED, raw_flag)
+        if type(trip_flag) is not bool:
+            return _preserve_checkpoint_usage(checkpoint_budget, locked=True, source='invalid_budget_config')
+        cfg_flag = raw_flag or trip_flag
 
     if shared is None:
         if cfg_flag is False:
@@ -263,7 +270,7 @@ def snapshot_shared_budget(
         else:
             energy_acc = getattr(shared, 'energy', None)
             trip_acc = getattr(shared, 'idle_trip', None)
-            if _is_resource_account(energy_acc) and _is_resource_account(trip_acc):
+            if isinstance(shared, SharedBudget) or (_is_resource_account(energy_acc) and _is_resource_account(trip_acc)):
                 e_used, e_rem, e_locked = _account_effective_remaining(energy_acc)
                 t_used, t_rem, t_locked = _account_effective_remaining(trip_acc)
                 any_locked = e_locked or t_locked or bool(getattr(shared, 'locked', False))
@@ -336,4 +343,9 @@ def snapshot_shared_budget(
             source=snap.source,
         )
 
+    if isinstance(shared, SharedBudget) and cfg_flag is True and not snap.locked:
+        if shared.energy is None and snap.energy_remaining is None and not snap.energy_used:
+            snap = replace(snap, independent='energy')
+        elif shared.idle_trip is None and snap.idle_trip_remaining is None and not snap.idle_trip_used:
+            snap = replace(snap, independent='idle_trip')
     return snap

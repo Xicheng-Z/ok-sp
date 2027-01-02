@@ -555,7 +555,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
             if label in task.config:
                 task.config[label] = False
         for key, value in {
-            '保存执行报告': False, '城市地产': True, '自动执行授权': True, '跨任务共享预算': True,
+            '保存执行报告': False, '城市地产': True, '自动执行授权': True, '跨任务共享预算': True, '_限制空闲行程': True,
             '共享精力上限': 30, '共享精力预留': 0, '共享空闲行程上限': 40, '共享空闲行程预留': 0,
         }.items():
             task.config[key] = value
@@ -687,6 +687,7 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
             with self.subTest(limit=limit, multiple=multiple, expected=expected):
                 if limit is None:
                     task.config.pop('跨任务共享预算')
+                    task.config.pop('_限制空闲行程')  # 没有任何共享开关的旧配置
                 else:
                     task.config['共享精力上限'] = limit
                 hotel.config['领奖倍率'] = multiple
@@ -1697,9 +1698,10 @@ class DailyRuntimeEndToEndPreviewTests(unittest.TestCase):
                 ('礼物自动购买', lambda: daily2.config.__setitem__('礼物不够就去买', True), lambda: daily2.config.__setitem__('礼物不够就去买', False)),
                 ('送礼金额上限', lambda: daily2.config.__setitem__('最多花多少古董币', 8000), lambda: daily2.config.__setitem__('最多花多少古董币', 0)),
                 ('历练精力授权', lambda: daily2.config.__setitem__('允许消耗精力领奖', True), lambda: daily2.config.__setitem__('允许消耗精力领奖', False)),
-                ('共享预算开关', lambda: daily2.config.__setitem__('跨任务共享预算', True), lambda: daily2.config.pop('跨任务共享预算', None)),
-                ('共享预算上限', lambda: daily2.config.__setitem__('共享精力上限', 120), lambda: daily2.config.pop('共享精力上限', None)),
-                ('共享预算预留', lambda: daily2.config.__setitem__('共享空闲行程预留', 20), lambda: daily2.config.pop('共享空闲行程预留', None)),
+                ('精力开关', lambda: daily2.config.__setitem__('跨任务共享预算', False), lambda: daily2.config.__setitem__('跨任务共享预算', True)),
+                ('行程开关', lambda: daily2.config.__setitem__('_限制空闲行程', True), lambda: daily2.config.__setitem__('_限制空闲行程', False)),
+                ('共享预算上限', lambda: daily2.config.__setitem__('共享精力上限', 120), lambda: daily2.config.__setitem__('共享精力上限', 240)),
+                ('共享预算预留', lambda: daily2.config.__setitem__('共享空闲行程预留', 20), lambda: daily2.config.__setitem__('共享空闲行程预留', 0)),
                 ('咖啡领取次数', lambda: coffee2.config.__setitem__('领取次数', 2), lambda: coffee2.config.__setitem__('领取次数', 0)),
                 ('旅馆自动领宝箱', lambda: hotel2.config.__setitem__('自动领取宝箱奖励', True), lambda: hotel2.config.__setitem__('自动领取宝箱奖励', False)),
                 ('旅馆领奖倍率', lambda: hotel2.config.__setitem__('领奖倍率', '双倍领取'), lambda: hotel2.config.__setitem__('领奖倍率', '单倍领取')),

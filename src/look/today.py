@@ -1,19 +1,19 @@
 """「一键日常」那一页：点左侧图标增减，点卡片展开设置。跑完的结果直接写在卡片上。"""
+from math import ceil
 from time import monotonic
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import QAbstractButton, QApplication, QWidget, QPushButton
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen
+from PySide6.QtWidgets import QApplication, QWidget, QPushButton
 
 from src.daily_flow import consumption_plan as cp
 from src.daily_flow import plain, reward_budget
 from src.daily_flow.modules import energy_refill
 from src.look import glass, style
 from src.look.controls import (
-    Cast, Drawn, Field, Roll, CENTER, LEFT, Segments, blend, font, gradient, lines, short, solid, symbol, tone, wide,
+    Cast, Stepper, Roll, CENTER, LEFT, Segments, blend, font, gradient, lines, short, solid, symbol, tone, wide,
 )
 from src.look.board import SPACE_X, Board, Tile, daily_items
-from src.look.desk_meta import supply_summary
 from src.look.motion import LIGHT, OUT, PAGE, POP, SLIDE, Spring, clock, cut, mix
 
 # 今天会做的多高、还能加的多高、隔多远。窗口矮时收紧，高时舒展，正好铺满一页；再矮才滚动
@@ -320,6 +320,8 @@ class Line:
 
 class Today(Board):
     make = Item
+    first_slot = 1
+    energy = None
 
     def __init__(self, desk, task, parent):
         self.tall, self.low, self.gap = Spring(LOOSE[0], PAGE, .05), Spring(LOOSE[1], PAGE, .05), LOOSE[2]
@@ -365,7 +367,14 @@ class Today(Board):
             return
         self.desk.run_one(tile)
 
+    def scene(self, p, d, skip=None, frost=None):
+        if self.energy is not skip:
+            self.energy.paint(p, d)
+        super().scene(p, d, skip, frost)
+
     def hit(self, pos):
+        if self.energy.rect().contains(pos) and not self.held:
+            return self.energy
         # 和 Board.scene 的绘制顺序一致，换行时从下方经过的卡片不能接走前面那张的点击。
         def layer(tile):
             if tile is self.held or tile.up.x > .01:
@@ -491,10 +500,12 @@ class Today(Board):
         return super().picked(tile)
 
     def walk(self):
-        return [t for t in self.line() if self.picked(t)] + [t for t in self.tiles if not self.picked(t)]
+        return [self.energy] + [t for t in self.line() if self.picked(t)] + [t for t in self.tiles if not self.picked(t)]
 
     def zone(self, tile, pos):
         """左侧图标增减；清空态下未选卡的 ▶ 单跑；其余区域点开设置。"""
+        if tile is self.energy:
+            return 'set'
         if tile.on_icon(pos):
             return 'remove' if self.picked(tile) else 'add'
         far, on = tile.rect().right() - pos.x(), self.picked(tile)
@@ -518,7 +529,7 @@ class Today(Board):
         n, w = self.columns()
         chosen = [t for t in self.line() if self.picked(t)]
         others = [[t for t in self.tiles if t.group == part and not self.picked(t)] for part in range(len(self.parts))]
-        up = -(-len(chosen) // n)
+        up = -(-(len(chosen) + self.first_slot) // n)
         tall, small, self.gap = self.sizes(up, sum(-(-len(own) // n) for own in others), sum(map(bool, others)))
 
         def move(spring, to, feel=PAGE, now=False):
@@ -540,11 +551,15 @@ class Today(Board):
         move(self.tall, tall)
         move(self.low, small)
         move(self.count, 1.)
+        if self.energy is None:
+            self.energy = EnergyCard(self)
+        self.energy.say.put(self.energy.words(), animate=not still)
+        put(self.energy, 0, self.TOP, tall + self.gap, 0)
         for i, tile in enumerate(chosen):
             if tile.no != i + 1:
                 tile.number.put(str(i + 1), 1 if i + 1 > tile.no else -1, not still)
                 tile.no = i + 1
-            put(tile, i, self.TOP, tall + self.gap, 0)
+            put(tile, i + self.first_slot, self.TOP, tall + self.gap, 0)
             move(tile.m, 1)
             move(tile.o, 1)
         y, dim = self.TOP + up * (tall + self.gap), .45 if self.running else 1.
@@ -578,9 +593,13 @@ class Today(Board):
             tile.x.v += 240
             tile.x.aim(tile.x.to, (.24, .34))
             return self.desk.hint('正在运行或排队，结束后再改')
+        if tile is self.energy:
+            return self.open(tile)
         self.change(tile, at)
 
     def open(self, tile):
+        if tile is self.energy and (self.running or self.desk.locked()):
+            return
         self.reveal(tile)
         if self.scroll in clock.moving or self.waiting is not None:
             self.pending_sheet = tile
@@ -613,6 +632,9 @@ class Today(Board):
                     self.scroll_to(0, feel=(.40, 1.))
                 self.desk.hint()        # 「撤销」不留到跑起来以后，马上写做到第几项
             self.place()
+        self.energy.say.put(self.energy.words())
+        if self.desk.sheet and self.desk.sheet.tile is self.energy:
+            self.desk.sheet.ask.setEnabled(not self.desk.locked())
         said = plain.cards(self.task)
         single = self.desk.temporary
         for tile in self.tiles:
@@ -634,109 +656,153 @@ class Today(Board):
         self.update()
 
 
-class SupplyHeader(Drawn, QAbstractButton):
-    """整行可点，窄窗下完整摘要仍可通过悬停和读屏查看。"""
+class EnergyCard(Item):
+    """只占一个格子，不进入任务、排序、运行和撤销清单。"""
 
-    def __init__(self, parent):
-        super().__init__(parent)
-        self.setCheckable(True)
-        self.setCursor(Qt.PointingHandCursor)
-        self.setFocusPolicy(Qt.TabFocus)
-        self.setFixedHeight(36)
+    def __init__(self, owner):
+        super().__init__(owner, '__energy__', '精力与体力药', 'bolt', '')
 
-    def paintEvent(self, event):
-        with self.start() as p:
-            rect, d = QRectF(self.rect()), self.devicePixelRatioF()
-            if not self.isEnabled():
-                p.setOpacity(.5)
-            if self.underMouse() and self.isEnabled():
-                solid(p, rect, 18, tone('tile'))
-            mid = rect.center().y()
-            symbol(p, 'bolt', tone('text_secondary'), 16, 20, mid, d)
-            p.setFont(font(13, 500))
-            p.setPen(tone('text'))
-            box = rect.adjusted(36, 0, -36, 0)
-            p.drawText(box, LEFT, short(self.text(), 13, 500, box.width()))
-            symbol(p, 'down', tone('text_secondary'), 12, rect.right() - 20, mid, d,
-                   turn=180 if self.isChecked() else 0)
-            self.ring(p, rect, 18)
-
-
-class SupplyField(Field):
-    def __init__(self, bar, key):
-        self.desk = bar.desk
-        name = '历练体力药上限' if key == energy_refill.LIMIT else None
-        super().__init__(bar.task, key, 'line', name=name, parent=bar.panel)
-
-    def _write(self, value):
-        # 直接输入数字时，任务排队导致失焦也会提交；写入前再查一次。
-        if self.desk.locked():
-            self.refresh()
-            return
-        super()._write(value)
-
-
-class SupplyBar(QWidget):
-    """方案下方的日常设置，展开后让清单往下移，仍由清单自己滚动。"""
-
-    def __init__(self, desk, task):
-        super().__init__(desk.right)
-        self.desk, self.task = desk, task
-        self.header = SupplyHeader(self)
-        self.header.clicked.connect(self.toggle)
-        self.panel = QWidget(self)
-        self.panel.hide()
-        self.fields = {}
-
-    def toggle(self):
-        self.desk.stage.stop()
-        self.desk.close_sheet(True)
-        self.desk.arrange()
-
-    def edited(self, key):
-        self.desk.edited(self)
-
-    def place(self, x, y, width):
+    def words(self):
         config = self.task.config
-        text = supply_summary(config)
-        if text != self.header.text():
-            self.header.setText(text)
-            self.header.setAccessibleName(text)
-            self.header.setToolTip(text)
-        self.setEnabled(not self.desk.locked())
-        if not self.isEnabled():
-            self.header.setChecked(False)
-        self.header.resize(width, self.header.height())
-        height = self.header.height()
-        if self.header.isChecked():
-            if not self.fields:
-                for key in (reward_budget.ENABLED, energy_refill.LIMIT, *reward_budget.MAXIMUM):
-                    field = SupplyField(self, key)
-                    field.changed.connect(self.edited)
-                    self.fields[key] = field
-            columns = 2 if width >= 520 else 1
-            cell = (width - 16) // columns
-            count = 0
-            for key, field in self.fields.items():
-                visible = key not in reward_budget.MAXIMUM or config[reward_budget.ENABLED] is True
-                field.setVisible(visible)
-                if visible:
-                    field.refresh()
-                    row, column = divmod(count, columns)
-                    field.setGeometry(column * cell, row * 44, cell, 44)
-                    count += 1
-            rows = (count + columns - 1) // columns
-            self.panel.setGeometry(8, height, width - 16, rows * 44)
-            height += self.panel.height() + 6
-        self.panel.setVisible(self.header.isChecked())
-        self.setGeometry(x, y, width, height)
+        limit = config[reward_budget.ENERGY_LIMIT]
+        count = energy_refill.allowed(config)
+        top = f'最多花 {limit}' if config[reward_budget.ENABLED] else '精力不限'
+        return top + (' · 不喝药' if not count else f' · 最多喝药 {count} 瓶')
+
+    def question(self, sheet):
+        return EnergyEditor(sheet)
+
+    def face(self, p, rect, d, count=0., turn=0., arrow=1.):
+        if self.hide < .98:
+            tint = QColor(tone('track_on'))
+            wash = QLinearGradient(rect.topLeft(), rect.topRight())
+            for stop, alpha in ((0, 46), (1, 8)):
+                tint.setAlpha(alpha)
+                wash.setColorAt(stop, tint)
+            border = rect.adjusted(1, 1, -1, -1)
+            solid(p, border, 23, wash)
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(tone('track_on'), 1.8))
+            p.drawRoundedRect(border, 23, 23)
+        box, mid = self.icon_box(rect), rect.center().y()
+        solid(p, box, box.width() * .35, gradient(box, 'go', 'go_end'))
+        symbol(p, self.symbol, tone('on_go'), 24, box.center().x(), mid, d)
+        x = box.right() + 14
+        room = rect.right() - x - 36
+        p.setFont(font(15.5, 600))
+        p.setPen(tone('text'))
+        p.drawText(QRectF(x, mid - 23, room, 22), LEFT, self.name)
+        tag = '全部任务共用'
+        label = QRectF(x + wide(self.name, 15.5, 600) + 8, mid - 21, wide(tag, 11, 500) + 14, 18)
+        if label.right() < rect.right() - 30:
+            tint = QColor(tone('track_on'))
+            tint.setAlpha(34)
+            solid(p, label, 9, tint)
+            p.setFont(font(11, 500))
+            p.setPen(tone('link'))
+            p.drawText(label, CENTER, tag)
+        self.say.draw(p, QRectF(x, mid + 2, room, 20), LEFT, tone('text'), face=font(13, 500), elide=True)
+        symbol(p, 'next', tone('text_secondary'), 13, rect.right() - 24, mid, d, turn=turn)
+
+
+class EnergyEditor(QWidget):
+    """打开只读旧设置，玩家主动调节时才联动两个数。"""
+
+    def __init__(self, sheet):
+        super().__init__(sheet.rows)
+        self.sheet = sheet
+        self.resize(sheet.WIDE - 16, 226)
+        self.mode = Segments(['设上限', '不限'], 0, 40, self.width() - 20, self)
+        self.mode.move(10, 2)
+        self.limit = Stepper(0, 0, reward_budget.MAXIMUM[reward_budget.ENERGY_LIMIT], energy_refill.GAIN, str, self)
+        self.bottles = Stepper(0, 0, energy_refill.LIMIT_MAX, 1, lambda n: f'{n} 瓶' if n else '不喝', self)
+        for control, key, name, y in (
+                (self.limit, reward_budget.ENERGY_LIMIT, '消耗精力上限', 56),
+                (self.bottles, energy_refill.LIMIT, '体力药', 104)):
+            control.setAccessibleName(name)
+            control.move(self.width() - control.width() - 10, y)
+            control.w.heard.append(self.line_up)
+            control.changed.connect(lambda value, key=key: self.edit(key, value))
+        self.own, self.drug, self.cells = (Spring(0, PAGE, .01, [self.update]) for _ in range(3))
+        self.mode.picked.connect(lambda index: self.edit(reward_budget.ENABLED, index == 0))
+        self.sync()
+        for spring in (self.own, self.drug, self.cells):
+            spring.jump(spring.to)
+
+    def line_up(self):
+        """数字变宽时右边对齐不动。"""
+        for control in (self.limit, self.bottles):
+            control.move(self.width() - control.width() - 10, control.y())
+
+    def edit(self, key, value):
+        # 直接输入数字时，排队造成的失焦也能触发提交。
+        if not self.sheet.desk.locked() and self.sheet.desk.sheet is self.sheet:
+            config = self.sheet.task.config
+            full, gain = reward_budget.FULL, energy_refill.GAIN
+            if key == reward_budget.ENABLED:
+                if value:
+                    config[reward_budget.ENERGY_LIMIT] = full + gain * energy_refill.allowed(config)
+                config[key] = value
+            elif key == reward_budget.ENERGY_LIMIT:
+                config[key] = value
+                config[energy_refill.LIMIT] = max(0, (value - full) // gain)
+            else:
+                config[key] = value
+                if config[reward_budget.ENABLED]:
+                    config[reward_budget.ENERGY_LIMIT] = full + gain * value if value else min(self.limit.value, full)
+        self.sync()
+
+    def sync(self):
+        config = self.sheet.task.config
+        enabled = config[reward_budget.ENABLED]
+        self.mode.set_current(0 if enabled else 1)
+        self.limit.setVisible(enabled)
+        self.limit.set_value(config[reward_budget.ENERGY_LIMIT])
+        count = energy_refill.allowed(config)
+        self.bottles.set_value(count)
+        own = min(config[reward_budget.ENERGY_LIMIT], reward_budget.FULL) if enabled else reward_budget.FULL
+        self.own.aim(ceil(own / energy_refill.GAIN))
+        self.drug.aim(count)
+        self.cells.aim(4 + max(2, count))
+        self.sheet.tile.say.put(self.sheet.tile.words())
+        self.setEnabled(not self.sheet.desk.locked())
+        self.update()
+        self.sheet.update()
 
     def paintEvent(self, event):
         with QPainter(self) as p:
-            p.setRenderHint(QPainter.Antialiasing)
-            rect = QRectF(self.rect())
-            p.setClipPath(glass.shape(rect, 18))
-            glass.plate(p, rect, 'card', self.devicePixelRatioF(), radius=18)
+            p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
+            width = self.width() - 28
+
+            def text(x, y, words, size=12, color='text_secondary', weight=400, align=LEFT):
+                p.setFont(font(size, weight))
+                p.setPen(tone(color))
+                p.drawText(QRectF(x, y, self.width() - x - 10, 20), align, words)
+
+            unlimited = self.limit.isHidden()
+            text(14, 64, '消耗精力上限', 14, 'text', 500)
+            if unlimited:
+                text(14, 64, '有多少花多少', 13, align=Qt.AlignRight | Qt.AlignVCenter)
+            text(14, 104, '体力药', 14, 'text', 500)
+            text(14, 123, '每瓶补 60')
+            own = reward_budget.FULL if unlimited else min(self.limit.value, reward_budget.FULL)
+            count = self.bottles.value
+            step = (width + 4) / self.cells.x
+            p.save()
+            p.setClipRect(QRectF(14, 150, width, 24))
+            for i in range(ceil(self.cells.x - .01)):
+                rect = QRectF(14 + step * i, 158, step - 4, 9)
+                solid(p, rect, 4.5, tone('track'))
+                lit = cut(self.own.x - i if i < 4 else self.drug.x - (i - 4))
+                if lit:
+                    color = QColor(tone('pill' if i < 4 else 'track_on'))
+                    color.setAlphaF(color.alphaF() * lit)
+                    solid(p, rect, 4.5, color)
+            p.restore()
+            text(14, 172, '现有精力' if unlimited else f'自带最多 {own}')
+            text(14 + max(96, 4 * step), 172, f'药 {count}×60' if count else '不喝药',
+                 color='link' if count else 'text_secondary')
+            text(14, 199, '先花自带的，不够再喝药', 12.5, 'text')
 
 
 class PlanButton(QPushButton):

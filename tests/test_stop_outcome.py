@@ -690,7 +690,7 @@ class TrainingSingleTests(Training):
         self.assertIn('低于预留 45', line)
 
     def test_fewer_rounds_than_wanted_names_the_setting_to_change(self):
-        cases = (('预算用完', dict(), {tr.RUNS: 3, tr.BUDGET: 60}, '2/3', tr.BUDGET),
+        cases = (('预算用完', dict(), {tr.RUNS: 3, tr.BUDGET: 60}, '2/3', '日常第一格的精力上限'),
                  ('精力不够', dict(energy=60), {tr.RUNS: 3, tr.BUDGET: 90}, '2/3', '精力不够就等恢复'),
                  ('留够预留', dict(energy=100), {tr.RUNS: 3, tr.BUDGET: 90, tr.RESERVE: 45}, '1/3', tr.RESERVE),
                  ('一场都没打', dict(energy=60), {tr.RUNS: 3, tr.BUDGET: 90, tr.RESERVE: 45}, '0/3', tr.RESERVE),
@@ -711,7 +711,7 @@ class TrainingSingleTests(Training):
         for config in ({}, {tr.BUDGET: 30}):
             with self.subTest(config):
                 line = self.enter(self.play(), **config)
-                self.assertIn(f'｜建议：想多打几场，在高级设置调大「{tr.RUNS}」，并填写「{tr.BUDGET}」', line)
+                self.assertIn(f'｜建议：想多打几场，在高级设置调大「{tr.RUNS}」，并检查日常第一格的精力上限', line)
 
     def test_a_fight_taken_over_says_how_to_get_the_reward(self):
         for allow in (True, False):
@@ -900,8 +900,8 @@ class TrainingQueueTests(Training):
         self.assertEqual(self.shown, [])
 
     def test_a_queue_cut_short_names_the_setting_to_change(self):
-        cases = (('下一项的预算不够', [(A, 2), (B, 2)], 60, {}, {}, '2/4', tr.BUDGET),
-                 ('打到一半预算不够', [(A, 2), (B, 2)], 90, {}, {}, '3/4', tr.BUDGET),
+        cases = (('下一项的预算不够', [(A, 2), (B, 2)], 60, {}, {}, '2/4', '日常第一格的精力上限'),
+                 ('打到一半预算不够', [(A, 2), (B, 2)], 90, {}, {}, '3/4', '日常第一格的精力上限'),
                  ('下一项的精力不够', [(A, 1), (B, 1)], 60, dict(energy=50), {}, '1/2', '等精力恢复或补充精力'),
                  ('留够预留', [(A, 3)], 90, dict(energy=100), {tr.RESERVE: 45}, '1/3', tr.RESERVE))
         for name, items, budget, options, config, done, setting in cases:

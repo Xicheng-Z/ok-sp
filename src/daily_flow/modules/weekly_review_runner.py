@@ -33,7 +33,7 @@ from src.daily_flow.contracts import ActionPlan, EvidenceLevel, ModuleResult, Mo
 from src.daily_flow.frame_gate import FrameGate, read_frame
 from src.daily_flow.key_runtime import check_key_runtime
 from src.daily_flow.loading import Loading, loading_percent
-from src.daily_flow.modules import combat, training_combat_nav, weekly_review
+from src.daily_flow.modules import combat, energy_refill, training_combat_nav, weekly_review
 from src.daily_flow.modules import weekly_review_vision as _vision
 from src.daily_flow.modules.pc_ui import read_pc
 from src.daily_flow.modules.reward_ui import HOME, MENU
@@ -601,7 +601,7 @@ class WeeklyReviewModule:
         return result
 
     def _claim(self, task, native, gateway, *, dungeon, view_before, counts, guard, guard_inflight, capture,
-               capture_inflight, outcome, actions, claim_allowed=None, loader=None):
+               capture_inflight, outcome, actions, claim_allowed=None, loader=None, lease=None):
         """战后领奖状态机：只在 OCR 证据齐全时前进，任何缺口都停在原地。
 
         actions 沿用开战时的 1。确认结算后，在同关详情页的连续两帧核对精力和剩余次数。
@@ -1138,6 +1138,8 @@ class WeeklyReviewModule:
             return found if before == recoveries() else None
 
         # 面板可能还在淡入，费用和精力晚一点才读得出。没点任何按钮，多看几张再下结论。
+        # 入场前补过药时，读数不该比那时确认的少；少了也接着看，不拿一张误读下结论。
+        floor = energy_refill.unspent(task, lease) or 0
         panel, exhausted_notice, previous = None, False, _MISSING
         until = monotonic() + RECHECK_SECONDS
         for look in range(RECHECK_FRAMES):
@@ -1148,7 +1150,7 @@ class WeeklyReviewModule:
             found = read_panel()
             if isinstance(found, ClaimPanel):
                 panel = found
-                if found.energy is not None and (found.cost == CLAIM_COST or found.cost is not None and found == previous):
+                if found.energy is not None and found.energy >= floor and (found.cost == CLAIM_COST or found.cost is not None and found == previous):
                     break
             elif found is True and found is previous and panel is None:
                 exhausted_notice = True
@@ -1182,6 +1184,39 @@ class WeeklyReviewModule:
         if panel.energy is None:
             return stop(ModuleStatus.UNCONFIRMED,
                         '领奖面板已确认，但右上角当前精力没读清；未点击确认，本轮跳过。')
+        if panel.energy < floor:
+            return stop(ModuleStatus.UNCONFIRMED,
+                        f'上一瓶已补到 {floor} 精力、还没领奖，领奖面板却读到 {panel.energy}；'
+                        '没有再补充，未点击确认，需人工核对。')
+        refill_shared = reward_budget.shared_resource(task, 'energy')
+        if (panel.energy < CLAIM_COST and panel.cap and lease is not None
+                and energy_refill.can_cover(task, lease, panel.energy, CLAIM_COST, shared=refill_shared)):
+            refill_stage = task.config.get(STAGE_KEY, STAGE)
+
+            def check_claim():
+                guard_inflight()
+                if (not self._authorize_claim(task, claim_allowed)[0]
+                        or os.environ.get('OK_SP_WEEKLY_DRY_RUN') == '1'
+                        or reward_budget.shared_resource(task, 'energy') is not refill_shared
+                        or (self.dungeon is None and task.config.get(DUNGEON_KEY, DUNGEONS[0]) != dungeon)
+                        or task.config.get(STAGE_KEY, STAGE) != refill_stage):
+                    raise RuntimeError('周本领奖授权变化，停止补充')
+
+            if _claim_panel(task, capture()) != panel:
+                return stop(ModuleStatus.UNCONFIRMED, '用药前周本面板变化，已停止')
+            def offer_balance(image):
+                seen = _claim_panel(task, image)
+                if (seen and seen.cost == panel.cost and seen.cap == panel.cap
+                        and seen.visually_confirmed == panel.visually_confirmed and seen.energy is not None):
+                    return energy_refill.Balance(seen.energy, seen.cap)
+
+            after = energy_refill.replenish(task, native, lease, gateway.journal.for_module('training'),
+                                            check_claim, energy_refill.Balance(panel.energy, panel.cap), CLAIM_POINT,
+                                            offer_balance=offer_balance, price=panel.cost)
+            fresh = _claim_panel(task, capture())
+            if not fresh or fresh.cost != CLAIM_COST or fresh.cap != panel.cap or fresh.energy not in (after, after + 1):
+                return stop(ModuleStatus.UNCONFIRMED, '用药后未确认周本领奖面板，已停止')
+            panel = fresh
         if panel.energy < CLAIM_COST:
             return stop(ModuleStatus.UNCONFIRMED,
                         f'领奖面板显示当前精力 {panel.energy}，不足以消耗 {CLAIM_COST}；'
@@ -1428,6 +1463,7 @@ class WeeklyReviewModule:
         evidence = (f'已识别「历练成功／获得」，{dungeon}详情页连续两帧核对精力由 {panel.energy} '
                     f'变为 {post_energy}（核对消耗 {panel.cost}），可收取次数 {view_before.remaining} → {remaining}/{limit}')
         gateway.journal.confirm(token, evidence)
+        energy_refill.spent(task, lease)
         # 一次确认只记一场。退页失败或被接管也不能丢掉已经到账的这一笔。
         try:
             updated = self.ledger.record_claim(dungeon, remaining=remaining, counts=counts, observed_at=submitted_at)
@@ -1832,6 +1868,42 @@ class WeeklyReviewModule:
 
             if not _still(task, enterable, True):
                 return give_up('进入历练前复核失败（按钮文字或次数读数变化），未点击进入，已停止。')
+            # 周本不足 60 会在编队前被拦下，先在同一详情页补足，再复核关卡和余额。
+            if (energy_refill.remaining(task, lease) and os.environ.get('OK_SP_WEEKLY_DRY_RUN') != '1'
+                    and self._authorize_claim(task, self.claim_allowed)[0]):
+                frame = capture()
+                reading = _claim_detail_energy(task, frame)
+                shared = reward_budget.shared_resource(task, 'energy')
+                if reading and energy_refill.can_cover(
+                        task, lease, reading.amount, CLAIM_COST, shared=shared, cap=reading.cap):
+                    def potion_guard():
+                        guard(False)
+                        if (not self._authorize_claim(task, self.claim_allowed)[0]
+                                or os.environ.get('OK_SP_WEEKLY_DRY_RUN') == '1'
+                                or reward_budget.shared_resource(task, 'energy') is not shared
+                                or (self.dungeon is None and task.config.get(DUNGEON_KEY, DUNGEONS[0]) != dungeon)
+                                or task.config.get(STAGE_KEY, STAGE) != stage):
+                            raise RuntimeError('周本领奖授权变化，停止补充')
+
+                    # 即使设置为最高已解锁，也固定这次实际选中的阶段，而不只核对副本标题。
+                    selected_stage = _selected_stage(task, frame)
+
+                    def detail_balance(image):
+                        if (selected_stage is not None and _selected_stage(task, image) == selected_stage
+                                and '进入历练' in _joined(task, image, DETAIL_ENTER)
+                                and read_weekly_view(task, image) == view):
+                            return _claim_detail_energy(task, image)
+
+                    if (stage != STAGE and selected_stage != stage
+                            or detail_balance(capture()) != reading):
+                        raise RuntimeError('周本详情、阶段或精力变化，未补充')
+
+                    after = energy_refill.replenish(
+                        task, native, lease, gateway.journal.for_module('training'), potion_guard,
+                        energy_refill.Balance(*reading), energy_refill.PLUS['difficulty'], detail_balance=detail_balance)
+                    frame = capture()
+                    if detail_balance(frame) not in ((after, reading.cap), (after + 1, reading.cap)):
+                        raise RuntimeError('补充后未确认原周本和精力，停止入场')
             guard()
             opened.add(FORMATION)
             native.click_client('weekly_enter', ENTER_POINT, guard)
@@ -1885,7 +1957,7 @@ class WeeklyReviewModule:
                                guard=guard, guard_inflight=lambda: guard(False),
                                capture=capture, capture_inflight=lambda: capture(False),
                                outcome=outcome, actions=actions,
-                               claim_allowed=self.claim_allowed, loader=loader)
+                               claim_allowed=self.claim_allowed, loader=loader, lease=lease)
 
         except Exception as error:
             if type(error).__name__ in ('TaskDisabledException', 'FinishedException'):

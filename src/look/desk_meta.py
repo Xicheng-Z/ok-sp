@@ -88,21 +88,6 @@ def summary(task, translate=None):
     return translate(text) if translate is not None else text
 
 
-def supply_summary(config: dict) -> str:
-    """只列一键日常当前生效的共享限制和历练每轮用药上限。"""
-    from src.daily_flow import reward_budget as budget
-    from src.daily_flow.modules import energy_refill
-
-    shared = config.get(budget.ENABLED) is True
-    energy = (f'本次最多花 {config.get(budget.ENERGY_LIMIT, 0)} 精力 · 至少留 {config.get(budget.ENERGY_RESERVE, 0)}'
-              if shared else '各玩法按自己设置花精力')
-    text = f'精力与补给 · {energy} · 历练体力药 {energy_refill.allowed(config)} 瓶'
-    limit, reserve = config.get(budget.TRIP_LIMIT, 0), config.get(budget.TRIP_RESERVE, 0)
-    if shared and (limit or reserve):
-        text += f' · 空闲行程最多花 {limit}，至少留 {reserve}'
-    return text
-
-
 SYMBOL = {
     '重案回顾精力消耗': 'bolt', '重案回顾阶段': 'bars',
     '按培养目标选副本': 'star', '历练目标': 'sword', '允许消耗精力领奖': 'bolt', '领取倍率': 'coins', '领奖倍率': 'coins',
@@ -130,7 +115,7 @@ def regular(task):
         return common(task)
     if item.name == 'TrainingTask':
         from src.daily_flow.modules import training_run as run, training_queue
-        return [*common(task), run.RUNS, run.BUDGET, run.RESERVE, training_queue.ENABLE, training_queue.QUEUE]
+        return [*common(task), run.RUNS, training_queue.ENABLE, training_queue.QUEUE]
     return [key for key in common(task) if short(key) != '总超时']
 
 
@@ -183,6 +168,8 @@ def adopt_training(daily, training, touched=None):
     from src.daily_flow import consumption_plan as cp
     from src.daily_flow.modules import training_options, training_queue as queue, training_run as run
     old, config = training.config, daily.config
+    if run.BUDGET not in old:
+        return  # 新入口保留自己的场数和队列
     items = queue.read(old)
     if items:
         visits = [(item.target, item.rounds) for item in items]
@@ -194,7 +181,7 @@ def adopt_training(daily, training, touched=None):
     unit = {run.SINGLE: 30, run.DOUBLE: 60}.get(rate)
     if not unit or any(type(n) is not int or not 1 <= n <= queue.MAX_ROUNDS for _, n in visits):
         raise ValueError('旧历练倍率或场数无效，已保留原设置')
-    budget, reserve, kept = (old.get(run.BUDGET, 0), old.get(run.RESERVE, 0), config.get(run.RESERVE, 0))
+    budget, reserve, kept = old[run.BUDGET], old.get(run.RESERVE, 0), config.get(run.RESERVE, 0)
     if type(budget) is not int or any(type(n) is not int or not 0 <= n <= run.RESERVE_MAX for n in (reserve, kept)):
         raise ValueError('旧历练的预算或预留无效，已保留原设置')
     # 旧入口按顺序打，打到预算用完为止；预算是 0 时只许打一场
@@ -253,7 +240,7 @@ def daily_items(task):
     """一键日常的清单：(组, [(开关键, 名字, 图标, 一行小结, 小窗里的几样, 全部设置, 设置在哪个任务上)])。
 
     没有开关键的只放设置；最后一样不写就是一键日常自己。"""
-    from src.daily_flow.modules import energy_refill, estate_assist, gift_plan as gift, training_run as run
+    from src.daily_flow.modules import estate_assist, gift_plan as gift, training_run as run
     auto = run.training_options.AUTO
     config = task.config
 
@@ -268,8 +255,7 @@ def daily_items(task):
     from src.daily_flow import consumption_plan as cp
     from src.daily_flow.modules import weekly_review_runner
     weekly_keys = (*cp.WEEK_COUNT_KEYS.values(), weekly_review_runner.STAGE_KEY)
-    training_keys = (cp.TRAIN_MODE_KEY, cp.GOAL, cp.EDIT_TRAIN_PLAN_KEY, cp.RATE_KEY, run.ALLOW,
-                     energy_refill.LIMIT, run.BUDGET, run.RESERVE)
+    training_keys = (cp.TRAIN_MODE_KEY, cp.GOAL, cp.EDIT_TRAIN_PLAN_KEY, cp.RATE_KEY, run.ALLOW)
     return [
         ('每日领取', [
             ('城市地产', '城市地产', 'home', '收取地产收益', (), ()),
@@ -338,7 +324,9 @@ def task_advanced_sections(task, key=None):
         if key == '每日送礼':
             return [('送礼细节', (gift_plan.SKIP, gift_plan.ANY, gift_plan.ORDER, gift_plan.RESERVE))]
         if key == '自动历练':
-            return [('历练高级选项', ('仅显示当前危情等级所需材料', '查看历练试算'))]
+            from src.daily_flow.consumption_plan import RESERVE
+            reserve = (RESERVE,) if task.config.get(RESERVE) else ()
+            return [('历练高级选项', (*reserve, '仅显示当前危情等级所需材料', '查看历练试算'))]
         if key == '自动重案回顾':
             return [('重案回顾缓存', (weekly_review.LEDGER_UI_KEY,))]
         return []
@@ -363,7 +351,8 @@ def task_advanced_sections(task, key=None):
     if name == 'StreetHuntTask':
         return [('更多设置', ('去哪些巡逻点', TIME))]
     if name == 'TrainingTask':
-        return [('更多设置', (TIME,))]
+        from src.daily_flow.consumption_plan import RESERVE
+        return [('更多设置', (RESERVE, TIME) if task.config.get(RESERVE) else (TIME,))]
     if name == 'WeeklyReviewTask':
         return [('更多设置', ('保存执行报告', TIME))]
     if name == 'HerdTask':

@@ -153,8 +153,7 @@ class Topup:
         if self.gateway.journal.for_module(module).has_pending():
             return None, '上笔消费未确认'
         shared = self.daily.shared_budget
-        if shared:
-            account = getattr(shared, resource)
+        if shared and (account := getattr(shared, resource)) is not None:
             if account.pending or account.journal_locked:
                 return None, '上笔消费未确认'
             reason = account.cannot_start(cost)
@@ -215,7 +214,7 @@ class Topup:
             return self._task_why(task, result.note or '任务未完成')
         if key == IDLE and '消耗 0 点空闲行程' in task.outcome.reason:
             shared = daily.shared_budget
-            return (shared and shared.idle_trip.last_block) or '空闲行程不够'
+            return (shared and shared.idle_trip and shared.idle_trip.last_block) or '空闲行程不够'
         if key == WOLF and '抓到 0 个' in task.outcome.reason:
             return '没有找到狼人'
         return ''

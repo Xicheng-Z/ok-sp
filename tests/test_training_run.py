@@ -697,7 +697,7 @@ class TrainingRunTest(unittest.TestCase):
 
     def play(self, start, outcome=None, *, initial='single', energy=240, policy=None, receipt=None,
              direct_only=True, guard=lambda: None, measure_turn=None, result_sample=None,
-             auto_rate=False, prepare=None, charge_limits=None, payout_sample=None):
+             auto_rate=False, prepare=None, charge_limits=None, payout_sample=None, before_send=None):
         state, passed = [start], {}
         regen = {'regen': 1, 'regen_big': 3, 'drop': -1}.get(outcome, 0)
         def one():
@@ -709,6 +709,13 @@ class TrainingRunTest(unittest.TestCase):
         def send(name, point, guard):
             nonlocal energy
             guard()
+            if before_send is not None:
+                before_send(name)
+                driver.point = point
+                try:
+                    guard()
+                finally:
+                    driver.point = None
             self.moves.append(name)
             self.clicks.append((name, point))
             if name == 'training_confirm':
@@ -869,7 +876,7 @@ class TrainingRunTest(unittest.TestCase):
             self.moves.append('check')
             state[0] = measure_turn
 
-        driver = SimpleNamespace(click_client=send, activity_keys=keys, training_turn=turn)
+        driver = SimpleNamespace(click_client=send, activity_keys=keys, training_turn=turn, point=None)
 
         def reenter(task, native, lease, journal, sample, guard):
             state[0] = prepare()
@@ -882,6 +889,131 @@ class TrainingRunTest(unittest.TestCase):
                                      charge_limits=charge_limits)
             return tr.execute(self.task,driver,Mock(),self.journal,sample,guard,receipt=receipt,
                               measure_turn=changed if isinstance(measure_turn, tr.Scene) else measure_turn)
+
+    def test_auto_rate_rechecks_double_after_one_bottle(self):
+        energy = [1]
+
+        def refill(*args, **kwargs):
+            energy[0] += 60
+            return energy[0]
+
+        def payout(page):
+            other = 611 if page == 'single' else 477
+            return tr.Scene(page, (1132, 762), energy[0], alternate=(1314, other), energy_cap=240)
+
+        receipt = tr.TrainingReceipt()
+        with (patch.object(tr.energy_refill, 'remaining', return_value=1),
+              patch.object(tr.energy_refill, 'replenish', side_effect=refill) as use):
+            self.play(tr.replace(self.first, energy=1, energy_cap=240), initial='single',
+                      energy=1, receipt=receipt, payout_sample=payout, auto_rate=True,
+                      policy=tr.RunPolicy(30, 1, 30, 0, True), direct_only=False)
+        use.assert_called_once()
+        self.assertEqual(receipt.charged, 60)
+        self.assertTrue(receipt.verified)
+        self.assertEqual(self.moves.count('training_confirm'), 1)
+
+    def test_short_reward_rechecks_after_one_bottle(self):
+        energy = [1]
+        def refill(*args, **kwargs):
+            energy[0] += 60
+            return energy[0]
+
+        def payout(page):
+            return tr.Scene(page, (1132, 762), energy[0], alternate=(1314, 477), energy_cap=240)
+
+        receipt = tr.TrainingReceipt()
+        with (patch.object(tr.energy_refill, 'remaining', return_value=1),
+              patch.object(tr.energy_refill, 'replenish', side_effect=refill) as use):
+            self.play(tr.replace(self.first, energy=1, energy_cap=240), initial='double',
+                      energy=1, receipt=receipt, payout_sample=payout)
+        use.assert_called_once()
+        self.assertEqual(receipt.energy_before, 61)
+        self.assertTrue(receipt.verified)
+        self.assertEqual(self.moves.count('training_confirm'), 1)
+
+    def test_refill_entry_passes_live_reward_page_checker(self):
+        energy = [1]
+        self.task.executor = SimpleNamespace(feature_set=Mock())
+
+        def payout(page):
+            return tr.Scene(page, (1132, 762), energy[0], alternate=(1314, 477), energy_cap=240)
+
+        def refill(*args, **kwargs):
+            check = kwargs['offer_balance']
+            before = args[-2]
+            offer = payout('double')
+            frame = object()
+            with patch.object(tr, 'recognize', return_value=offer) as recognize:
+                self.assertEqual(check(frame), before)
+                self.assertIs(recognize.call_args.args[0], frame)
+                self.assertEqual(recognize.call_args.args[4], tr.EXERCISE)
+                for changed in (tr.Scene('unknown'), tr.replace(offer, page='single'),
+                                tr.replace(offer, point=(1180, 762)), tr.replace(offer, energy_cap=241)):
+                    recognize.return_value = changed
+                    self.assertIsNone(check(frame))
+                recognize.return_value = tr.replace(offer, energy=2)
+                self.assertNotEqual(check(frame), before)
+                recognize.return_value = offer
+                self.task.config[tr.ALLOW] = False
+                try:
+                    with self.assertRaises(RuntimeError):
+                        check(frame)
+                finally:
+                    self.task.config[tr.ALLOW] = True
+                recognize.return_value = tr.replace(offer, energy=61)
+                self.assertEqual(check(frame), tr.energy_refill.Balance(61, 240))
+            self.assertNotIn('training_confirm', self.moves)
+            energy[0] += 60
+            return energy[0]
+
+        receipt = tr.TrainingReceipt()
+        with (patch.object(tr.energy_refill, 'remaining', return_value=1),
+              patch.object(tr.energy_refill, 'replenish', side_effect=refill)):
+            self.play(tr.replace(self.first, energy=1, energy_cap=240), initial='double',
+                      energy=1, receipt=receipt, payout_sample=payout)
+        self.assertTrue(receipt.verified)
+        self.assertEqual(self.moves.count('training_confirm'), 1)
+
+    def test_refill_does_not_send_if_reward_page_changes_after_hover(self):
+        self.task.executor = SimpleNamespace(feature_set=Mock())
+        self.task._sp_bottles = 0
+        offer = tr.Scene('double', (1132, 762), 1, alternate=(1314, 477), energy_cap=240)
+        for change in ('page', 'balance', 'rate', 'button', 'revoke'):
+            with self.subTest(change=change):
+                self.moves.clear()
+                self.clicks.clear()
+                seen = [offer]
+                hovered = []
+
+                def before_send(name):
+                    if name != 'energy_reward_open':
+                        return
+                    hovered.append(name)
+                    if change == 'revoke':
+                        self.task.config[tr.ALLOW] = False
+                    else:
+                        seen[0] = {'page': tr.Scene('unknown'),
+                                   'balance': tr.replace(offer, energy=2),
+                                   'rate': tr.replace(offer, page='single'),
+                                   'button': tr.replace(offer, point=(1180, 762))}[change]
+
+                def payout(page):
+                    return tr.replace(offer, page=page)
+
+                try:
+                    with (patch.object(tr.energy_refill, 'automatic', return_value=1),
+                          patch.object(tr.energy_refill, 'reader', return_value=lambda: seen[0]),
+                          patch.object(tr, 'recognize', side_effect=lambda frame, *_args, **_kwargs: frame),
+                          self.assertRaises(RuntimeError)):
+                        self.play(tr.replace(self.first, energy=1, energy_cap=240), initial='double',
+                                  energy=1, payout_sample=payout, before_send=before_send)
+                finally:
+                    self.task.config[tr.ALLOW] = True
+                self.assertEqual(hovered, ['energy_reward_open'])
+                for name in ('energy_reward_open', 'energy_choose', 'training_confirm'):
+                    self.assertNotIn(name, self.moves)
+                self.assertEqual(self.task._sp_bottles, 0)
+                self.assertFalse(self.journal.has_pending())
 
     def test_daily_chain_only_travels_once_and_obeys_verified_budget(self):
         for budget, outcome, count in ((180,None,3),(120,None,2),(180,'wrong_deduction',1)):
@@ -1702,9 +1834,10 @@ class TrainingRunTest(unittest.TestCase):
     def test_standalone_policy_reads_runs_and_old_config_stays_single(self):
         task = SimpleNamespace(default_config={}, config_type={}, config_description={})
         tr.configure(task)
-        self.assertEqual((task.default_config[tr.RUNS], task.default_config[tr.BUDGET]), (1, 0))
+        self.assertEqual(task.default_config[tr.RUNS], 1)
+        self.assertNotIn(tr.BUDGET, task.default_config)
         self.assertEqual(task.config_type[tr.RUNS], {'min': 1, 'max': 8})
-        self.assertEqual(task.config_type[tr.BUDGET], {'min': 0, 'max': 480})
+        self.assertNotIn(tr.BUDGET, task.config_type)
         for rate, fee in ((tr.SINGLE, 30), (tr.DOUBLE, 60)):
             # 旧独立配置没有场数和预算键；OK 补入默认 1 场、预算 0，两种情况都只打一场。
             for saved in ({}, {tr.RUNS: 1, tr.BUDGET: 0}):

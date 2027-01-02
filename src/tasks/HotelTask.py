@@ -4,7 +4,7 @@ from src import task_settings
 from src.daily_flow.reconnect import monotonic
 from src.daily_flow import stop_outcome
 from src.tasks.CombatTask import TIMEOUT, CombatTask
-from src.daily_flow.modules import hotel_difficulty, hotel_roster, hotel_strategy, hotel_policy, hotel_special
+from src.daily_flow.modules import energy_refill, hotel_difficulty, hotel_roster, hotel_strategy, hotel_policy, hotel_special
 from src.daily_flow.modules import hotel_support
 from src.daily_flow.modules.hotel import GO_ON_NOTE, HAND_NOTE, run_hotel
 from src.daily_flow.modules.hotel_free import CFG_FREE
@@ -12,6 +12,7 @@ from src.daily_flow.modules.hotel_perks import CFG_PERKS
 from src.daily_flow.modules.hotel_progress import HotelRound
 from src.daily_flow.modules.hotel_reward import BUTTONS
 from src.daily_flow.reward_budget import shared_resource
+from src.tasks.BaseSPTask import start_energy_run
 
 CFG_RUN_COUNT = '刷取次数'
 
@@ -171,6 +172,7 @@ class HotelTask(CombatTask):
         return self.config.get(hotel_special.CFG_CLAIM_REWARD) is True
 
     def task_journal(self, journal):
+        start_energy_run(self)
         selected = journal.for_module('hotel') if self.will_claim else journal
         # 刷新券记录只限制本局刷新，由旅馆确认新登记和首房后收起。
         selected.assert_clear()
@@ -184,9 +186,14 @@ class HotelTask(CombatTask):
         multiple = self.config.get(hotel_special.CFG_REWARD_MULT, hotel_special.REWARD_MULT_SINGLE)
         single, double = hotel_special.REWARD_MULT_SINGLE, hotel_special.REWARD_MULT_DOUBLE
         left = shared.settled_balance if shared is not None else None
+        lease = getattr(self, '_hotel_lease', None)
+        if (shared is not None and multiple in BUTTONS
+                and lease is not None and left is not None
+                and energy_refill.can_cover(self, lease, left, BUTTONS[multiple][0], shared=shared)):
+            return ''
         if (multiple == double and self.config.get(hotel_special.CFG_SINGLE_FALLBACK) is True
-                and left is not None and BUTTONS[single][0] <= left < BUTTONS[double][0]):
-            multiple = single
+                and left is not None and BUTTONS[single][0] <= left + 1 < BUTTONS[double][0] + 1):
+            multiple = single  # 扣后余额可能没算上刚恢复的 1 点
         return shared.cannot_start(BUTTONS[multiple][0]) if shared is not None and multiple in BUTTONS else ''
 
     def run_flow(self, native, lease, journal):
@@ -200,6 +207,7 @@ class HotelTask(CombatTask):
         completed = missed = misses = 0     # misses：连着几轮一个宝箱都没领、还有没认清的
         perks_failed = False
         try:
+            self._hotel_lease = lease
             for idx in range(1, total + 1):
                 if until_empty and (not self.will_claim or self.config.get(CFG_RUN_COUNT) != 0
                                     or self.config.get(hotel_special.CFG_REWARD_MULT, hotel_special.REWARD_MULT_SINGLE) != multiple):
@@ -242,6 +250,7 @@ class HotelTask(CombatTask):
             return last_result if total == 1 else f'已完成 {completed}/{total} 轮旅馆（末轮：{last_result}）{note}。'
         finally:
             self._hotel_deadline = None
+            self._hotel_lease = None
 
     @staticmethod
     def show_hotel_handoff(*, waiting):

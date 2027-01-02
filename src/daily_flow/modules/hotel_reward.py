@@ -10,7 +10,7 @@ from src.daily_flow.reconnect import monotonic, recoveries
 from src.daily_flow import reward_budget
 from src.daily_flow.contracts import ActionPlan
 from src.daily_flow.idle_balance import parse_balance
-from src.daily_flow.modules import hotel_special as special
+from src.daily_flow.modules import energy_refill, hotel_special as special
 from src.daily_flow.ocr import read_region_words as _read
 
 CLAIM = ('核对住宿激励', 'reward_claim')
@@ -121,7 +121,7 @@ def decline(task, native, read, guard, back):
     return False
 
 
-def claim_once(task, native, journal, read, guard, *, receipt=None):
+def claim_once(task, native, journal, read, guard, *, receipt=None, lease=None):
     """返回 (扣掉的精力, '')。没有点击、只放弃这个宝箱时返回 (None, 原因)：精力不够，或一直没认清（原因在 UNREAD 里）。
     还有没确认的消费时返回 (0, 原因)，停在这里。点击后核验不全则保留记录并抛错，不重发。"""
     configured = task.config.get(special.CFG_REWARD_MULT, special.REWARD_MULT_SINGLE)
@@ -161,14 +161,54 @@ def claim_once(task, native, journal, read, guard, *, receipt=None):
             if multiple != configured and current.energy >= BUTTONS[configured][0]:
                 raise _Changed
 
+    def refill_offer(current):
+        # 双倍最多需要两瓶。先确认本轮额度、精力上限和共享预算足以付完整一箱。
+        used_potion = False
+        while lease is not None and current.energy < current.cost:
+            need = (current.cost - current.energy + energy_refill.GAIN - 1) // energy_refill.GAIN
+            after = current.energy + need * energy_refill.GAIN
+            if (need > energy_refill.remaining(task, lease) or after > current.cap
+                    or shared is not None and shared.blocked(current.cost, balance=after, authorized=current.cost)):
+                break
+
+            def balance(frame):
+                seen = read_offer(frame, task, multiple)
+                if seen and replace(seen, energy=current.energy) == current:
+                    return energy_refill.Balance(seen.energy, seen.cap)
+
+            check()
+            updated = energy_refill.replenish(
+                task, native, lease, journal.for_module('training'), check,
+                energy_refill.Balance(current.energy, current.cap), current.point,
+                price=current.cost, offer_balance=balance)
+            used_potion = True
+            fresh = quote()
+            # 打开、补充、关闭三步各自最多容许恢复 1 点，复读再容许 1 点。
+            if (not fresh or not energy_refill.GAIN <= updated-current.energy <= energy_refill.GAIN+3
+                    or fresh not in (replace(current, energy=updated), replace(current, energy=updated+1))):
+                raise RuntimeError('用药后未确认原住宿激励、费用和精力，停止领取')
+            current = fresh
+        return current, used_potion
+
     journal.assert_clear()
+    refilled = None
     for _ in range(TRIES):
         multiple = configured  # 提交前画面变化时，重新核对原倍率，不能沿用上次降档。
         offer = quote()
         if offer is None:
+            if refilled is not None:
+                raise RuntimeError('用药后未确认原住宿激励、费用和精力，停止领取')
             return None, UNREAD[0]
+        if refilled is not None:
+            if offer not in (refilled, replace(refilled, energy=refilled.energy + 1)):
+                raise RuntimeError('用药后未确认原住宿激励、费用和精力，停止领取')
+        else:
+            # 允许喝药时先按原倍率补足；瓶数、上限或结果不允许时才按设置改领单倍，同一次领奖只走一种。
+            offer, used_potion = refill_offer(offer)
+            if used_potion:
+                refilled = offer
         # 双倍的费用和余额须已连续核实。另外核实单倍，绝不因识别失败换按钮。
-        if (fallback and multiple == special.REWARD_MULT_DOUBLE
+        if (refilled is None and fallback and multiple == special.REWARD_MULT_DOUBLE
                 and BUTTONS[special.REWARD_MULT_SINGLE][0] <= offer.energy < offer.cost):
             previous = offer
             multiple = special.REWARD_MULT_SINGLE
@@ -238,16 +278,23 @@ def claim_once(task, native, journal, read, guard, *, receipt=None):
                     if shared is not None and not shared.confirm_charge(token, offer.cost, verified=True):
                         raise RuntimeError('住宿激励领奖结果不明，已保留记录，不重试')
                     journal.confirm(token, plan.expected_effect)
+                    energy_refill.spent(task, lease)
                     if receipt is not None and (receipt.until_empty or receipt.stop_next is not None):
                         # 已获得可能挡住余额。只据此减少后续开局，下一次领取仍须重新读报价。
                         remaining = now if now in (left, left + 1) else left
                         single_cost = BUTTONS[special.REWARD_MULT_SINGLE][0]
-                        next_cost = (single_cost if fallback and configured == special.REWARD_MULT_DOUBLE
-                                     and single_cost <= remaining < BUTTONS[special.REWARD_MULT_DOUBLE][0]
-                                     else offer.cost)
-                        receipt.next_short = shared.exhausted(next_cost, remaining) if shared is not None else ''
-                        if remaining < next_cost:
-                            receipt.next_short = f'预计还剩 {remaining} 精力，不够下一箱的 {next_cost}'
+                        double_cost = BUTTONS[special.REWARD_MULT_DOUBLE][0]
+                        configured_cost = BUTTONS[configured][0]
+                        if lease is not None and energy_refill.can_cover(
+                                task, lease, remaining, configured_cost, shared=shared, cap=offer.cap):
+                            receipt.next_short = ''
+                        else:
+                            next_cost = (single_cost if fallback and configured == special.REWARD_MULT_DOUBLE
+                                         and single_cost <= remaining < double_cost
+                                         else configured_cost)
+                            receipt.next_short = shared.exhausted(next_cost, remaining) if shared is not None else ''
+                            if remaining < next_cost:
+                                receipt.next_short = f'预计还剩 {remaining} 精力，不够下一箱的 {next_cost}'
                     return offer.cost, ''
             if cap_odd:
                 raise RuntimeError('精力上限前后不一致')
@@ -265,4 +312,6 @@ def claim_once(task, native, journal, read, guard, *, receipt=None):
             if str(error) == special.MODALS['客房寻珍']:
                 raise
             raise RuntimeError('住宿激励领奖结果不明，已保留记录，不重试') from error
+    if refilled is not None:
+        raise RuntimeError('用药后未确认原住宿激励、费用和精力，停止领取')
     return None, UNREAD[1]

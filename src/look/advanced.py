@@ -17,21 +17,19 @@ from src.task_registry import MAP_ACCESS
 
 CATEGORIES = ('通用',)
 DAILY_NAMES = {
-    reward_budget.ENABLED: '日常合算总精力',
-    reward_budget.ENERGY_LIMIT: '精力最多花多少',
+    reward_budget.TRIP_ENABLED: '限制空闲行程',
     reward_budget.ENERGY_RESERVE: '精力至少留多少',
     reward_budget.TRIP_LIMIT: '空闲行程最多花多少',
     reward_budget.TRIP_RESERVE: '空闲行程至少留多少',
     TIME: '一键日常最长运行时间',
     '保存执行报告': '一键日常保存执行报告',
 }
-BUDGET_NOTE = ('所有玩法合起来最多花这么多；具体哪项花精力，仍在各自卡片里开。'
-               '精力和空闲行程分开算，哪项上限填 0 就不花哪项。')
+BUDGET_NOTE = '保留原来的行程限制。上限为 0 时不花行程，关闭后各玩法按自己的次数执行。'
 ACTIONS = {
     prefs.ATTACK: '普攻', prefs.SKILL: '技能 E', prefs.ULTIMATE: '大招 Q',
     prefs.PARRY: '格挡', prefs.DODGE: '闪避', prefs.FINISH: '追击 F',
 }
-BUDGET_KEYS = frozenset((reward_budget.ENABLED, *reward_budget.MAXIMUM))
+BUDGET_KEYS = frozenset((reward_budget.TRIP_ENABLED, *reward_budget.MAXIMUM))
 
 
 def global_settings(name):
@@ -55,7 +53,14 @@ def sections(category, tasks):
                                          config_type={}, config_description=task_settings.COMBAT_HELP)
         daily = tasks.get('DailyUnifiedTask')
         yield '玩法与资源', shared, [prefs.ATTACK, prefs.LOCK_ONCE, prefs.SINGLE, prefs.RESTORE]
-        yield '玩法与资源', daily, [reward_budget.ENABLED]
+        if daily:
+            keys = []
+            if daily.config.get(reward_budget.ENERGY_RESERVE):
+                keys.append(reward_budget.ENERGY_RESERVE)
+            keys.append(reward_budget.TRIP_ENABLED)  # 关着也留在这里，否则关掉就再也打不开
+            if daily.config.get(reward_budget.TRIP_ENABLED):
+                keys.extend((reward_budget.TRIP_LIMIT, reward_budget.TRIP_RESERVE))
+            yield '玩法与资源', daily, keys
         yield '运行与控制', daily, [TIME, '保存执行报告']
         yield '运行与控制', global_settings(task_settings.MAP_SECTION), [MAP_ACCESS]
     elif category == '系统':
@@ -130,7 +135,7 @@ class Group(QWidget):
                 name = '最长运行时间' if key == TIME else NAMES.get(key, short(key))
                 if type(task).__name__ == 'DailyUnifiedTask':
                     name = DAILY_NAMES.get(key, name)
-                note = BUDGET_NOTE if key == reward_budget.ENABLED else None
+                note = BUDGET_NOTE if key == reward_budget.TRIP_ENABLED else None
                 if key in BUDGET_KEYS:
                     field = BudgetField(task, key, guard, name=name, text=note, parent=self)
                 else:
@@ -153,7 +158,7 @@ class Group(QWidget):
         y, width = 8, max(220, self.width() - 24)
         for field in self.fields:
             height = max(48, field.preferred_height(width))
-            if field.key == reward_budget.ENABLED:
+            if field.key == reward_budget.TRIP_ENABLED:
                 room = width - field.control.width() - 36
                 extra = self.note.heightForWidth(room)
                 self.note.setGeometry(12, 36, room, extra)
@@ -301,5 +306,5 @@ class Advanced(QWidget):
             desk.edited(self)
         elif desk and desk.board:
             desk.board.words()
-        if not self.system and key == reward_budget.ENABLED:
+        if not self.system and key == reward_budget.TRIP_ENABLED:
             self.open(keep_scroll=True)

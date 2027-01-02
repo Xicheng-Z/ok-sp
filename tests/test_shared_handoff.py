@@ -150,7 +150,7 @@ class DailyHandoffTests(unittest.TestCase):
         self.store = CheckpointStore(root/'daily-resume.json')
         self.journal = lambda *a, **k: ActionJournal(root/'pending.json', root/'estate.txt')
 
-    def play(self, key, cafe, *, limit=20, reserve=0, shared=True, stopped=False, **config):
+    def play(self, key, cafe, *, limit=20, reserve=0, shared=True, stopped=False, energy=None, **config):
         """跑一遍一键日常：只勾 key 和后面的一个替身任务。返回（报告，后面那个有没有跑，最后有没有补领）。"""
         from src.tasks import ActivityTask as tasks, DailyUnifiedTask as module
         from src.daily_flow.modules import go_home
@@ -158,7 +158,7 @@ class DailyHandoffTests(unittest.TestCase):
         extra = kind(executor=cafe.executor, app=None)
         extra.config = {**extra.default_config, **config}
         if key == VINE:
-            extra.run = lambda: self.play_vine(extra, cafe)
+            extra.run = lambda: self.play_vine(extra, cafe, config.get('领取次数', 3))
         ran, rounds = [], []
 
         class BountyTask:
@@ -171,8 +171,9 @@ class DailyHandoffTests(unittest.TestCase):
         later = BountyTask()
         daily = module.DailyUnifiedTask(executor=cafe.executor, app=None)
         daily.checkpoint_store = self.store
-        daily.config = {**daily.default_config, key: True, LATER: True, '保存执行报告': False, reward_budget.ENABLED: shared,
-                        reward_budget.TRIP_LIMIT: limit, reward_budget.TRIP_RESERVE: reserve}
+        daily.config = {**daily.default_config, key: True, LATER: True, '保存执行报告': False, reward_budget.TRIP_ENABLED: shared,
+                        reward_budget.ENABLED: shared if energy is None else True,
+                        reward_budget.ENERGY_LIMIT: energy if energy is not None else 240, reward_budget.TRIP_LIMIT: limit, reward_budget.TRIP_RESERVE: reserve}
         cafe.executor.onetime_tasks = [extra, later]
         for task in (extra, daily):
             task.next_frame, task.sleep, task.ocr = cafe.next_frame, cafe.sleep, cafe.label
@@ -260,7 +261,7 @@ class DailyHandoffTests(unittest.TestCase):
                     '日常已停手': (ModuleStatus.PENDING, False, False, 0),
                     '额度用完后按了 F10': (ModuleStatus.COMPLETED, False, False, 1)}[name])
 
-    def play_vine(self, extra, cafe):
+    def play_vine(self, extra, cafe, claims):
         """真实 VineTask.run、run_activity、vine.Player 和 claim_once 打 self.pages；停在能退出的结算页时交给真实的退回大世界。
 
         任务对象就是一键日常里的 VineTask，少了哪个方法这里就会报错；只换掉取画面、识字、等待和输入。"""
@@ -270,7 +271,7 @@ class DailyHandoffTests(unittest.TestCase):
         from src.daily_flow.modules import go_home, pc_ui
         from tests import test_vine_shop_newgame as games
         game = self.vine = sim.Settlement(None, [*sim.START, *self.pages], **{
-            vine.RETRY_OPTION: 0, vine.PAID_ADVANCE_OPTION: True, '通关后进入下一关': True, '领取次数': 3})
+            vine.RETRY_OPTION: 0, vine.PAID_ADVANCE_OPTION: True, '通关后进入下一关': True, '领取次数': claims})
         executor, real, seen, checks = cafe.executor, game.capture, [0], iter(())
         kept = executor.method, executor.feature_set, executor.interaction
         executor.method, executor.feature_set = game.executor.method, game.executor.feature_set
@@ -458,6 +459,23 @@ class DailyHandoffTests(unittest.TestCase):
                 self.assert_handed_over(self.play(key, cafe, limit=limit, **({'领取次数': 2} if key == COFFEE else {})),
                                         ModuleStatus.SKIPPED_NO_WORK, f'共享额度剩余 {limit}', '没有开始')
                 self.assertEqual((cafe.rounds, cafe.clicks), (0, []))
+
+    def test_energy_only_leaves_all_three_trip_claims_available(self):
+        for key in (COFFEE, IDLE, VINE):
+            with self.subTest(key=key):
+                self.setUp()
+                cafe = Cafe(20)
+                self.pages = (preview('1/15', '消耗:5'), received(235))
+                result = self.play(key, cafe, limit=0, shared=False, energy=60, 领取次数=1)
+                self.assertIsNone(self.shared.idle_trip)
+                self.assertEqual(self.shared.energy.remaining, 60)
+                if key == VINE:
+                    self.assertIn('vine_claim', self.vine.keys)
+                else:
+                    self.assertEqual(cafe.clicks.count('coffee_claim'), 1)
+                    self.assertEqual(cafe.balance, 0)
+                self.assertNotIn('共享额度剩余 0', self.mine.note)
+                self.assertTrue(result[1], self.mine.note)
 
     def test_without_a_shared_limit_nothing_changes(self):
         cafe = Cafe(60)

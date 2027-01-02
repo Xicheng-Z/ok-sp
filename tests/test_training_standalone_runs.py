@@ -18,7 +18,8 @@ class StandaloneRunsTests(display.StandaloneTrainingDisplayTests):
         return dict(c.args for c in self.task.info_set.call_args_list)
 
     def test_old_standalone_config_gets_single_run_defaults(self):
-        self.assertEqual((self.task.default_config[tr.RUNS], self.task.default_config[tr.BUDGET]), (1, 0))
+        self.assertEqual(self.task.default_config[tr.RUNS], 1)
+        self.assertNotIn(tr.BUDGET, self.task.default_config)
         # OK Config.verify_config 对缺失键补默认值、保留类型相符的旧值，结果等同于下面的合并。
         old = {**self.task.default_config, tr.ALLOW: True, tr.RATE: tr.DOUBLE}
         plan = tr.estimate(old)
@@ -121,9 +122,9 @@ class StandaloneRunsTests(display.StandaloneTrainingDisplayTests):
         self.assertEqual(self.info()[tr.VERIFIED], '0/1')
 
     def test_budget_hint_is_short(self):
-        text = self.task.config_description[tr.BUDGET]
-        self.assertIn('含首场', text)
-        self.assertIn('多场必填', text)
+        text = self.task.config_description[tr.RUNS]
+        self.assertIn('日常第一格', text)
+        self.assertNotIn(tr.BUDGET, self.task.config_description)
         self.assertLessEqual(len(text), 40)
 
 if __name__ == '__main__':

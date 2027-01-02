@@ -118,6 +118,80 @@ class DailyLedgerTests(unittest.TestCase):
         self.assertEqual(rb.SharedBudget.start(config).energy_remaining, 90)
         self.assertEqual(shared.energy_remaining, 30)
 
+    def test_entry_points_start_fresh_but_hotel_within_daily_keeps_usage(self):
+        from unittest.mock import MagicMock, patch
+        from src.daily_flow import reward_budget as rb
+        from src.daily_flow.modules import energy_refill
+        try:
+            from src.tasks import DailyUnifiedTask as module
+            from src.tasks.WeeklyReviewTask import WeeklyReviewTask
+            from src.tasks.HotelTask import HotelTask
+            from src.tasks.TrainingTask import TrainingTask
+        except ModuleNotFoundError as exc:
+            if exc.name not in ('ok', 'PySide6', 'pyappify'):
+                raise
+            self.skipTest(f'需要 {exc.name}')
+
+        executor = MagicMock(exit_after_task=False)
+        executor.exit_event.is_set.return_value = False
+        executor.interaction.post_enabled.return_value = False
+        daily, weekly, hotel, training = [kind(executor=executor, app=None) for kind in (
+            module.DailyUnifiedTask, WeeklyReviewTask, HotelTask, TrainingTask)]
+        executor.get_task_by_class_name.return_value = daily
+        for task in (daily, weekly, hotel, training):
+            task.config = dict(task.default_config)
+        daily.config.update({rb.ENERGY_LIMIT: 60, energy_refill.LIMIT: 1})
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from src.daily_flow.journal import ActionJournal
+        journal = ActionJournal(Path(self.enterContext(TemporaryDirectory())) / 'pending.json')
+
+        def debit(task):
+            account = rb.shared_resource(task, 'energy')
+            self.assertEqual(account.remaining, 60)
+            self.assertTrue(account.begin('charge', 60, balance=240, authorized=180))
+            self.assertTrue(account.confirm_charge('charge', 60, verified=True))
+            self.assertFalse(account.begin('again', 60, balance=180, authorized=180))
+            return account
+
+        # 拿到本轮运行权后，停在组装玩法处，不启动游戏。
+        class Ready(Exception):
+            pass
+
+        with patch.object(module, 'create_recorder_for_task'), patch.object(module, 'ActionJournal', return_value=journal), \
+                patch('src.daily_shutdown.capture_daily_game', return_value=None):
+            for task in (daily, weekly):
+                for single in (False, True):
+                    task._single_daily_card = single
+                    with patch.object(task, 'build_modules', side_effect=Ready), self.assertRaises(Ready):
+                        task.run()
+                    debit(task)
+        hotel.within = daily
+        hotel.task_journal(journal)
+        self.assertIs(rb.shared_resource(hotel, 'energy'), daily.shared_budget.energy)
+        self.assertEqual(rb.shared_resource(hotel, 'energy').remaining, 0)
+        hotel.within = None
+        for _ in range(2):
+            hotel.task_journal(journal)
+            debit(hotel)
+        training.check_exit_policy = MagicMock()
+        training.config.update({'按培养目标选副本': False, '历练目标': '日常筹备', '日常筹备': '实战锻炼'})
+        with patch('src.tasks.TrainingTask.acquire_window_lease'), patch('src.tasks.TrainingTask.ActionJournal', return_value=journal), \
+                patch.object(training, '_run_target') as run:
+            for _ in range(2):
+                training.run()
+                self.assertIs(training.energy_config, daily.config)
+                self.assertEqual(training._potions, [])
+                training._potions.append('used')
+                debit(training)
+            self.assertEqual(run.call_count, 2)
+        daily.config[rb.ENERGY_LIMIT] = 0
+        with self.assertRaises(RuntimeError):
+            rb.shared_resource(hotel, 'energy')
+        executor.get_task_by_class_name.return_value = None
+        with self.assertRaisesRegex(RuntimeError, '未找到日常'):
+            hotel.task_journal(journal)
+
     def test_daily_preview_report_and_cleanup(self):
         from unittest.mock import MagicMock, patch
         from src.daily_flow import reward_budget as rb
@@ -131,7 +205,7 @@ class DailyLedgerTests(unittest.TestCase):
         executor = MagicMock()
         task = module.DailyUnifiedTask(executor=executor, app=None)
         task.config = {**task.default_config, '保存执行报告': False, '咖啡工坊': True,
-                       rb.ENABLED: True, rb.TRIP_LIMIT: 40, rb.TRIP_RESERVE: 70}
+                       rb.ENABLED: True, rb.TRIP_ENABLED: True, rb.TRIP_LIMIT: 40, rb.TRIP_RESERVE: 70}
         coffee = type('CoffeeTask', (), {'config': {'领取次数': 5}})()
         executor.onetime_tasks = [coffee]
         report = DailyReport.create().finish('completed')
@@ -189,21 +263,54 @@ class DailyLedgerTests(unittest.TestCase):
             self.skipTest(f'需要 {exc.name}')
         task = DailyUnifiedTask(executor=MagicMock(), app=None)
         task.config = dict(task.default_config)
-        self.assertIn(rb.ENABLED, task.advanced_keys)
-        self.assertEqual(task.config_type[rb.ENABLED]['sub_configs'][True], list(rb.MAXIMUM))
-        self.assertFalse(task.config[rb.ENABLED])
-        # OK 的桌面任务页依赖 Windows ctypes.windll。其他平台仍验证原生配置。
-        import sys
-        if sys.platform != 'win32':
-            return
-        from src.look import advanced, desk_meta
-        self.assertFalse(any(rb.ENABLED in row[5] for _, rows in desk_meta.daily_items(task) for row in rows))
-        groups = advanced.sections('通用', {'DailyUnifiedTask': task})
-        fields, = [keys for _, owner, keys in groups if owner is task and rb.ENABLED in keys]
-        self.assertFalse(task.config[rb.ENABLED])
-        self.assertTrue(set(rb.MAXIMUM).isdisjoint(desk_meta.shown(task, fields)))
-        task.config[rb.ENABLED] = True
-        self.assertTrue(set(rb.MAXIMUM).issubset(desk_meta.shown(task, fields)))
+        self.assertNotIn(rb.ENABLED, task.advanced_keys)
+        self.assertTrue(task.config[rb.ENABLED])
+        self.assertEqual(task.config[rb.ENERGY_LIMIT], 240)
+        self.assertFalse(task.config[rb.TRIP_ENABLED])
+        self.assertTrue(all(task.config_type[k]['hidden'] for k in (rb.ENABLED, *rb.MAXIMUM)))
+
+    def test_energy_does_not_enable_trip_but_old_limits_survive(self):
+        from types import SimpleNamespace
+        from src.daily_flow import reward_budget as rb
+        from src.daily_flow.modules import energy_refill
+
+        config = dict(rb.DEFAULTS)
+        with self.assertRaises(ValueError):
+            rb.migrate({rb.ENABLED: True, rb.ENERGY_LIMIT: 540}, config.copy())
+        daily = SimpleNamespace(config=config, shared_budget=rb.SharedBudget.start(config))
+        for name in ('CoffeeTask', 'VineTask', 'CoffeeIdleTask'):
+            child = type(name, (), {'within': daily})()
+            self.assertIsNone(rb.shared_resource(child, 'idle_trip'))
+        self.assertEqual(rb.shared_resource(daily, 'energy').remaining, 240)
+        for enabled in (True, False):
+            for limit in (0, 100):
+                raw = {rb.ENABLED: enabled, rb.TRIP_LIMIT: limit, rb.ENERGY_LIMIT: 480, energy_refill.LIMIT: 1}
+                saved = {**rb.DEFAULTS, **raw}
+                rb.migrate(raw, saved)
+                self.assertEqual(saved[energy_refill.LIMIT], 1)
+                self.assertEqual(saved[rb.ENERGY_LIMIT], 480)
+                self.assertEqual(saved[rb.TRIP_ENABLED], enabled)
+                self.assertEqual(saved[rb.ENABLED], enabled)
+                saved[rb.ENABLED] = not enabled
+                account = rb.SharedBudget.start(saved)
+                if enabled:
+                    self.assertIsNone(account.energy)
+                    self.assertEqual(account.idle_trip.limit, limit)
+                else:
+                    self.assertIsNone(account.idle_trip)
+                self.assertFalse(rb.migrate(saved.copy(), saved))
+
+    def test_resume_only_limits_the_enabled_resource(self):
+        from src.daily_flow import reward_budget as rb
+        from src.daily_flow.resume_budget import snapshot_shared_budget
+
+        for energy, trip, free, limited in ((True, False, 'idle_trip', 'energy'), (False, True, 'energy', 'idle_trip')):
+            cfg = {**rb.DEFAULTS, rb.ENABLED: energy, rb.TRIP_ENABLED: trip}
+            live = rb.SharedBudget.start(cfg)
+            view = snapshot_shared_budget(live, config=cfg)
+            self.assertEqual(view.state_for(free), ('disabled', None))
+            self.assertEqual(view.state_for(limited), ('verified', 240 if energy else 0))
+            self.assertTrue(snapshot_shared_budget(live, config={**cfg, rb.TRIP_ENABLED: not trip}).locked)
 
     def test_energy_preview_combines_weekly_new_training_and_hotel(self):
         from types import SimpleNamespace

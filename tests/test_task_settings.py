@@ -76,7 +76,7 @@ def first_screen():
     return {
         'DailyUnifiedTask': [AUTO],
         'CombatTask': [],
-        'TrainingTask': [tr.TARGET, GOAL, tr.ALLOW, tr.RATE, tr.energy_refill.LIMIT],
+        'TrainingTask': [tr.TARGET, GOAL, tr.ALLOW, tr.RATE],
         'CoffeeTask': ['领取次数', '通关后进入下一关'],
         'VineTask': ['领取次数', '两倍速出牌'],
         'HotelTask': ['自动领取宝箱奖励', '刷取次数', hotel.LEVEL, hotel.MODE, '旅馆自动选人', '主 C', '旅馆选牌策略'],
@@ -121,9 +121,9 @@ class LayoutTests(unittest.TestCase):
         vine_plan = __import__('src.daily_flow.modules.vine_plan', fromlist=['POLICY_OPTION'])
         must = {
             'DailyUnifiedTask': ['城市地产', '邮件', '声望奖励', '成就奖励', '城中漫游/足迹', '侦探行令',
-                                 '保存执行报告', tr.RATE, tr.BUDGET, tr.RESERVE, tr.energy_refill.LIMIT, '总超时（秒）'],
+                                 '保存执行报告', tr.RATE, '总超时（秒）'],
             'CombatTask': ['总超时（秒）'],
-            'TrainingTask': [tr.RUNS, tr.BUDGET, tr.RESERVE, '启用历练队列', '历练队列', '总超时（秒）'],
+            'TrainingTask': [tr.RUNS, '启用历练队列', '历练队列', '总超时（秒）'],
             'CoffeeTask': ['当前关为末关', '总超时（秒）'],
             'VineTask': [vine_plan.POLICY_OPTION, '使用秘密线索升级牌型', 'E_s 自动出售知情者换卡',
                          '通关后切换下一位已解锁角色', '胜利领奖后继续下一关', '失败重挑战次数', '当前关为末关',
@@ -204,7 +204,8 @@ class LayoutTests(unittest.TestCase):
             self.assertIs(config.get(prefs.RESTORE, False), False)
             self.assertIs(config.get(combat.SINGLE, False), name == 'CombatTask')
         training = make('TrainingTask').default_config
-        self.assertEqual((training[tr.RUNS], training[tr.BUDGET], training['启用历练队列']), (1, 0, False))
+        self.assertEqual((training[tr.RUNS], training['启用历练队列']), (1, False))
+        self.assertNotIn(tr.BUDGET, training)
         for name in ('CoffeeTask', 'VineTask'):
             config = make(name).default_config
             self.assertEqual(config['领取次数'], 0)
@@ -595,12 +596,24 @@ class SavedConfigTests(unittest.TestCase):
                          {GOAL: False, ONLY: True}, {GOAL: False, ONLY: False}):
             with self.subTest(switches=switches):
                 self.write(name, {**saved, **switches})
-                expected = {**saved, GOAL: False, ONLY: True, **switches}   # 自己选过副本的不替他换
+                # 自己选过副本的不替他换；旧瓶数只授权过日常历练，共用后须重新选
+                expected = {**saved, GOAL: False, ONLY: True, tr.energy_refill.LIMIT: 0, **switches}
                 task = self.load(name)
                 self.assertEqual(self.daily_cap(task.config), (2, 120))
                 disk = json.loads(self.path(name).read_text(encoding='utf-8'))
                 for config in (task.config, disk, self.load(name).config):
                     self.assertEqual({key: config[key] for key in expected}, expected)
+
+    def test_old_bottles_need_a_new_choice_once_shared(self):
+        """旧独立历练 0 瓶、日常 2 瓶：升级后都不喝；重新选过以后重启不再清掉。"""
+        limit = tr.energy_refill.LIMIT
+        self.write('TrainingTask', {limit: 0, tr.BUDGET: 180})
+        self.write('DailyUnifiedTask', {AUTO: True, limit: 2, tr.BUDGET: 120})
+        self.assertNotIn(limit, self.load('TrainingTask').config)
+        task = self.load('DailyUnifiedTask')
+        self.assertEqual(task.config[limit], 0)
+        task.config[limit] = 3
+        self.assertEqual(self.load('DailyUnifiedTask').config[limit], 3)
 
     def test_daily_goal_is_on_after_an_update_when_no_dungeon_was_chosen(self):
         from src.daily_flow import consumption_plan as cp
@@ -959,6 +972,56 @@ class SavedConfigTests(unittest.TestCase):
                 self.assertEqual(task.config['总超时（秒）'], saved)
                 self.assertEqual(json.loads(self.path('VineTask').read_text(encoding='utf-8'))['总超时（秒）'], saved)
 
+    def test_card_defaults_and_old_switches_survive_two_loads(self):
+        from src.daily_flow import reward_budget as rb
+        from src.daily_flow.modules import energy_refill as refill
+
+        config = self.load('DailyUnifiedTask').config
+        self.assertEqual((config[rb.ENABLED], config[rb.ENERGY_LIMIT], config[refill.LIMIT]), (True, 240, 0))
+        for enabled in (True, False):
+            old = {rb.ENABLED: enabled, rb.ENERGY_LIMIT: 450, rb.ENERGY_RESERVE: 30, rb.TRIP_LIMIT: 0,
+                   rb.TRIP_RESERVE: 15, tr.RESERVE: 60, refill.LIMIT: 1}
+            self.write('DailyUnifiedTask', old)
+            for _ in range(2):
+                config = self.load('DailyUnifiedTask').config
+                self.assertEqual({key: config[key] for key in old}, {**old, refill.LIMIT: 0})
+                self.assertIs(config[rb.TRIP_ENABLED], enabled)
+
+    def test_standalone_budget_becomes_affordable_rounds_once(self):
+        from src.daily_flow.modules import training_queue as queue, energy_refill as refill
+        for rate, amount, count, allowed in ((tr.SINGLE, 95, 3, True), (tr.DOUBLE, 95, 1, True),
+                                              (tr.DOUBLE, 59, 4, False), (tr.SINGLE, 0, 4, False)):
+            old = {tr.RATE: rate, tr.BUDGET: amount, tr.RUNS: 4, tr.RESERVE: 30, tr.ALLOW: True, refill.LIMIT: 7}
+            self.write('TrainingTask', old)
+            for _ in range(2):
+                config = self.load('TrainingTask').config
+                self.assertEqual((config[tr.RUNS], config[tr.ALLOW], config[tr.RESERVE]), (count, allowed, 30))
+                self.assertNotIn(refill.LIMIT, config)
+                self.assertNotIn(tr.BUDGET, config)
+        first, second = [key for key, info in queue.OPTIONS.items() if info[2] == 3][:2]
+        self.write('TrainingTask', {tr.RATE: tr.SINGLE, tr.BUDGET: 130, tr.ALLOW: True,
+                                    queue.ENABLE: True, queue.QUEUE: [first, second]})
+        config = self.load('TrainingTask').config
+        self.assertEqual(queue.estimate(config).counts, (3, 1))
+        self.assertEqual(queue.estimate(config).policy.budget, 130)
+
+    def test_old_queue_keeps_fallback_targets_within_its_old_budget(self):
+        """30 精力、两项各一场：前项去不了时后项还在，但整队仍只付一场；改过队列才按新计划算。"""
+        from src.daily_flow.modules import training_queue as queue
+        first, second = [key for key, info in queue.OPTIONS.items() if info[2] == 1][:2]
+        self.write('TrainingTask', {tr.RATE: tr.SINGLE, tr.BUDGET: 30, tr.ALLOW: True,
+                                    queue.ENABLE: True, queue.QUEUE: [first, second]})
+        for _ in range(2):      # 重启后仍在
+            config = self.load('TrainingTask').config
+            plan = queue.estimate(config)
+            self.assertEqual(config[queue.QUEUE], [first, second])
+            self.assertEqual((plan.counts, plan.policy.budget, len(plan.items)), ((1, 0), 30, 2))
+        config[tr.RATE] = tr.DOUBLE
+        self.assertIsNotNone(queue.estimate(config).reason)     # 换成双倍也不能超过旧预算
+        config[tr.RATE] = tr.SINGLE
+        config[queue.QUEUE] = [second, first]
+        self.assertEqual(queue.estimate(config).policy.budget, 60)
+
     def test_old_daily_config_migrates_once_and_keeps_switches_off(self):
         saved = {tr.TARGET: '日常筹备', '日常筹备': tr.EXERCISE, tr.ALLOW: True, tr.RATE: tr.SINGLE,
                  tr.RUNS: 3, tr.BUDGET: 180, tr.RESERVE: 30, combat.OPTIONAL['parry']: False,
@@ -1296,8 +1359,7 @@ class OffscreenFormTests(unittest.TestCase):
     def test_standalone_training_shows_two_level_dropdowns_without_scrolling_past_combat(self):
         task, form = self.form('TrainingTask')
         shown = self.visible(form)
-        self.assertEqual(shown[:8], [tr.TARGET, training_options.DEFAULT_GROUP, GOAL, ONLY, tr.ALLOW, tr.RATE,
-                                     tr.energy_refill.LIMIT, ADVANCED])
+        self.assertEqual(shown[:7], [tr.TARGET, training_options.DEFAULT_GROUP, GOAL, ONLY, tr.ALLOW, tr.RATE, ADVANCED])
         self.assertEqual((task.config[GOAL], task.config[ONLY]), (True, False))
         self.assertNotIn(combat.ATTACK, shown)
 

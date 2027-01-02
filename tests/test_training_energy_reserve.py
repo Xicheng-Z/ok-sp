@@ -434,12 +434,11 @@ class ReserveDisplayTests(display.StandaloneTrainingDisplayTests):
         daily = load_task()[0]
         for task in (self.task, daily):
             self.assertEqual(task.default_config[tr.RESERVE], 0)
-            self.assertEqual(task.config_type[tr.RESERVE], {'min': 0, 'max': 240})
+            self.assertEqual(task.config_type[tr.RESERVE], {'min': 0, 'max': 240, 'hidden': True})
             self.assertIn('0 不预留', task.config_description[tr.RESERVE])
             self.assertLessEqual(len(task.config_description[tr.RESERVE]), 40)
             self.assertIn('预留精力', getattr(task, 'instructions', None) or '')
-        keys = list(self.task.default_config)
-        self.assertEqual(keys.index(tr.RESERVE), keys.index(tr.BUDGET)+1)
+        self.assertNotIn(tr.BUDGET, self.task.default_config)
 
     def test_estimate_and_stop_reason_shown(self):
         def train(task, *args, receipt, **kwargs):
