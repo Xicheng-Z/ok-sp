@@ -24,6 +24,7 @@ MAX_STEPS = 200
 MAX_NAME = data.Store.LONGEST  # 打轴页存文件时也只取前这么多字；重名加序号时会先截短
 MAX_MEMBER = 16
 INSTALL_NOTICE = '安装只添加副本，不会切换正在使用的轴，也不会开始战斗。'
+USE_NOTICE = '下一场战斗起生效，打轴开关不变。'
 
 
 def read(payload):
@@ -135,18 +136,18 @@ def locate(store, local_id):
     return locate_many(store, (local_id,))[local_id]
 
 
-def install(payload, origin, item, store=None):
-    """只接收客户端刚核验的版本。先在同一磁盘试存，确认能读回再放进打轴。"""
+def install(payload, origin, item, store=None, *, use=False):
+    """只接收客户端刚核验的版本。先在同一磁盘试存，确认能读回再放进打轴。玩家点了选用才换掉正在用的。"""
     if item.kind != KIND or item.schema not in SCHEMAS or not item.compatible or item.status != 'published':
         raise ValueError('该版本不可下载')
     axis = read(payload)
     store = store or data.Store()
     with axis_local.lock:
         axis_local.recover(store)
-        return _install(axis, origin, item, store)
+        return _install(axis, origin, item, store, use)
 
 
-def _install(axis, origin, item, store):
+def _install(axis, origin, item, store, use):
     path = store.folder.parent / 'workshop' / 'installed.json'
     records = installed.load(path)
     previous = [r for r in records if (r.origin, r.code) == (origin, item.code)]
@@ -158,6 +159,8 @@ def _install(axis, origin, item, store):
                 raise installed.RecordError('同一版本的内容变了，请联系作者。')
             name = locate(store, row.local_id)
             if name:
+                if use:
+                    axis_local.commit(store, records, choice_change(store, name))
                 return name, row.local_id
             records.remove(row)
     suffix = ' v'+item.version.lstrip('v') if any(r.version != item.version for r in previous) else ''
@@ -167,7 +170,7 @@ def _install(axis, origin, item, store):
     content = prepared(store, axis, name, local_id)
     name = store._file(name).stem
     records.append(installed.Record.create(origin, item, local_id, content))
-    changes = choice_change(store, axis_local.selected(store))
+    changes = choice_change(store, name if use else axis_local.selected(store))
     changes.append((name+'.axis', None, content))
     axis_local.commit(store, records, changes)
     return name, local_id

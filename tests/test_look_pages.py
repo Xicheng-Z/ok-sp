@@ -439,7 +439,7 @@ class PageTests(SettingsCase):
         win = SimpleNamespace(plugin_tab=SimpleNamespace(_busy=False))
         lazy = self.show(LazyPage(lambda: workshop_page.build_page(win)))
         page = lazy.page()
-        page.populate(tuple(workshop.Plugin(str(i), f'作品{i}', '', '工具', '1.0.0') for i in range(12)), '目录')
+        page.populate(tuple(workshop.Plugin(str(i), f'作品{i}', '', '工具', '1.0.0') for i in range(14)), '目录')
         self.step(1)
         page.next.click()
         self.assertEqual(page.offset, 12)

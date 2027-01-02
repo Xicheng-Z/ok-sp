@@ -5,8 +5,6 @@ import hashlib
 import json
 from pathlib import Path
 import re
-from tempfile import TemporaryDirectory
-from zipfile import ZipFile
 
 from src.config import VERSION
 
@@ -50,7 +48,7 @@ class Plugin(WorkInfo):
 
     @cached_property
     def _search_text(self):
-        fields = (self.id, self.name, self.description, self.category, self.repo or 'OK-SP 随包示例')
+        fields = (self.id, self.name, self.description, self.category, self.repo)
         return ' '.join(fields).casefold()
 
     def matches(self, query, category=''):
@@ -61,13 +59,6 @@ class Plugin(WorkInfo):
         return all(word in self._search_text for word in query.casefold().split())
 
 
-# 示例代码随主程序审核、分发。远程目录不可指定本地路径或覆盖这些 ID。
-EXAMPLES = (
-    Plugin('oksp-energy', '历练精力计算器', '输入当前精力和预留量，查看单倍、双倍各能领几场。', '日常工具', '1.0.0'),
-    Plugin('oksp-coordinates', '窗口坐标换算', '将 1920×1080 基准点换算到指定窗口，方便核对识别位置。', '开发工具', '1.0.0'),
-)
-
-
 def parse_catalog(data):
     if len(data) > LIMIT:
         raise ValueError('目录过大')
@@ -75,7 +66,7 @@ def parse_catalog(data):
     if (not isinstance(doc, dict) or doc.get('schema') != 1 or not isinstance(doc.get('plugins'), list)
             or len(doc['plugins']) > 150):
         raise ValueError('目录格式不支持')
-    seen = {p.id for p in EXAMPLES}
+    seen = set()
     items = []
     for row in doc['plugins']:
         if not isinstance(row, dict) or set(row) != {f.name for f in fields(Plugin)}:
@@ -84,7 +75,7 @@ def parse_catalog(data):
                    and not any(c in x for c in '<>') for x in row.values()):
             raise ValueError('无效的目录文字')
         p = Plugin(**row)
-        if (not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,63}', p.id) or p.id in seen
+        if (not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,63}', p.id) or p.id in seen or p.id.startswith('oksp-')
                 or re.fullmatch(r'con|prn|aux|nul|com[1-9]|lpt[1-9]', p.id)
                 or not REPO.fullmatch(p.repo) or not re.fullmatch(r'[\w.-]{1,120}\.(?:okscript|zip)', p.asset, re.ASCII)
                 or not re.fullmatch(r'[0-9a-f]{64}', p.sha256)
@@ -110,26 +101,6 @@ def refresh_catalog():
     return parse_catalog(data)
 
 
-def _example(p):
-    from ok.core.plugins import PreparedPlugin
-    from ok.core.script_packager import inspect_script_archive
-    if p not in EXAMPLES:
-        raise ValueError('未知示例')
-    tmp = TemporaryDirectory(prefix='oksp-example-')
-    path = Path(tmp.name) / 'plugin.zip'
-    try:
-        with ZipFile(path, 'w') as archive:
-            archive.writestr('manifest.json', json.dumps({
-                'file_name': p.id, 'script_name': p.name, 'version': p.version,
-                'tasks': [], 'custom_tabs': [['page', 'Page']],
-            }))
-            archive.write(ROOT / (p.id + '.py'), 'page.py')
-        return PreparedPlugin(str(path), inspect_script_archive(path), tmp)
-    except Exception:
-        tmp.cleanup()
-        raise
-
-
 def prepare(p):
     """仅用户确认后调用。目标由仓库、版本、附件构造，不接受目录提供的任意 URL。"""
     if not isinstance(p, Plugin):
@@ -137,8 +108,6 @@ def prepare(p):
     from ok.core.plugins import download_plugin
     if not p.compatible:
         raise ValueError('请先升级 OK-SP')
-    if not p.repo:
-        return _example(p)
     package = download_plugin({
         'repository': p.repo, 'tag': p.version, 'name': p.asset,
         'url': f'https://github.com/{p.repo}/releases/download/{p.version}/{p.asset}',

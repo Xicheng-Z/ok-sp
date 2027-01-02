@@ -371,13 +371,17 @@ class Pages(PageCase):
         self.finish()
         sheet = self.shop.gallery.sheet
         self.assertIn('循环第 6 步', sheet.preview_content.cells[-1].accessibleName())
-        self.assertEqual(sheet.action.accessibleName(), '安装到打轴')
+        self.assertEqual(sheet.action.accessibleName(), '安装并选用')
         self.assertEqual(self.store.names(), ['常用队'])
-        self.press(sheet.action, Qt.Key_Return)
+        self.press(sheet.save_only, Qt.Key_Space)
         self.finish()
         self.assertIn('已安装', sheet.note.text())
-        self.assertEqual(sheet.action.accessibleName(), '前往打轴')
-        self.press(sheet.action, Qt.Key_Space)
+        self.assertEqual(self.store.using(), '常用队')
+        # 只装了副本，下一步是选用。列表也看得出装过。
+        self.assertEqual(sheet.action.accessibleName(), '选用')
+        self.assertTrue(sheet.save_only.isHidden())
+        self.assertEqual(self.shop.action(self.item)[0], '已安装')
+        self.shop.action(self.item)[1]()
         self.window.switch_to.assert_called_once_with(self.tab)
         self.tab.show()
         self.app.processEvents()
@@ -414,7 +418,7 @@ class Pages(PageCase):
         positions = [w.mapTo(body, w.rect().topLeft()).y() for w in
                      (sheet.banner, sheet.buttons['follow'], author, sheet.preview_content, sheet.more)]
         self.assertEqual(positions, sorted(positions))
-        self.assertEqual(sheet.install_notice.text(), wa.INSTALL_NOTICE)
+        self.assertEqual(sheet.install_notice.text(), wa.USE_NOTICE)
         self.assertIs(sheet.install_notice.parentWidget(), sheet.action.parentWidget())
         self.assertFalse(sheet.scroll.isAncestorOf(sheet.install_notice))
         self.assertEqual(sheet.scroll.verticalScrollBar().value(), 0)
@@ -612,10 +616,50 @@ class Pages(PageCase):
         self.window.switch_to.assert_called_once_with(self.tab)
         page = self.tab.page()
         self.assertEqual(page.axis, AXIS)
-        self.assertEqual(page.active, '')
-        self.assertEqual(axis_local.selected(self.store), '')
-        page.use_button.click()
+        self.assertEqual(page.active, '测试队')
         self.assertEqual(axis_local.selected(self.store), '测试队')
+
+    def test_install_and_use_then_update_from_sheet(self):
+        from ok.ui.qt.kit import Dialog
+        self.store.save(replace(AXIS, name='常用队'))
+        self.store.use('常用队')
+        self.build(True)
+        page = self.tab.page()
+        self.shop.details(self.item)
+        self.finish()
+        sheet = self.shop.gallery.sheet
+        sheet.action.click()
+        self.finish()
+        self.assertEqual(self.store.using(), '测试队')
+        self.assertEqual((page.active, page.names.currentText()), ('测试队', '常用队'))
+        self.assertIn('打轴开关没有改动', sheet.note.text())
+        self.assertEqual(sheet.action.accessibleName(), '前往打轴')
+        sheet.dismiss()
+        self.publish(wa.export(AXIS), revision=42, version='2.0.0')
+        newer = cloud.parse(self.row)
+        self.shop.populate((newer,), '测试')
+        self.shop.checked_at = None
+        self.shop.check_library()
+        self.assertEqual(self.shop.action(newer)[0], '更新')
+        self.shop.details(newer)
+        self.finish()
+        sheet = self.shop.gallery.sheet
+        self.assertEqual(sheet.action.accessibleName(), '更新')
+        with patch.object(Dialog, 'exec', return_value=True):
+            sheet.action.click()
+        self.finish()
+        self.assertEqual(sheet.action.accessibleName(), '前往打轴')
+        self.assertEqual((self.store.using(), self.store.names()), ('测试队', ['常用队', '测试队']))
+
+    def test_using_an_installed_copy_again_only_changes_the_choice(self):
+        self.store.save(replace(AXIS, name='常用队'))
+        self.store.use('常用队')
+        name, local_id = self.install()
+        rows = self.path.read_bytes()
+        data = records.download(self.client, self.item)
+        self.assertEqual(wa.install(data, self.client.origin, self.item, self.store, use=True), (name, local_id))
+        self.assertEqual(self.store.using(), name)
+        self.assertEqual(self.path.read_bytes(), rows)
 
     def test_invalid_schema_and_actions_never_use_plugin(self):
         from PySide6.QtWidgets import QLabel

@@ -5,11 +5,13 @@ import re
 from time import monotonic
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QAbstractButton, QFrame, QHBoxLayout, QLineEdit, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
 
 from ok.ui.qt.kit import Label, icon, theme
 from src import workshop_axis
+from src.axis_overlay import COLORS, avatar
+from src.daily_flow.char_catalog import CHARACTERS, resolve_character
 from src.look import axis_preview, glass, style
 from src.look.controls import (CENTER, LEFT, SWITCH, Drawn, Menu, Pill, Segments, Select, blend, font, gradient, press,
                                short, solid, squeeze, symbol, tone, wide)
@@ -17,7 +19,7 @@ from src.look.motion import LIGHT, PAGE, POP, Spring, clock, cut
 from src.look.patching import restore
 from src.look.shell import SMOOTH
 from src.workshop_cloud import Work
-from src.workshop_page import AXES, ROUTE, SORT, STATUS, TITLE, VIEWS, VOTES, WARNING, format_description
+from src.workshop_page import AXES, ONLY, ROUTE, SORT, STATUS, TITLE, VIEWS, VOTES, WARNING, format_description
 from src.workshop_route_dialog import INSTALL_HINT, INSTALL_ROUTE
 
 EDGE, GAP = 26, 16
@@ -77,30 +79,78 @@ def cover(p, rect, item, images):
         p.fillRect(rect, tone('well'))
         p.drawPixmap(target, picture, source)
     else:
-        p.drawPixmap(rect.topLeft(), landscape(item.id, item.category, getattr(item, 'kind', 'plugin'),
+        p.drawPixmap(rect.topLeft(), landscape(item.id, item.category, getattr(item, 'kind', 'plugin'), crew(item),
                                              rect.size().toSize(), p.device().devicePixelRatioF(), style.current()))
     p.restore()
 
 
+@lru_cache(maxsize=256)
+def crew(item):
+    """从战斗轴的标签或说明里认出队员，只用来画封面。认不全两个人就不画，免得只突出一个。"""
+    if item.category != '战斗轴':
+        return ()
+    found = {}
+    for text in (' '.join(getattr(item, 'tags', ())), f'{item.name} {item.description}'):
+        found = {}
+        for name in re.findall(people(), text):
+            info = resolve_character(name)
+            if avatar(name):
+                found.setdefault(info.slug, name)
+        if len(found) > 1:
+            break
+    return tuple(found.values())[:4] if len(found) > 1 else ()
+
+
+@lru_cache(maxsize=1)
+def people():
+    names = {name for c in CHARACTERS for name in (c.zh_name, *c.aliases) if re.fullmatch('[\u4e00-\u9fff]{2,}', name)}
+    return '|'.join(sorted(names, key=len, reverse=True))
+
+
+def portraits(p, rect, team):
+    """队员头像在封面下半部排成一行，外圈用四个位置的颜色。"""
+    size = min(rect.height()*.44, (rect.width()-32)/len(team)-8)
+    step = size+8
+    x = rect.center().x()-(step*len(team)-8)/2
+    for i, name in enumerate(team):
+        box = QRectF(x+i*step, rect.bottom()-size-rect.height()*.12, size, size)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(COLORS[i+1]))
+        p.drawEllipse(box.adjusted(-2.5, -2.5, 2.5, 2.5))
+        p.setBrush(tone('surface'))
+        p.drawEllipse(box)
+        face = QPainterPath()
+        face.addEllipse(box)
+        p.save()
+        p.setClipPath(face, Qt.IntersectClip)
+        picture = avatar(name)
+        p.drawPixmap(box, picture, QRectF(picture.rect()))
+        p.restore()
+
+
 @lru_cache(maxsize=32)
-def landscape(slug, category, kind, size, dpr, colors):
+def landscape(slug, category, kind, team, size, dpr, colors):
     picture = QPixmap(size*dpr)
     picture.setDevicePixelRatio(dpr)
     with QPainter(picture) as painter:
         painter.setRenderHints(SMOOTH)
-        hills(painter, QRectF(0, 0, size.width(), size.height()), slug, category, kind)
+        rect = QRectF(0, 0, size.width(), size.height())
+        hills(painter, rect, slug, category, kind, trees=not team)
+        if team:
+            portraits(painter, rect, team)
     return picture
 
 
-def hills(p, rect, slug, category, kind):
+def hills(p, rect, slug, category, kind, trees=True):
     seed = sum((i+1)*ord(c) for i, c in enumerate(slug))*37
     axis = kind == 'axis'
     sky, ink = tone('surface_alt'), tone('text_secondary')
-    tint = tone('live' if axis else ('success', 'accent_fixed', 'danger')[(seed+sum(map(ord, category))) % 3])
+    tint = tone(('live', 'success', 'accent_fixed', 'danger')[(seed+sum(map(ord, category))) % 4])
     wash = QLinearGradient(rect.topLeft(), rect.bottomRight())
     wash.setColorAt(0, blend(sky, tint, .27))
     wash.setColorAt(1, blend(sky, tint, .06))
     p.fillRect(rect, wash)
+    p.save()
     p.translate(rect.topLeft())
     h, w = rect.height(), rect.width()
     p.setPen(Qt.NoPen)
@@ -122,6 +172,8 @@ def hills(p, rect, slug, category, kind):
             path.cubicTo(peak*.5, y+h*.55, peak, y-h*.38, w, y-h*.07)
         path.lineTo(w, h)
         p.fillPath(path, blend(blend(sky, tint, .38), ink, .12+i*.19))
+    if not trees:
+        return p.restore()
     # 山口的松林，或远处的尖塔。
     p.setBrush(blend(ink, tint, .25))
     if axis or seed % 5 < 2:
@@ -136,7 +188,7 @@ def hills(p, rect, slug, category, kind):
                 tree.lineTo(x+w*(.02+j*.008), y+height*.58)
                 tree.lineTo(x-w*(.02+j*.008), y+height*.58)
             p.drawPath(tree)
-        return
+        return p.restore()
     p.translate(w*(.24 + seed % 15 / 100), h)
     p.scale(h/120, h/120)
     for i in range(-3, 5):
@@ -149,6 +201,7 @@ def hills(p, rect, slug, category, kind):
         p.drawPath(roof)
         for j in (2, 6):
             p.fillRect(QRectF(x+j, y+5, 2, 4), sky)
+    p.restore()
 
 
 class Tile(Drawn, QAbstractButton):
@@ -295,7 +348,7 @@ class Types(QWidget):
 
 
 def author(item):
-    return '@'+item.author if isinstance(item, Work) else item.repo or '随包示例'
+    return '@'+item.author if isinstance(item, Work) else item.repo
 
 
 def number(n):
@@ -760,7 +813,8 @@ class Gallery:
         elif page.items:
             self.show('换个关键词或类型试试。', heading='没有匹配的作品')
         else:
-            heading, tip = {'mine': ('还没有投稿', '点右上角的「分享作品」发布第一件吧。'),
+            heading, tip = {'all': ('暂时看不到作品', '连上工坊后，作品会列在这里。'),
+                            'mine': ('还没有投稿', '点右上角的「分享作品」发布第一件吧。'),
                             'saved': ('还没有收藏', '喜欢的作品可以在详情里收藏。'),
                             'follow': ('还没有订阅', '在作品详情里点「订阅」就能在这里找到它。')}[page.tab]
             self.show(tip, heading=heading)
@@ -781,8 +835,8 @@ class Gallery:
 
     def offline(self):
         self.loaded()
-        seen = '上次看到的目录，可能不是最新' if any(isinstance(p, Work) for p in self.page.items) else '助手里已有的作品'
-        self.page.info.setText(f'连不上工坊，下面只是{seen}。有的网络打不开工坊，换个网络或开代理后再点「重试」。')
+        seen = '，下面是上次看到的目录，可能不是最新' if self.page.items else ''
+        self.page.info.setText(f'连不上工坊{seen}。有的网络打不开工坊，换个网络或开代理后再点「重试」。')
         self.retry.show()
         self.page.content.count = len(self.page.rows)
         self.page.content.place()
@@ -829,6 +883,13 @@ class Gallery:
         self.show(f'请在浏览器中核对配对码，剩余 {left//60}:{left%60:02d}。')
         if self.sheet:
             self.sheet.note.setText(self.hint.text())
+
+    def refresh_actions(self):
+        self.actions_by_work.clear()
+        for item, card in self.page.rows:
+            card.bind(item)
+        if self.sheet:
+            self.sheet.offer()
 
     def busy(self, value):
         if self.sheet:
@@ -1034,7 +1095,7 @@ class Details(QWidget):
         title = words(item.name, 'display')
         title.setStyleSheet('font-size: 22px; font-weight: 700')
         info.addWidget(title)
-        kind = '插件' if not cloud or item.is_plugin else '数据作品'
+        kind = '插件' if not cloud or item.is_plugin else {'axis': '战斗轴', ROUTE[0]: '跑图路线'}.get(item.kind, '其他作品')
         meta = dict.fromkeys([author(item), item.category, kind])
         info.addWidget(words(' · '.join(meta)+' v'+item.version.lstrip('v')))
         self.buttons = {}
@@ -1100,7 +1161,7 @@ class Details(QWidget):
             self.link = button('soft', '版本与评论' if cloud else '查看来源', lambda: self.choose('web'))
             line.addWidget(self.link)
         if axis:
-            self.install_notice = words(workshop_axis.INSTALL_NOTICE, 'caption')
+            self.install_notice = words(workshop_axis.USE_NOTICE, 'caption')
             self.install_notice.hide()
             messages = QVBoxLayout()
             for label in (self.note, self.install_notice):
@@ -1113,9 +1174,10 @@ class Details(QWidget):
         if not cloud or item.is_plugin:
             line.addWidget(Label(WARNING, 'secondary'))
         self.save_only = None
-        if cloud and (item.kind, item.schema) == ROUTE:
-            self.save_only = button('soft', '仅保存', lambda: page.save_data(self.item, self.route_saver))
-            self.save_only.setToolTip('只保存到路线库，不改变已选路线')
+        self.saver = None
+        if axis or cloud and (item.kind, item.schema) == ROUTE:
+            self.save_only = button('soft', ONLY if axis else '仅保存', lambda: page.save_data(self.item, self.saver))
+            self.save_only.setToolTip('只添加副本，不换掉正在用的轴' if axis else '只保存到路线库，不改变已选路线')
             self.save_only.hide()
             line.addWidget(self.save_only)
         self.action = Primary('go')
@@ -1254,31 +1316,50 @@ class Details(QWidget):
             self.preview_content = axis_preview.build(value, self.scroll, self.item.name)
             self.preview_box.addWidget(self.preview_content)
             axis_preview.tab_after(self.buttons['follow'], self.preview_content.cells)
-            self.install_notice.show()
             self.preview_content.show()
             self.place()
         else:
             self.preview_content = words(value, 'body')
             self.preview_box.addWidget(self.preview_content)
             self.reveal(self.preview_content)
-        if saver and self.save_only:
-            self.route_saver = saver
+        self.saver = saver
+        if saver and (self.item.kind, self.item.schema) == ROUTE:
             self.save_only.show()
             self.action.setToolTip(INSTALL_HINT)
-            self.label, self.run = INSTALL_ROUTE, lambda: self.gallery.page.save_data(self.item, saver, use_route=True)
-        elif saver:
-            self.action.setToolTip('只添加副本，稍后可在打轴里选用')
-            self.label, self.run = saver[0], lambda: self.gallery.page.save_data(self.item, saver)
-        else:
+            self.label, self.run = INSTALL_ROUTE, lambda: self.gallery.page.save_data(self.item, saver, use=True)
+        elif not saver:
             self.label, self.run = '已预览', None
+        self.offer()
         self.busy(False)
 
-    def saved(self, go, visit):
+    def offer(self):
+        """战斗轴的按钮跟着本地状态走，没装、有更新、没选用和正在用各给一个下一步。"""
+        if self.preview_content is None or not self.saver or (self.item.kind, self.item.schema) not in AXES:
+            return
+        page, entry = self.gallery.page, self.gallery.page.local_copy(self.item)
+
+        def install():
+            page.save_data(self.item, self.saver, use=True)
+
+        same = entry and entry.row.version == self.item.version
+        if entry and entry.update and not entry.notice and not same:
+            label, run = '更新', lambda: page.change(entry, '更新')
+        elif same and page.in_use_axis(entry):
+            label, run = self.saver[2], lambda: page.visit(entry.row.local_id)
+        else:
+            label, run = '选用' if same else self.saver[0], install
+        self.label, self.run = label, run
+        self.action.setToolTip('到打轴页查看' if label == self.saver[2] else workshop_axis.USE_NOTICE if run is install else '')
+        self.save_only.setVisible(not same)
+        self.install_notice.setVisible(run is install and not self.note.text())
+        self.busy(page.running)
+
+    def saved(self, go, visit, tip='查看刚安装的副本'):
         if (self.item.kind, self.item.schema) in AXES:
             self.install_notice.hide()
         if self.save_only:
             self.save_only.hide()
-        self.action.setToolTip('查看刚安装的副本')
+        self.action.setToolTip(tip)
         self.label, self.run = go, visit
         self.busy(False)
 

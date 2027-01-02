@@ -1,4 +1,4 @@
-"""工坊的纯数据校验、离线示例和原生入口。网络只用替身，插件只解到临时目录。"""
+"""工坊的纯数据校验和原生入口。网络只用替身，插件只解到临时目录。"""
 import hashlib
 from contextlib import nullcontext
 import importlib.util
@@ -29,7 +29,6 @@ def catalog(*items):
 class CatalogTests(unittest.TestCase):
     def test_bundled(self):
         ws.parse_catalog((ws.ROOT / 'catalog.json').read_bytes())
-        self.assertTrue(all((ws.ROOT / (p.id + '.py')).is_file() for p in ws.EXAMPLES))
 
     def test_find(self):
         p, = ws.parse_catalog(catalog(entry()))
@@ -40,7 +39,7 @@ class CatalogTests(unittest.TestCase):
         self.assertFalse(ws.Plugin(**entry(minimum='99.0.0')).compatible)
 
     def test_reject_malformed_or_ambiguous(self):
-        for change in (dict(id='../path'), dict(id='con'), dict(id=ws.EXAMPLES[0].id),
+        for change in (dict(id='../path'), dict(id='con'), dict(id='oksp-energy'),
                        dict(repo='https://github.com/a/b'), dict(repo='a/b?x'), dict(name='<img>'),
                        dict(version='v1/../../1'), dict(asset='bad.exe'), dict(asset='../p.zip'),
                        dict(sha256=''), dict(minimum='0.0'), dict(repo=''), dict(extra=True)):
@@ -69,20 +68,6 @@ class CatalogTests(unittest.TestCase):
 
 @unittest.skipUnless(OK, '需要 ok-script 与 Qt')
 class NativeTests(unittest.TestCase):
-    def test_examples_can_be_installed_by_native_loader(self):
-        from ok.core.plugin_staging import install_or_stage_plugin
-        with tempfile.TemporaryDirectory() as folder:
-            for item in ws.EXAMPLES:
-                package = ws.prepare(item)
-                try:
-                    self.assertEqual(package.manifest['file_name'], item.id)
-                    result = install_or_stage_plugin(package.path, import_base=folder)
-                    self.assertFalse(result['restart_required'])
-                    self.assertTrue((Path(result['folder']) / 'page.py').is_file())
-                finally:
-                    package.close()
-                self.assertFalse(Path(package.path).exists())
-
     def test_community_installer_checks_id_version_digest_and_origin(self):
         from ok.core.plugins import prepare_local_plugin
         with tempfile.TemporaryDirectory() as folder:
@@ -116,51 +101,54 @@ class NativeTests(unittest.TestCase):
               patch('ok.core.script_packager.scan_import_folders', return_value=[]) as scan,
               patch('ok.core.plugin_staging.pending_plugin_changes', return_value={}),
               tempfile.TemporaryDirectory() as temp,
-              patch('ok.core.script_packager.get_ok_import_folder', return_value=temp)):
+              patch('ok.core.script_packager.get_ok_import_folder', return_value=temp),
+              patch.object(ws, 'prepare', side_effect=lambda item: Mock())):
             page = workshop_page.build_page(window)
             self.addCleanup(page.deleteLater)
             page.resize(610, 490)
             page.show()
             app.processEvents()
-            page.populate((ws.Plugin(**entry()),), '测试目录')
+            helper, other = ws.Plugin(**entry()), ws.Plugin(**entry(id='other', category='日常工具', repo='Else/Tool'))
+            page.populate((helper, other), '测试目录')
             page.search.setText('example')
             self.assertEqual([p.id for p, c in page.rows if not c.isHidden()], ['helper'])
             page.category.setCurrentIndex(page.category.findData('日常工具'))
             self.assertFalse(any(not c.isHidden() for _, c in page.rows))
+            page.category.setCurrentIndex(0)
             page.search.clear()
-            self.assertEqual([p.id for p, c in page.rows if not c.isHidden()], ['oksp-energy'])
-            page.install(ws.EXAMPLES[0])
+            self.assertEqual([p.id for p, c in page.rows if not c.isHidden()], ['helper', 'other'])
+            page.install(helper)
             manager._start_job.assert_not_called()
             manager._confirm_import.return_value = True
             window.app.start_controller.starting = True
-            page.install(ws.EXAMPLES[0])
+            page.install(helper)
             manager._start_job.assert_not_called()
             window.app.start_controller.starting = False
-            page.install(ws.EXAMPLES[0])
+            page.install(helper)
             prepare, ready = manager._start_job.call_args.args
             package = prepare()
-            try:
-                ready(package)
-                window.switch_to.assert_called_once_with(manager)
-                manager._install_prepared.assert_called_once_with(package)
-            finally:
-                package.close()
+            ready(package)
+            window.switch_to.assert_called_once_with(manager)
+            manager._install_prepared.assert_called_once_with(package)
             page.fetch()
             manager._start_job.call_args.kwargs['on_error']('offline')
-            self.assertEqual(len(page.items), 3)
+            self.assertEqual(page.items, (helper, other))
             self.assertTrue(page.refresh.isEnabled())
-            page.install(ws.EXAMPLES[1])
+            page.install(other)
             prepare, ready = manager._start_job.call_args.args
             another = prepare()
             window.app.start_controller.starting = True
             ready(another)
-            self.assertFalse(Path(another.path).exists())
+            another.close.assert_called_once_with()
             manager._install_prepared.assert_called_once()
             window.app.start_controller.starting = False
-            scan.return_value = [{'file_name': 'oksp-energy'}]
+            scan.return_value = [{'file_name': 'helper'}]
             page.rebuild()
             from ok.ui.qt.kit import Button
-            state = lambda: next(c.findChild(Button).text() for p, c in page.rows if p.id == 'oksp-energy')
+
+            def state():
+                return next(c.findChild(Button).text() for p, c in page.rows if p.id == 'helper')
+
             self.assertEqual(state(), '已安装')
             rows = page.rows
             page.hide()

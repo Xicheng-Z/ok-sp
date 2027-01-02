@@ -1665,8 +1665,6 @@ class Desk(QWidget):
         rows = [('改名', lambda: self.name_plan(name))]
         if name != plans.base:
             rows.append(('删除', lambda: self.change_plan(plans.delete, name)))
-        if name == plans.active and not plans.cleared:
-            rows.append(('分享到工坊', self.share_plan))
         self.menu = Menu(button, [label for label, _ in rows], -1, lambda i: rows[i][1]())
         self.menu.popup()
 
@@ -1686,31 +1684,6 @@ class Desk(QWidget):
         dialog.open()
         field.selectAll()
         field.setFocus()
-
-    def share_plan(self):
-        from src.daily_flow import daily_presets
-        from src.workshop_cloud import workshop_origin
-        from ok.ui.qt.kit import Dialog
-        from PySide6.QtWidgets import QFileDialog
-        from PySide6.QtCore import QUrl
-        from PySide6.QtGui import QDesktopServices
-        if self.locked():
-            return
-        try:
-            data = daily_presets.capture(self.task.config)
-            preview = daily_presets.preview(data)
-            url = workshop_origin()
-            dialog = Dialog(self, '分享到工坊', preview, ok_text='保存方案并打开工坊',
-                            cancel_text='取消', width=540, scroll_message=True)
-            if dialog.exec():
-                path, _ = QFileDialog.getSaveFileName(self, '保存日常方案', '日常方案.json', 'JSON (*.json)')
-                if path:
-                    from pathlib import Path
-                    daily_presets.write_json(Path(path), data)
-                    QDesktopServices.openUrl(QUrl(url))
-            dialog.deleteLater()
-        except (ValueError, OSError) as error:
-            self.hint(str(error))
 
     def told(self):
         from src.daily_flow import plain

@@ -433,7 +433,7 @@ class PageTests(TestCase):
             page.show()
             self.app.processEvents()
             page.populate((cloud.parse(work()), cloud.parse(sample())), '测试')
-            buttons = [card.findChild(Button) for _, card in page.rows[:2]]  # 后面是随包的示例插件
+            buttons = [card.findChild(Button) for _, card in page.rows[:2]]
             self.assertEqual([b.text() for b in buttons], ['预览', '暂不支持'])
             seen = []
 
@@ -452,7 +452,7 @@ class PageTests(TestCase):
                     show(operation())
             text, labels = seen[0]
             self.assertIn(wa.preview(payload(axis.dump(AXIS))).replace('\n', '<br>'), text)
-            self.assertIn('安装到打轴', labels)
+            self.assertIn('安装并选用', labels)
             self.assertIn('关闭', labels)
             # 取消时只预览了一次；确认后才另起一个任务去安装。
             self.assertEqual(manager._start_job.call_count, 3)
@@ -460,8 +460,8 @@ class PageTests(TestCase):
             save, done = manager._start_job.call_args.args
             done(save())
             self.assertEqual(self.store.names(), ['常用队', '测试队'])
-            self.assertEqual(self.store.using(), '常用队')
-            self.assertIn('已安装「测试队」', page.info.text())
+            self.assertEqual(self.store.using(), '测试队')
+            self.assertIn('已选用「测试队」', page.info.text())
             manager._install_prepared.assert_not_called()
             manager._confirm_import.assert_not_called()
             page.close()
@@ -538,7 +538,7 @@ class PageTests(TestCase):
                 return True
             with patch.object(Dialog, 'exec', run):
                 show(operation())
-            self.assertNotIn('安装到打轴', labels)
+            self.assertNotIn('安装并选用', labels)
             self.assertEqual(manager._start_job.call_count, 1)
             page.close()
 

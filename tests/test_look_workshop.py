@@ -217,8 +217,11 @@ class GalleryTests(unittest.TestCase):
         self.assertEqual([item.id for item, _ in p.rows], ['w1', 'w3'])
         self.assertEqual(g.tag, '精力')
         self.assertTrue(g.clear.isVisible())
-        p.category.chips[2].click()
+        p.category.chips[1].click()
+        self.assertEqual(len(p.rows), 2)
+        p.search.setText('没有的词')
         self.assertEqual(p.rows, [])
+        p.search.setText('@helper 精力')
         p.category.chips[0].click()
         g.clear.click()
         self.assertEqual((len(p.rows), p.search.text()), (5, '@helper 精力'))
@@ -407,12 +410,14 @@ class GalleryTests(unittest.TestCase):
         self.manager._start_job.call_args.kwargs['on_error']('离线')
         self.assertTrue(g.retry.isVisible())
         self.assertFalse(p.content.loading)
-        self.assertEqual(tuple(item for item, card in p.rows if card.isVisible()), workshop.EXAMPLES)
+        self.assertEqual(p.rows, [])
+        self.assertIn('暂时看不到作品', g.heading.text())
+        self.assertTrue(g.message.isVisible())
         g.retry.click()
         self.manager._start_job.call_args.args[1]((works(7), '小白'))
         self.assertTrue(g.retry.isHidden())
         self.assertEqual(p.account.accessibleName(), '@小白')
-        self.assertEqual(len(p.rows), 9)
+        self.assertEqual(len(p.rows), 7)
 
     def test_last_catalog_shows_at_once_and_stays_when_offline(self):
         self.client.remembered.return_value = works(3)
@@ -423,11 +428,11 @@ class GalleryTests(unittest.TestCase):
         self.app.processEvents()
         self.assertTrue(page.running)
         self.assertFalse(page.content.loading)
-        self.assertEqual(len(page.rows), 5)
+        self.assertEqual(len(page.rows), 3)
         self.manager._start_job.call_args.kwargs['on_error']('离线')
         self.assertIn('上次看到的目录', page.info.text())
         self.assertTrue(page.gallery.retry.isVisible())
-        self.assertEqual(len(page.rows), 5)
+        self.assertEqual(len(page.rows), 3)
         self.assertTrue(page.content.isEnabled())
 
     def test_unsaving_in_saved_list_removes_only_that_work(self):
@@ -442,6 +447,15 @@ class GalleryTests(unittest.TestCase):
         done(operation())
         self.assertEqual({i.id for i, _ in p.rows}, {'w0', 'w2'})
         self.client.listing.assert_not_called()
+
+    def test_cover_team_comes_from_tags_then_description(self):
+        from src.look.workshop import crew
+        axis = replace(works(1)[0], kind='axis', category='战斗轴', tags=())
+        team = ('灰姑娘', '汀思黎', '库拉蒂')
+        self.assertEqual(crew(replace(axis, tags=('零命', *team))), team)
+        self.assertEqual(crew(replace(axis, description='1号：'+' 2号：'.join(team)+'。灰姑娘先手')), team)
+        self.assertEqual(crew(replace(axis, description='只提到灰姑娘')), ())
+        self.assertEqual(crew(replace(axis, category='工具', tags=team)), ())
 
     def test_personal_tabs_wait_for_login_then_fetch_the_selected_one(self):
         from PySide6.QtGui import QDesktopServices
@@ -953,7 +967,7 @@ class GalleryTests(unittest.TestCase):
         item = replace(works(1)[0], kind='axis')
         self.client.by_code.return_value = item
         save = Mock(return_value=('练习', '编号'))
-        saver = ('安装到打轴', save, '前往打轴')
+        saver = ('安装并选用', save, '前往打轴')
         self.enterContext(patch.dict(workshop_page.SAVERS, {(item.kind, item.schema): saver}))
         self.client.data.return_value = payload()
         p.details(item)
@@ -972,19 +986,20 @@ class GalleryTests(unittest.TestCase):
         self.assertTrue(sheet.preview_content.isVisible())
         self.assertEqual(sheet.scroll.verticalScrollBar().value(), 0)
         self.assertTrue(sheet.install_notice.isVisible())
-        self.assertEqual(sheet.action.accessibleName(), '安装到打轴')
+        self.assertEqual(sheet.action.accessibleName(), '安装并选用')
+        p.check_library = Mock()     # 假的保存不留安装记录，不重查
         sheet.action.click()
         self.assertEqual(sheet.action.accessibleName(), '安装中')
         operation, done = self.manager._start_job.call_args.args
         done(operation())
         self.settle()
         self.client.data.assert_called_once_with(item)
-        save.assert_called_once_with(self.client.data.return_value, self.client.origin, item)
+        save.assert_called_once_with(self.client.data.return_value, self.client.origin, item, use=True)
         self.assertEqual(sheet.action.accessibleName(), '前往打轴')
         self.assertTrue(sheet.install_notice.isHidden())
         self.assertAlmostEqual(sheet.note.geometry().center().y(), sheet.action.geometry().center().y(), delta=1)
         self.assertTrue(sheet.action.isEnabled())
-        self.assertIn('已安装', sheet.note.text())
+        self.assertIn('已选用', sheet.note.text())
         self.assertIn('练习', sheet.note.text())
         self.manager._confirm_import.assert_not_called()
 
