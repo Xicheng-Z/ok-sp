@@ -34,17 +34,16 @@
 
 [下载 Windows x64 便携包](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.46/ok-sp-win32-Windows-full-v0.0.46.zip) · [安装包与更新说明](https://github.com/Xicheng-Z/ok-sp/releases/tag/v0.0.46)
 
-### v0.0.43 网盘下载
+### v0.0.46 网盘下载
 
 | Windows x64 便携版 | 提取码 |
 | --- | :---: |
-| [夸克网盘](https://pan.quark.cn/s/8059c69a14c6) | 无需提取码 |
-| [百度网盘](https://pan.baidu.com/s/1WDgVrnMSVJbK9VAz1cgDXQ) | `uvf5` |
-| [迅雷云盘](https://pan.xunlei.com/s/VPA50cBd_qrRIYAKbXCgtyIQA1?pwd=cd9k) | `cd9k` |
+| [夸克网盘](https://pan.quark.cn/s/dc813a026be1) | 无需提取码 |
+| [百度网盘](https://pan.baidu.com/s/1k6N8zbl44wA-i5t0In-qEA) | `98kg` |
 
-完整便携包 `ok-sp-win32-Windows-full-v0.0.43.zip`（215.95 MiB）
+完整便携包 `ok-sp-win32-Windows-full-v0.0.46.zip`（227.63 MiB）
 
-[官方 SHA-256 校验值](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.43/SHA256SUMS.txt) · `8cfa4573acdbffe1e0933afd3728c25d5be03405f74ee3226ee51e58569d9987`。
+[官方 SHA-256 校验值](https://github.com/Xicheng-Z/ok-sp/releases/download/v0.0.46/SHA256SUMS.txt) · `c97108d1013158bb97fbb5a6a8c3a9bd61607c832d2a738c4472e9711f958ac8`。
 
 ### 启动便携版
 
