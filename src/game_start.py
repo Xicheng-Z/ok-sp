@@ -28,7 +28,8 @@ EPIC_URL = ('com.epicgames.launcher://apps/'
 PLAY_LABEL, PLAY_CLASS = '开始游戏', 'GameStatusButton'
 # 显卡驱动过旧时，启动器在点「开始游戏」之后弹出「设备配置提示」，两个按钮就是这两个名称（#1000）。
 IGNORE_LABEL, UPDATE_LABEL = '忽略', '前往更新'
-DRIVER_WORDS = '设备配置提示', '驱动'  # 别的提示可能也有这两个按钮，还要看得见带其中一个词的文字
+DRIVER_WORDS = '设备配置提示', '驱动'  # 别的提示可能也有这两个按钮，同一个弹窗里还要看得见带其中一个词的文字
+NOTICE_LEVELS = 12  # 从按钮往上最多找这么多级
 GLOBAL_EXE = GLOBAL_ROOT + '.exe'
 GLOBAL_TITLE = '白银之城Global'
 CLOSE_LAUNCHER_SWITCH = '游戏关闭后关闭启动器'
@@ -1126,7 +1127,7 @@ class LauncherPlay:
         self.state, self.label = 'missing', ''
         self._outcome = ''
         self._target = None    # 点「开始游戏」的那个启动器窗口
-        self._ignored = False  # 已点掉驱动提示
+        self._ignored = False  # 驱动提示上的「忽略」已按下，或可能已按下，不再点
         self._refusals = set()  # 没点驱动提示的原因，已写进日志的
         self._signed = {}
         self._ran = False  # 等待窗口时出现过游戏进程
@@ -1425,8 +1426,14 @@ class LauncherPlay:
 
         try:
             _click_launcher_button(*found, before_down=before_down)
-        except RuntimeError as exc:     # 都在按下之前，下次再看
-            self._refuse(str(exc))
+        except Exception as exc:
+            if pressed:     # 核对通过后就可能已经按下，说不准也不再点第二次
+                self._ignored = True
+                self._refuse(f'点「忽略」时出错（{type(exc).__name__}），不确定有没有点到，不再点')
+            elif isinstance(exc, RuntimeError):     # 还没有按下，下次再看
+                self._refuse(str(exc))
+            else:
+                raise
             return 'driver'
         if not pressed:
             self._refuse('按下之前鼠标、窗口、提示或游戏进程有变化，或按了 F10')
@@ -1453,10 +1460,26 @@ class LauncherPlay:
         if not ignore or not update:
             return self._refuse(f'显示着 {len(ignore)} 个「忽略」、{len(update)} 个「前往更新」，'
                                 f'没显示的共 {len(every)-len(shown)} 个') if every else None
-        if not any(word in (item.CurrentName or '') and not item.CurrentIsOffscreen
-                   for item in read(automation.CreateTrueCondition()) for word in DRIVER_WORDS):
-            return self._refuse('有「忽略」和「前往更新」，但没看到「设备配置提示」或「驱动」')
+        if not self._same_notice(automation, api, root, ignore[0]):
+            return self._refuse('有「忽略」和「前往更新」，但同一个弹窗里没看到「设备配置提示」或「驱动」')
         return ignore, update
+
+    @staticmethod
+    def _same_notice(automation, api, root, ignore):
+        """从「忽略」逐级往上，第一个带驱动文字的上级就是弹窗，里面还要有「前往更新」。
+
+        一直找到整个启动器窗口，或者带「开始游戏」的那一页，说明文字在弹窗外面，不算。"""
+        level = ignore
+        for _ in range(NOTICE_LEVELS):
+            level = automation.RawViewWalker.GetParentElement(level)
+            if not level or automation.CompareElements(level, root) or play_controls(level, automation, api):
+                return False
+            found = level.FindAll(api.TreeScope_Subtree, automation.CreateTrueCondition())
+            items = [found.GetElement(i) for i in range(found.Length)] if found else []
+            names = [item.CurrentName or '' for item in items if not item.CurrentIsOffscreen]
+            if any(word in name for name in names for word in DRIVER_WORDS):
+                return UPDATE_LABEL in names
+        return False
 
     def _ignore_position(self, ignore, update):
         """「忽略」所在的窗口和中心。现在不能点时返回 None。"""

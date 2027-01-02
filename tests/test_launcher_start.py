@@ -33,7 +33,8 @@ API = SimpleNamespace(
     UIA_NamePropertyId='CurrentName', UIA_ControlTypePropertyId='CurrentControlType',
     UIA_ClassNamePropertyId='CurrentClassName', UIA_WindowIsModalPropertyId='modal',
     UIA_ButtonControlTypeId=50000, UIA_InvokePatternId='invoke', IUIAutomationInvokePattern='pattern',
-    TreeScope_Descendants='descendants', TreeScope_Children='children', CUIAutomation8='c', IUIAutomation2='i')
+    TreeScope_Descendants='descendants', TreeScope_Children='children', TreeScope_Subtree='subtree',
+    CUIAutomation8='c', IUIAutomation2='i')
 
 
 class Element:
@@ -66,7 +67,8 @@ class Element:
             yield from child.walk()
 
     def FindAll(self, scope, condition):
-        rows = [e for e in (self.walk() if scope == 'descendants' else self.children) if condition(e)]
+        below = self.children if scope == 'children' else self.walk()
+        rows = [e for e in ([self, *below] if scope == 'subtree' else below) if condition(e)]
         return SimpleNamespace(Length=len(rows), GetElement=rows.__getitem__)
 
     def FindFirst(self, scope, condition):
@@ -96,6 +98,9 @@ class Automation:
 
     def ElementFromHandle(self, hwnd):
         return self.world.windows[hwnd].tree
+
+    def CompareElements(self, a, b):
+        return a is b
 
     def CreatePropertyCondition(self, prop, value):
         return lambda e: getattr(e, prop) == value
@@ -1422,18 +1427,26 @@ class DriverNoticeTest(LauncherCase):
         element.CurrentBoundingRectangle = SimpleNamespace(left=left, top=500, right=left+100, bottom=540)
         return element
 
-    def notice(self, *items, text='设备配置提示', hidden=False, window=None, **timing):
-        """点「开始游戏」2 秒后弹出提示，点掉才会打开游戏。window 有值时，提示是启动器的另一个窗口。"""
+    @staticmethod
+    def box(*children):
+        return Element('', 50033, 'QWidget', *children)
+
+    def notice(self, *items, text='设备配置提示', hidden=False, window=None, layout=None, **timing):
+        """点「开始游戏」2 秒后弹出提示，点掉才会打开游戏。window 有值时，提示是启动器的另一个窗口。
+
+        layout 收到 [文字, 按钮…]，返回要挂到启动器窗口下的控件；不给时都在同一个弹窗里，按钮另在底栏。"""
         items = (self.item(text, 50020, offscreen=hidden),
                  *(items or (self.item('忽略'), self.item('前往更新', left=800))))
         self.start_world(**timing)
         self.show(own_label())
         tree, opens = self.world.windows[MAIN].tree, self.button.on_invoke
+        shown = layout(*items) if layout else [
+            self.box(items[0], self.box(*items[1:]))]
 
         def pop_up():
-            for element in items:
+            for element in shown:
                 element.parent = tree
-            tree.children.extend(items)
+            tree.children.extend(shown)
             if window:
                 self.world.windows[window] = SimpleNamespace(
                     **{**vars(self.world.windows[MAIN]), 'title': '设备配置提示', 'owner': MAIN})
@@ -1441,7 +1454,7 @@ class DriverNoticeTest(LauncherCase):
             self.on_show()
 
         def dismissed():
-            del tree.children[-len(items):]
+            del tree.children[-len(shown):]
             opens()
         self.button.on_invoke = lambda: self.at(self.desktop.now+2, pop_up)
         self.on_click = dismissed
@@ -1488,8 +1501,38 @@ class DriverNoticeTest(LauncherCase):
                     self.assertEqual(len(self.clicks), 1)
                     continue
                 self.assert_not_ignored('已点击「开始游戏」，但没有出现游戏窗口',
-                                        '有「忽略」和「前往更新」，但没看到「设备配置提示」或「驱动」')
+                                        '有「忽略」和「前往更新」，但同一个弹窗里没看到「设备配置提示」或「驱动」')
                 self.assertFalse(any('驱动' in text for text in self.notices()))
+
+    def test_driver_text_outside_the_popup_does_not_count(self):
+        """别处写着「驱动」，前面是另一个有同样两个按钮的提示；或者两个按钮不在同一个弹窗里：都不点。"""
+        box = self.box
+        layouts = {
+            '文字在后面的页面': lambda text, *buttons: [box(text), box(self.item('发现新版本', 50020), box(*buttons))],
+            '和「开始游戏」同在一页': lambda text, *buttons: [
+                box(box(text, own_label(offscreen=True)), box(self.item('发现新版本', 50020), *buttons))],
+            '都直接挂在窗口下': lambda *items: [*items],
+            '「前往更新」在另一个弹窗': lambda text, ignore, update: [box(text, ignore), box(update)],
+            '文字在另一个弹窗': lambda text, ignore, update: [box(text, update), box(ignore)],
+        }
+        for name, layout in layouts.items():
+            with self.subTest(name):
+                self.notice(text='显卡驱动设置', layout=layout, timeout=20)
+                self.assert_not_ignored('已点击「开始游戏」，但没有出现游戏窗口', '但同一个弹窗里没看到')
+
+    def test_error_after_the_press_never_clicks_again(self):
+        """核对通过后才报错，可能已经按下，不管哪种错误都不再点；提示还在，也只请玩家看启动器。"""
+        for error in (OSError('D:/secret'), RuntimeError('launcher start button is covered')):
+            with self.subTest(type(error).__name__):
+                self.notice(timeout=30)
+                self.on_click = Mock(side_effect=error)
+                with self.assertLogs('src.game_start', 'INFO') as logs:
+                    self.assertFalse(self.start())
+                self.assertEqual(len(self.clicks), 1)
+                said = [line.split('没有点击: ')[1] for line in logs.output if '没有点击: ' in line]
+                self.assertEqual(said, [f'点「忽略」时出错（{type(error).__name__}），不确定有没有点到，不再点'])
+                self.assertRegex(self.error(), '已点击「开始游戏」，但没有出现游戏窗口')
+                self.assertFalse(any('点了「忽略」' in text for text in self.notices()))
 
     def test_unreadable_interface_is_noted_by_error_type_only(self):
         self.notice(timeout=20)
