@@ -12,6 +12,7 @@ from src.daily_flow.modules.hotel_perks import CFG_PERKS
 from src.daily_flow.modules.hotel_progress import HotelRound
 from src.daily_flow.modules.hotel_reward import BUTTONS
 from src.daily_flow.reward_budget import shared_resource
+from src.tasks.BaseSPTask import start_energy_run
 
 CFG_RUN_COUNT = '刷取次数'
 
@@ -171,6 +172,7 @@ class HotelTask(CombatTask):
         return self.config.get(hotel_special.CFG_CLAIM_REWARD) is True
 
     def task_journal(self, journal):
+        start_energy_run(self)
         selected = journal.for_module('hotel') if self.will_claim else journal
         # 刷新券记录只限制本局刷新，由旅馆确认新登记和首房后收起。
         selected.assert_clear()

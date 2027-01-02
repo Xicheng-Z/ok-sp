@@ -1012,6 +1012,7 @@ class DeskTests(unittest.TestCase):
             self.assertIn('主 C', keys)
             self.assertNotIn('旅馆自动选人', keys)
         board.open(tile)
+        clock.settle()
         field = next(f for f in self.desk.cards.body.fields if f.key == '主 C')
         field.control.picked.emit(field.choices.index('侦探'))
         self.assertEqual(self.hotel.config['主 C'], '侦探')
@@ -1697,7 +1698,7 @@ class DeskTests(unittest.TestCase):
             old[run.RATE], old[run.BUDGET] = rate, 480
             config[cp.TRAIN_COUNT_PLAN_KEY] = '[]'
             adopt_training(self.daily, self.training)
-            self.assertEqual(list(cp.training_plan({**config, cp.AUTO: True}).allocations), visits)
+            self.assertEqual(list(cp.training_plan({**config, cp.AUTO: True, '共享精力上限': 480}).allocations), visits)
             self.assertFalse(old[queue.QUEUE] or old[queue.ENABLE] or config[cp.ALLOW])
         d = self.desk
         tile = next(t for t in d.board.tiles if t.key == cp.AUTO)
@@ -2218,147 +2219,119 @@ class DeskTests(unittest.TestCase):
         clock.settle()
         self.assertEqual(link.text, '另一套')
 
-    def test_supply_bar_expands_in_place_and_saves_daily_config(self):
-        import json
-        from pathlib import Path
+    def test_energy_card_links_step_limits_and_unlimited(self):
         from src.daily_flow import reward_budget as budget
-        from src.daily_flow.modules import energy_refill
+        from src.daily_flow.modules import energy_refill as refill
 
         desk, config = self.desk, self.daily.config
-        bar = desk.supply
-        top = desk.board.y()
-        before = dict(config)
-        self.assertEqual(bar.header.text(), '精力与补给 · 各玩法按自己设置花精力 · 历练体力药 0 瓶')
-        self.assertTrue(bar.isVisible() and bar.panel.isHidden())
-        self.assertGreater(bar.y(), desk.plan_row.geometry().bottom())
-        self.assertLess(bar.geometry().bottom(), top)
-        self.click(bar.header, bar.header.rect().center())
-        self.assertTrue(bar.panel.isVisible())
-        self.assertGreater(desk.board.y(), top)
-        self.assertEqual(dict(config), before)
-        fields = bar.fields
-        self.assertTrue(fields[budget.ENERGY_LIMIT].isHidden())
-        self.assertEqual(fields[energy_refill.LIMIT].name, '历练体力药上限')
-        fields[budget.ENABLED].control.click()
-        self.assertEqual(bar.header.text(), '精力与补给 · 本次最多花 0 精力 · 至少留 0 · 历练体力药 0 瓶')
-        expected = {budget.ENABLED: True}
-        for key, value in ((budget.ENERGY_LIMIT, 180), (budget.ENERGY_RESERVE, 30),
-                           (energy_refill.LIMIT, 2), (budget.TRIP_LIMIT, 100), (budget.TRIP_RESERVE, 20)):
-            control = fields[key].control
-            self.assertTrue(control.isVisible())
-            control.turn(1, value // control.step_)
-            self.assertEqual(config[key], value)
-            self.assertIn(str(value), bar.header.text())
-            expected[key] = value
-        self.assertEqual(bar.header.text(), '精力与补给 · 本次最多花 180 精力 · 至少留 30 · 历练体力药 2 瓶 · 空闲行程最多花 100，至少留 20')
-        self.assertEqual(dict(config), {**before, **expected})
-        saved = json.loads(Path(config.config_file).read_text(encoding='utf-8'))
-        self.assertEqual({k: saved[k] for k in expected}, expected)
-        self.assertEqual(self.training.config[energy_refill.LIMIT], 0)
-        fields[budget.ENABLED].control.click()
-        self.assertEqual(bar.header.text(), '精力与补给 · 各玩法按自己设置花精力 · 历练体力药 2 瓶')
-        self.assertTrue(all(fields[k].isHidden() for k in budget.MAXIMUM))
-        self.assertEqual(config[budget.ENERGY_LIMIT], 180)
-        self.click(bar.header, bar.header.rect().center())
-        self.assertTrue(bar.panel.isHidden())
-        self.assertEqual(desk.board.y(), top)
-
-    def test_supply_bar_syncs_with_advanced_and_daily_training(self):
-        from src.daily_flow import consumption_plan as cp, reward_budget as budget
-        from src.daily_flow.modules import energy_refill
-        from src.look.advanced import Advanced, Field
-
-        desk = self.desk
-        bar = desk.supply
-        bar.header.click()
-        bar.fields[budget.ENABLED].control.click()
-        bar.fields[budget.ENERGY_LIMIT].control.turn(1)
-        bar.fields[energy_refill.LIMIT].control.turn(1)
-        self.win.dock.desk = lambda: desk
-        self.daily.executor.get_all_tasks = lambda: [self.daily]
-        page = Advanced(self.win)
-        self.addCleanup(page.deleteLater)
-        page.open()
-        advanced = {f.key: f for f in page.scroll.widget().findChildren(Field)}
-        self.assertEqual(advanced[budget.ENERGY_LIMIT].control.value, 30)
-        advanced[budget.ENERGY_LIMIT].control.turn(1)
-        self.assertIn('本次最多花 60 精力', bar.header.text())
-        self.assertEqual(bar.fields[budget.ENERGY_LIMIT].control.value, 60)
-        advanced[budget.ENABLED].control.click()
-        self.assertIn('各玩法按自己设置花精力', bar.header.text())
-        self.assertTrue(bar.fields[budget.ENERGY_LIMIT].isHidden())
-        desk.unfold(next(t for t in desk.board.tiles if t.key == cp.AUTO))
+        self.assertEqual((config[budget.ENABLED], config[budget.ENERGY_LIMIT], config[refill.LIMIT]), (True, 240, 0))
+        board = desk.board
+        tile = board.energy
+        self.click(board, tile.rect().center())
         clock.settle()
-        self.assertTrue(bar.isHidden())
-        potion = next(f.control for f in desk.cards.body.fields if f.key == energy_refill.LIMIT)
-        self.assertEqual(potion.value, 1)
-        potion.turn(1)
-        desk.fold()
+        form = desk.sheet.ask
+
+        def check(limit, bottles):
+            self.assertEqual(config[budget.ENABLED], limit is not None)
+            self.assertEqual(form.limit.isHidden(), limit is None)
+            if limit is not None:
+                self.assertEqual((config[budget.ENERGY_LIMIT], form.limit.value), (limit, limit))
+            self.assertEqual((config[refill.LIMIT], form.bottles.value), (bottles, bottles))
+
+        form.limit.turn(1)
+        check(300, 1)
+        form.limit.turn(1)
+        check(360, 2)
+        form.bottles.turn(-1)
+        check(300, 1)
+        form.limit.turn(-1)
+        form.limit.turn(-1)
+        check(180, 0)
+        form.mode.picked.emit(1)
+        form.bottles.turn(1)
+        check(None, 1)
+        form.mode.picked.emit(0)
+        check(300, 1)
+        for _ in range(11):
+            form.limit.turn(1)
+        check(840, 10)
+        form.bottles.turn(1)
+        check(840, 10)
+        for _ in range(15):
+            form.limit.turn(-1)
+        check(0, 0)
+        self.assertEqual(budget.SharedBudget.start(config).energy.remaining, 0)
+
+    def test_fixed_energy_card_does_not_move_or_number_tasks(self):
+        from PySide6.QtCore import Qt
+        desk, board = self.desk, self.desk.board
+        self.assertFalse(hasattr(desk, 'supply'))
+        tile = board.energy
+        first = next(t for t in board.line() if board.picked(t))
+        self.assertEqual(tile.slot, (board.LEFT, board.TOP))
+        self.assertEqual((tile.w, tile.high), (first.w, first.high))
+        self.assertEqual((tile.no, first.no), (0, 1))
+        self.assertTrue(board.fixed(tile))
+        initial = [t.rect() for t in board.tiles]
+        before = dict(self.daily.config)
+        self.click(board, tile.icon_box(tile.rect()).center())
         clock.settle()
-        self.assertTrue(bar.isVisible())
-        self.assertIn('历练体力药 2 瓶', bar.header.text())
-        self.assertEqual(bar.fields[energy_refill.LIMIT].control.value, 2)
-        self.daily.config[budget.ENABLED] = True
-        self.daily.config[budget.ENERGY_RESERVE] = 90
-        self.daily.config[energy_refill.LIMIT] = 0
-        desk.refresh()
-        self.assertEqual(bar.header.text(), '精力与补给 · 本次最多花 60 精力 · 至少留 90 · 历练体力药 0 瓶')
-        self.assertEqual(bar.fields[budget.ENERGY_RESERVE].control.value, 90)
-        self.assertEqual(bar.fields[energy_refill.LIMIT].control.value, 0)
+        self.assertIs(desk.sheet.tile, tile)
+        self.assertIsNone(desk.sheet.once)
+        self.assertIsNone(desk.sheet.plan_toggle)
+        self.assertIsNone(desk.sheet.all)
+        self.assertEqual(initial, [t.rect() for t in board.tiles])
+        desk.close_sheet(True)
+        board.focus = tile
+        self.key(board, Qt.Key_Space)
+        clock.settle()
+        self.assertEqual(before, dict(self.daily.config))
+        desk.close_sheet(True)
+        desk.change_plan(desk.plans.clear)
+        clock.settle()
+        self.assertEqual(tile.slot, (board.LEFT, board.TOP))
+        self.assertFalse(any(board.picked(t) for t in board.tiles))
 
-    def test_supply_bar_locks_while_queued_or_running(self):
-        from src.daily_flow import reward_budget as budget
-
-        desk = self.desk
-        bar = desk.supply
-        bar.header.click()
-        self.daily.executor.onetime_task_queue.append(self.training)
-        desk.refresh()
-        self.assertFalse(bar.isEnabled())
-        bar.fields[budget.ENABLED].control.click()
-        self.assertFalse(self.daily.config[budget.ENABLED])
-        self.daily.executor.onetime_task_queue.clear()
-        self.daily._enabled = True
-        desk.refresh()
-        self.assertFalse(bar.isEnabled())
-        self.daily._enabled = False
-        desk.refresh()
-        self.assertTrue(bar.isEnabled())
-
-    def test_supply_pending_number_cannot_write_after_queue_starts(self):
+    def test_energy_pending_number_cannot_write_after_queue_starts(self):
         from src.daily_flow.modules import energy_refill
 
-        bar = self.desk.supply
-        bar.header.click()
-        potion = bar.fields[energy_refill.LIMIT].control
+        board = self.desk.board
+        board.open(board.energy)
+        clock.settle()
+        potion = self.desk.sheet.ask.bottles
         self.click(potion, potion.rect().center())
         potion.edit.setText('3')
         self.daily.executor.onetime_task_queue.append(self.training)
         potion.edit.editingFinished.emit()
         self.assertEqual(self.daily.config[energy_refill.LIMIT], 0)
         self.assertEqual(potion.value, 0)
-        self.assertIn('历练体力药 0 瓶', bar.header.text())
+        self.assertIn('不喝药', board.energy.words())
+        self.desk.close_sheet(True)
+        board.open(board.energy)
+        self.assertIsNone(self.desk.sheet)
 
-    def test_supply_collapsed_refresh_reset_and_undo(self):
+    def test_energy_card_only_relinks_legacy_values_after_edit(self):
+        import json
+        from pathlib import Path
         from src.daily_flow import reward_budget as budget
         from src.daily_flow.modules import energy_refill
 
-        desk, config = self.desk, self.daily.config
-        bar = desk.supply
-        config[budget.ENABLED] = True
-        config[budget.TRIP_RESERVE] = 40
-        config[energy_refill.LIMIT] = 3
-        desk.refresh()
-        self.assertTrue(bar.panel.isHidden())
-        text = bar.header.text()
-        self.assertIn('空闲行程最多花 0，至少留 40', text)
-        self.assertIn('历练体力药 3 瓶', text)
-        desk.restore()
-        self.assertEqual(bar.header.text(), '精力与补给 · 各玩法按自己设置花精力 · 历练体力药 0 瓶')
-        desk.take_back()
-        self.assertEqual(bar.header.text(), text)
-        bar.header.click()
-        self.assertEqual(bar.fields[budget.TRIP_RESERVE].control.value, 40)
+        config = self.daily.config
+        config[budget.ENERGY_LIMIT] = 420
+        config[energy_refill.LIMIT] = 1
+        self.desk.reload()
+        board = self.desk.board
+        board.open(board.energy)
+        clock.settle()
+        form = self.desk.sheet.ask
+        self.assertEqual((form.limit.value, form.bottles.value), (420, 1))
+        form.limit.turn(-1)
+        saved = json.loads(Path(config.config_file).read_text(encoding='utf-8'))
+        self.assertEqual((saved[budget.ENERGY_LIMIT], saved[energy_refill.LIMIT]), (360, 2))
+        self.assertNotIn(energy_refill.LIMIT, self.training.config)
+        form.edit(budget.ENERGY_LIMIT, 450)
+        form.limit.turn(-1)
+        self.assertEqual((form.limit.value, form.bottles.value), (390, 2))
 
     def test_global_advanced_keeps_only_cross_task_settings(self):
         from src.look.advanced import Advanced, CATEGORIES, sections

@@ -97,6 +97,15 @@ class RefillTest(unittest.TestCase):
                 er.before_training(task, native, Mock(), lambda: SimpleNamespace(page=page, energy=energy, energy_cap=240), Mock(), policy)
                 self.assertEqual(refill.call_args and refill.call_args.args[-2], used)
 
+    def test_standalone_uses_card_instead_of_old_potion_setting(self):
+        policy = SimpleNamespace(cost=60, budget=180, runs=3, reserve=0)
+        for old, card in ((3, 0), (0, 1), (3, 2)):
+            task = SimpleNamespace(config={er.LIMIT: old}, energy_config={er.LIMIT: card}, sleep=Mock(), info_set=Mock())
+            with self.subTest(old=old, card=card), patch.object(er, 'refill') as use:
+                er.before_training(task, Mock(), Mock(), lambda: SimpleNamespace(page='list', energy=60, energy_cap=240),
+                                   Mock(), policy, [])
+                self.assertEqual(use.call_args.args[-2] if use.called else 0, card)
+
     def test_limit_is_shared_when_moving_to_another_dungeon(self):
         """第一个副本补过药却不能直达，换下一个时只能用剩下的额度。"""
         policy = SimpleNamespace(cost=60, budget=240, runs=4, reserve=0)

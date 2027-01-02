@@ -298,18 +298,15 @@ def configure(task, *, daily=False):
     task.default_config.update({ALLOW: False, RATE: SINGLE})
     task.config_type[RATE] = {'type': 'drop_down', 'options': [SINGLE, DOUBLE]}
     if daily:
-        # 一键日常不设场数：按预算、实际余额、倍率和预留逐场决定是否续战。
-        task.default_config[BUDGET] = 180
+        # 仅旧日常计划仍读取单项预算。体力药由首页卡片统一编辑。
+        task.default_config.update({BUDGET: 180, energy_refill.LIMIT: 0})
+        task.config_type[BUDGET] = {'min': 0, 'max': 480, 'hidden': True}
+        task.config_type[energy_refill.LIMIT] = {'min': 0, 'max': energy_refill.LIMIT_MAX, 'hidden': True}
     else:
-        # 独立入口此前没有这两个键，旧配置由 OK 补入默认值，仍为单场。
-        task.default_config.update({RUNS: 1, BUDGET: 0})
+        task.default_config[RUNS] = 1
         task.config_type[RUNS] = {'min': 1, 'max': 8}
-    task.config_type[BUDGET] = {'min': 0, 'max': 480}
-    # 旧配置没有此键，OK 补入 0，与原行为相同。
     task.default_config[RESERVE] = 0
-    task.config_type[RESERVE] = {'min': 0, 'max': RESERVE_MAX}
-    task.default_config[energy_refill.LIMIT] = 0
-    task.config_type[energy_refill.LIMIT] = {'min': 0, 'max': energy_refill.LIMIT_MAX}
+    task.config_type[RESERVE] = {'min': 0, 'max': RESERVE_MAX, 'hidden': True}
     if daily:
         task.default_config.update({training_options.AUTO: False, training_options.GOAL: True, training_options.ONLY: True})
         task.config_type[training_options.AUTO] = {'sub_configs': {True: [training_options.GOAL, TARGET, ALLOW]}}
@@ -341,13 +338,11 @@ def configure(task, *, daily=False):
     else:
         descriptions.update({
             ALLOW: '关闭时不消耗精力，只接手战斗。',
-            RUNS: '默认 1 场，多场需填写预算。',
-            BUDGET: '含首场；单场可填 0，多场必填。',
+            RUNS: '默认 1 场，精力上限在日常第一格设置。',
         })
         tips.update({
             ALLOW: '授权后才消耗精力，按场数、倍率和预算上限执行，默认单场。战斗中接手不领奖，也不续战。',
             RUNS: '上一场结算核验后才继续，达到场数或预算上限即停。',
-            BUDGET: '达到场数或预算上限即停。',
         })
     if hasattr(task, 'config_description'):
         task.config_description.update(descriptions)
@@ -470,6 +465,8 @@ class RunPolicy:
         if type(runs) is not int or not 1 <= runs <= 8 or type(budget) is not int or not 0 <= budget <= 480:
             raise TrainingSkip('连续挑战场数或精力预算设置无效')
         reserve = cls._reserve(task)
+        if BUDGET not in task.config:
+            return cls(fee, runs, fee * runs, reserve)
         if not budget:
             if runs != 1:
                 raise TrainingSkip('连续挑战须填写本轮总精力预算')
@@ -1059,7 +1056,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         limit = charge_limit
     all_energy = auto_rate and charge_limit is None
     allowed = authorized(task)
-    shared = reward_budget.shared_resource(task, 'energy') if direct_only else None
+    shared = reward_budget.shared_resource(task, 'energy')
     if remaining_authorization is None:
         remaining_authorization = 60 if auto_rate and not single_only else limit
 
@@ -2923,7 +2920,10 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
     # 结算页读不到余额：独立历练只在预计余额还够下一场最低单倍 30 时原地续战；全部消耗允许按下一场实际门槛 30 继续。
     next_floor = 30 if auto_rate else limit
     retry_price_ok = result.retry_label_cost == 30
-    if (retry_next and shared is None and not reserve and baseline-limit >= next_floor
+    can_restart = shared is None or (
+        not direct_only and not shared.reserve
+        and shared.available(balance=baseline-limit, authorized=next_floor) >= next_floor)
+    if (retry_next and can_restart and not reserve and baseline-limit >= next_floor
             and result.retry_point and retry_price_ok):
         check_budget()
         journal.assert_clear()
@@ -3121,7 +3121,7 @@ def run_training(task, native, lease, journal, prepare=None, *, target=EXERCISE,
         raise TrainingSkip('历练限次扣费计划无效')
     explicit = planned_runs is not None or all_plan_targets is not None or charges is not None
 
-    shared = reward_budget.shared_resource(task, 'energy') if direct_only else None
+    shared = reward_budget.shared_resource(task, 'energy')
 
     def plan_settings():
         # 自动和单倍的入场门槛都是 30，仅比较门槛看不出玩家改了倍率或调低了单项预算。
@@ -3247,7 +3247,7 @@ def run_rounds(policy, task, native, lease, journal, sample, guard, *,
     from src.daily_flow import consumption_plan as consumption
     if receipt is not None:
         receipt.planned_runs = policy.runs
-    shared = reward_budget.shared_resource(task, 'energy') if direct_only else None
+    shared = reward_budget.shared_resource(task, 'energy')
     flexible = auto_rate or (charge_limits is not None and task.config.get(RATE) == consumption.RATE_AUTO)
     limits = charge_limits
     if auto_rate:
@@ -3321,7 +3321,7 @@ def run_rounds(policy, task, native, lease, journal, sample, guard, *,
                                   charge_limit=this_limit, expected_energy=expected, turn_probe=turn_probe,
                                   from_restart=from_restart, measure_turn=measure_turn, walk_probe=walk_probe,
                                   reentered=reentered,
-                                  retry_next=bool(shared is None and charge_limits is None and index+1 < policy.runs
+                                  retry_next=bool(charge_limits is None and index+1 < policy.runs
                                                   and policy.allows(index+1) and not policy.reserve
                                                   and (auto_rate or not policy.verify_each)),
                                   reserve=policy.reserve, on_entry=on_entry,

@@ -99,21 +99,15 @@ print('OK')
 
 
 class DeskMetaPureTests(unittest.TestCase):
-    def test_supply_summary_only_shows_active_limits(self):
-        from src.daily_flow import reward_budget as budget
-        from src.daily_flow.modules import energy_refill
-
-        config = {**budget.DEFAULTS, budget.ENERGY_LIMIT: 180, budget.ENERGY_RESERVE: 30}
-        for shared, label in ((False, '各玩法按自己设置花精力'), (True, '本次最多花 180 精力 · 至少留 30')):
-            config[budget.ENABLED] = shared
-            for cap in (0, 3):
-                config[energy_refill.LIMIT] = cap
-                self.assertEqual(desk_meta.supply_summary(config), f'精力与补给 · {label} · 历练体力药 {cap} 瓶')
-        config[budget.TRIP_LIMIT] = 120
-        config[budget.TRIP_RESERVE] = 20
-        self.assertIn('空闲行程最多花 120，至少留 20', desk_meta.supply_summary(config))
-        config[budget.ENABLED] = False
-        self.assertEqual(desk_meta.supply_summary(config), '精力与补给 · 各玩法按自己设置花精力 · 历练体力药 3 瓶')
+    def test_training_reserve_is_only_in_advanced_for_old_nonzero_values(self):
+        from src.daily_flow import consumption_plan as cp
+        for name, key in (('DailyUnifiedTask', '自动历练'), ('TrainingTask', None)):
+            task = type(name, (), {})()
+            task.config_type = {}
+            task.config = {cp.RESERVE: 0}
+            self.assertNotIn(cp.RESERVE, desk_meta.task_advanced_keys(task, key))
+            task.config[cp.RESERVE] = 30
+            self.assertIn(cp.RESERVE, desk_meta.task_advanced_keys(task, key))
 
     def test_active_rules_follow_parent_switches_and_sale_policy(self):
         from src.daily_flow.modules.vine_plan import CLASSIC_POLICY, ES_POLICY, POLICY_OPTION

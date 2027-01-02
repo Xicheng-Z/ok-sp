@@ -255,7 +255,7 @@ class LookUiGuardAdvancedTests(unittest.TestCase):
         ])
         daily = type('DailyUnifiedTask', (), {})()
         daily.default_config = {**budget.DEFAULTS, TIME: 900, '保存执行报告': True}
-        daily.config = {**daily.default_config, budget.ENABLED: True, budget.ENERGY_LIMIT: 120}
+        daily.config = {**daily.default_config, budget.TRIP_ENABLED: True, budget.TRIP_LIMIT: 120}
         daily.config_type = budget.CONFIG_TYPE
         og.executor.global_config = store
         og.executor.get_all_tasks.return_value = [daily]
@@ -279,8 +279,8 @@ class LookUiGuardAdvancedTests(unittest.TestCase):
         page.open()
         self.app.processEvents()
         play = page.scroll.widget().findChildren(Group)[0]
-        toggle_field = next(f for f in play.fields if f.key == budget.ENABLED)
-        limit_field = next(f for f in play.fields if f.key == budget.ENERGY_LIMIT)
+        toggle_field = next(f for f in play.fields if f.key == budget.TRIP_ENABLED)
+        limit_field = next(f for f in play.fields if f.key == budget.TRIP_LIMIT)
         self.assertTrue(toggle_field.isEnabled())
 
         locked_state['on'] = True
@@ -288,8 +288,8 @@ class LookUiGuardAdvancedTests(unittest.TestCase):
         limit_field._write(60)
         self.app.processEvents()
 
-        self.assertIs(daily.config[budget.ENABLED], True)
-        self.assertEqual(daily.config[budget.ENERGY_LIMIT], 120)
+        self.assertIs(daily.config[budget.TRIP_ENABLED], True)
+        self.assertEqual(daily.config[budget.TRIP_LIMIT], 120)
         self.assertFalse(toggle_field.isEnabled())
         self.assertFalse(limit_field.isEnabled())
 
@@ -303,4 +303,4 @@ class LookUiGuardAdvancedTests(unittest.TestCase):
         self.assertTrue(limit_field.isEnabled())
         toggle_field.control.click()
         self.app.processEvents()
-        self.assertIs(daily.config[budget.ENABLED], False)
+        self.assertIs(daily.config[budget.TRIP_ENABLED], False)

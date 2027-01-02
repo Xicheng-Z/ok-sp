@@ -1257,8 +1257,9 @@ class QueueSavedConfigTests(unittest.TestCase):
         old[tq.ENABLE] = True
         again = self.load(default, None, folder)
         self.assertEqual(again[tq.QUEUE], queue)
-        # 旧 json 的预算是 0：多场队列须先填写总预算，不按默认值猜测。
-        self.assertIn('须填写本轮总精力预算', tq.estimate(dict(again)).text())
+        # 场数和倍率决定本队列的需求，实际能花多少还受日常第一格约束。
+        self.assertNotIn(tr.BUDGET, again)
+        self.assertIn('最多 3 场、180 精力', tq.estimate(dict(again)).text())
         # 类型不符（例如手改成字符串）时 OK 回到默认空队列，即原单目标行为。
         broken = self.load(default, {tq.QUEUE: '实战锻炼 2'}, folder)
         self.assertEqual(broken[tq.QUEUE], [])

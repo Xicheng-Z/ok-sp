@@ -355,6 +355,7 @@ class Sliding(Panel):
 class Board(Sliding):
     """一键日常。「全部」和「已选」是同一份清单的两种看法，顺序只有一份，在哪边拖都一样。"""
     make = Tile
+    first_slot = 0
 
     def __init__(self, desk, task, parent):
         super().__init__(desk, task, parent)
@@ -500,7 +501,7 @@ class Board(Sliding):
             p.setOpacity(1)
             self.scene(p, d, frost=self.frosted)
             self.desk.soften(p, self)
-            if self.focus in self.tiles and self.hasFocus():
+            if self.hasFocus() and self.focus in self.walk():
                 p.setPen(theme.color('link'))
                 p.setBrush(Qt.NoBrush)
                 p.drawRoundedRect(self.focus.rect().adjusted(1.5, 1.5, -1.5, -1.5), 22, 22)
@@ -594,9 +595,15 @@ class Board(Sliding):
         own = self.mates(tile)
         top = self.TOP if self.only else self.tops[tile.group]
         x, y, start = tile.x.x - self.LEFT, tile.y.x - top, own.index(tile)
-        cell = (cut(round(y / self.step), 0, -(-len(own) // n) - 1) * n + cut(round(x / (wide + SPACE_X)), 0, n - 1))
-        to = min(int(cell), len(own) - 1)
-        off = lambda i: hypot(x - i % n * (wide + SPACE_X), y - i // n * self.step)
+        last_row = (len(own) + self.first_slot - 1) // n
+        cell = cut(round(y / self.step), 0, last_row) * n + cut(round(x / (wide + SPACE_X)), 0, n - 1)
+        cell -= self.first_slot
+        to = int(cut(cell, 0, len(own) - 1))
+
+        def off(i):
+            row, col = divmod(i + self.first_slot, n)
+            return hypot(x - col * (wide + SPACE_X), y - row * self.step)
+
         if to == start or cell < len(own) and off(to) > off(start) - 14:
             return
         self.shift(own, start, to)

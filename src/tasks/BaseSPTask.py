@@ -1,8 +1,26 @@
 """白银之城任务共用的取画面和页面判断。"""
 from ok import BaseTask
 
-from src.daily_flow import mode_prompt
+from src.daily_flow import mode_prompt, reward_budget
 from src.daily_flow.modules.reward_ui import HOME, MENU
+
+
+def start_energy_run(task):
+    """独立入口取得运行权后，读已加载的日常配置，本轮只新建账本，不借用上一次的余额。"""
+    if getattr(task, 'within', None):
+        return
+    executor = task.executor
+    find = getattr(executor, 'get_task_by_class_name', None)
+    daily = find('DailyUnifiedTask') if callable(find) else None
+    if callable(find) and getattr(daily, 'config', None) is None:
+        raise RuntimeError('未找到日常的精力与体力药设置，已停止本轮')
+    if not isinstance(getattr(daily, 'config', None), dict):
+        # 兼容只提供任务列表的执行器。没有任务注册表时沿用新安装的限制。
+        daily = next((t for t in getattr(executor, 'onetime_tasks', ())
+                      if type(t).__name__ == 'DailyUnifiedTask'), None)
+    config = daily.config if daily is not None else reward_budget.DEFAULTS
+    task.energy_config = config
+    task.shared_budget = reward_budget.SharedBudget.start(config)
 
 
 def background_clicks(interaction) -> bool:

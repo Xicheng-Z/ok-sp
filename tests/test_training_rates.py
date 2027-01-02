@@ -294,21 +294,22 @@ class TrainingRatesTests(unittest.TestCase):
             tr.run_training(self.task, self.native, self.lease, self.journal, direct_only=True, charge_limits=(45,))
         self.assertEqual((self.moves, self.task.shared_budget.energy_used), ([], 0))
 
-    def test_goal_keeps_standalone_double_and_own_budget(self):
+    def test_goal_keeps_standalone_double_under_card_limit(self):
         from tests.test_training_cost_display import _training_task
-        self.start(120, 30)
+        self.start(120, 60)
         module, task = _training_task()
-        task.config = {tr.ALLOW: True, module.training_goal.GOAL: True, tr.RATE: tr.DOUBLE, tr.BUDGET: 90, tr.RUNS: 2}
+        task.config = {tr.ALLOW: True, module.training_goal.GOAL: True, tr.RATE: tr.DOUBLE, tr.RUNS: 2}
+        task.energy_config = self.task.config
         task.shared_budget = self.task.shared_budget
         task._potions = []
         task.info_set, task.sleep = Mock(), self.task.sleep
         task.show_outcome, task.check_exit_policy = Mock(), Mock()
         with patch.object(module.training_goal, 'choose', return_value=B):
             self.assertTrue(task._run_goal(self.native, self.lease, self.journal))
-        self.assertEqual((self.claims, task.shared_budget.energy_used), ([(B, 60)], 0))
+        self.assertEqual((self.claims, task.shared_budget.energy_used), ([(B, 60)], 60))
         self.assertEqual(self.balance, 60)
         self.assertIn('已显示双倍奖励', task.show_outcome.call_args.args[1])
-        self.assertIn('预算或剩余精力不足', task.show_outcome.call_args.args[1])
+        self.assertIn('共享额度剩余 0，不足 60', task.show_outcome.call_args.args[1])
 
     def test_legacy_target_keeps_fixed_rate(self):
         self.start(120, 90)

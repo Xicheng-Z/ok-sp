@@ -83,7 +83,8 @@ class StandaloneTrainingDisplayTests(unittest.TestCase):
         self.assertIn('默认单倍 30', instructions)
         self.assertIn('双倍 60', instructions)
         self.assertIn('F10', self.task.description)
-        self.assertEqual((self.task.default_config[tr.RUNS], self.task.default_config[tr.BUDGET]), (1, 0))
+        self.assertEqual(self.task.default_config[tr.RUNS], 1)
+        self.assertNotIn(tr.BUDGET, self.task.default_config)
 
     def test_estimate_is_shown_before_training_and_reasons_block_promise(self):
         seen = []
@@ -147,11 +148,14 @@ class SavedConfigTests(unittest.TestCase):
         tr.migrate_daily(raw, kept)
         self.assertIs(kept[tr.ALLOW], False)
         self.assertEqual(tr.estimate(dict(kept, **{'自动历练': True}), daily=True).max_energy, 0)
-        # 独立入口的旧 json 没有场数和预算键：补入 1 场、预算 0，仍只打一场。
+        # 独立入口的旧 json 没有场数和预算键：补入 1 场，仍只打一场。
         old = self.load('TrainingTask', standalone, {tr.RATE: tr.DOUBLE, tr.ALLOW: True})
-        self.assertEqual((old[tr.RUNS], old[tr.BUDGET], old[tr.RATE]), (1, 0, tr.DOUBLE))
+        self.assertEqual((old[tr.RUNS], old[tr.RATE]), (1, tr.DOUBLE))
         self.assertEqual((tr.estimate(dict(old)).max_runs, tr.estimate(dict(old)).max_energy), (1, 60))
-        kept = self.load('TrainingTask', standalone, {tr.RUNS: 3, tr.BUDGET: 60, tr.ALLOW: True})
+        raw = {tr.RUNS: 3, tr.BUDGET: 60, tr.ALLOW: True}
+        migrated = {**standalone, **raw}
+        _training_task()[1].migrate_config(raw, migrated)
+        kept = self.load('TrainingTask', standalone, migrated)
         self.assertEqual(tr.estimate(dict(kept)).max_runs, 2)
 
 

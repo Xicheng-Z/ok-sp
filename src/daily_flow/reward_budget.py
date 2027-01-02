@@ -217,15 +217,42 @@ class ResourceBudget:
         return budget
 
 
+FULL = 240
 ENABLED = '跨任务共享预算'
+TRIP_ENABLED = '_限制空闲行程'
 ENERGY_LIMIT, ENERGY_RESERVE = '共享精力上限', '共享精力预留'
 TRIP_LIMIT, TRIP_RESERVE = '共享空闲行程上限', '共享空闲行程预留'
 # 这些是玩家可设置的预算和预留范围，不能用来判断画面中的余额。
-MAXIMUM = {ENERGY_LIMIT: 480, ENERGY_RESERVE: 240, TRIP_LIMIT: 300, TRIP_RESERVE: 300}
-DEFAULTS = {ENABLED: False, **dict.fromkeys(MAXIMUM, 0)}
-CONFIG_TYPE = {ENABLED: {'sub_configs': {True: list(MAXIMUM)}},
-               **{key: {'min': 0, 'max': top} for key, top in MAXIMUM.items()}}
-DESCRIPTION = '上限为 0 时不消费，仍需各任务授权。预留按最新余额核对。'
+MAXIMUM = {ENERGY_LIMIT: 840, ENERGY_RESERVE: 240, TRIP_LIMIT: 300, TRIP_RESERVE: 300}
+DEFAULTS = {**dict.fromkeys(MAXIMUM, 0), ENABLED: True, ENERGY_LIMIT: FULL, TRIP_ENABLED: False}
+CONFIG_TYPE = {ENABLED: {'hidden': True}, TRIP_ENABLED: {'hidden': True},
+               **{key: {'min': 0, 'max': top, 'hidden': True} for key, top in MAXIMUM.items()}}
+
+
+def migrate(raw, config):
+    """原开关同时管两项。只在升级时拆开，绝不根据旧上限推算用药授权。"""
+    if not raw or TRIP_ENABLED in raw:
+        return []
+    enabled = raw.get(ENABLED, False)
+    if type(enabled) is not bool:
+        raise ValueError('共享预算开关无效')
+    config[ENABLED] = config[TRIP_ENABLED] = enabled
+    if enabled:
+        for key, maximum in MAXIMUM.items():
+            value = raw.get(key, 0)
+            # 旧版超过 480 本来不能启动，升级不能使它变成有效授权。
+            if not _points(value) or value > (480 if key == ENERGY_LIMIT else maximum):
+                raise ValueError(f'{key}设置无效')
+            config[key] = value
+    return ['精力和空闲行程已分开，保留原有上限与用药设置']
+
+
+def _switches(config):
+    energy = config.get(ENABLED, False)
+    trip = config.get(TRIP_ENABLED, energy)
+    if type(energy) is not bool or type(trip) is not bool:
+        raise ValueError('共享预算开关无效')
+    return energy, trip
 
 
 class SharedBudget:
@@ -233,28 +260,32 @@ class SharedBudget:
     enabled = True
 
     def __init__(self, config):
+        # 直接构造沿用旧接口，两项都建账；正常启动通过 start 核对开关。
+        self.switches = _switches(config) if ENABLED in config or TRIP_ENABLED in config else (True, True)
+        energy, trip = self.switches
         self.settings = {key: config.get(key, 0) for key in MAXIMUM}
         for key, value in self.settings.items():
             if not _points(value) or value > MAXIMUM[key]:
                 raise ValueError(f'{key}须为 0 到 {MAXIMUM[key]} 的整数')
-        self.energy = ResourceBudget(self.settings[ENERGY_LIMIT], self.settings[ENERGY_RESERVE])
-        self.idle_trip = ResourceBudget(self.settings[TRIP_LIMIT], self.settings[TRIP_RESERVE])
+        self.energy = ResourceBudget(self.settings[ENERGY_LIMIT], self.settings[ENERGY_RESERVE]) if energy else None
+        self.idle_trip = ResourceBudget(self.settings[TRIP_LIMIT], self.settings[TRIP_RESERVE]) if trip else None
 
     @classmethod
     def start(cls, config):
-        enabled = config.get(ENABLED, False)
-        if type(enabled) is not bool:
-            raise ValueError('共享预算开关无效')
-        return cls(config) if enabled else None
+        return cls(config) if any(_switches(config)) else None
 
     def check(self, config):
-        if (config.get(ENABLED) is not True
+        try:
+            changed = _switches(config) != self.switches
+        except ValueError:
+            changed = True
+        if (changed
                 or any(not _points(config.get(k, 0)) or config.get(k, 0) != v for k, v in self.settings.items())):
             raise RuntimeError('共享预算设置已变更，已停止本轮')
 
     @property
     def locked(self):
-        return any(a.pending or a.journal_locked for a in (self.energy, self.idle_trip))
+        return any(a.pending or a.journal_locked for a in (self.energy, self.idle_trip) if a is not None)
 
     @property
     def confirmed(self):
@@ -262,27 +293,32 @@ class SharedBudget:
 
     @property
     def energy_used(self):
-        return self.energy.spent
+        return self.energy.spent if self.energy is not None else 0
 
     @property
     def energy_remaining(self):
-        return self.energy.remaining
+        return self.energy.remaining if self.energy is not None else None
 
     @property
     def idle_trip_used(self):
-        return self.idle_trip.spent
+        return self.idle_trip.spent if self.idle_trip is not None else 0
 
     @property
     def idle_trip_remaining(self):
-        return self.idle_trip.remaining
+        return self.idle_trip.remaining if self.idle_trip is not None else None
 
     def check_records(self, journal):
         # ActionJournal 已按资源关联同类模块，包含此前中断遗留的待核记录。
-        self.energy.journal_locked = journal.for_module('training').has_pending()
-        self.idle_trip.journal_locked = journal.for_module('coffee').has_pending()
+        if self.energy is not None:
+            self.energy.journal_locked = journal.for_module('training').has_pending()
+        if self.idle_trip is not None:
+            self.idle_trip.journal_locked = journal.for_module('coffee').has_pending()
 
     def summary(self):
         for name, account in (('精力', self.energy), ('空闲行程', self.idle_trip)):
+            if account is None:
+                yield f'{name}按各玩法设置消耗'
+                continue
             note = f'{name}已核验消耗 {account.spent}，剩余额度 {account.remaining}，预留 {account.reserve}'
             if account.pending or account.journal_locked:
                 note += '，有未确认消费，剩余额度已锁定'
@@ -297,5 +333,5 @@ def shared_resource(task, resource):
     shared = getattr(owner, 'shared_budget', None)
     if not isinstance(shared, SharedBudget):
         return None
-    shared.check(owner.config)
+    shared.check(getattr(owner, 'energy_config', None) or owner.config)
     return {'energy': shared.energy, 'idle_trip': shared.idle_trip}[resource]

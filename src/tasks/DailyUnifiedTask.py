@@ -3,7 +3,7 @@ from collections import deque
 from copy import copy
 
 from ok import og
-from src.tasks.BaseSPTask import BaseSPTask, background_clicks, stop_for_camera
+from src.tasks.BaseSPTask import BaseSPTask, background_clicks, start_energy_run, stop_for_camera
 from ok.task.exceptions import FinishedException, TaskDisabledException
 from ok.ui.qt.kit import icon
 
@@ -100,6 +100,7 @@ def migrate_config(raw, config):
             dict.__setitem__(config, options.GOAL, False)
             notes.append(f'已选过副本，「{options.GOAL}」保持关闭')
         notes += consumption.migrate_training(raw, config)
+        notes += reward_budget.migrate(raw, config)
     notes += consumption.migrate_weekly(raw, config)
     # 旧版的装配开关打开或值损坏时，进场前就会停止。不能在删掉开关时放行原计划。
     assembly = (weekly_review_runner.ASSEMBLE_KEY, weekly_review_runner.LEGACY_ASSEMBLE_KEY)
@@ -120,16 +121,17 @@ def preview(daily, config, shared, estimate):
     from src.daily_flow.modules import coffee_reward, vine_reward, street_hunt, hotel_reward, hotel_special
 
     energy = shared.energy
+    cap = energy.limit if energy is not None else 0
     cost = estimate.cost or 1
-    maximum = min(estimate.max_energy, energy.limit // cost * cost)
+    maximum = min(estimate.max_energy, cap // cost * cost)
     if config.get(WEEKLY_TOGGLE) is True:
         weekly = consumption.weekly_plan(config)
         if weekly.ok:
             weekly_cost = consumption.WEEKLY_COST
             weekly_energy = sum(count for _, count in weekly.allocations) * weekly_cost
-            maximum = min(energy.limit, maximum + min(weekly_energy, energy.limit // weekly_cost * weekly_cost))
+            maximum = min(cap, maximum + min(weekly_energy, cap // weekly_cost * weekly_cost))
     extra_energy, total = roam_topup.preview(config)
-    maximum = min(energy.limit, maximum + extra_energy)
+    maximum = min(cap, maximum + extra_energy)
     for key in extras.chosen(config):
         other = extras.task_of(daily, key)
         if other is None:
@@ -145,7 +147,7 @@ def preview(daily, config, shared, estimate):
                 fee = hotel_reward.BUTTONS[multiple][0]
                 unit = (hotel_reward.BUTTONS[hotel_special.REWARD_MULT_SINGLE][0]
                         if settings.get(hotel_special.CFG_SINGLE_FALLBACK) is True else fee)
-                maximum = min(energy.limit, maximum + min(2 * (runs or 99) * fee, energy.limit // unit * unit))
+                maximum = min(cap, maximum + min(2 * (runs or 99) * fee, cap // unit * unit))
         elif key == '速清空闲行程':
             total += reward_budget.idle_limit(settings) * coffee_reward.COST
         elif key == '自动刷狼人':
@@ -155,10 +157,16 @@ def preview(daily, config, shared, estimate):
                 continue
         elif key in ('咖啡工坊', '红藤秘弈') and type(count) is int and 0 <= count <= 10:
             total += count * (coffee_reward.COST if key == '咖啡工坊' else vine_reward.COST)
-    if energy.journal_locked:
-        maximum = 0
-    yield f'精力上限 {energy.limit}，预留 {energy.reserve}，预计最多消耗 {maximum}'
+    if energy is None:
+        yield '精力按各玩法设置消耗'
+    else:
+        if energy.journal_locked:
+            maximum = 0
+        yield f'精力上限 {energy.limit}，预留 {energy.reserve}，预计最多消耗 {maximum}'
     trip = shared.idle_trip
+    if trip is None:
+        yield '空闲行程按各玩法设置消耗'
+        return
     if trip.journal_locked:
         total = 0
     yield f'空闲行程上限 {trip.limit}，预留 {trip.reserve}，预计最多消耗 {min(total, trip.limit)}'
@@ -222,11 +230,9 @@ class DailyUnifiedTask(BaseSPTask):
             self, [training_run.training_options.AUTO],
             [WEEKLY_TOGGLE, '城市地产', estate_assist.ENABLED,
              '邮件', '声望奖励', '成就奖励', '城中漫游/足迹', '侦探行令', gift_plan.ENABLED,
-             *extras.TASKS, '保存执行报告', training_run.RATE, training_run.BUDGET,
-             training_run.RESERVE, energy_refill.LIMIT, reward_budget.ENABLED, consumption.TRAIN_MODE_KEY,
+             *extras.TASKS, '保存执行报告', training_run.RATE, consumption.TRAIN_MODE_KEY,
              consumption.EDIT_TRAIN_PLAN_KEY, consumption.TRAIN_PREVIEW_KEY, TIMEOUT, weekly_review.LEDGER_UI_KEY],
-            descriptions={reward_budget.ENABLED: reward_budget.DESCRIPTION,
-                          WEEKLY_TOGGLE: '开启后自动处理重案回顾每周奖励。',
+            descriptions={WEEKLY_TOGGLE: '开启后自动处理重案回顾每周奖励。',
                           weekly_review_runner.STAGE_KEY: '选择要挑战的阶段；最高已解锁需要进入副本后确认。',
                           weekly_review.LEDGER_UI_KEY: '查看或清除本机本周的重案回顾耗尽缓存；清除后会重新向游戏确认次数。',
                           **estate_assist.DESCRIPTIONS, **gift_plan.DESCRIPTIONS, **roam_topup.DESCRIPTIONS,
@@ -235,7 +241,10 @@ class DailyUnifiedTask(BaseSPTask):
     def load_config(self):
         # 迁移出错时关闭消费授权，等用户重新确认。
         task_settings.load(self, super().load_config, migrate_config,
-                           {training_run.ALLOW: False, consumption.WEEK_MODE_KEY: consumption.MODE_NONE})
+                           {training_run.ALLOW: False, consumption.WEEK_MODE_KEY: consumption.MODE_NONE,
+                            **({reward_budget.ENABLED: True, reward_budget.TRIP_ENABLED: True,
+                                reward_budget.ENERGY_LIMIT: 0, reward_budget.TRIP_LIMIT: 0, energy_refill.LIMIT: 0}
+                               if not getattr(self, 'weekly_only', False) else {})})
 
     def post_init(self):
         super().post_init()
@@ -348,7 +357,7 @@ class DailyUnifiedTask(BaseSPTask):
         self.executor.check_enabled()
         shared = getattr(self, 'shared_budget', None)
         if shared is not None:
-            shared.check(self.config)
+            shared.check(getattr(self, 'energy_config', self.config))
 
     def prepare_daily(self, lease, journal):
         self._daily_simple_confirmed = False
@@ -604,7 +613,10 @@ class DailyUnifiedTask(BaseSPTask):
 
         self._result_frames = deque(maxlen=2)
         try:
-            self.shared_budget = reward_budget.SharedBudget.start(config)
+            if weekly_only:
+                start_energy_run(self)
+            else:
+                self.shared_budget = reward_budget.SharedBudget.start(config)
             self.check_runtime()
             from src.daily_shutdown import capture_daily_game, finish_daily
             bound = None if standalone else capture_daily_game(og)

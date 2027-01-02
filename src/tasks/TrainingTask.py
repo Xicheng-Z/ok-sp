@@ -9,6 +9,7 @@ from src.daily_flow.modules.training_nav import prepare
 from src.daily_flow import battle_mode
 from src import task_settings
 from src.daily_flow import stop_outcome
+from src.tasks.BaseSPTask import start_energy_run
 from src.tasks.CombatTask import TIMEOUT, CombatTask
 
 
@@ -24,7 +25,7 @@ class TrainingTask(CombatTask):
         self.name = '自动历练'
         self.description = '从大世界、主菜单或历练页开始，打最高已解锁难度。授权后才消耗精力。按 F10 停止。'
         self.instructions = ('从大世界、主菜单或历练页开始。自动打最高已解锁难度，默认一场。授权后默认单倍 30 精力，可选双倍 60 精力。'
-                             '可设连续挑战场数、本轮总预算（含首场）和预留精力。运行开始时显示本轮预计最多消耗。战斗中接手不领奖，也不续战。'
+                             '可设连续挑战场数，精力和体力药按日常第一格的设置，旧版预留精力继续生效。运行开始时显示本轮预计最多消耗。战斗中接手不领奖，也不续战。'
                              '也可编排多个副本的队列，各项共用本轮预算。窗口失焦、遮挡、手动操作或按 F10 停止并松开按键。')
         training_run.configure(self)
         training_queue.configure(self)
@@ -37,8 +38,8 @@ class TrainingTask(CombatTask):
         descriptions = getattr(self, 'config_description', {})
         tips = {key: descriptions[key] for key in (ENABLE, QUEUE) if key in descriptions}
         task_settings.arrange(
-            self, [training_run.TARGET, training_goal.GOAL, training_run.ALLOW, training_run.RATE, energy_refill.LIMIT],
-            [training_run.RUNS, training_run.BUDGET, training_run.RESERVE, ENABLE, QUEUE, TIMEOUT],
+            self, [training_run.TARGET, training_goal.GOAL, training_run.ALLOW, training_run.RATE],
+            [training_run.RUNS, ENABLE, QUEUE, TIMEOUT],
             descriptions={
                           training_goal.GOAL: '打培养目标列表里第一个能自动打的，没有才打上方副本。',
                           training_goal.ONLY: '关：看全部材料。开：只看当前危情等级用得上的材料。',
@@ -58,6 +59,10 @@ class TrainingTask(CombatTask):
                                               or training_options.selected(config) != training_run.EXERCISE):
             dict.__setitem__(config, training_goal.GOAL, False)
             notes.append(f'已选过副本，「{training_goal.GOAL}」保持关闭')
+        if training_run.BUDGET in raw:
+            notes.append(training_queue.migrate_budget(config))
+            config.pop(training_run.BUDGET)
+        config.pop(energy_refill.LIMIT, None)
         return notes
 
     def describe(self, outcome, info, run):
@@ -66,9 +71,7 @@ class TrainingTask(CombatTask):
         found = stop_outcome.training_result(self.name, outcome, info, run, self._receipt)
         fee = training_run.cost(self)
         if found.quiet and not found.action and fee and self.config.get(training_run.RUNS) == 1:
-            # 场数默认 1，藏在高级设置里；只填预算也还是一场。
-            budget = '' if self.config.get(training_run.BUDGET) >= 2*fee else f'，并填写「{training_run.BUDGET}」'
-            return replace(found, action=f'想多打几场，在高级设置调大「{training_run.RUNS}」{budget}')
+            return replace(found, action=f'想多打几场，在高级设置调大「{training_run.RUNS}」，并检查日常第一格的精力上限')
         return found
 
     def extra_lines(self, outcome, info, run):
@@ -188,6 +191,7 @@ class TrainingTask(CombatTask):
         journal = ActionJournal()
         with acquire_window_lease() as lease:
             self.note_start(journal, lease)
+            start_energy_run(self)
             journal = journal.for_module('training')
             journal.assert_clear()
             native = self.executor.interaction.foreground_input()

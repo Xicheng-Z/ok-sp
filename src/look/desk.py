@@ -38,7 +38,7 @@ from src.look.tasklist import TaskList
 from src.task_settings import ADVANCED, assist_hint, resume_label
 
 from src.look.board import LIST, GAP, Panel, Sliding, Board, More, summary, snapped, picture
-from src.look.today import Today, Line, PlanRow, ClearButton, SupplyBar
+from src.look.today import Today, Line, PlanRow, ClearButton
 from src.look.shelf import PAGES, SAY, Veil, deep
 
 
@@ -159,7 +159,7 @@ class Sheet(QWidget):
         self.rows.hide()
         self.keys = tile.settings() if isinstance(owner, Today) else tile.keys
         self.all = self.once = self.plan_toggle = None
-        if isinstance(owner, Today):
+        if isinstance(owner, Today) and not tile.plain:
             self.once = Pill('go', '单次运行', 'play', self.rows)
             self.rows.removeEventFilter(self.once)  # 小窗已有投影，按钮的外阴影会被行边缘截断
             self.once.clicked.connect(lambda: self.desk.run_one(tile))
@@ -171,7 +171,7 @@ class Sheet(QWidget):
             if task_advanced_keys(self.task, tile.key):
                 self.all = More(self.rows, '更多设置')
                 self.all.clicked.connect(self.whole)
-        elif not getattr(tile, 'flat', False) and (tile.task is not owner.task
+        elif not isinstance(owner, Today) and not getattr(tile, 'flat', False) and (tile.task is not owner.task
                 or extended.has_full_settings(self.task, tile)
                 or len(shown(self.task, tile.every)) > len(shown(self.task, tile.keys))):
             self.all = More(self.rows)
@@ -898,7 +898,7 @@ class Stage(QWidget):
     def lift(self):
         self.raise_()
         if self.y():        # 只换内容区时，方案那一排压在它的上沿：盖住了会先剩几个空框，过渡完才突然冒出来
-            for name in ('plan_row', 'clear_button', 'supply'):
+            for name in ('plan_row', 'clear_button'):
                 if widget := getattr(self.desk, name, None):
                     widget.raise_()
 
@@ -1070,7 +1070,6 @@ class Desk(QWidget):
         self.tip = Roll(self.right.update, shift=9, eps=.004)
         self.plans, self.loading_plan, self.temporary = None, False, None
         self.plan_row, self.clear_button = PlanRow(self), ClearButton(self)
-        self.supply = None
         self.line = Line(head)      # 一键日常标题下面那一句
         self.tabs = Segments(['全部', '已选', '本次进度'], 0, 42, parent=self.right)
         self.tabs.picked.connect(self.tab)
@@ -1158,9 +1157,6 @@ class Desk(QWidget):
             self.shelf.setGeometry(GAP - self.shelf.LEFT, 88, w - GAP + self.shelf.LEFT, self.height() - 88)
         if self.board:
             y = 149 - Board.TOP
-            self.supply.setVisible(not self.board.isHidden())
-            self.supply.place(GAP, y, max(1, w - GAP - 14))
-            y += self.supply.height()
             self.board.setGeometry(GAP - Board.LEFT, y, w - GAP + Board.LEFT, self.height() - y)
         for view in (self.cards, self.info):
             if view:
@@ -1366,10 +1362,6 @@ class Desk(QWidget):
         """只留最近三页。进度、展开的子页和带定时器的控件不留。"""
         self.plan_row.hide()
         self.clear_button.hide()
-        if self.supply:
-            self.supply.hide()
-            self.supply.deleteLater()
-            self.supply = None
         self.close_sheet(True)
         self.cancel_build()
         self.reset.setParent(self.kept)
@@ -1474,7 +1466,6 @@ class Desk(QWidget):
                             self.plan_notice = str(error)
             if self.plans:
                 self.plan_row.sync()
-            self.supply = SupplyBar(self, task)
             self.board = view or Today(self, task, self.right)
             if view:
                 view.resume()

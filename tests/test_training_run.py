@@ -1702,9 +1702,10 @@ class TrainingRunTest(unittest.TestCase):
     def test_standalone_policy_reads_runs_and_old_config_stays_single(self):
         task = SimpleNamespace(default_config={}, config_type={}, config_description={})
         tr.configure(task)
-        self.assertEqual((task.default_config[tr.RUNS], task.default_config[tr.BUDGET]), (1, 0))
+        self.assertEqual(task.default_config[tr.RUNS], 1)
+        self.assertNotIn(tr.BUDGET, task.default_config)
         self.assertEqual(task.config_type[tr.RUNS], {'min': 1, 'max': 8})
-        self.assertEqual(task.config_type[tr.BUDGET], {'min': 0, 'max': 480})
+        self.assertNotIn(tr.BUDGET, task.config_type)
         for rate, fee in ((tr.SINGLE, 30), (tr.DOUBLE, 60)):
             # 旧独立配置没有场数和预算键；OK 补入默认 1 场、预算 0，两种情况都只打一场。
             for saved in ({}, {tr.RUNS: 1, tr.BUDGET: 0}):

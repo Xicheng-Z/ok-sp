@@ -76,7 +76,7 @@ def before_training(task, native, journal, sample, guard, policy, used=None, cos
     used：本次运行已提交的用药，换副本时沿用同一份，合计不超过上限。
     costs：次数消耗计划逐场扣费序列；给出时按它计算能多打一场的最少瓶数。"""
     used = [] if used is None else used
-    limit = allowed(task.config) - len(used)
+    limit = allowed(getattr(task, 'energy_config', task.config)) - len(used)
     if limit <= 0 or policy.cost is None or policy.budget is None:
         return
     until, view = monotonic()+4, None

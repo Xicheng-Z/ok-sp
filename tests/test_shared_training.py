@@ -57,6 +57,17 @@ class SharedTrainingTests(unittest.TestCase):
         self.assertFalse(self.journal.has_pending())
         self.assertEqual(shared.pending, 'other')
 
+    def test_standalone_training_stops_at_card_limit(self):
+        self.task.config.update({tr.RATE: tr.DOUBLE, tr.RUNS: 3})
+        self.task.config.pop(tr.BUDGET, None)
+        self.task.energy_config = {**reward_budget.DEFAULTS, reward_budget.ENERGY_LIMIT: 60}
+        self.task.shared_budget = reward_budget.SharedBudget.start(self.task.energy_config)
+        self.play(tr.Scene('list', (872, 458), 240), 'retry',
+                  policy=tr.RunPolicy.read(self.task), direct_only=False)
+        self.assertEqual(self.moves.count('training_confirm'), 1)
+        self.assertEqual(self.task.shared_budget.energy.remaining, 0)
+        self.assertNotIn('training_retry', self.moves)
+
     def test_verified_charges_stop_before_retry_even_with_retry_button(self):
         for limit, reserve in ((125, 0), (180, 115)):
             self.moves.clear()
