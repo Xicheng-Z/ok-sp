@@ -104,6 +104,24 @@ class LauncherReadonlyTests(unittest.TestCase):
             with self.subTest(root=root):
                 self.assertIs(reader.global_install(root + tail), is_global)
 
+    def test_client_edition_knows_games_outside_the_launcher_folder(self):
+        tail = '/SilverPalace/Binaries/Win64/SilverPalaceClient-Win64-Shipping.exe'
+        for root, edition in ((r'E:\TapTap\PC Games\754910\taptap\Game\Silver Palace Tap', 'cn'),
+                              ('D:/SilverPalaceLauncherCN/Silver Palace', 'cn'),
+                              (r'C:\SilverPalace\SilverPalaceGamesGlobal\Silver Palace', 'global'),
+                              ('D:/SilverPalaceLauncherGlobal/Silver Palace', 'global'),
+                              (r'E:\Games\Silver Palace Epic', 'global'),
+                              (r'E:\TapTap\PC Games\754910_backup\taptap\Game\Silver Palace Tap', None),
+                              (r'E:\TapTap\PC Games\123456\taptap\Game\Silver Palace Tap', None),
+                              (r'E:\PC Games\754910\taptap\SilverPalaceLauncherGlobal', None),
+                              ('D:/SilverPalaceLauncherCN/SilverPalaceLauncherGlobal', None),
+                              ('D:/Games/Silver Palace', None)):
+            with self.subTest(root=root):
+                self.assertEqual(reader.client_edition(root + tail), edition)
+        self.assertIsNone(reader.client_edition(None))
+        # 核对启动器仍按原来的规则，不因为游戏在 TapTap 目录就当成国服启动器。
+        self.assertIsNone(reader.launcher_edition(r'E:\TapTap\PC Games\754910\taptap\Launcher.exe'))
+
     def test_epic_global_paths_are_classified_as_global(self):
         epic_game = (r'D:\EpicLibrary\SilverPalaceLauncherEpic\epic\Game'
                      r'\Silver Palace Epic\SilverPalace\Binaries\Win64\SilverPalaceClient-Win64-Shipping.exe')

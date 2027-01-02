@@ -61,7 +61,7 @@ from src.daily_flow.modules.weekly_review_vision import (
     roof_point as _roof_point,
 )
 from src.daily_flow.window_retry import INTERRUPTIONS
-from src.launcher_readonly import launcher_edition
+from src.launcher_readonly import client_edition
 from src.resolution import supported_size
 
 STAGE = '最高已解锁'
@@ -426,7 +426,7 @@ def _claim_result_visible(task, frame):
 
 def _weekly_owner(task, native, capture, ledger) -> str:
     """只使用绑定客户端和两张新画面一致的 UID，不读取历史抽卡账号。"""
-    client = launcher_edition(getattr(getattr(native, 'identity', None), 'path', None))
+    client = client_edition(getattr(getattr(native, 'identity', None), 'path', None))
     if not client:
         return ''
     first = None

@@ -104,6 +104,19 @@ class WeeklyProgressTests(fixtures._FakeGameCase):
         self.assertTrue(result.returned_home)
         self.assertEqual((result.verified_actions, self.battles, self.game.claim_clicks), (1, [A], 1))
 
+    def test_plan_continues_after_first_claim_on_every_known_install(self):
+        self.task.config[reward_budget.ENERGY_LIMIT] = 180
+        for root, client in (('E:/TapTap/PC Games/754910/taptap/Game/Silver Palace Tap', 'cn'),
+                             ('C:/SilverPalace/SilverPalaceGamesGlobal/Silver Palace', 'global')):
+            with self.subTest(root=root):
+                self.native.identity.path = root + '/SilverPalace/Binaries/Win64/SilverPalaceClient-Win64-Shipping.exe'
+                self.game.remaining = 3
+                self.battles.clear()
+                result = self.run_plan()
+                self.assertEqual(result.verified_actions, 3, result.note)
+                self.assertEqual(self.battles, [A, A, B])
+                self.assertTrue(self.task._weekly_owner.startswith(client + ':'))
+
     def test_unknown_boundary_rechecks_full_and_new_week_in_game(self):
         self.task.config[reward_budget.ENERGY_LIMIT] = 180
         self.assertEqual(self.run_plan().verified_actions, 3)

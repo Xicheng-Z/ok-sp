@@ -8,6 +8,7 @@ GLOBAL_GAMES = "silverpalacegamesglobal"  # 国际服启动器安装游戏的目
 EPIC_ROOT = "silverpalacelauncherepic"
 EPIC_GAME_DIR = "silver palace epic"
 CN_ROOT = "silverpalacelaunchercn"
+TAPTAP_ROOT = ("pc games", "754910", "taptap")  # TapTap 国服把启动器和游戏都放在这三级目录下
 
 
 def global_install(game_path):
@@ -42,6 +43,21 @@ def launcher_edition(path_or_exe, title=""):
     if has_cn and not has_global:
         return "cn"
     return None
+
+
+def client_edition(game_path):
+    """已绑定的游戏属于 'cn' 还是 'global'，认不出或自相矛盾时为 None。
+
+    TapTap 国服和国际服独立版的游戏不在官方启动器目录里，launcher_edition 认不出。
+    那个函数还用来核对启动器，不能在那里放宽。"""
+    if launcher_edition_conflict(game_path):
+        return None
+    parts = str(game_path or "").replace('\\', '/').casefold().split('/')
+    size = len(TAPTAP_ROOT)
+    taptap = any(tuple(parts[i:i + size]) == TAPTAP_ROOT for i in range(len(parts)))
+    if global_install(game_path):
+        return None if taptap else "global"
+    return "cn" if taptap else launcher_edition(game_path)
 
 
 def launcher_button_status(button, uia, api):
