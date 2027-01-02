@@ -107,7 +107,7 @@ class SettingsLookTests(SettingsCase):
                          ['玩法与资源', '运行与控制'])
         play, run = body.findChildren(Group)
         self.assertLess(play.geometry().bottom(), run.y())
-        self.assertEqual([f.key for f in play.fields], [prefs.ATTACK, prefs.LOCK_ONCE, prefs.SINGLE, prefs.RESTORE])
+        self.assertEqual([f.key for f in play.fields], [prefs.ATTACK, prefs.LOCK_ONCE, prefs.SINGLE, prefs.RESTORE, budget.TRIP_ENABLED])
         self.assertEqual([f.name for f in run.fields], ['一键日常最长运行时间', '一键日常保存执行报告', '允许自动锁定小地图视角'])
         self.assertEqual(run.fields[-1].key, '允许自动修改小地图锁定')
         self.assertFalse({budget.ENABLED, *budget.MAXIMUM} & {f.key for f in play.fields})

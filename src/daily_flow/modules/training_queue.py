@@ -16,6 +16,7 @@ from src.daily_flow.modules.training_targets import TARGET
 
 ENABLE = '启用历练队列'
 QUEUE = '历练队列'
+OLD_LIMIT = '_旧队列精力上限'  # 内部：[升级前的本轮预算, *当时的队列]，不在界面出现
 PLAN = '历练队列计划'
 RESULT = '历练队列结果'
 PROGRESS = '历练队列进度'
@@ -51,6 +52,8 @@ class QueueItem:
 def configure(task):
     task.default_config[ENABLE] = False
     task.default_config[QUEUE] = []
+    task.default_config[OLD_LIMIT] = []
+    task.config_type[OLD_LIMIT] = {'hidden': True}
     task.config_type[QUEUE] = {'options_available': list(OPTIONS), 'allow_duplication': True}
     if hasattr(task, 'config_description'):
         task.config_description[ENABLE] = ('默认关闭，只打上方所选副本，行为与原来相同。开启后按下方队列执行；'
@@ -109,15 +112,10 @@ def migrate_budget(config):
         return '旧历练预算不足或无效，已关闭消耗精力领奖'
     left = budget // fee if budget else 1
     config[RUNS] = min(runs, left)
-    if items:
-        queue = []
-        for item in items:
-            count = min(left, item.rounds)
-            queue.append(label(item.group, item.target, count))
-            left -= count
-            if not left:
-                break
-        config[QUEUE] = queue
+    queue = config.get(QUEUE)
+    if isinstance(queue, list) and queue:
+        # 队列原样保留：前项打不了时，剩余预算仍要递补到后项。
+        config[OLD_LIMIT] = [budget or fee, *queue]
     return '旧历练预算已按领取倍率折算为场数'
 
 
@@ -131,6 +129,9 @@ def policy(config, items):
     probe = SimpleNamespace(config={**config, RUNS: 1 if total == 1 else 2})
     base = RunPolicy.read(probe)
     budget = base.budget if training_run.BUDGET in config else total * base.cost
+    saved = config.get(OLD_LIMIT)
+    if saved and saved[1:] == config.get(QUEUE):  # 玩家改过队列就是新计划，不再受旧预算限制
+        budget = min(budget, saved[0])
     return replace(base, runs=total, budget=budget)
 
 

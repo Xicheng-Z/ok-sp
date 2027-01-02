@@ -1003,6 +1003,24 @@ class SavedConfigTests(unittest.TestCase):
                                     queue.ENABLE: True, queue.QUEUE: [first, second]})
         config = self.load('TrainingTask').config
         self.assertEqual(queue.estimate(config).counts, (3, 1))
+        self.assertEqual(queue.estimate(config).policy.budget, 130)
+
+    def test_old_queue_keeps_fallback_targets_within_its_old_budget(self):
+        """30 精力、两项各一场：前项去不了时后项还在，但整队仍只付一场；改过队列才按新计划算。"""
+        from src.daily_flow.modules import training_queue as queue
+        first, second = [key for key, info in queue.OPTIONS.items() if info[2] == 1][:2]
+        self.write('TrainingTask', {tr.RATE: tr.SINGLE, tr.BUDGET: 30, tr.ALLOW: True,
+                                    queue.ENABLE: True, queue.QUEUE: [first, second]})
+        for _ in range(2):      # 重启后仍在
+            config = self.load('TrainingTask').config
+            plan = queue.estimate(config)
+            self.assertEqual(config[queue.QUEUE], [first, second])
+            self.assertEqual((plan.counts, plan.policy.budget, len(plan.items)), ((1, 0), 30, 2))
+        config[tr.RATE] = tr.DOUBLE
+        self.assertIsNotNone(queue.estimate(config).reason)     # 换成双倍也不能超过旧预算
+        config[tr.RATE] = tr.SINGLE
+        config[queue.QUEUE] = [second, first]
+        self.assertEqual(queue.estimate(config).policy.budget, 60)
 
     def test_old_daily_config_migrates_once_and_keeps_switches_off(self):
         saved = {tr.TARGET: '日常筹备', '日常筹备': tr.EXERCISE, tr.ALLOW: True, tr.RATE: tr.SINGLE,
