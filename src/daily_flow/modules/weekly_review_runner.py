@@ -1138,6 +1138,8 @@ class WeeklyReviewModule:
             return found if before == recoveries() else None
 
         # 面板可能还在淡入，费用和精力晚一点才读得出。没点任何按钮，多看几张再下结论。
+        # 入场前补过药时，读数不该比那时确认的少；少了也接着看，不拿一张误读下结论。
+        floor = energy_refill.unspent(task, lease) or 0
         panel, exhausted_notice, previous = None, False, _MISSING
         until = monotonic() + RECHECK_SECONDS
         for look in range(RECHECK_FRAMES):
@@ -1148,7 +1150,7 @@ class WeeklyReviewModule:
             found = read_panel()
             if isinstance(found, ClaimPanel):
                 panel = found
-                if found.energy is not None and (found.cost == CLAIM_COST or found.cost is not None and found == previous):
+                if found.energy is not None and found.energy >= floor and (found.cost == CLAIM_COST or found.cost is not None and found == previous):
                     break
             elif found is True and found is previous and panel is None:
                 exhausted_notice = True
@@ -1182,6 +1184,10 @@ class WeeklyReviewModule:
         if panel.energy is None:
             return stop(ModuleStatus.UNCONFIRMED,
                         '领奖面板已确认，但右上角当前精力没读清；未点击确认，本轮跳过。')
+        if panel.energy < floor:
+            return stop(ModuleStatus.UNCONFIRMED,
+                        f'上一瓶已补到 {floor} 精力、还没领奖，领奖面板却读到 {panel.energy}；'
+                        '没有再补充，未点击确认，需人工核对。')
         refill_shared = reward_budget.shared_resource(task, 'energy')
         if (panel.energy < CLAIM_COST and panel.cap and lease is not None
                 and energy_refill.can_cover(task, lease, panel.energy, CLAIM_COST, shared=refill_shared)):
@@ -1457,6 +1463,7 @@ class WeeklyReviewModule:
         evidence = (f'已识别「历练成功／获得」，{dungeon}详情页连续两帧核对精力由 {panel.energy} '
                     f'变为 {post_energy}（核对消耗 {panel.cost}），可收取次数 {view_before.remaining} → {remaining}/{limit}')
         gateway.journal.confirm(token, evidence)
+        energy_refill.spent(task, lease)
         # 一次确认只记一场。退页失败或被接管也不能丢掉已经到账的这一笔。
         try:
             updated = self.ledger.record_claim(dungeon, remaining=remaining, counts=counts, observed_at=submitted_at)

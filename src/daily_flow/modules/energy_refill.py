@@ -41,6 +41,18 @@ def counter(task, lease):
     return owner if type(getattr(owner, '_sp_bottles', None)) is int else lease
 
 
+def unspent(task, lease):
+    """上一瓶确认到账后的精力，还没有核验过领奖扣费时才有值。之后的读数只会更多，变少就是读错了。"""
+    value = getattr(counter(task, lease), '_sp_unspent', None)
+    return value if type(value) is int else None
+
+
+def spent(task, lease):
+    """领奖扣费已核验，上一瓶补的精力已经用掉。结果不明的领取不能调用。"""
+    if unspent(task, lease) is not None:
+        counter(task, lease)._sp_unspent = None
+
+
 def remaining(task, lease):
     cap = automatic(task)
     used = getattr(counter(task, lease), '_sp_bottles', 0)
@@ -195,6 +207,9 @@ def replenish(task, native, lease, journal, guard, balance, point, *, detail_bal
     budget = automatic(task)
     run = counter(task, lease)
     used = getattr(run, '_sp_bottles', 0)
+    floor = unspent(task, lease)
+    if balance and floor is not None and balance.amount < floor:
+        raise RuntimeError(f'上一瓶已补到 {floor} 精力、还没领奖，现在却读到 {balance.amount}，停止补充')
     if (not balance or not balance.cap or balance.amount >= price or balance.amount + GAIN > balance.cap
             or balance.amount + (budget-used)*GAIN < price):
         raise RuntimeError('精力读数不符合用药条件')
@@ -309,6 +324,7 @@ def replenish(task, native, lease, journal, guard, balance, point, *, detail_bal
         else:
             raise RuntimeError('未核实体力瓶到账')
         journal.confirm(token, f'精力 {before.energy} → {state.energy}，已核对稳定剂补充')
+        run._sp_unspent = state.energy.amount
     except Exception:
         journal.mark_uncertain(token, '体力药使用结果未明，不重试')
         raise

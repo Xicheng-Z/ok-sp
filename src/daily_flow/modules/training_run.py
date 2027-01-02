@@ -2968,6 +2968,7 @@ def execute(task, native, lease, journal, sample, guard, *, target=EXERCISE, rec
         journal, receipt, plan, label, check_budget=check_budget, wait=wait, hold=hold, charge=charge,
         submit=submit_reward, click=reward_click, shared=shared,
     )
+    energy_refill.spent(task, lease)
     # 结算页读不到余额：独立历练只在预计余额还够下一场最低单倍 30 时原地续战；全部消耗允许按下一场实际门槛 30 继续。
     next_floor = 30 if auto_rate else limit
     retry_price_ok = result.retry_label_cost == 30

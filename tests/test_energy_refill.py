@@ -613,8 +613,10 @@ class RefillTest(unittest.TestCase):
                         if n == 3:
                             # 第三场结算后（已花 180、喝完 2 瓶）模拟同一实例被重复启动。
                             observed['before_dup'] = (run_task._sp_bottles, run_task.shared_budget)
+                            run_task._sp_unspent = 61
                             entry.DailyUnifiedTask.run(run_task)
                             observed['after_dup'] = (run_task._sp_bottles, run_task.shared_budget)
+                            observed['unspent'] = run_task._sp_unspent
 
                     spent, drank, left, events, _ = self._simulate_training(
                         100, limit=360, bottles=2, runs=8, task=run_task, on_after_claim=on_after_claim)
@@ -644,6 +646,7 @@ class RefillTest(unittest.TestCase):
             # 重复启动被拒绝且没有重置瓶数或替换账本；最终严格停在 2 瓶、180 精力（<=220）。
             self.assertEqual(observed['before_dup'][0], 2)
             self.assertEqual(observed['after_dup'][0], 2)
+            self.assertEqual(observed['unspent'], 61)   # 上一瓶补到多少也照样记着
             self.assertIs(observed['before_dup'][1], observed['after_dup'][1])
             spent, drank, left, events = observed['result']
             self.assertEqual((spent, drank, left), (180, 2, 40))
@@ -666,9 +669,10 @@ class RefillTest(unittest.TestCase):
                 evidence_level = EvidenceLevel.OFFLINE_VERIFIED
 
                 def run(self_mod, run_task, lease, gateway, **options):
-                    seen_fresh.append(run_task._sp_bottles)
+                    seen_fresh.append((run_task._sp_bottles, run_task._sp_unspent))
                     return ModuleResult('training', ModuleStatus.COMPLETED, '自动历练', actions=0, returned_home=True)
 
+            task._sp_unspent = 61
             task.build_modules = Mock(return_value=[CheckFreshModule()])
             with (patch.object(entry, 'create_recorder_for_task', side_effect=make_recorder),
                   patch.object(entry, 'DailyOrchestrator', side_effect=fake_orch),
@@ -677,7 +681,7 @@ class RefillTest(unittest.TestCase):
                   patch.object(entry.og, 'my_app', Mock(), create=True),
                   patch.object(extras, 'chosen', return_value=[])):
                 entry.DailyUnifiedTask.run(task)
-            self.assertEqual(seen_fresh, [0])
+            self.assertEqual(seen_fresh, [(0, None)])
 
     @unittest.skipUnless(HAS_OK, '需要 ok-script')
     def test_daily_shares_bottles_across_three_modes_and_standalone_resets(self):

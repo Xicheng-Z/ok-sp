@@ -22,6 +22,7 @@ def start_energy_run(task):
     task.energy_config = config
     task.shared_budget = reward_budget.SharedBudget.start(config)
     task._sp_bottles = 0
+    task._sp_unspent = None
 
 
 def background_clicks(interaction) -> bool:
