@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 
 from src.daily_flow.axis import KINDS, SWITCH_APART, Track, describe, official
-from src.daily_flow.axis_advice import OTHER, USES
+from src.daily_flow.axis_advice import OTHER, USES, lasts, leave
 
 TAP = .1            # 经典模式连点左键的间隔
 PRESS_GAP = .45     # 技能没反应时隔这么久再按
@@ -85,7 +85,7 @@ class Play:
         """断线时键已松开。按到一半的长按不能接着算，重新看亮没亮、从头按满；其余步骤原样往下走。"""
         self.calm, self.dark = 0., dict.fromkeys(self.dark, 0.)
         step = self.track.step
-        if step and self.spent < step.seconds and (
+        if step and self.spent < lasts(self.axis, self.track.n) and (
                 step.kind == 'charge' or step.kind == 'hold_skill' and self.pressed is not None):
             self.fresh()
             self.cut = step.kind == 'hold_skill'
@@ -272,7 +272,7 @@ class Play:
                     start = max(start, at-offset)
                 if current:
                     self.started = start
-                end = start+step.seconds
+                end = start+lasts(self.axis, n)
                 if step.taps:
                     for i in range(first, step.taps):
                         t = max(at, start+i*interval)
@@ -364,7 +364,10 @@ class Play:
         if self.pressed is not None:
             waited = now-self.pressed
             if step.kind == 'hold_skill':
-                return 'hold_skill' if self.spent < step.seconds else None
+                return 'hold_skill' if self.spent < lasts(self.axis, self.track.n) else None
+            early = leave(self.axis, self.track.n)
+            if early and not self.away and waited+1e-7 < early:
+                return 'idle'  # 游戏还不准切人，按早了要等下一轮才重按，反而更晚
             if self.away or waited+1e-7 >= JOINED and self._hurry() or waited+1e-7 >= SETTLE and (once or not lit):
                 return None
             if waited < PRESS_GAP:

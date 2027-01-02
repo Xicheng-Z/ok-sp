@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 from src import axis_local, axis_overlay, task_settings
 from src.daily_flow import axis, axis_keys, classic_combat, reconnect
+from src.daily_flow.axis_advice import lasts
 from src.daily_flow.axis_follow import RUNNING, Follow
 from src.daily_flow.axis_play import Play, Seen
 from src.daily_flow.axis_record import Recording
@@ -579,7 +580,7 @@ class AxisAssist:
                 step = play.axis.at(n)
                 if step is None:
                     return axis_overlay.View(None, words=NORMAL)
-                share = min(1., play.spent/step.seconds) if step.seconds else 0.
+                share = min(1., play.spent/lasts(play.axis, n)) if step.seconds else 0.
                 time, words = self._note
                 return axis_overlay.View(play.axis, n, share, words=words if now-time < SHOWN else '')
             share, slip = follow.tick(now), follow.slip
