@@ -142,9 +142,9 @@ class IdlePlayerTest(TestCase):
                 self.assertEqual(p.step(None, task, None)['page'], 'idle_confirm')
 
     def test_escape_interrupted_retries_only_on_business_page_and_respects_pause(self):
-        """A10：发 Esc 失焦后，恢复时先查暂停页，仍在经营页时限次补按，不在经营页不乱按。"""
+        """A10：发 Esc 失焦后，恢复时暂停菜单优先，需连续两张同代经营页才限次补按，过场/未知不补。"""
         task = NS()
-        # 1) 恢复后仍在经营页：限次补按 MAX_ESCAPE_ATTEMPTS 次后停止补按。
+        # 1) 恢复后需连续两张同代新帧确认仍在经营页，才限次补按，达到 MAX_ESCAPE_ATTEMPTS 次后停止。
         p = coffee_idle.IdlePlayer()
         p.cups_completed = 5
         p.ending = 'escape'
@@ -152,11 +152,14 @@ class IdlePlayerTest(TestCase):
              patch.object(coffee.Player, 'step', return_value={'page': 'beans'}):
             for attempt in range(1, coffee_idle.MAX_ESCAPE_ATTEMPTS + 1):
                 p.escape_interrupted()
+                self.assertEqual(p.step(None, task, None)['page'], 'transition')  # 单帧不补按
                 state = p.step(None, task, None)
                 self.assertEqual(state['page'], 'idle_escape')
+                self.assertTrue(state.get('retry'))
                 self.assertIn(f'{attempt}/{coffee_idle.MAX_ESCAPE_ATTEMPTS}', state['label'])
             # 超出上限后不再补按
             p.escape_interrupted()
+            self.assertEqual(p.step(None, task, None)['page'], 'transition')
             self.assertEqual(p.step(None, task, None)['page'], 'transition')
 
         # 2) 恢复后暂停菜单已打开：直接切入 pause 返回 idle_leave，不补按 Esc。
@@ -170,13 +173,15 @@ class IdlePlayerTest(TestCase):
         self.assertEqual(p2.ending, 'pause')
         self.assertEqual(p2.escape_retries, 0)
 
-        # 3) 恢复后在过场/未知页：不盲目补按，等待画面落稳。
+        # 3) 恢复后在过场/未知页：清空计数，不盲目补按。
         p3 = coffee_idle.IdlePlayer()
         p3.ending = 'escape'
         p3.escape_interrupted()
+        pages = iter(({'page': 'beans'}, {'page': 'unknown'}, {'page': 'beans'}, {'page': 'transition'}, {'page': 'beans'}))
         with patch.object(coffee_business, 'end_step', return_value={'page': 'transition'}), \
-             patch.object(coffee.Player, 'step', return_value={'page': 'unknown'}):
-            self.assertEqual(p3.step(None, task, None)['page'], 'transition')
+             patch.object(coffee.Player, 'step', side_effect=lambda *a: next(pages)):
+            for _ in range(5):
+                self.assertEqual(p3.step(None, task, None)['page'], 'transition')
             self.assertEqual(p3.escape_retries, 0)
 
     def test_forces_theory_stage_instead_of_another_selected_stage(self):
@@ -1044,5 +1049,184 @@ class IdleStageGuardTest(TestCase):
             status = run_activity(task, native, NS(assert_valid=Mock()), NS(assert_clear=Mock()),
                                   'coffee', EscapeOnStart, ())
         self.assertEqual(status, '已点击退出经营')
+        self.assertEqual(escapes[0], 2)
+        self.assertEqual(clicks, ['activity_idle_leave'])
+
+    def test_escape_interrupted_delayed_pause_menu_does_not_resend_esc(self):
+        """A10 反例 1：已发 Esc 失焦，恢复后暂停菜单延迟淡入（第 2 帧或按前核对帧出现）→ 不补按 Esc。"""
+        from src.daily_flow.activities import run_activity
+        from src.daily_flow.window_retry import INTERRUPTIONS, WindowTemporarilyBlocked
+
+        self.addCleanup(INTERRUPTIONS.clear)
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        for pause_on_read in (2, 3):  # 2=恢复后第2帧打开暂停；3=两帧经营页后按前核对帧打开暂停
+            with self.subTest(pause_on_read=pause_on_read):
+                now = [300.0]
+                win = NS(hwnd=1)
+                escapes = [0]
+                clicks = []
+                reads = [0]
+
+                def send_reward_esc(guard):
+                    escapes[0] += 1
+                    if escapes[0] == 1:
+                        raise WindowTemporarilyBlocked('窗口失焦')
+
+                def click_client(key, point, guard):
+                    guard()
+                    clicks.append(key)
+
+                native = NS(hwnd_window=win, target=1, size=(1920, 1080), point=None,
+                            check=Mock(), click_client=click_client, activity_keys=Mock(),
+                            send_reward_esc=send_reward_esc)
+                ex = NS(method=NS(hwnd_window=win), feature_set=Mock(), _last_frame_time=0)
+
+                def next_frame():
+                    now[0] += .1
+                    ex._last_frame_time = now[0]
+                    return frame.copy()
+
+                def sleep(seconds):
+                    now[0] += seconds
+
+                task = NS(config={'总超时（秒）': 60, '消耗模式': '部分', '部分领取次数': 1}, idle_clear=True,
+                          max_claims=15, executor=ex, next_frame=next_frame, sleep=sleep, info_set=Mock(), ocr=Mock(),
+                          wait_window_ready=lambda *a: True)
+
+                class EscapeOnStart(coffee_idle.IdlePlayer):
+                    def __init__(self):
+                        super().__init__()
+                        self._triggered = False
+
+                    def step(self, f, t, hit):
+                        if not self._triggered:
+                            self._triggered = True
+                            self.cups_completed = 5
+                            self.ending = 'escape'
+                            return {'page': 'idle_escape', 'label': '已完成 5 杯，退出经营'}
+                        if clicks:
+                            return {'page': 'stuck', 'label': '已点击退出经营'}
+                        return super().step(f, t, hit)
+
+                def fake_end_step(f, t, phase):
+                    if phase == 'pause':
+                        reads[0] += 1
+                        if reads[0] >= pause_on_read:
+                            return {'page': 'leave', 'click': (191, 985), 'label': '退出经营'}
+                    return {'page': 'transition'}
+
+                with patch('src.daily_flow.activities.monotonic', lambda: now[0]), \
+                     patch.object(coffee_idle, 'monotonic', lambda: now[0]), \
+                     patch.object(coffee, 'monotonic', lambda: now[0]), \
+                     patch('src.daily_flow.activities.unique_hit', return_value=None), \
+                     patch.object(coffee.Player, 'step', return_value={'page': 'beans'}), \
+                     patch.object(coffee_business, 'end_step', side_effect=fake_end_step):
+                    status = run_activity(task, native, NS(assert_valid=Mock()), NS(assert_clear=Mock()),
+                                          'coffee', EscapeOnStart, ())
+                self.assertEqual(status, '已点击退出经营')
+                self.assertEqual(escapes[0], 1)  # 延迟淡入暂停菜单：未补按第二次 Esc
+                self.assertEqual(clicks, ['activity_idle_leave'])
+
+    def test_escape_interrupted_second_block_or_reconnect_resets_confirmation(self):
+        """A10 反例 2：恢复后遇到重连或第二次遮挡，清空确认计数，需重新两张同代经营页才补按。"""
+        # 1) 重连反例：第 1 帧经营页后发生重连，重连后第 1 帧不能与重连前拼成补按，再见同代第 2 帧才补按。
+        task = NS()
+        p = coffee_idle.IdlePlayer()
+        p.cups_completed = 5
+        p.ending = 'escape'
+        p.escape_interrupted()
+        epoch = [10]
+        with patch.object(coffee_idle, 'recoveries', side_effect=lambda: epoch[0]), \
+             patch.object(coffee_business, 'end_step', return_value={'page': 'transition'}), \
+             patch.object(coffee.Player, 'step', return_value={'page': 'beans'}):
+            self.assertEqual(p.step(None, task, None)['page'], 'transition')  # epoch=10 第 1 帧
+            epoch[0] = 11  # 发生重连
+            self.assertEqual(p.step(None, task, None)['page'], 'transition')  # epoch=11 第 1 帧，不拼旧帧
+            self.assertEqual(p.escape_retries, 0)
+            state = p.step(None, task, None)  # epoch=11 第 2 帧，同代两帧确认
+            self.assertEqual(state['page'], 'idle_escape')
+            self.assertEqual(p.escape_retries, 1)
+
+        # 2) 第二次遮挡反例：run_activity 补按前再次失焦，未误发 Esc，第二次恢复后两帧+按前核对才补按。
+        from src.daily_flow.activities import run_activity
+        from src.daily_flow.window_retry import INTERRUPTIONS, WindowTemporarilyBlocked
+
+        self.addCleanup(INTERRUPTIONS.clear)
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        now = [300.0]
+        win = NS(hwnd=1)
+        escapes = [0]
+        clicks = []
+        paused = [False]
+        second_block = [True]
+
+        def send_reward_esc(guard):
+            escapes[0] += 1
+            if escapes[0] == 1:
+                raise WindowTemporarilyBlocked('首次失焦')
+            paused[0] = True
+
+        def click_client(key, point, guard):
+            guard()
+            clicks.append(key)
+
+        frame_calls = [0]
+
+        def next_frame():
+            now[0] += .1
+            ex._last_frame_time = now[0]
+            frame_calls[0] += 1
+            # 第 1 帧首次 idle_escape，第 2-3 帧恢复后两张经营页，第 4 帧为按前核对帧：触发二次遮挡。
+            if second_block[0] and frame_calls[0] == 4:
+                second_block[0] = False
+                raise WindowTemporarilyBlocked('二次遮挡')
+            return frame.copy()
+
+        native = NS(hwnd_window=win, target=1, size=(1920, 1080), point=None,
+                    check=Mock(), click_client=click_client, activity_keys=Mock(),
+                    send_reward_esc=send_reward_esc)
+        ex = NS(method=NS(hwnd_window=win), feature_set=Mock(), _last_frame_time=0)
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        task_run = NS(config={'总超时（秒）': 60, '消耗模式': '部分', '部分领取次数': 1}, idle_clear=True,
+                      max_claims=15, executor=ex, next_frame=next_frame, sleep=sleep, info_set=Mock(), ocr=Mock(),
+                      wait_window_ready=lambda *a: True)
+        step_pages = []
+
+        class EscapeOnStart(coffee_idle.IdlePlayer):
+            def __init__(self):
+                super().__init__()
+                self._triggered = False
+
+            def step(self, f, t, hit):
+                if not self._triggered:
+                    self._triggered = True
+                    self.cups_completed = 5
+                    self.ending = 'escape'
+                    return {'page': 'idle_escape', 'label': '已完成 5 杯，退出经营'}
+                if clicks:
+                    return {'page': 'stuck', 'label': '已点击退出经营'}
+                res = super().step(f, t, hit)
+                step_pages.append(res['page'])
+                return res
+
+        def fake_end_step(f, t, phase):
+            if phase == 'pause' and paused[0]:
+                return {'page': 'leave', 'click': (191, 985), 'label': '退出经营'}
+            return {'page': 'transition'}
+
+        with patch('src.daily_flow.activities.monotonic', lambda: now[0]), \
+             patch.object(coffee_idle, 'monotonic', lambda: now[0]), \
+             patch.object(coffee, 'monotonic', lambda: now[0]), \
+             patch('src.daily_flow.activities.unique_hit', return_value=None), \
+             patch.object(coffee.Player, 'step', return_value={'page': 'beans'}), \
+             patch.object(coffee_business, 'end_step', side_effect=fake_end_step):
+            status = run_activity(task_run, native, NS(assert_valid=Mock()), NS(assert_clear=Mock()),
+                                  'coffee', EscapeOnStart, ())
+        self.assertEqual(status, '已点击退出经营')
+        self.assertFalse(second_block[0])  # 确认真的触发了二次遮挡
+        self.assertEqual(step_pages[:4], ['transition', 'idle_escape', 'transition', 'idle_escape'])
         self.assertEqual(escapes[0], 2)
         self.assertEqual(clicks, ['activity_idle_leave'])

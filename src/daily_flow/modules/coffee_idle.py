@@ -17,6 +17,7 @@ FAST_TAP_SECONDS = .07
 FAST_TAP_INTERVAL = .10
 MAX_LEAVE_CLICKS = 4
 MAX_ESCAPE_ATTEMPTS = 3
+BUSINESS_PAGES = frozenset(('beans', 'extras', 'brew', 'foam'))
 LEAVE_RETRY_SECONDS = .35
 LAST_STAGE_WAIT_SECONDS = 5
 FINISH_RECHECK_MISSES = 5
@@ -181,12 +182,16 @@ class IdlePlayer(Player):
         self.leave_clicks = 0
         self.escape_retries = 0
         self.escape_retry = False
+        self._escape_confirm = 0
+        self._escape_epoch = None
         self._last_locked_since = None
 
     def resume_after_pause(self, seconds):
         super().resume_after_pause(seconds)
         if self._last_locked_since is not None:
             self._last_locked_since += seconds
+        self._escape_confirm = 0
+        self._escape_epoch = None
 
     def _delivery(self, frame, task):
         income = _income(frame, task)
@@ -216,12 +221,31 @@ class IdlePlayer(Player):
     def escape_interrupted(self):
         if self.ending == 'escape':
             self.escape_retry = True
+            self._escape_confirm = 0
+            self._escape_epoch = None
 
     def escape_sent(self):
         if self.ending != 'escape':
             raise RuntimeError('咖啡退出状态不一致，未继续')
         self.escape_retry = False
+        self._escape_confirm = 0
+        self._escape_epoch = None
         self.ending = 'pause'
+
+    def confirm_escape_retry(self, frame, task, hit):
+        """补按 Esc 前再核对一张新帧：暂停菜单优先，非明确经营页则放弃本次补按。"""
+        if self.ending != 'escape':
+            return False
+        if frame is not None and coffee_reward.error_dialog(frame):
+            self.escape_interrupted()
+            return False
+        if coffee_business.end_step(frame, task, 'pause').get('page') == 'leave':
+            self.escape_sent()
+            return False
+        if super().step(frame, task, hit).get('page') in BUSINESS_PAGES:
+            return True
+        self.escape_interrupted()
+        return False
 
     def after_click(self, state, task):
         page = state.get('page')
@@ -261,20 +285,36 @@ class IdlePlayer(Player):
             if not self.escape_retry:
                 return {'page': 'transition'}
             if frame is not None and coffee_reward.error_dialog(frame):
+                self._escape_confirm = 0
+                self._escape_epoch = None
                 return {'page': 'transition'}
             # 发 Esc 时失焦：恢复后先看暂停菜单是否已打开，避免再按一次把暂停关掉。
             pause = coffee_business.end_step(frame, task, 'pause')
             if pause.get('page') == 'leave':
-                self.escape_retry = False
-                self.ending = 'pause'
+                self.escape_sent()
                 return {**pause, 'page': 'idle_leave'}
-            # 确认仍在经营页时限次补按 Esc；过场、结算或其他页面不补按。
-            if (self.escape_retries < MAX_ESCAPE_ATTEMPTS
-                    and super().step(frame, task, hit).get('page') in ('beans', 'extras', 'brew', 'foam')):
-                self.escape_retries += 1
-                self.escape_retry = False
-                return {'page': 'idle_escape',
-                        'label': f'已完成 {self.cups_completed} 杯，补按退出经营 {self.escape_retries}/{MAX_ESCAPE_ATTEMPTS}'}
+            if self.escape_retries >= MAX_ESCAPE_ATTEMPTS:
+                self._escape_confirm = 0
+                self._escape_epoch = None
+                return {'page': 'transition'}
+            # 恢复后需连续两张同代新帧确认仍在明确经营页；遇过场、未知、重连或再次遮挡则清空计数不补按。
+            epoch = recoveries()
+            if super().step(frame, task, hit).get('page') in BUSINESS_PAGES:
+                if self._escape_epoch != epoch:
+                    self._escape_confirm = 1
+                    self._escape_epoch = epoch
+                else:
+                    self._escape_confirm += 1
+                if self._escape_confirm >= 2:
+                    self.escape_retries += 1
+                    self.escape_retry = False
+                    self._escape_confirm = 0
+                    self._escape_epoch = None
+                    return {'page': 'idle_escape', 'retry': True,
+                            'label': f'已完成 {self.cups_completed} 杯，补按退出经营 {self.escape_retries}/{MAX_ESCAPE_ATTEMPTS}'}
+                return {'page': 'transition'}
+            self._escape_confirm = 0
+            self._escape_epoch = None
             return {'page': 'transition'}
         if self.ending in ('pause', 'confirm'):
             if coffee_reward.error_dialog(frame):
