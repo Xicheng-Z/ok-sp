@@ -9,17 +9,17 @@ _resized_lock = Lock()
 
 
 def _resized_template(template, scale):
-    key = (id(template), template.shape, template.dtype, scale)
+    key = (template.shape, template.dtype, template.tobytes(), scale)
     with _resized_lock:
         cached = _resized_cache.get(key)
-        if cached is not None and cached[0] is template:
+        if cached is not None:
             _resized_cache.move_to_end(key)
-            return cached[1]
+            return cached
     import cv2
     resized = cv2.resize(template, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
     resized.setflags(write=False)
     with _resized_lock:
-        _resized_cache[key] = (template, resized)
+        _resized_cache[key] = resized
         if len(_resized_cache) > _RESIZED_CACHE_LIMIT:
             _resized_cache.popitem(last=False)
     return resized

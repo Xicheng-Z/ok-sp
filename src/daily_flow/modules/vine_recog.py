@@ -4,10 +4,12 @@
 Copyright (c) 2026 Gloaming02. MIT，见 licenses/silverpalace-auto-MIT.txt。
 只使用本项目清单内的牌角；普通、抬起各有一套实测尺寸，无需学习或生成模板。
 """
+from collections import OrderedDict
 from functools import lru_cache
 from hashlib import sha256
 from itertools import combinations
 from pathlib import Path
+from threading import Lock
 
 from src.daily_flow.modules.vine_rules import HAND_COUNTS, LIVE_HAND_COUNTS, MASKED, RANKS
 
@@ -132,26 +134,62 @@ def _edges(image):
     return cv2.merge([cv2.Sobel(gray, cv2.CV_32F, 1, 0), cv2.Sobel(gray, cv2.CV_32F, 0, 1)])
 
 
-@lru_cache(maxsize=32)
+_TEMPLATE_CACHE_LIMIT = 32
+_template_cache: OrderedDict = OrderedDict()
+_template_lock = Lock()
+
+
+def _assets_dir():
+    return Path(__file__).resolve().parents[3] / 'assets'
+
+
+def _file_stamp(path):
+    stat = path.stat()
+    return (str(path.resolve()), stat.st_mtime_ns, stat.st_size)
+
+
+def _clear_template_cache():
+    with _template_lock:
+        _template_cache.clear()
+
+
 def template_image(key, at, shape):
     """清单内的模板图。文件缺失、尺寸或校验不符时返回 None，局部复核随之不成立。"""
     import cv2
     import numpy as np
 
-    assets = Path(__file__).resolve().parents[3] / 'assets'
+    assets = _assets_dir()
     name = f'sp_auto_vine_{key}_1920x1080_{at[0]}_{at[1]}.png'
+    template_path = assets / 'templates' / name
+    manifest_path = assets / 'templates.sha256'
     try:
-        raw = (assets / 'templates' / name).read_bytes()
+        cache_key = (key, at, shape, _file_stamp(template_path), _file_stamp(manifest_path))
+    except OSError:
+        return None
+    with _template_lock:
+        cached = _template_cache.get(cache_key)
+        if cached is not None:
+            _template_cache.move_to_end(cache_key)
+            return cached
+    try:
+        raw = template_path.read_bytes()
         if f'{sha256(raw).hexdigest()}  {name}' not in (
-                assets / 'templates.sha256').read_text(encoding='utf8').splitlines():
+                manifest_path.read_text(encoding='utf8').splitlines()):
             return None
         image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
-        if image is not None and image.shape == shape:
-            image.setflags(write=False)
-            return image
-        return None
+        if image is None or image.shape != shape:
+            return None
     except (OSError, ValueError, cv2.error):
         return None
+    image.setflags(write=False)
+    with _template_lock:
+        _template_cache[cache_key] = image
+        if len(_template_cache) > _TEMPLATE_CACHE_LIMIT:
+            _template_cache.popitem(last=False)
+    return image
+
+
+template_image.cache_clear = _clear_template_cache
 
 
 def _button_edges(key, at, shape):

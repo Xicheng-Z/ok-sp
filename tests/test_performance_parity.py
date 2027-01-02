@@ -171,6 +171,14 @@ class PerformanceParityTests(unittest.TestCase):
             expected2 = real_resize(mat2, None, fx=.85, fy=.85, interpolation=cv2.INTER_AREA)
             np.testing.assert_array_equal(received[0][0], expected2)
 
+            # In-place mutation of the same mat object must not reuse stale resized pixels.
+            mat2[0, 0] ^= 255
+            received.clear()
+            self.assertIsNone(tm.unique_hit(frame, FakeFeatures(), spec, .90, scale=.85))
+            self.assertEqual(spy.call_count, len(scales) + 2)
+            expected3 = real_resize(mat2, None, fx=.85, fy=.85, interpolation=cv2.INTER_AREA)
+            np.testing.assert_array_equal(received[0][0], expected3)
+
     def test_vine_template_image_caches_verified_template_and_preserves_checks(self):
         from src.daily_flow.modules import vine_recog as recog, vine_shop_goods as goods
 
@@ -207,3 +215,57 @@ class PerformanceParityTests(unittest.TestCase):
         recog.template_image.cache_clear()
         with patch.object(Path, 'read_text', return_value=''):
             self.assertIsNone(recog.template_image('shop_buy', (865, 460), (30, 57, 3)))
+
+    def test_vine_template_image_invalidates_on_recovery_and_file_or_manifest_change(self):
+        from hashlib import sha256
+        from src.daily_flow.modules import vine_recog as recog
+
+        recog.template_image.cache_clear()
+        self.addCleanup(recog.template_image.cache_clear)
+
+        with TemporaryDirectory() as folder:
+            assets = Path(folder) / 'assets'
+            templates = assets / 'templates'
+            templates.mkdir(parents=True)
+            name = 'sp_auto_vine_shop_buy_1920x1080_865_460.png'
+            tpl_path = templates / name
+            manifest_path = assets / 'templates.sha256'
+            manifest_path.write_text('', encoding='utf8')
+
+            img1 = np.full((30, 57, 3), 40, dtype=np.uint8)
+            img1[5:25, 10:45] = 210
+            ok, buf1 = cv2.imencode('.png', img1)
+            self.assertTrue(ok)
+            raw1 = buf1.tobytes()
+
+            with patch.object(recog, '_assets_dir', return_value=assets):
+                # Missing -> restored must not be permanently stuck on None.
+                self.assertIsNone(recog.template_image('shop_buy', (865, 460), (30, 57, 3)))
+                tpl_path.write_bytes(raw1)
+                self.assertIsNone(recog.template_image('shop_buy', (865, 460), (30, 57, 3)))
+                manifest_path.write_text(f'{sha256(raw1).hexdigest()}  {name}\n', encoding='utf8')
+                loaded = recog.template_image('shop_buy', (865, 460), (30, 57, 3))
+                self.assertIsNotNone(loaded)
+                np.testing.assert_array_equal(loaded, img1)
+
+                # Tampering with template file after verification must invalidate immediately.
+                img2 = img1.copy()
+                img2[0, 0] = (1, 2, 3)
+                ok, buf2 = cv2.imencode('.png', img2)
+                self.assertTrue(ok)
+                raw2 = buf2.tobytes()
+                tpl_path.write_bytes(raw2)
+                self.assertIsNone(recog.template_image('shop_buy', (865, 460), (30, 57, 3)))
+
+                # Updating manifest to match the new file restores verification with new pixels.
+                manifest_path.write_text(f'{sha256(raw2).hexdigest()}  {name}\n', encoding='utf8')
+                reloaded = recog.template_image('shop_buy', (865, 460), (30, 57, 3))
+                self.assertIsNotNone(reloaded)
+                np.testing.assert_array_equal(reloaded, img2)
+
+                # Tampering with manifest after verification must invalidate immediately.
+                import os
+                prev_mtime = manifest_path.stat().st_mtime_ns
+                manifest_path.write_text(f'{"0" * 64}  {name}\n', encoding='utf8')
+                os.utime(manifest_path, ns=(prev_mtime + 1_000_000, prev_mtime + 1_000_000))
+                self.assertIsNone(recog.template_image('shop_buy', (865, 460), (30, 57, 3)))
