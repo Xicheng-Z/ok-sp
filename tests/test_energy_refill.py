@@ -380,6 +380,339 @@ class RefillTest(unittest.TestCase):
         journal.begin.assert_not_called()
         self.assertEqual(clicks, ['energy_plus'])
 
+    def _simulate_training(self, start_energy, *, limit, bottles, runs=8, rate=None, auto_rate=False,
+                           task=None, on_after_claim=None):
+        """用真实 run_training + run_rounds + execute + SharedBudget 模拟完整历练消耗与当场喝药。"""
+        from src.daily_flow import consumption_plan as cp, reward_budget as rb
+        from src.daily_flow.modules import training_run as tr
+
+        rate = rate or tr.DOUBLE
+        card = {rb.ENABLED: True, rb.ENERGY_LIMIT: limit, er.LIMIT: bottles}
+        cfg = {tr.TARGET: '日常筹备', '日常筹备': tr.EXERCISE, tr.ALLOW: True,
+               tr.RATE: rate, tr.RUNS: runs, tr.RESERVE: 0}
+        if auto_rate:
+            cfg[tr.training_options.AUTO] = True
+            cfg[cp.TRAIN_MODE_KEY] = cp.MODE_ALL
+            cfg[cp.TRAIN_ALL_PLAN_KEY] = cp.training_all_to_config([tr.EXERCISE])
+            cfg[cp.RATE_KEY] = cp.RATE_AUTO
+        if task is None:
+            shared = rb.SharedBudget.start(card)
+            task = SimpleNamespace(
+                config=cfg,
+                energy_config=card,
+                shared_budget=shared,
+                _sp_bottles=0,
+                sleep=lambda s: None,
+                info_set=Mock(),
+                log_info=Mock(),
+                executor=SimpleNamespace(feature_set=Mock()),
+            )
+        else:
+            task.config.update(cfg)
+            shared = task.shared_budget
+        journal = ActionJournal().for_module('training')
+        lease = SimpleNamespace()
+        energy = [start_energy]
+        events = []
+        claim_count = [0]
+        state = [tr.Scene('list', (872, 458), energy[0], energy_cap=240)]
+        reward_mode = ['double' if rate == tr.DOUBLE else 'single']
+
+        def send(name, point, guard, *, once=None):
+            guard()
+            if name == 'training_list':
+                state[0] = tr.Scene('travel', (1470, 916), energy[0], energy_cap=240)
+            elif name == 'training_travel':
+                state[0] = tr.Scene('open_prompt')
+            elif name == 'training_difficulty':
+                state[0] = tr.Scene('enter', (1580, 960), energy[0], level=5, energy_cap=240)
+            elif name == 'training_enter':
+                state[0] = tr.Scene('battle')
+            elif name == 'training_single':
+                reward_mode[0] = 'double'
+                state[0] = tr.Scene('double', (1132, 762), energy[0], alternate=(1314, 477), energy_cap=240)
+            elif name == 'training_double':
+                reward_mode[0] = 'single'
+                state[0] = tr.Scene('single', (1132, 762), energy[0], alternate=(1314, 611), energy_cap=240)
+            elif name == 'training_confirm':
+                cost = 60 if reward_mode[0] == 'double' else 30
+                self.assertGreaterEqual(energy[0], cost)
+                events.append(('claim', cost, energy[0], task._sp_bottles))
+                energy[0] -= cost
+                claim_count[0] += 1
+                state[0] = tr.Scene('result', (960, 900), double_badge=cost == 60,
+                                    retry_point=(1400, 900), retry_label_cost=30)
+                if on_after_claim is not None:
+                    on_after_claim(claim_count[0])
+            elif name == 'training_retry':
+                state[0] = tr.Scene('battle')
+            elif name == 'training_result':
+                state[0] = tr.Scene('open_prompt')
+
+        def keys(seq, dur, guard, **kwargs):
+            guard()
+            if state[0].page == 'open_prompt':
+                state[0] = tr.Scene('difficulty', (1580, 960), energy[0], level=5, energy_cap=240)
+            elif state[0].page == 'reward_prompt':
+                page = reward_mode[0]
+                other = 611 if page == 'single' else 477
+                state[0] = tr.Scene(page, (1132, 762), energy[0], alternate=(1314, other), energy_cap=240)
+
+        def combat(*args, **kwargs):
+            state[0] = tr.Scene('reward_prompt')
+            return '胜利'
+
+        def fake_replenish(t, nat, lse, jrn, grd, balance, point, **kwargs):
+            # 经过真实的 automatic / remaining / counter / shared 校验后才允许喝药。
+            self.assertGreater(er.remaining(t, lse), 0)
+            self.assertLess(balance.amount, kwargs.get('price', 60))
+            self.assertLessEqual(balance.amount + er.GAIN, balance.cap)
+            run = er.counter(t, lse)
+            run._sp_bottles = getattr(run, '_sp_bottles', 0) + 1
+            events.append(('drink', balance.amount, run._sp_bottles))
+            energy[0] += er.GAIN
+            page = reward_mode[0]
+            other = 611 if page == 'single' else 477
+            state[0] = tr.Scene(page, (1132, 762), energy[0], alternate=(1314, other), energy_cap=240)
+            return energy[0]
+
+        def fake_pre_refill(t, nat, jrn, frm, grd, plus, balance, count, used=None):
+            for _ in range(count):
+                t._sp_bottles = getattr(t, '_sp_bottles', 0) + 1
+                if used is not None:
+                    used.append(1)
+                events.append(('drink', energy[0], t._sp_bottles))
+                energy[0] += er.GAIN
+            state[0] = tr.Scene(state[0].page, state[0].point, energy[0],
+                                level=state[0].level, energy_cap=240)
+            return energy[0]
+
+        def sample(reward=False, **kwargs):
+            if state[0].page in ('single', 'double'):
+                page = reward_mode[0]
+                other = 611 if page == 'single' else 477
+                return tr.Scene(page, (1132, 762), energy[0], alternate=(1314, other), energy_cap=240)
+            return state[0]
+
+        driver = SimpleNamespace(click_client=send, activity_keys=keys, point=None,
+                                 post_enabled=lambda: False)
+        session = SimpleNamespace(sample=sample, guard=lambda: None, turn_probe=None,
+                                  measure_turn=None, walk_probe=None)
+        with (patch.object(tr, 'open_session', return_value=session),
+              patch.object(tr.combat, 'run_combat', side_effect=combat),
+              patch.object(er, 'replenish', side_effect=fake_replenish, create=True),
+              patch.object(er, 'refill', side_effect=fake_pre_refill),
+              patch.object(er, 'before_training', wraps=er.before_training) as pre_drink):
+            receipt = tr.TrainingReceipt()
+            tr.run_training(task, driver, lease, journal, target=tr.EXERCISE, receipt=receipt,
+                            direct_only=auto_rate, auto_rate=auto_rate, planned_runs=runs if auto_rate else None)
+        return shared.energy.spent, task._sp_bottles, energy[0], events, pre_drink.called
+
+    def test_full_240_limit_360_spends_own_first_then_drinks_2_bottles_to_360(self):
+        """从满 240 开始、上限 360（2 瓶）：先花完自带 240，不够再喝 2 瓶，总计花 360。"""
+        spent, drank, left, events, pre_called = self._simulate_training(240, limit=360, bottles=2, runs=6)
+        self.assertEqual((spent, drank, left), (360, 2, 0))
+        self.assertFalse(pre_called)
+        claims = [e for e in events if e[0] == 'claim']
+        drinks = [i for i, e in enumerate(events) if e[0] == 'drink']
+        # 前 4 场（240 精力）一瓶未喝，第 5、6 场领奖时才各自喝 1 瓶。
+        self.assertEqual(len(claims), 6)
+        self.assertTrue(all(c[3] == 0 for c in claims[:4]))
+        self.assertEqual(drinks, [4, 6])
+
+    def test_start_100_limit_360_spends_own_first_and_never_exceeds_220(self):
+        """从 100 开始、上限 360（2 瓶）：先花自带精力，最多喝 2 瓶，总花费不超过 220。"""
+        for auto_rate, expected_spent in ((True, 210), (False, 180)):
+            with self.subTest(auto_rate=auto_rate):
+                spent, drank, left, events, pre_called = self._simulate_training(
+                    100, limit=360, bottles=2, runs=8, auto_rate=auto_rate)
+                # 第一场一定先花自带精力，不先喝药。
+                self.assertEqual(events[0][0], 'claim')
+                self.assertEqual(events[0][3], 0)
+                self.assertFalse(pre_called)
+                self.assertEqual(drank, 2)
+                self.assertEqual(spent, expected_spent)
+                self.assertLessEqual(spent, 220)
+
+    def test_duplicate_daily_start_never_resets_bottles_or_exceeds_cap(self):
+        """一键日常运行中重复启动被拒时，不得清零已用瓶数；原轮次结束后新轮次才从 0 重计。"""
+        import tempfile
+        from pathlib import Path
+        from src.daily_flow import daily_checkpoint_runtime as rt, extras, reward_budget as rb
+        from src.daily_flow.daily_resume import CheckpointStore
+        from src.daily_flow.contracts import EvidenceLevel, ModuleResult, ModuleStatus
+        from src.daily_flow.modules import training_run as tr
+        from src.tasks import DailyUnifiedTask as entry
+
+        card = {rb.ENABLED: True, rb.ENERGY_LIMIT: 360, er.LIMIT: 2, '保存执行报告': False,
+                '自动执行授权': True, tr.ALLOW: True}
+        task = SimpleNamespace(
+            config=dict(card),
+            default_config={},
+            sleep=lambda s: None,
+            info_set=Mock(),
+            log_info=Mock(),
+            log_warning=Mock(),
+            log_error=Mock(),
+            show_results=Mock(),
+            clear_results=Mock(),
+            check_runtime=Mock(),
+            executor=SimpleNamespace(feature_set=Mock()),
+        )
+        observed = {}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = CheckpointStore(Path(tmp) / 'daily-resume.json')
+
+            def make_recorder(t, cfg, *, persist=True):
+                return rt.RuntimeCheckpointRecorder(store, ['training'], 'digest-dup', persist=persist)
+
+            class TrainingHookModule:
+                module_id = 'training'
+                display_name = '自动历练'
+                order = 50
+                evidence_level = EvidenceLevel.OFFLINE_VERIFIED
+
+                def run(self_mod, run_task, lease, gateway, **options):
+                    def on_after_claim(n):
+                        if n == 3:
+                            # 第三场结算后（已花 180、喝完 2 瓶）模拟同一实例被重复启动。
+                            observed['before_dup'] = (run_task._sp_bottles, run_task.shared_budget)
+                            entry.DailyUnifiedTask.run(run_task)
+                            observed['after_dup'] = (run_task._sp_bottles, run_task.shared_budget)
+
+                    spent, drank, left, events, _ = self._simulate_training(
+                        100, limit=360, bottles=2, runs=8, task=run_task, on_after_claim=on_after_claim)
+                    observed['result'] = (spent, drank, left, events)
+                    return ModuleResult('training', ModuleStatus.COMPLETED, '自动历练', actions=1, returned_home=True)
+
+            task.build_modules = Mock(return_value=[TrainingHookModule()])
+            fake_orch = Mock()
+
+            def run_orch(t, modules, gateway, **kwargs):
+                from src.daily_flow.report import DailyReport
+                rep = DailyReport.create()
+                for m in modules:
+                    rep.modules.append(m.run(t, SimpleNamespace(), gateway))
+                return rep.finish('completed')
+
+            fake_orch.side_effect = lambda t, mods, gw, **kw: SimpleNamespace(run=lambda: run_orch(t, mods, gw, **kw))
+
+            with (patch.object(entry, 'create_recorder_for_task', side_effect=make_recorder),
+                  patch.object(entry, 'DailyOrchestrator', side_effect=fake_orch),
+                  patch.object(entry, 'check_camera_input'),
+                  patch.object(entry, 'ActionJournal', return_value=ActionJournal()),
+                  patch.object(entry.og, 'my_app', Mock(), create=True),
+                  patch.object(extras, 'chosen', return_value=[])):
+                entry.DailyUnifiedTask.run(task)
+
+            # 重复启动被拒绝且没有重置瓶数或替换账本；最终严格停在 2 瓶、180 精力（<=220）。
+            self.assertEqual(observed['before_dup'][0], 2)
+            self.assertEqual(observed['after_dup'][0], 2)
+            self.assertIs(observed['before_dup'][1], observed['after_dup'][1])
+            spent, drank, left, events = observed['result']
+            self.assertEqual((spent, drank, left), (180, 2, 40))
+            self.assertEqual(sum(1 for e in events if e[0] == 'drink'), 2)
+            self.assertTrue(any('跳过重复启动' in str(c) for c in task.log_warning.call_args_list))
+
+            # 计划损坏拦截时同样不得重置瓶数。
+            task._plan_error = '计划损坏'
+            entry.DailyUnifiedTask.run(task)
+            self.assertEqual(task._sp_bottles, 2)
+            task._plan_error = None
+
+            # 前一轮结束释放锁后，新一轮成功取得运行权时从 0 重新计数。
+            seen_fresh = []
+
+            class CheckFreshModule:
+                module_id = 'training'
+                display_name = '自动历练'
+                order = 50
+                evidence_level = EvidenceLevel.OFFLINE_VERIFIED
+
+                def run(self_mod, run_task, lease, gateway, **options):
+                    seen_fresh.append(run_task._sp_bottles)
+                    return ModuleResult('training', ModuleStatus.COMPLETED, '自动历练', actions=0, returned_home=True)
+
+            task.build_modules = Mock(return_value=[CheckFreshModule()])
+            with (patch.object(entry, 'create_recorder_for_task', side_effect=make_recorder),
+                  patch.object(entry, 'DailyOrchestrator', side_effect=fake_orch),
+                  patch.object(entry, 'check_camera_input'),
+                  patch.object(entry, 'ActionJournal', return_value=ActionJournal()),
+                  patch.object(entry.og, 'my_app', Mock(), create=True),
+                  patch.object(extras, 'chosen', return_value=[])):
+                entry.DailyUnifiedTask.run(task)
+            self.assertEqual(seen_fresh, [0])
+
+    def test_daily_shares_bottles_across_three_modes_and_standalone_resets(self):
+        """一键日常里历练、重案、旅馆共用瓶数；单次/独立入口各自从 0 重新计数。"""
+        from src.daily_flow import reward_budget as rb
+        from src.tasks.BaseSPTask import start_energy_run
+
+        card = {rb.ENABLED: True, rb.ENERGY_LIMIT: 360, er.LIMIT: 3}
+        daily = SimpleNamespace(config=card, shared_budget=rb.SharedBudget.start(card),
+                                _sp_bottles=0, sleep=Mock(), info_set=Mock())
+        hotel_in_daily = SimpleNamespace(config={}, within=daily, sleep=Mock(), info_set=Mock())
+
+        def drink_once(task, lease):
+            before = er.Refill('choose', 5, Balance(10, 240))
+            back = er.Refill('back', energy=Balance(70, 240))
+            pages = iter([before]*3 + [back]*2)
+            with patch.object(er, 'reader', return_value=Mock()), patch.object(er, 'read', lambda *_: next(pages)):
+                return er.replenish(task, Mock(), lease, ActionJournal().for_module('training'),
+                                    Mock(), Balance(10, 240), (1131, 763), offer_balance=lambda _: Balance(10, 240))
+
+        # 一键日常里：历练（1）+ 重案回顾（2）+ 旅馆换新租约（3）共用同一份计数器。
+        self.assertEqual(drink_once(daily, SimpleNamespace()), 70)
+        self.assertEqual(drink_once(daily, SimpleNamespace()), 70)
+        self.assertEqual(drink_once(hotel_in_daily, SimpleNamespace()), 70)
+        self.assertEqual(daily._sp_bottles, 3)
+        self.assertEqual(er.remaining(daily, SimpleNamespace()), 0)
+        self.assertEqual(er.remaining(hotel_in_daily, SimpleNamespace()), 0)
+        self.assertFalse(er.can_cover(hotel_in_daily, SimpleNamespace(), 10, 60, shared=daily.shared_budget.energy))
+
+        # 独立入口：每次 start_energy_run 都从 0 重新计数。
+        executor = SimpleNamespace(get_task_by_class_name=lambda name: daily if name == 'DailyUnifiedTask' else None)
+        for _ in range(2):
+            standalone = SimpleNamespace(config={}, executor=executor, sleep=Mock(), info_set=Mock())
+            start_energy_run(standalone)
+            self.assertEqual(standalone._sp_bottles, 0)
+            self.assertEqual(er.remaining(standalone, SimpleNamespace()), 3)
+            self.assertEqual(drink_once(standalone, SimpleNamespace()), 70)
+            self.assertEqual(standalone._sp_bottles, 1)
+            # 再次启动同一独立任务，重新从 0 数。
+            start_energy_run(standalone)
+            self.assertEqual(standalone._sp_bottles, 0)
+            self.assertEqual(er.remaining(standalone, SimpleNamespace()), 3)
+
+    def test_zero_bottles_and_yellow_currency_never_used(self):
+        """设为不喝时一瓶都不用；选中第二格（黄币）或文案不符时一律拒绝。"""
+        task = SimpleNamespace(config={er.LIMIT: 0}, _sp_bottles=0, sleep=Mock(), info_set=Mock())
+        lease = SimpleNamespace()
+        self.assertEqual(er.automatic(task), 0)
+        self.assertEqual(er.remaining(task, lease), 0)
+        self.assertFalse(er.can_cover(task, lease, 10, 60))
+        native, journal = Mock(), ActionJournal().for_module('training')
+        with patch.object(er, 'reader', return_value=Mock()), self.assertRaises(RuntimeError):
+            er.replenish(task, native, lease, journal, Mock(), Balance(10, 240), (1131, 763),
+                         offer_balance=lambda _: Balance(10, 240))
+        native.click_client.assert_not_called()
+
+        # 非紫色稳定剂文案（例如黄币兑换）绝不被 read() 认成可确认页。
+        yellow = {(470, 268, 640, 318): er.TITLE, (838, 506, 940, 536): '50',
+                  (740, 568, 1180, 612): '消耗50原石补充60精力', (1060, 738, 1204, 790): '确认',
+                  (1644, 36, 1738, 86): '10/240'}
+        with patch.object(er, '_text', lambda frame, t, box: frame.get(box, '')), \
+             patch.object(er, 'purple_selected', return_value=True):
+            self.assertEqual(er.read(yellow, None).page, 'unknown')
+
+    def test_energy_card_removes_training_only_potion_hint(self):
+        """精力卡片去掉「目前只有自动历练会喝药」的旧提示。"""
+        from pathlib import Path
+        source = (Path(__file__).resolve().parents[1] / 'src/look/today.py').read_text(encoding='utf-8')
+        self.assertNotIn('目前只有「自动历练」会喝药', source)
+        self.assertNotIn('目前只有自动历练会喝药', source)
+
 
 if __name__ == '__main__':
     unittest.main()

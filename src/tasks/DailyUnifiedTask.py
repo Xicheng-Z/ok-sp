@@ -565,7 +565,6 @@ class DailyUnifiedTask(BaseSPTask):
         return preview_identity(self, path, cancelled)
 
     def run(self):
-        self._sp_bottles = 0  # 追加任务可能释放并重新取得窗口，整轮共用计数。
         if getattr(self, '_plan_error', None):
             self.log_error(self._plan_error, screenshot=False)
             return
@@ -618,6 +617,7 @@ class DailyUnifiedTask(BaseSPTask):
                 start_energy_run(self)
             else:
                 self.shared_budget = reward_budget.SharedBudget.start(config)
+                self._sp_bottles = 0  # 追加任务可能释放并重新取得窗口，整轮共用计数。
             self.check_runtime()
             from src.daily_shutdown import capture_daily_game, finish_daily
             bound = None if standalone else capture_daily_game(og)

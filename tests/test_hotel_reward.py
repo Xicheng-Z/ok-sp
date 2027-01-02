@@ -132,6 +132,177 @@ class ClaimOnceTests(TestCase):
                 self.assertIsNone(result[0])
                 self.assertFalse(self.pressed)
 
+    def test_hotel_65_energy_double_120_drinks_first_then_fallback_one_way_only(self):
+        """65 精力、双倍 120：允许喝药时先喝 1 瓶领双倍；瓶数或上限不允许才改领单倍；喝药失败直接停下，同一次领奖只走一种。"""
+        from src.daily_flow import reward_budget as rb
+        er = reward.energy_refill
+
+        def run_case(*pages, energy_cfg, lease=None, receipt=None, refill_views=None, frames=None):
+            self.pressed.clear()
+            self.journal = ActionJournal().for_module('hotel')
+            self.frames = 0
+            self.config[special.CFG_REWARD_MULT] = DOUBLE
+            self.config[special.CFG_SINGLE_FALLBACK] = True
+            shown = list(pages)
+            order = iter(range(len(pages)))
+
+            def read():
+                self.frames += 1
+                return np.broadcast_to(np.uint8(100+next(order, len(pages)-1)), (1080, 1920, 3))
+
+            def line(crop, det):
+                return [[(shown[crop[0, 0, 0]-100].get('energy', ''), .99)]]
+
+            task = NS(config=self.config, energy_config=energy_cfg,
+                      shared_budget=rb.SharedBudget.start(energy_cfg),
+                      sleep=Mock(), info_set=Mock(),
+                      executor=NS(ocr_lib=lambda name: NS(ocr=line)))
+            ctx = [
+                patch.object(reward, 'monotonic', new=lambda: self.frames*.18),
+                patch.object(reward, '_read', new=lambda frame, _, *box: tuple(
+                    filter(None, [shown[frame[0, 0, 0]-100].get(box, '')]))),
+            ]
+            if refill_views is not None:
+                ctx.append(patch.object(er, 'reader', return_value=Mock(side_effect=frames)))
+                ctx.append(patch.object(er, 'read', side_effect=refill_views))
+            with ctx[0], ctx[1]:
+                if refill_views is not None:
+                    with ctx[2], ctx[3]:
+                        return task, reward.claim_once(task, self.native, self.journal, read, Mock(),
+                                                       receipt=receipt, lease=lease)
+                return task, reward.claim_once(task, self.native, self.journal, read, Mock(),
+                                               receipt=receipt, lease=lease)
+
+        # 1) 允许喝药且额度够 120：先喝 1 瓶（65 -> 125），直接领双倍 120，不降档。
+        cfg_ok = {rb.ENABLED: True, rb.ENERGY_LIMIT: 360, er.LIMIT: 2}
+        lease = NS(_sp_bottles=0)
+        f0 = np.broadcast_to(np.uint8(100), (1080, 1920, 3))
+        f1 = np.broadcast_to(np.uint8(103), (1080, 1920, 3))
+        views = [er.Refill('choose', 3, er.Balance(65, 240))]*4 + [er.Refill()]*2
+        pages = [offer(65)]*3 + [offer(125)]*4 + [GOT, GOT]
+        task, result = run_case(*pages, energy_cfg=cfg_ok, lease=lease,
+                                refill_views=views, frames=[f0]*6 + [f1]*2)
+        self.assertEqual(result, (120, ''))
+        self.assertEqual([label for label, _ in self.pressed],
+                         ['energy_reward_open', 'energy_choose', 'hotel_'+DOUBLE])
+        self.assertEqual(lease._sp_bottles, 1)
+        self.assertEqual(task.shared_budget.energy.spent, 120)
+
+        # 2) 设为不喝 / 瓶数到顶 / 共享剩余上限只有 60：一瓶都不喝，改领单倍 60。
+        for name, cfg, used in (
+            ('不喝', {rb.ENABLED: True, rb.ENERGY_LIMIT: 360, er.LIMIT: 0}, 0),
+            ('瓶数到顶', {rb.ENABLED: True, rb.ENERGY_LIMIT: 360, er.LIMIT: 2}, 2),
+            ('上限仅剩60', {rb.ENABLED: True, rb.ENERGY_LIMIT: 60, er.LIMIT: 2}, 0),
+        ):
+            with self.subTest(case=name):
+                single_offer = {**offer(65), reward.BUTTONS[SINGLE][1]: 'x60', reward.BUTTONS[SINGLE][2]: SINGLE}
+                task, result = run_case(*[offer(65)]*2, *[single_offer]*3, energy(5), GOT, GOT,
+                                        energy_cfg=cfg, lease=NS(_sp_bottles=used))
+                self.assertEqual(result, (60, ''))
+                self.assertEqual([label for label, _ in self.pressed], ['hotel_'+SINGLE])
+                self.assertEqual(task.shared_budget.energy.spent, 60)
+
+        # 3) 尝试喝药但背包药不够（owned=0）：直接停下，不改领单倍，不点确认。
+        with self.assertRaisesRegex(RuntimeError, '库存'):
+            run_case(*[offer(65)]*3, energy_cfg=cfg_ok, lease=NS(_sp_bottles=0),
+                     refill_views=[er.Refill('choose', 0, er.Balance(65, 240))]*3,
+                     frames=[f0]*10)
+        self.assertEqual([label for label, _ in self.pressed], ['energy_reward_open'])
+
+        # 4) 尝试喝药但点开后结果没看清：停下并保留待核，绝不改领单倍。
+        clock = [0.]
+        with (patch.object(er, 'monotonic', new=lambda: clock[0]),
+              self.assertRaisesRegex(RuntimeError, '未确认')):
+            self.pressed.clear()
+            self.journal = ActionJournal().for_module('hotel')
+            self.frames = 0
+            self.config[special.CFG_REWARD_MULT] = DOUBLE
+            self.config[special.CFG_SINGLE_FALLBACK] = True
+            pages_unclear = [offer(65)]*3
+            order_u = iter(range(len(pages_unclear)))
+            task_u = NS(config=self.config, energy_config=cfg_ok,
+                        shared_budget=rb.SharedBudget.start(cfg_ok),
+                        sleep=lambda s: clock.__setitem__(0, clock[0]+s), info_set=Mock(),
+                        executor=NS(ocr_lib=lambda name: NS(ocr=lambda crop, det: [[(pages_unclear[crop[0, 0, 0]-100].get('energy', ''), .99)]])))
+            with (patch.object(reward, 'monotonic', new=lambda: self.frames*.18),
+                  patch.object(reward, '_read', new=lambda frame, _, *box: tuple(
+                      filter(None, [pages_unclear[frame[0, 0, 0]-100].get(box, '')]))),
+                  patch.object(er, 'reader', return_value=lambda: f0),
+                  patch.object(er, 'read', return_value=er.Refill())):
+                reward.claim_once(
+                    task_u, self.native, self.journal,
+                    lambda: (setattr(self, 'frames', self.frames+1),
+                             np.broadcast_to(np.uint8(100+next(order_u, 2)), (1080, 1920, 3)))[1],
+                    Mock(), lease=NS(_sp_bottles=0))
+        self.assertEqual([label for label, _ in self.pressed], ['energy_reward_open'])
+        self.assertTrue(self.journal.for_module('training').has_pending())
+
+        # 5) 50 精力、双倍 120、只剩 1 瓶：不够补到双倍，绝不喝 1 瓶再去改领单倍。
+        _, result = run_case(*[offer(50)]*3,
+                             energy_cfg={rb.ENABLED: True, rb.ENERGY_LIMIT: 360, er.LIMIT: 1},
+                             lease=NS(_sp_bottles=0))
+        self.assertIsNone(result[0])
+        self.assertEqual(self.pressed, [])
+
+    def test_hotel_full_240_limit_360_spends_360_and_drinks_2_bottles(self):
+        """从满 240 开始、上限 360（2 瓶）：前两箱花自带 240 不喝药，第三箱喝 2 瓶凑 120 领双倍，共花 360 后停下。"""
+        from src.daily_flow import reward_budget as rb
+        from src.daily_flow.modules.hotel_progress import HotelRound
+        er = reward.energy_refill
+        cfg = {rb.ENABLED: True, rb.ENERGY_LIMIT: 360, er.LIMIT: 2}
+        shared = rb.SharedBudget.start(cfg)
+        self.config[special.CFG_REWARD_MULT] = DOUBLE
+        self.config[special.CFG_SINGLE_FALLBACK] = False
+        lease = NS()
+        task = NS(config=self.config, energy_config=cfg, shared_budget=shared, _sp_bottles=0,
+                  sleep=Mock(), info_set=Mock())
+
+        def claim_chest(pages, *, receipt, refill_views=None, frames=None):
+            self.pressed.clear()
+            self.journal = ActionJournal().for_module('hotel')
+            self.frames = 0
+            shown = list(pages)
+            order = iter(range(len(pages)))
+            task.executor = NS(ocr_lib=lambda name: NS(ocr=lambda crop, det: [[(shown[crop[0, 0, 0]-100].get('energy', ''), .99)]]))
+
+            def read():
+                self.frames += 1
+                return np.broadcast_to(np.uint8(100+next(order, len(pages)-1)), (1080, 1920, 3))
+
+            with (patch.object(reward, 'monotonic', new=lambda: self.frames*.18),
+                  patch.object(reward, '_read', new=lambda frame, _, *box: tuple(
+                      filter(None, [shown[frame[0, 0, 0]-100].get(box, '')])))):
+                if refill_views is not None:
+                    with (patch.object(er, 'reader', return_value=Mock(side_effect=frames)),
+                          patch.object(er, 'read', side_effect=refill_views)):
+                        return reward.claim_once(task, self.native, self.journal, read, Mock(),
+                                                 receipt=receipt, lease=lease)
+                return reward.claim_once(task, self.native, self.journal, read, Mock(),
+                                         receipt=receipt, lease=lease)
+
+        # 第 1 箱：240 -> 120（自带，0 瓶）
+        r1 = HotelRound(until_empty=True)
+        self.assertEqual(claim_chest([offer(240)]*3 + [energy(120), GOT, GOT], receipt=r1), (120, ''))
+        self.assertEqual((task._sp_bottles, shared.energy.spent, r1.next_short), (0, 120, ''))
+
+        # 第 2 箱：120 -> 0（自带，0 瓶；剩余 2 瓶可覆盖下一箱 120，所以 next_short 为空继续打）
+        r2 = HotelRound(until_empty=True)
+        self.assertEqual(claim_chest([offer(120)]*3 + [energy(0), GOT, GOT], receipt=r2), (120, ''))
+        self.assertEqual((task._sp_bottles, shared.energy.spent, r2.next_short), (0, 240, ''))
+
+        # 第 3 箱：0 -> 喝 2 瓶补到 120 -> 领双倍 120 -> 0（共花 360、喝 2 瓶，随后 next_short 停手）
+        r3 = HotelRound(until_empty=True)
+        f0 = np.broadcast_to(np.uint8(100), (1080, 1920, 3))
+        f1 = np.broadcast_to(np.uint8(103), (1080, 1920, 3))
+        f2 = np.broadcast_to(np.uint8(106), (1080, 1920, 3))
+        views = ([er.Refill('choose', 5, er.Balance(0, 240))]*4 + [er.Refill()]*2
+                 + [er.Refill('choose', 4, er.Balance(60, 240))]*4 + [er.Refill()]*2)
+        frames = [f0]*6 + [f1]*2 + [f1]*6 + [f2]*2
+        pages = [offer(0)]*3 + [offer(60)]*3 + [offer(120)]*4 + [energy(0), GOT, GOT]
+        self.assertEqual(claim_chest(pages, receipt=r3, refill_views=views, frames=frames), (120, ''))
+        self.assertEqual((task._sp_bottles, shared.energy.spent), (2, 360))
+        self.assertTrue(r3.next_short)
+
     def test_single_and_double_with_deduction_and_receipt(self):
         for name, cost, x in ((SINGLE, 60, 1007), (DOUBLE, 120, 1355)):
             with self.subTest(name):

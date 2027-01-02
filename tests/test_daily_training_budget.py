@@ -393,21 +393,41 @@ class DailyPlanExecutorTests(TestCase):
                                      tr.energy_refill.LIMIT: limit, reward_budget.ENABLED: shared is not None,
                                      reward_budget.ENERGY_LIMIT: shared or 0})
             self.task.shared_budget = reward_budget.SharedBudget.start(self.task.config)
+            self.task._sp_bottles = 0
             game = PlanGame(balance)
             session = SimpleNamespace(sample=lambda: tr.Scene('list', energy=game.balance, energy_cap=240),
                                       guard=lambda: None, turn_probe=None, measure_turn=None)
+            drank = []
 
-            def refill(*args):
-                game.balance += args[-2] * tr.energy_refill.GAIN
+            def execute_with_claim_refill(task, native, lease, journal, sample, guard, *,
+                                          receipt, expected_energy=None, reserve=0, charge_limit=None, **kwargs):
+                fee = charge_limit
+                shared_acc = reward_budget.shared_resource(task, 'energy')
+                if game.balance < fee and tr.energy_refill.can_cover(
+                        task, lease, game.balance, fee, reserve, shared_acc):
+                    run = tr.energy_refill.counter(task, lease)
+                    run._sp_bottles = getattr(run, '_sp_bottles', 0) + 1
+                    drank.append(1)
+                    game.balance += tr.energy_refill.GAIN
+                    expected_energy = game.balance if expected_energy is not None else None
+                res = game.execute(task, native, lease, journal, sample, guard,
+                                   receipt=receipt, expected_energy=expected_energy,
+                                   reserve=reserve, charge_limit=charge_limit, **kwargs)
+                if shared_acc is not None and receipt.verified:
+                    token = f'count-{len(game.fees)}'
+                    self.assertTrue(shared_acc.begin(token, fee, balance=receipt.energy_before, authorized=fee))
+                    self.assertTrue(shared_acc.confirm_charge(token, fee, verified=True))
+                return res
 
             with self.subTest(rate=rate, limit=limit, shared=shared), acquire_window_lease() as lease, \
                     patch.object(tr, 'open_session', return_value=session), \
                     patch.object(daily_training.training_nav, 'prepare'), \
-                    patch.object(tr.energy_refill, 'refill', side_effect=refill) as use, \
-                    patch.object(tr, 'execute', side_effect=game.execute) as fight, \
+                    patch.object(tr.energy_refill, 'refill') as pre_use, \
+                    patch.object(tr, 'execute', side_effect=execute_with_claim_refill) as fight, \
                     patch.object(self.task, 'in_world', return_value=True):
                 result = daily_training.DailyTrainingCount(rate, entries).run(self.task, lease, self.gateway)
-                self.assertEqual([c.args[-2] for c in use.call_args_list], [expected] if expected else [])
+                pre_use.assert_not_called()
+                self.assertEqual(len(drank), expected)
                 self.assertGreater(result.verified_actions, 0, result.note)
                 if rate == cp.RATE_AUTO and shared == 90:
                     self.assertEqual(game.fees, [60, 30])
@@ -419,20 +439,24 @@ class DailyPlanExecutorTests(TestCase):
                                  tr.TARGET: '日常筹备', '日常筹备': tr.EXERCISE,
                                  cp.TRAIN_COUNT_PLAN_KEY: cp.training_count_to_config(((tr.EXERCISE, 90),)),
                                  cp.TRAIN_ALL_PLAN_KEY: cp.training_all_to_config(targets)})
-        for mode, balance, options, expected in (
-                (cp.MODE_LEGACY, 30, dict(chosen=lambda: tr.EXERCISE), 1),
-                (cp.MODE_LEGACY, 30, dict(direct_only=True), 1),
-                (cp.MODE_ALL, 30, dict(direct_only=True, auto_rate=True, all_plan_targets=targets), 3),
-                (cp.MODE_COUNT, None, dict(direct_only=True, charge_limits=(30, 30, 30)), 0)):
+        for mode, balance, options in (
+                (cp.MODE_LEGACY, 30, dict(chosen=lambda: tr.EXERCISE)),
+                (cp.MODE_LEGACY, 30, dict(direct_only=True)),
+                (cp.MODE_ALL, 30, dict(direct_only=True, auto_rate=True, all_plan_targets=targets)),
+                (cp.MODE_ALL, 0, dict(direct_only=True, auto_rate=True, all_plan_targets=targets)),
+                (cp.MODE_COUNT, None, dict(direct_only=True, charge_limits=(30, 30, 30)))):
             self.task.config[cp.TRAIN_MODE_KEY] = mode
+            self.task._sp_bottles = 0
             session = SimpleNamespace(sample=lambda: tr.Scene('list', energy=balance, energy_cap=240),
                                       guard=lambda: None, turn_probe=None, measure_turn=None)
-            with self.subTest(mode=mode, options=options), patch.object(tr, 'open_session', return_value=session), \
+            with self.subTest(mode=mode, balance=balance, options=options), \
+                    patch.object(tr, 'open_session', return_value=session), \
                     patch.object(tr.energy_refill, 'monotonic', side_effect=range(10)), \
                     patch.object(tr.energy_refill, 'refill') as use, patch.object(tr, 'run_rounds') as rounds:
                 tr.run_training(self.task, self.native, Mock(), self.gateway.journal, potions=[], **options)
                 rounds.assert_called_once()
-                self.assertEqual([c.args[-2] for c in use.call_args_list], [expected] if expected else [])
+                # 入场前不再预先喝药，先花自带精力、领奖页不够时才按需喝药。
+                use.assert_not_called()
 
     def play(self, game=None, *, entries=None, targets=None, balance=150, outcomes=None, rate=cp.SINGLE,
              skip_target=None, back_page=None, on_back=None, skip_reason='当前实际精力不足以支付单场，未入场'):
