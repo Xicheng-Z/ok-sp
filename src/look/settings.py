@@ -57,7 +57,6 @@ class Side(Drawn, QWidget):
         self.hide()
         self.eye = watch(win.stack, self.moved)
         self.link = win.stack.currentChanged.connect(self.follow)
-        theme.changed.connect(self.update)
 
     # ---- 有哪几行、放在哪 ----
     def wide(self):
@@ -376,7 +375,7 @@ def recolor(original):
         win, tabs = page.window(), page.theme_tabs
         if key == cfg.theme_mode or not hasattr(win, 'look_paint'):
             return original(page, key)
-        change = (lambda: original(page, key)) if key == 'auto' else lambda: style.choose(glass.state['set'], key == 'dark')
+        change = (lambda: original(page, key)) if key == 'auto' else lambda: style.choose(style.preset(), key == 'dark')
         spread(win, change, tabs.mapTo(win, tabs.item(key).geometry().center()))
     return run
 

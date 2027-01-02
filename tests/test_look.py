@@ -218,6 +218,112 @@ class LookTests(unittest.TestCase):
         back()
         self.assertEqual(daily_order.arranged(task.config), list(daily_order.DEFAULT))
 
+    def test_style_load_keeps_legacy_background_key_and_falls_back(self):
+        from ok.ui.qt.common.config import cfg
+        from ok.ui.qt.kit import theme
+        from ok.util.config import Config
+        from src.look import style
+        folder = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(Config, 'config_folder', folder))
+        self.enterContext(patch.object(cfg, 'save'))
+        self.enterContext(patch.object(cfg, 'theme_mode', cfg.theme_mode))
+        self.enterContext(patch.dict(style.state, preset=style.PLAIN, saved=None))
+        self.addCleanup(theme.set_theme, theme.mode)
+        self.addCleanup(style.restore)
+        Path(folder, 'look.json').write_text('{"background": "渐变"}', encoding='utf-8')
+        style.load()
+        self.assertEqual(style.preset(), style.BLEND)
+        style.choose(style.PLAIN, False)
+        self.assertEqual(style.state['saved']['background'], style.PLAIN)
+        Path(folder, 'look.json').write_text('{"background": "不存在的预设"}', encoding='utf-8')
+        style.load()
+        self.assertEqual(style.preset(), style.PLAIN)
+        self.assertIsInstance(hash(style.current()), int)
+
+    def test_all_presets_define_complete_parseable_specs(self):
+        from src.look import style
+        expected_veils = {
+            (style.PLAIN, True): (30, 32, 40, 70),
+            (style.PLAIN, False): (250, 251, 255, 120),
+            (style.BLEND, True): (17, 22, 36, 120),
+            (style.BLEND, False): (250, 252, 255, 140),
+        }
+        expected_preview = {
+            (style.PLAIN, True): (255, 255, 255, 34),
+            (style.PLAIN, False): (233, 236, 244, 255),
+            (style.BLEND, True): (255, 255, 255, 46),
+            (style.BLEND, False): (255, 255, 255, 150),
+        }
+        self.assertEqual(len(style.PRESETS), 4)
+        for label, preset_name, night in style.PRESETS:
+            spec = style.spec(preset_name, night)
+            self.assertEqual((spec.label, spec.preset, spec.dark), (label, preset_name, night))
+            self.assertEqual(spec.sky is None, preset_name == style.PLAIN)
+            for token_name in ('badge_ok', 'badge_none', 'control_base', 'chip_fill', 'veil', 'preview_body'):
+                color = style.parse_color(spec.tokens[token_name])
+                self.assertTrue(color.isValid(), f'{label}.{token_name}')
+            veil = style.parse_color(spec.tokens['veil'])
+            self.assertEqual((veil.red(), veil.green(), veil.blue(), veil.alpha()), expected_veils[preset_name, night])
+            body = style.parse_color(spec.tokens['preview_body'])
+            self.assertEqual((body.red(), body.green(), body.blue(), body.alpha()), expected_preview[preset_name, night])
+
+    def test_controls_caches_and_geometry_follow_theme_changes_and_cleanup_safely(self):
+        from dataclasses import replace
+        from PySide6.QtWidgets import QApplication
+        from shiboken6 import delete
+        from ok.ui.qt.kit import theme
+        from src.look import controls, style
+        import sys
+        errors = []
+        self.enterContext(patch.object(sys, 'excepthook', lambda *args: errors.append(args)))
+        old_preset, old_mode = style.preset(), theme.mode
+        self.addCleanup(theme.set_theme, old_mode)
+        self.addCleanup(style.state.update, preset=old_preset)
+        self.addCleanup(controls.clear_caches)
+        self.assertTrue(look.install())
+        # 1. 颜色缓存随 style.fill() / 主题切换更新
+        style.state['preset'] = style.PLAIN
+        style.fill()
+        theme.set_theme('dark')
+        self.assertEqual(controls.tone('window').name(), '#000000')
+        theme.set_theme('light')
+        self.assertEqual(controls.tone('window').name(), '#ffffff')
+        style.state['preset'] = style.BLEND
+        style.fill()
+        self.assertEqual(controls.tone('window').name(), '#d3e2f6')
+        # 2. 字体度量缓存随主题字体族变化，且自绘控件重算几何
+        pill = controls.Pill('glass', '主题切换测试')
+        segments = controls.Segments(['一', '二二'])
+        select = controls.Select(['默认选项'])
+        stepper = controls.Stepper(10, 0, 99, 1)
+        chips = controls.Chips(['选项甲', '选项乙'])
+        controls.clear_caches()
+        base_font = controls.font(13)
+        base_pill_w = pill.width_.to
+        alt_fonts = ('Consolas', 'Courier New', 'Microsoft YaHei UI')
+        patched_specs = dict(style.SPECS)
+        key = style.current()
+        patched_specs[key] = replace(patched_specs[key], text_fonts=alt_fonts, title_fonts=alt_fonts)
+        with patch.object(style, 'SPECS', patched_specs):
+            theme.changed.emit()
+            self.assertEqual(list(controls.font(13).families())[:1], ['Consolas'])
+            self.assertNotEqual(controls.font(13).families(), base_font.families())
+            self.assertGreater(pill.width_.to, 0)
+            self.assertEqual(pill.width_.to, pill._need())
+            self.assertEqual(segments.w.to, segments.edges[-1] + segments.pad)
+            self.assertEqual(select.w.to, select._need())
+            self.assertEqual(stepper.w.to, stepper._need())
+            self.assertEqual(len(chips.spots), 2)
+            # 若字体不同宽度改变，Pill 应同步更新目标宽度
+            if controls.wide('主题切换测试', *pill.TEXT[pill.kind]) != 0:
+                self.assertTrue(base_pill_w > 0)
+        # 3. 控件销毁后触发 theme.changed 不抛 RuntimeError
+        for widget in (pill, segments, select, stepper, chips):
+            delete(widget)
+        QApplication.processEvents()
+        theme.changed.emit()
+        self.assertEqual(errors, [], f'Unexpected slot errors: {errors!r}')
+
 
 if __name__ == '__main__':
     unittest.main()

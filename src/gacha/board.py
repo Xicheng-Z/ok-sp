@@ -3,7 +3,7 @@ import math
 import re
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QLinearGradient, QPen, QRadialGradient
+from PySide6.QtGui import QFont, QLinearGradient, QPen, QRadialGradient
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QSizePolicy, QToolTip, QVBoxLayout, QWidget
 
 from ok.ui.qt.kit import Label
@@ -11,10 +11,10 @@ from ok.ui.qt.kit.popover import Popover
 from ok.ui.qt.kit.theme import theme
 from src.gacha.paint import (
     BARS, BLACK, BOLD, CENTER, DIGITS, FIVE, LEFT, RIGHT, SPENT, TRACK, Painted, bar, begin, block, chosen, day,
-    filled_bar, fresh, lettering, paint, portrait, ring, soft, stamp, star, up_mark, write)
+    filled_bar, fresh, frosted_pane, lettering, paint, portrait, radius, ring, shape, soft, stamp, star, up_mark,
+    write)
 from src.gacha.stats import Pool, PoolStats, short, tone
-from src.look import glass
-from src.look.controls import VEIL, Roll, ripple, squeeze
+from src.look.controls import Roll, ripple, squeeze
 from src.look.icons import icon
 from src.look.motion import CLOSE, LEAD, LIGHT, PAGE, POP, TRAIL, WINDOW, Spring, clock, cut, mix
 
@@ -136,17 +136,10 @@ class Sheet(QWidget):
         with begin(self) as painter:
             painter.translate(-QPointF(self.pos()))
             rect = QRectF(round(self.plate.x()*dpr)/dpr, round(self.plate.y()*dpr)/dpr, self.plate.width(), self.plate.height())
-            path = glass.shape(rect, min(self.ROUND, rect.height()/2))
+            r = min(radius('card', self.ROUND), rect.height()/2)
+            path = shape(rect, r)
             painter.setOpacity(cut(x*4) if self.pad else 1)  # 列表里的一行平时没有自己的玻璃
-            image, source = glass.frost(self._under, rect, dpr)
-            painter.save()
-            painter.setClipPath(path)
-            painter.drawImage(rect, image, source)
-            veil = QColor(*VEIL[glass.state['set'], glass.dark()])
-            veil.setAlphaF(veil.alphaF()*cut(x))
-            painter.fillRect(rect, veil)
-            painter.restore()
-            glass.plate(painter, rect, 'card', dpr, up=cut(x))
+            frosted_pane(painter, rect, dpr, self._under, kind='card', corner=r, up=cut(x), veil_alpha=cut(x))
             painter.setOpacity(1)
             self.ink.draw(painter, path, paint('text'), .08)
             self.face(painter, self.head)
@@ -234,7 +227,7 @@ class Hero(Painted):
             painter.translate(0, far)
             painter.setOpacity(strength)
             squeeze(painter, self.rect(), self.held)
-            self.ink.draw(painter, glass.shape(QRectF(self.rect()), 26), paint('text'), .07)
+            self.ink.draw(painter, shape(QRectF(self.rect()), 26), paint('text'), .07)
             self.face(painter, QRectF(self.rect()))
 
     def face(self, painter, rect):
@@ -411,7 +404,7 @@ class Pools(Painted):
                 if hot and hot.x > .003 and key != self.current:
                     block(painter, rect, 20, 'tile', hot.x*.7)
                 if self.ink.drops and self.ink.drops[-1][4] == rect:
-                    self.ink.draw(painter, glass.shape(rect, 20), paint('text'), .10)
+                    self.ink.draw(painter, shape(rect, 20), paint('text'), .10)
                 if key == self.down:
                     squeeze(painter, rect, self.held)
                 inner = rect.adjusted(16, 0, -16, 0)
@@ -659,7 +652,7 @@ class Records(Painted):
         if hot and hot.x > .003:
             block(painter, room, radius, 'tile', hot.x*.7)
         if self.ink.drops and self.ink.drops[-1][4] == rect:
-            self.ink.draw(painter, glass.shape(room, radius), paint('text'), .10)
+            self.ink.draw(painter, shape(room, radius), paint('text'), .10)
         (self._as_card if self.cards else self._as_row)(painter, rect, gold, self.grown(band))
 
     def _as_row(self, painter, rect, gold, grown=1.):

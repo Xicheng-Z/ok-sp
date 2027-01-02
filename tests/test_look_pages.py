@@ -509,14 +509,14 @@ class PageTests(SettingsCase):
         from PySide6.QtCore import Qt
         from ok.ui.qt.common.config import cfg
         from ok.ui.qt.kit import theme
-        from src.look import glass, shell
+        from src.look import shell, style
         self.enterContext(patch.object(shell, 'animations', lambda: self.moves))
         self.enterContext(patch.object(cfg, 'save'))
         self.enterContext(patch.object(cfg, 'theme_mode', cfg.theme_mode))
-        self.enterContext(patch.dict(glass.state, saved=None))
+        self.enterContext(patch.dict(style.state, saved=None))
         self.addCleanup(theme.set_theme, theme.mode)
         tabs = self.page.theme_tabs
-        before, after = ('dark', 'light') if glass.dark() else ('light', 'dark')
+        before, after = ('dark', 'light') if style.is_dark() else ('light', 'dark')
         target = tabs.item(after)
         target.click()
         cover = self.win.cover
