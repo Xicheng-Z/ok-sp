@@ -865,6 +865,7 @@ def install_connection_edit(bar):
 
     panel = bar.popover
     panel.run_bar = bar
+    panel._connection_open = False
     button = panel.pause_edit = Button('暂停并修改', 'pause', size='small')
     button.setToolTip('暂停助手后可修改游戏窗口、截图方式和交互方式')
     row = panel.layout().itemAt(0).layout()
@@ -878,8 +879,11 @@ def install_connection_edit(bar):
 
     def opened(_, event):
         if event.type() == QEvent.Show:
+            panel._connection_open = True
             # 窗口租约释放没有界面事件，打开期间沿用运行条的定时刷新。
             bar.timer.start()
+        elif event.type() == QEvent.Hide:
+            panel._connection_open = False
 
     button.clicked.connect(pause)
     watch(panel, opened)

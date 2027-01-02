@@ -5,6 +5,7 @@
 import threading
 import time
 
+from src import task_registry
 from src.daily_flow.player_input import remember_f10
 
 F8, F10 = 0x77, 0x79
@@ -66,7 +67,7 @@ class QuickToggleLogic:
     def cancel(self):
         self.mode = None
 
-    def step(self, now, f10, busy, assist_enabled):
+    def step(self, now, f10, busy, assist_enabled, can_enable=True):
         if busy:
             self.busy_until = max(self.busy_until, now + self.settle)
         if f10:
@@ -79,7 +80,7 @@ class QuickToggleLogic:
                     self.mode = 'disable'
                     self.busy_until = max(self.busy_until, now + self.settle)
                     return 'disable'
-                if now >= self.busy_until and now - self.last_action >= self.debounce:
+                if can_enable and now >= self.busy_until and now - self.last_action >= self.debounce:
                     self.mode = 'arm_enable'
                 else:
                     self.mode = 'ignore'
@@ -89,12 +90,14 @@ class QuickToggleLogic:
                 self.mode = 'stop'
                 self.busy_until = max(self.busy_until, now + self.settle)
                 return 'stop_onetime'
+            if self.mode == 'arm_enable' and not can_enable:
+                self.mode = 'ignore'
             if self.mode in ('stop', 'disable'):
                 self.busy_until = max(self.busy_until, now + self.settle)
             return None
         # F10 松开边沿：只有本次按下全程空闲且未曾停止任务，才在松开后开启，避免刚开启即被 F10 停掉。
         action = None
-        if (self.mode == 'arm_enable' and not busy and not assist_enabled
+        if (self.mode == 'arm_enable' and can_enable and not busy and not assist_enabled
                 and now >= self.busy_until and now - self.last_action >= self.debounce):
             self.last_action = now
             action = 'enable'
@@ -116,15 +119,47 @@ def _resolve_runtime(executor=None, start_controller=None):
     return executor, start_controller
 
 
+def _is_background_trigger(task, executor):
+    """只在后台取帧的常驻任务（如模糊保持）不算忙碌，也不应被 F10 禁用。"""
+    if task is None:
+        return False
+    item = task_registry.definition(task)
+    if item is not None and item.kind == task_registry.BACKGROUND:
+        return True
+    return (task in (getattr(executor, 'trigger_tasks', None) or ())
+            and not getattr(task, 'live_assist', False))
+
+
+def _connection_editing(executor=None):
+    """连接面板打开或执行器被独占时，快捷 F10 不得自动开启战斗并唤醒执行器。"""
+    if getattr(executor, 'exclusive_owner', None) is not None:
+        return True
+    try:
+        from ok import og
+        window = getattr(getattr(og, 'app', None), 'main_window', None)
+    except Exception:
+        return False
+    panel = getattr(getattr(window, 'run_bar', None), 'popover', None)
+    if panel is None:
+        return False
+    opened = getattr(panel, '_connection_open', None)
+    if opened is None:
+        is_visible = getattr(panel, 'isVisible', None)
+        opened = bool(is_visible()) if callable(is_visible) else False
+    return bool(opened)
+
+
 def _quick_state(executor, start_controller):
     trigger = executor.get_task_by_class_name('CombatAssist')
     if trigger not in executor.trigger_tasks:
         trigger = None
     current = getattr(executor, 'current_task', None)
+    if current is trigger or _is_background_trigger(current, executor):
+        current = None
     queued = [t for t in (getattr(executor, 'onetime_task_queue', ()) or ())
-              if t is not trigger and getattr(t, 'enabled', False)]
+              if t is not trigger and not _is_background_trigger(t, executor) and getattr(t, 'enabled', False)]
     starting = bool(getattr(start_controller, 'starting', False))
-    other_running = (current is not None and current is not trigger and getattr(current, 'enabled', True))
+    other_running = bool(current is not None and getattr(current, 'enabled', True))
     busy = bool(other_running or queued or starting)
     combat_enabled = bool(trigger is not None and getattr(trigger, 'enabled', False))
     return busy, trigger, combat_enabled, current, queued, starting
@@ -180,7 +215,7 @@ def apply_quick_toggle(action, executor=None, start_controller=None):
             return 'disabled'
 
         # action == 'enable'：复核仍为空闲且未开启，防止按键松开与任务入队竞态。
-        if busy or combat_enabled:
+        if busy or combat_enabled or _connection_editing(executor):
             return 'skipped_busy'
         trigger.enable()
         if getattr(executor, 'paused', False) and callable(getattr(executor, 'start', None)):
@@ -234,7 +269,8 @@ def running_task():
     from ok import og
     executor = getattr(og, 'executor', None)
     task = getattr(executor, 'current_task', None)
-    return task if task is not None and task in executor.onetime_tasks and task.enabled else None
+    onetime = getattr(executor, 'onetime_tasks', None) or ()
+    return task if task is not None and task in onetime and getattr(task, 'enabled', False) else None
 
 
 def cancel_queue():
@@ -301,17 +337,20 @@ class Hotkeys:
 
     def stop_assists(self):
         from ok import og
-        if self.stopping and running_task() is None:
+        executor = getattr(og, 'executor', None)
+        current = getattr(executor, 'current_task', None)
+        onetime = getattr(executor, 'onetime_tasks', None) or ()
+        if self.stopping and (current is None or current not in onetime):
             self.stopping = False
             if assists():
-                og.executor.pause()
+                executor.pause()
 
     def poll(self, active):
         import win32api
         import win32con
         quick = quick_toggle_enabled()
-        task = None if quick else running_task()
-        started = task.start_time if task is not None else None  # 先认准这一轮，读键时可能已换任务
+        task = running_task()
+        started = getattr(task, 'start_time', None) if task is not None else None  # 先认准这一轮，读键时可能已换任务
         down = [bool(win32api.GetAsyncKeyState(k) & 0x8000) for k in (F10, F8)]
         pressed = down[0] and not self.f10_held
         self.f10_held = down[0]
@@ -320,22 +359,35 @@ class Hotkeys:
             # 冲刺中的 Shift 会过滤普通快捷键，已确认的急停仍须暂停任务退出后恢复的辅助。
             self.stopping = True
             cancel_queue()
-        if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in
-               (win32con.VK_CONTROL, win32con.VK_MENU, win32con.VK_SHIFT, win32con.VK_LWIN)):
+        other_mod = any(win32api.GetAsyncKeyState(k) & 0x8000 for k in
+                        (win32con.VK_CONTROL, win32con.VK_MENU, win32con.VK_LWIN, win32con.VK_RWIN))
+        shift = bool(win32api.GetAsyncKeyState(win32con.VK_SHIFT) & 0x8000)
+        if other_mod:
             down = [False, False]
             self.logic.since = None
             self.quick_logic.cancel()
+        elif shift:
+            down = [False, False]
+            self.logic.since = None
         if quick:
             now = time.monotonic()
+            is_active = bool(active())
             executor, start_controller = _resolve_runtime()
             if executor is not None:
                 busy, _, combat_enabled, _, _, _ = _quick_state(executor, start_controller)
-                quick_action = self.quick_logic.step(now, down[0], busy, combat_enabled)
+                quick_f10 = False if other_mod else self.f10_held
+                can_enable = is_active and not shift and not _connection_editing(executor)
+                quick_action = self.quick_logic.step(now, quick_f10, busy, combat_enabled, can_enable=can_enable)
                 if quick_action is not None:
                     _dispatch_quick_toggle(quick_action, executor, start_controller)
             else:
                 self.quick_logic.cancel()
-            action = self.logic.step(now, False, down[1], False, active())
+            if self.stop_feedback and task is None and not assisting():
+                requested, finished = self.stop_feedback
+                if finished is None:
+                    self.stop_feedback = (requested, now)
+            self.stop_assists()
+            action = self.logic.step(now, False, down[1], False, is_active)
             if action == 'toggle':
                 self.toggle()
             return
