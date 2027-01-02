@@ -62,7 +62,6 @@ def share_dialog(parent, client, axis, content):
             self.works, self.user, self.code = [], '', ''
             self.filled = ''        # 自动填入的说明，和输入框一致表示玩家没改过
             self.job = self.after = self.secret = None
-            self.locked = False     # 结果不明后不能再次提交
             self.offline = False    # 有会话，但读不到自己的投稿
             self.pool = ThreadPoolExecutor(max_workers=1)
             self.timer = QTimer(self)
@@ -267,7 +266,7 @@ def share_dialog(parent, client, axis, content):
             self.login.setEnabled(not self.secret)
             self.target.setEnabled(bool(self.works))
             self.ok_button.setEnabled(self.step in ('check', 'done') or bool(
-                self.step == 'fill' and self.user and written and not self.job and not self.locked))
+                self.step == 'fill' and self.user and written and not self.job))
 
         def validate(self):
             """按钮只推进一步，窗口由「取消」或「关闭」收起。"""
@@ -298,7 +297,6 @@ def share_dialog(parent, client, axis, content):
 
         def unsent(self, error):
             self.step = 'fill'
-            self.locked = isinstance(error, workshop_publish.Uncertain)
             if isinstance(error, Expired):
                 self.user = ''
             known = isinstance(error, ValueError)

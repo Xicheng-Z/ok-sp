@@ -10,7 +10,7 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from src import workshop_cloud as cloud, workshop_page as page, workshop_route_data as schema
-from src import workshop_routes as routes
+from src import workshop_publish, workshop_routes as routes
 from src.daily_flow.modules import atlas_points, gather_route
 from tests.test_workshop_cloud import record
 
@@ -279,7 +279,7 @@ class CommunityRouteTests(TestCase):
         replies += [(201, value) for value in [[], {}, {'code': 'SP-0'}, {'code': '18'}, {'code': 'SP-18\n'},
                                               b'{"code":"SP-18","code":"SP-19"}']]
         for status, body in replies:
-            with self.subTest(status=status, body=body):
+            with self.subTest(status=status, body=body), patch.dict(workshop_publish.unconfirmed):
                 self.reply(response(dict(routeLimit=cloud.ROUTE_LIMIT, remaining=1)), response(body, status))
                 with self.assertRaises(ValueError):
                     routes.publish(self.client, shared(), '合成测试')

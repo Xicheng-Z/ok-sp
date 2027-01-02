@@ -12,7 +12,11 @@ class Unavailable(ValueError):
 
 
 class Uncertain(ValueError):
-    """请求可能已经送达。不能再次提交，先让作者核对「我的投稿」。"""
+    """请求可能已经送达。同一份投稿查到结果前不再发送。"""
+
+
+# 送达结果不明的投稿：(服务地址, 类型, 作品标识) -> (版本, 摘要)。关掉窗口重开也记得，退出程序才清空。
+unconfirmed = {}
 
 
 @dataclass(frozen=True)
@@ -46,7 +50,7 @@ def next_version(current):
     raise Unavailable('版本号已到上限，无法继续更新')
 
 
-def original(client, code, form):
+def own_versions(client, code, form):
     """必须是本账号的同码、同类作品。退回和已下架版本也占用版本号。"""
     if not client.token:
         raise Unavailable('请先到创意工坊登录 GitHub')
@@ -67,13 +71,32 @@ def original(client, code, form):
             raise ValueError
     except (KeyError, TypeError, AttributeError, ValueError, OverflowError):
         raise Unavailable(f'只能更新当前账号在此工坊投稿的{form.name}，请核对分享码') from None
+    return works
+
+
+def original(client, code, form):
+    return latest(own_versions(client, code, form))
+
+
+def latest(works):
     if any(item.status == 'pending' for item in works):
         raise Unavailable('这个分享码已有待审版本，请先查看我的投稿')
     return max(works, key=lambda item: workshop.version(item.version))
 
 
+def delivered(client, form, slug, sent, works):
+    """只读核对上次没收到确认的投稿。查不到不代表没送达，返回 None。"""
+    version, _ = sent
+    if works:
+        return next((w for w in works if w.version == version), None)
+    items, user = client.listing('mine')
+    if not user:
+        raise Expired
+    return next((w for w in items if w.kind == form.kind and w.id == slug), None)
+
+
 def submit(client, form, raw, description, *, title, category, tags='', code='', version='', notes='', name=''):
-    """raw 为已校验的 JSON。只发送一次，返回分享码。送达结果不明时抛 Uncertain。"""
+    """raw 为已校验的 JSON。只发送一次，返回分享码。送达结果不明时抛 Uncertain，再次调用只核对上次的结果。"""
     label = UPLOADS[form.kind].label
     if not isinstance(description, str) or not 1 <= len(description.strip()) <= 1600:
         raise ValueError(f'请填写{label}说明，最多 1600 字')
@@ -81,7 +104,18 @@ def submit(client, form, raw, description, *, title, category, tags='', code='',
         raise Unavailable('更新说明最多 500 字')
     if not isinstance(version, str) or not isinstance(code, (int, str)) or type(code) is bool:
         raise Unavailable('请核对分享码和版本号')
-    prior = original(client, code, form) if code != '' else None
+    works = own_versions(client, code, form) if code != '' else ()
+    digest = sha256(raw).hexdigest()
+    slug = works[0].id if works else f'{form.slug}-{digest[:16]}'
+    intent = client.origin, form.kind, slug
+    if sent := unconfirmed.get(intent):
+        found = delivered(client, form, slug, sent, works)
+        if not found:
+            raise Uncertain('还没查到上次的投稿，这次没有发送。请稍后再核对，也可以查看「我的投稿」。')
+        del unconfirmed[intent]
+        if sent[1] == digest and found.status in ('pending', 'published'):
+            return found.code
+    prior = latest(works) if works else None
     if not isinstance(name, str):
         raise Unavailable(f'请核对{label}标题')
     name = name.strip() or (prior.name if prior else title)
@@ -102,18 +136,21 @@ def submit(client, form, raw, description, *, title, category, tags='', code='',
         raise ValueError('本轮投稿次数已用完，请稍后再试')
     minimum = max(MINIMUM, prior.minimum, key=workshop.version) if prior and not form.strict else MINIMUM
     info = dict(title=name, description=description.strip(), category=category, tags=tags,
-                notes=notes.strip(), minimum=minimum, version=version,
-                slug=prior.id if prior else f'{form.slug}-{sha256(raw).hexdigest()[:16]}')
+                notes=notes.strip(), minimum=minimum, version=version, slug=slug)
     if prior:
         info['expected'] = prior.id
+    unsure = '没有收到工坊确认，可能已经送达。再点「提交审核」只核对上次的结果，不会重复投稿。'
+    unconfirmed[intent] = version, digest
     try:
         response = client.request('publish', info, upload=raw, kind=form.kind)
     except Refused:
+        del unconfirmed[intent]
         raise
     except (OSError, ValueError) as error:
-        raise Uncertain('没有收到工坊确认，请先在「我的投稿」中核对结果，不要重复提交。') from error
+        raise Uncertain(unsure) from error
     code = response.get('code') if isinstance(response, dict) else None
     if (not isinstance(code, str) or not re.fullmatch(r'SP-[1-9][0-9]{0,11}', code)
             or prior and code != prior.code):
-        raise Uncertain('未收到有效分享码，请先查看我的投稿，勿重复提交')
+        raise Uncertain(unsure)
+    del unconfirmed[intent]
     return code

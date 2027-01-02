@@ -42,6 +42,9 @@ def client_for(test, service, token='mock'):
 
 
 class Publish(TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(publishing.unconfirmed, clear=True))
+
     def send(self, service, **options):
         return axis_share.publish(client_for(self, service), AXIS, ' 适合新手 ', **{'title': '速切', **options})
 
@@ -83,8 +86,24 @@ class Publish(TestCase):
         self.assertRaises(cloud.Refused, self.send, service)
         for answer in (ConnectionError(), ValueError('未确认'), {'code': 'SP-0'}, []):
             service = Service(answer=answer)
+            publishing.unconfirmed.clear()
             self.assertRaises(publishing.Uncertain, self.send, service)
             self.assertEqual(len(service.posts), 1)
+
+    def test_unclear_result_holds_only_the_same_target(self):
+        row = dict(work(wa.export(replace(AXIS, name='旧版'))), mine=1)
+        service = Service([row], ConnectionError())
+        self.assertRaises(publishing.Uncertain, self.send, service)
+        self.assertRaises(publishing.Uncertain, self.send, service)
+        self.assertEqual(len(service.posts), 1)
+        service.answer = {'code': 'SP-31'}
+        self.assertEqual(self.send(service, code='SP-31'), 'SP-31')
+        self.assertEqual(len(service.posts), 2)
+        # 查到上次的投稿被退回，才可以再投。
+        service.rows = [dict(work(), id=40, slug='axis-'+sha256(CONTENT).hexdigest()[:16], mine=1, status='rejected')]
+        service.answer = {'code': 'SP-40'}
+        self.assertEqual(self.send(service), 'SP-40')
+        self.assertEqual(len(service.posts), 3)
 
     def test_upload_limits_follow_the_kind(self):
         client = client_for(self, Service())
@@ -241,7 +260,6 @@ class Window(PageCase):
                     dialog.ok_button.click()
                     self.wait(lambda: not dialog.job)
                     self.assertIn('登录已失效', dialog.status.text())
-                    self.assertFalse(dialog.locked)
                     self.assertFalse(dialog.ok_button.isEnabled())
                     self.assertTrue(dialog.login.isVisible())
                     expired[0] = False
@@ -278,21 +296,35 @@ class Window(PageCase):
             self.assertFalse(dialog.login.isVisible())
         self.share(lambda *_, **__: (_ for _ in ()).throw(ConnectionError()), steps)
 
-    def test_unclear_result_keeps_text_and_cannot_be_sent_again(self):
-        service = Service(answer=ConnectionError())
+    def test_lost_reply_is_checked_after_reopening_and_never_sent_twice(self):
+        old = dict(work(wa.export(replace(AXIS, name='旧版'))), mine=1, description='原说明')
+        new = dict(work(), id=40, slug='axis-'+sha256(CONTENT).hexdigest()[:16], mine=1, status='pending')
+        update = dict(work(), slug='test-axis', mine=1, status='pending', version='1.2.1')
+        for index, arrived, code in ((0, new, 'SP-40'), (1, update, 'SP-31')):
+            for answer in (ConnectionError(), {'code': 'SP-0'}):
+                with self.subTest(code=code, answer=answer), patch.dict(publishing.unconfirmed, clear=True):
+                    service = Service([old], answer)
 
-        def steps(dialog, client):
-            self.wait(lambda: dialog.user)
-            dialog.ok_button.click()
-            dialog.about.setPlainText('适合新手')
-            dialog.ok_button.click()
-            self.wait(lambda: dialog.locked)
-            self.assertIn('我的投稿', dialog.status.text())
-            self.assertEqual(dialog.about.toPlainText(), '适合新手')
-            dialog.about.setPlainText('再改一下')
-            self.assertFalse(dialog.ok_button.isEnabled())
-        self.share(service, steps)
-        self.assertEqual(len(service.posts), 1)
+                    def attempt(words, done):
+                        def steps(dialog, client):
+                            self.wait(lambda: dialog.user)
+                            dialog.ok_button.click()
+                            dialog.target.setCurrentIndex(index)
+                            dialog.about.setPlainText('适合新手')
+                            dialog.ok_button.click()
+                            self.wait(lambda: not dialog.job)
+                            self.assertIn(words, dialog.status.text())
+                            self.assertEqual(dialog.step == 'done', done)
+                            self.assertEqual(dialog.about.toPlainText(), '适合新手')
+                            if done:
+                                self.assertEqual(dialog.receipt.text(), code)
+                        self.share(service, steps)
+                        self.assertEqual(len(service.posts), 1)
+                    attempt('可能已经送达', False)
+                    attempt('还没查到', False)      # 关掉重开，列表还没更新
+                    service.rows = [arrived, old] if index else [old, arrived]
+                    attempt('审核通过后', True)
+                    self.assertFalse(publishing.unconfirmed)
 
     def test_login_elsewhere_is_picked_up_by_the_same_session_file(self):
         client = cloud.Client('https://one.example', self.root)
